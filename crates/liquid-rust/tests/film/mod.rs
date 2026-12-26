@@ -43,7 +43,7 @@ fn seen(d: &Drawn, window: Rect) -> Rect {
 fn covers(a: Rect, b: Rect) -> bool {
     a.expand(0.5).intersect(&b) == b
 }
-fn edges(r: Rect) -> [f32; 4] {
+pub fn edges(r: Rect) -> [f32; 4] {
     [r.x, r.y, r.right(), r.bottom()]
 }
 fn name(d: &Drawn) -> String {

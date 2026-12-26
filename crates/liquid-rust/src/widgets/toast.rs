@@ -375,8 +375,8 @@ impl<S: 'static> Widget<S> for Pile<S> {
         for (i, s) in st.slots.iter_mut().enumerate() {
             let still = cx.reduces_motion();
             let at = cx.animate(&mut s.at, s.target, Spring::SNAPPY);
-            let rise = cx.fade(&mut s.rise, 1.0, Spring::new(0.44, 0.8));
-            let show = cx.fade(&mut s.show, if s.leaving { 0.0 } else { 1.0 }, Spring::new(0.28, 1.0));
+            let rise = cx.fade(&mut s.rise, 1.0, Spring::SNAPPY);
+            let show = cx.fade(&mut s.show, if s.leaving { 0.0 } else { 1.0 }, Spring::FADE);
             if dragged != Some(i) {
                 // It keeps the speed at which the finger let go, back or away.
                 let to = s.thrown.filter(|_| s.leaving).unwrap_or(Point::ZERO);
@@ -393,7 +393,7 @@ impl<S: 'static> Widget<S> for Pile<S> {
             // New ones rise from the edge. They leave in the direction they were thrown, or
             // shrink away.
             let shift = if still { 0.0 } else { outward * (1.0 - rise) * (s.height + MARGIN) };
-            let scale = if still || s.thrown.is_some() { 1.0 } else { 0.8 + 0.2 * show };
+            let scale = if still || s.thrown.is_some() { 1.0 } else { 0.85 + 0.15 * show };
             let pull = pt(cx.to_pixels(s.pull.value().x), cx.to_pixels(s.pull.value().y));
             cx.place_child(i, pt(((own.w - card.w) / 2.0).round(), top) + pull);
             cx.scene.push_transform(scale, cx.child_bounds(i).center(), pt(0.0, cx.to_pixels(shift)));

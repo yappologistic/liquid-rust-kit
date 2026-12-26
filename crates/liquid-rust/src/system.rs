@@ -67,6 +67,17 @@ pub(crate) fn read(appearance: Appearance) -> SystemSettings {
     }
 }
 
+/// Seconds within which a second click makes a double click, if the user can choose that.
+#[cfg(target_os = "macos")]
+pub(crate) fn double_click_time() -> f64 {
+    objc2_app_kit::NSEvent::doubleClickInterval()
+}
+#[cfg(windows)]
+pub(crate) fn double_click_time() -> f64 {
+    // SAFETY: it only returns a number.
+    unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() as f64 / 1000.0 }
+}
+
 /// What a double click on the title bar does.
 #[cfg(target_os = "macos")]
 pub(crate) fn on_double_click() -> Option<Command> {
