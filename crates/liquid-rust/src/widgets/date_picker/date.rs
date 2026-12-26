@@ -70,7 +70,7 @@ impl Date {
         let month = month.clamp(1, 12);
         Date { year, month, day: day.clamp(1, days_in_month(year, month)) }
     }
-    /// The current day at the [local offset](UtcOffset::set_local).
+    /// The current day in local time.
     pub fn today() -> Date {
         DateTime::now().date
     }
@@ -324,7 +324,7 @@ impl DateTime {
     pub fn new(date: Date, time: Time) -> DateTime {
         DateTime { date, time }
     }
-    /// The current moment at the [local offset](UtcOffset::set_local).
+    /// The current moment in local time.
     pub fn now() -> DateTime {
         DateTime::now_at(UtcOffset::local())
     }
@@ -375,20 +375,22 @@ impl FromStr for DateTime {
 
 /// How far local time is ahead of UTC.
 ///
-/// The standard library cannot tell the local time zone, so [`Date::today`] and
-/// [`DateTime::now`] are in UTC until the app says otherwise, once at startup:
+/// [`Date::today`] and [`DateTime::now`] follow the time zone of the system, unless the
+/// app sets another one:
 ///
 /// ```
 /// use liquid_rust::{Date, UtcOffset};
 ///
-/// UtcOffset::from_minutes(2 * 60).set_local(); // from a time zone crate or a setting
+/// UtcOffset::from_minutes(2 * 60).set_local(); // from a setting of the app
 /// let today = Date::today();
-/// # UtcOffset::UTC.set_local();
 /// ```
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct UtcOffset(i32);
 
-static LOCAL: AtomicI32 = AtomicI32::new(0);
+/// What the app has set.
+static LOCAL: AtomicI32 = AtomicI32::new(ASK);
+/// Stands for asking the system.
+const ASK: i32 = i32::MIN;
 
 impl UtcOffset {
     /// No offset.
@@ -401,14 +403,54 @@ impl UtcOffset {
     pub fn minutes(self) -> i32 {
         self.0
     }
-    /// Uses this offset for "now" and "today" in the whole app.
+    /// Uses this offset for "now" and "today" in the whole app instead of the system's.
     pub fn set_local(self) {
         LOCAL.store(self.0, Ordering::Relaxed);
     }
-    /// What [`set_local`](UtcOffset::set_local) was given, or UTC.
+    /// What [`set_local`](UtcOffset::set_local) was given, or what applies at this moment
+    /// in the time zone of the system, with daylight saving time.
     pub fn local() -> UtcOffset {
-        UtcOffset(LOCAL.load(Ordering::Relaxed))
+        match LOCAL.load(Ordering::Relaxed) {
+            ASK => UtcOffset::from_minutes(system_offset().unwrap_or(0)),
+            m => UtcOffset(m),
+        }
     }
+}
+
+/// Minutes between UTC and the system's local time.
+#[cfg(unix)]
+fn system_offset() -> Option<i32> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+    let now = libc::time_t::try_from(now).ok()?;
+    // SAFETY: zeros are a valid `tm`, both pointers are valid for the call, and this is the
+    // variant of the function that shares nothing between threads.
+    let (tm, ok) = unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        let ok = !libc::localtime_r(&now, &mut tm).is_null();
+        (tm, ok)
+    };
+    ok.then_some((tm.tm_gmtoff / 60) as i32)
+}
+#[cfg(windows)]
+fn system_offset() -> Option<i32> {
+    use windows_sys::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
+    // SAFETY: zeros are a valid value for the function to write over.
+    let (zone, season) = unsafe {
+        let mut zone: TIME_ZONE_INFORMATION = std::mem::zeroed();
+        let season = GetTimeZoneInformation(&mut zone);
+        (zone, season)
+    };
+    // It tells how far UTC is ahead, and how much each season adds to that.
+    match season {
+        0 => Some(-zone.Bias),
+        1 => Some(-(zone.Bias + zone.StandardBias)),
+        2 => Some(-(zone.Bias + zone.DaylightBias)),
+        _ => None,
+    }
+}
+#[cfg(not(any(unix, windows)))]
+fn system_offset() -> Option<i32> {
+    None
 }
 
 #[cfg(test)]
@@ -511,6 +553,15 @@ mod tests {
         let t = DateTime::from_unix(0, UtcOffset::from_minutes(-60));
         assert_eq!(t.to_string(), "1969-12-31T23:00");
         assert!(DateTime::now_utc().date > d(2024, 1, 1));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn local_time_is_the_time_of_the_system() {
+        let out = std::process::Command::new("date").arg("+%z").output().unwrap();
+        let z: i32 = String::from_utf8(out.stdout).unwrap().trim().parse().unwrap();
+        assert_eq!(system_offset(), Some(z / 100 * 60 + z % 100));
+        assert_eq!(UtcOffset::local().minutes(), z / 100 * 60 + z % 100);
     }
 
     #[test]

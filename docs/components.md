@@ -75,8 +75,8 @@ take a binding (`bind!(app.field)`), or a plain value together with `.on_change(
 | `color_well(color)`, `color_panel(color)` | `.with_opacity()`, `.swatches(..)` |
 | `wheel_picker(options, index)`, `time_wheel(..)`, `duration_wheel(..)` | `.looping()`, `.rows(..)` |
 
-Rust's standard library does not know the time zone. For "today" and "now" in local time,
-call `UtcOffset::set_local` once when the app starts.
+`Date::today()` and `DateTime::now()` follow the time zone of the system.
+`UtcOffset::set_local` replaces it, for apps with a setting of their own.
 
 ## Indicators
 
