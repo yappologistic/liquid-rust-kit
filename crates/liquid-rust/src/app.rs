@@ -267,7 +267,6 @@ impl<S: 'static> App<S> {
             start: self.start,
             windows: HashMap::new(),
             gpu: None,
-            instance: None,
             text: Rc::new(RefCell::new(text)),
             clipboard: Clipboard::system(),
             proxy,
@@ -399,7 +398,6 @@ struct Shell<S: 'static> {
     start: Option<Start<S>>,
     windows: HashMap<WindowId, Win<S>>,
     gpu: Option<Gpu>,
-    instance: Option<wgpu::Instance>,
     text: Rc<RefCell<TextSystem>>,
     system: SystemSettings,
     /// New system settings on Linux. Elsewhere they are read when needed.
@@ -561,17 +559,23 @@ impl<S: 'static> Shell<S> {
         window: &Arc<Window>,
         transparent: bool,
     ) -> Result<(WindowSurface, Renderer), AppError> {
-        let instance = match &self.instance {
-            Some(i) => i.clone(),
+        let surface_of =
+            |i: &wgpu::Instance| i.create_surface(window.clone()).map_err(|e| AppError::Window(e.to_string()));
+        let (gpu, surface) = match &self.gpu {
+            Some(g) => (g.clone(), surface_of(&g.instance)?),
             None => {
                 let see_through = std::iter::once(&self.main).chain(self.others.values()).any(|(_, o)| o.see_through());
-                self.instance.insert(instance(el, see_through)).clone()
+                let open = |instance: wgpu::Instance| {
+                    let surface = surface_of(&instance)?;
+                    Ok((Gpu::new(instance, Some(&surface)).map_err(AppError::Gpu)?, surface))
+                };
+                // Loading OpenGL takes time and memory, which is wasted next to a Vulkan driver.
+                let vulkan = cfg!(target_os = "linux").then(|| instance(el, see_through, wgpu::Backends::VULKAN));
+                let vulkan = vulkan.filter(Gpu::has_card).and_then(|i| open(i).ok());
+                let all = || open(instance(el, see_through, wgpu::Backends::all()));
+                let (gpu, surface) = vulkan.map_or_else(all, Ok)?;
+                (self.gpu.insert(gpu).clone(), surface)
             }
-        };
-        let surface = instance.create_surface(window.clone()).map_err(|e| AppError::Window(e.to_string()))?;
-        let gpu = match &self.gpu {
-            Some(g) => g.clone(),
-            None => self.gpu.insert(Gpu::new(instance, Some(&surface)).map_err(AppError::Gpu)?).clone(),
         };
         let renderer = Renderer::new(&gpu);
         let px = window.inner_size();
@@ -686,7 +690,7 @@ impl<S: 'static> Shell<S> {
         for w in self.windows.values_mut() {
             w.graphics = None;
         }
-        (self.gpu, self.instance) = (None, None);
+        self.gpu = None;
         let ids: Vec<_> = self.windows.keys().copied().collect();
         for id in ids {
             let w = &self.windows[&id];
@@ -1250,7 +1254,7 @@ fn watch_system(news: Sender<SystemSettings>, wake: EventLoopProxy<UserEvent>) {
 #[cfg(any(windows, target_os = "macos"))]
 fn watch_system(_: Sender<SystemSettings>, _: EventLoopProxy<UserEvent>) {}
 
-fn instance(el: &ActiveEventLoop, see_through: bool) -> wgpu::Instance {
+fn instance(el: &ActiveEventLoop, see_through: bool, backends: wgpu::Backends) -> wgpu::Instance {
     let mut d = wgpu::InstanceDescriptor::new_with_display_handle(Box::new(el.owned_display_handle()));
     if cfg!(windows) && see_through {
         // The only combination that reliably shows what is behind a window.

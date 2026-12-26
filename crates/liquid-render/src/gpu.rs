@@ -60,6 +60,13 @@ impl Gpu {
         self.lost.load(Ordering::Relaxed)
     }
 
+    /// Whether the instance can use a graphics card. Otherwise the processor may still be
+    /// able to draw.
+    pub fn has_card(instance: &wgpu::Instance) -> bool {
+        let adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()));
+        adapters.iter().any(|a| a.get_info().device_type != wgpu::DeviceType::Cpu)
+    }
+
     /// Opens the default adapter. Pass a surface to make sure it can present to it.
     ///
     /// The one that saves power is preferred, since drawing an interface is little work. The
