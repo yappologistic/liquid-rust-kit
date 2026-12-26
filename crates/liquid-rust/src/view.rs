@@ -447,8 +447,11 @@ impl<S: 'static, T> From<T> for Binding<S, T> {
 
 /// Connects a control to a field of the app's state, given a reference to it.
 ///
+/// `bind!(app.draft?.title)` reaches into an `Option`. While that is `None`, the control
+/// shows the default value and changes nothing.
+///
 /// ```ignore
-/// toggle(bind!(app.settings.dark_mode))
+/// toggle("Dark mode", bind!(app.settings.dark_mode))
 /// ```
 ///
 /// is short for

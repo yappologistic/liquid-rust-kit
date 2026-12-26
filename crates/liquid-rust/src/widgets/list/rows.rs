@@ -370,7 +370,7 @@ fn paint_tile(scene: &mut Scene, i: Icon, c: Color, r: Rect) {
 ///
 /// ```ignore
 /// section("Display", (
-///     form_row("Dark mode", toggle(bind!(app.dark))),
+///     form_row("Dark mode", toggle("Dark mode", bind!(app.dark)).hide_label()),
 ///     list_row("Text size").detail("Medium").chevron().on_press(|app: &mut App, _| app.page = 2),
 /// ), "Changes apply to all windows.")
 /// ```

@@ -61,6 +61,8 @@ jobs:
             Linux)
               xvfb-run -a bash -c "$app & sleep 6; import -window root out/window.png; wait \$!" ;;
             macOS)
+              # Apps follow this setting, which decides what the photo shows.
+              echo "reduce transparency: $(defaults read com.apple.universalaccess reduceTransparency 2>&1)"
               $app & sleep 8; screencapture -x out/window.png || true; wait $! ;;
             Windows)
               $app & sleep 8; powershell -File .github/screenshot.ps1 out/window.png || true; wait $! ;;

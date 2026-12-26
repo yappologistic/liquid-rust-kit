@@ -42,7 +42,7 @@ pub struct Toolbar<S: 'static> {
     trailing: Vec<El<S>>,
     back: Option<(String, Action<S>)>,
     large_title: bool,
-    window_bar: bool,
+    pub(super) window_bar: bool,
     height: f32,
     offset: Option<Offset>,
     appearance: Option<crate::Appearance>,
@@ -341,7 +341,7 @@ impl<S: 'static> Widget<S> for Bar {
 /// A page with a toolbar. Create one with [`scroll_page`], [`list_page`] or
 /// [`fixed_page`].
 pub struct PageView<S: 'static> {
-    toolbar: Toolbar<S>,
+    pub(super) toolbar: Toolbar<S>,
     body: Body<S>,
     pinned: Option<El<S>>,
     margin: f32,

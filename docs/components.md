@@ -60,7 +60,9 @@ take a binding (`bind!(app.field)`), or a plain value together with `.on_change(
 | `split_view(sidebar, content)` | `.inspector(..)`, `.behind(..)`. Turns into a drawer in narrow windows |
 | `sidebar(sections, selection)`, `tab_view(tabs, selection, page)`, `tab_bar(..)` | `.badge(..)` |
 | `navigation_stack(path, root, page)` | Goes back with a button, Alt+Left (Cmd+[ on macOS), a mouse or a swipe |
-| `scroll_page(toolbar, content)`, `fixed_page(..)`, `toolbar(title)` | `.leading(..)`, `.trailing(..)`, `.inline_title()` |
+| `list_page(toolbar, lazy_list)` | `.pinned(..)`, `.margin(..)` |
+| `list_detail(list, detail, back)` | `.empty(..)`, `.list_width(..)`, `.window_bar()` |
+| `scroll_page(toolbar, content)`, `fixed_page(..)`, `toolbar(title)` | `.pinned(..)`, `.leading(..)`, `.trailing(..)`, `.inline_title()` |
 | `window_frame(content)`, `window_controls()`, `title_bar(..)` | For windows without the system's title bar |
 
 ## Pickers

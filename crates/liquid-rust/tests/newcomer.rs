@@ -149,3 +149,50 @@ fn a_right_clicked_row_is_marked() {
     h.screenshot("row-menu");
     assert!(h.exists("Archive"));
 }
+
+fn mail(app: &App, _: &ViewCx) -> El<App> {
+    let list = list_page(
+        toolbar("Inbox").trailing(toolbar_button(icons::SQUARE_PEN, "Write").on_press(|_: &mut App, _| {})),
+        lazy_list(app.n, |_: &App, i| list_row(format!("Message {i}")).subtitle("Two books are due on Friday"))
+            .separators()
+            .selection(bind!(app.selected)),
+    );
+    let detail = app.selected.map(|i| {
+        let bar = toolbar(format!("Subject {i}")).trailing(toolbar_button(icons::TRASH, "Delete"));
+        scroll_page(bar, text("I walked the whole route on Sunday and it holds up better than we feared. ".repeat(9)))
+    });
+    let mail = list_detail(list, detail, |a: &mut App, _| a.selected = None)
+        .empty(text("No message selected").secondary())
+        .window_bar();
+    let boxes = [sidebar_item(0, "Inbox").icon(icons::INBOX).badge(app.n), sidebar_item(1, "Sent").icon(icons::SEND)];
+    window_frame(split_view(sidebar([sidebar_section("Mailboxes", boxes)], bind!(app.tab)), mail).window_bar()).el()
+}
+
+#[test]
+fn three_columns_become_two_and_then_one() {
+    let mut h = Harness::with_size(app(), 1100.0, 640.0, mail).scale(2.0);
+    h.settle();
+    h.screenshot("mail-wide");
+    let (list, detail) = (h.get("Message 1").rect, h.get("Delete").rect);
+    assert!(list.right() < detail.x);
+    assert!(!h.exists("Back") && h.exists("Sent"));
+
+    h.update(|a| a.selected = None);
+    h.settle();
+    assert!(h.exists("No message selected"));
+
+    h.resize(400.0, 640.0);
+    h.settle();
+    h.screenshot("mail-narrow-list");
+    assert!(h.exists("Message 3") && !h.exists("Delete"));
+    h.click_label("Message 3");
+    h.settle();
+    h.screenshot("mail-narrow-detail");
+    assert_eq!(h.state.selected, Some(3));
+    assert!(h.exists("Delete"));
+    let back = h.nodes().into_iter().find(|n| n.rect.x < 40.0 && n.rect.y < 40.0 && n.role == accesskit::Role::Button);
+    h.click(back.expect("a button back").rect.center());
+    h.settle();
+    assert_eq!(h.state.selected, None);
+    assert!(!h.exists("Delete"));
+}

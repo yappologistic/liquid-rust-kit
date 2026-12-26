@@ -66,6 +66,7 @@ pub use widgets::color_picker::*;
 pub use widgets::date_picker::*;
 pub use widgets::dialog::*;
 pub use widgets::list::*;
+pub use widgets::list_detail::{ListDetail, list_detail};
 pub use widgets::menu::*;
 pub use widgets::modifiers::*;
 pub use widgets::navigation::*;

@@ -26,7 +26,7 @@ fn view(app: &Todo, _: &ViewCx) -> El<Todo> {
     column((
         text("To do").title(),
         text_field(bind!(app.draft)).placeholder("What next?").on_submit(add),
-        column(rows.collect::<Vec<_>>()),
+        column(rows),
     ))
     .items(Align::Stretch)
     .padding(20.0)
@@ -45,7 +45,13 @@ fn main() -> Result<(), AppError> {
 - **Callbacks** get `&mut` state, and a `Cx` for everything outside of it, such as the
   clipboard, focus, windows and timers. The view function runs again after each callback.
 - **`bind!(app.field)`** connects a control to a field, for reading and writing.
-  `.and_then(|app, cx| ..)` runs something after each change.
+  `.and_then(|app, cx| ..)` runs something after each change. For a field inside an
+  `Option`, such as a draft that is only there while its sheet is open, write
+  `bind!(app.draft?.to)`.
+- **Write the type of the state** in callbacks that use it: `|app: &mut Todo, _| ..`. The
+  compiler can rarely work it out by itself.
+- **Order of methods:** those of a component come first, such as `.placeholder(..)`, and
+  those of every view last, such as `.padding(..)`, `.width(..)` and `.key(..)`.
 - **Components** are ordinary functions that return `El<S>`.
 - **`with_state`** keeps something that only one view cares about, such as whether a section
   is open, out of the app's state.
@@ -54,8 +60,8 @@ fn main() -> Result<(), AppError> {
 
 ## Layout
 
-`row`, `column` and `layers` take a tuple, an array or a `Vec`. An `Option` is fine too, and
-takes no space when it is `None`.
+`row`, `column` and `layers` take a tuple, an array, a `Vec` or a mapped iterator. Each child
+can be an `Option`, which takes no space when it is `None`.
 
 ```rust
 use liquid_rust::*;
@@ -75,7 +81,7 @@ fn header(app: &App) -> El<App> {
 | To | Use |
 | --- | --- |
 | Share the remaining space | `.flex(1.0)` or `spacer()` |
-| Align across, and along | `.items(Align::Stretch)`, `.justify(Align::End)` |
+| Align across, and along | `.items(Align::Stretch)`, `.justify(Justify::End)` |
 | Set a size | `.width(200.0)`, `.max_width(600.0)`, `.fill()` |
 | Flow onto new lines | `wrap_row(gap, items)` |
 | Fit as many columns as possible | `grid(min_width, gap, items)` |
@@ -165,7 +171,47 @@ fn view(app: &Mail, cx: &ViewCx) -> El<Mail> {
 }
 ```
 
-`navigation_stack` pushes pages on top of each other, with a back button and swiping back.
+`cx.is_compact()` is true below 640 pixels.
+
+| For | Use |
+| --- | --- |
+| A page that scrolls, with a large title | `scroll_page(title, content)` |
+| A page that is one long list | `list_page(title, lazy_list(..))` |
+| A page that scrolls by itself or not at all | `fixed_page(title, content)` |
+| A search field that stays below the title | `.pinned(search_field(..))` on any of these |
+| Buttons in the bar | `toolbar(title).trailing(toolbar_group((..)))` in place of the title |
+| Pages on top of each other, with a way back | `navigation_stack(path, root, page)` |
+| A list beside what is selected in it | `list_detail(list, detail, back)` |
+
+Content passes beneath the bars of a page and comes to rest clear of them. `list_detail`
+shows one page at a time where there is no room for two. Inside a `split_view` it makes the
+three columns of a mail app:
+
+```rust
+use liquid_rust::*;
+struct Mail {
+    messages: Vec<String>,
+    selected: Option<usize>,
+    query: String,
+    mailbox: usize,
+}
+
+fn view(app: &Mail, _: &ViewCx) -> El<Mail> {
+    let list = lazy_list(app.messages.len(), |app: &Mail, i| list_row(&app.messages[i]))
+        .separators()
+        .selection(bind!(app.selected));
+    let messages = list_page("Inbox", list).pinned(search_field(bind!(app.query)));
+    let message = app.selected.map(|i| scroll_page(&*app.messages[i], text("Hello")));
+    let mailboxes = [sidebar_item(0, "Inbox").icon(icons::INBOX), sidebar_item(1, "Sent").icon(icons::SEND)];
+    split_view(
+        sidebar([sidebar_section("Mailboxes", mailboxes)], bind!(app.mailbox)),
+        list_detail(messages, message, |app: &mut Mail, _| app.selected = None)
+            .empty(text("No message selected").secondary()),
+    )
+    .el()
+}
+```
+
 For a window without the system's title bar, see [Platforms](platforms.md).
 
 ## Menus, sheets and messages
@@ -263,4 +309,18 @@ assert_eq!(h.state, 1);
 assert!(h.exists("Count: 1"));
 ```
 
-`h.screenshot("name")` saves what it looks like to `out/name.png`.
+`h.screenshot("name")` saves what it looks like to `out/name.png`, next to your `Cargo.lock`.
+`h.update(|app| ..)` changes the state from outside, and `h.settle()` waits for animations.
+
+## Build settings
+
+Text is slow to draw without optimisation. Put this into your `Cargo.toml` to keep debug
+builds smooth:
+
+```toml
+[profile.dev.package."*"]
+opt-level = 2
+```
+
+The first build compiles about 300 crates and takes a few minutes. After that only your own
+code is compiled.
