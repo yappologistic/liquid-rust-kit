@@ -64,12 +64,15 @@ pub struct WheelEvent {
     pub delta: Point,
     /// Comes from a trackpad or touch screen instead of a notched wheel.
     pub precise: bool,
+    /// Always [`WheelPhase::Moved`] for a notched wheel.
     pub phase: WheelPhase,
     pub mods: Modifiers,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum WheelPhase {
     Began,
+    /// On macOS and Windows, some of these come after `Ended`, while the system lets the
+    /// content coast.
     #[default]
     Moved,
     /// Fingers were lifted. A touch screen reports its release velocity in `delta`,
