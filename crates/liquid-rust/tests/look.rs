@@ -331,3 +331,29 @@ fn words_can_be_read_while_light_turns_into_dark() {
     }
     assert!(worst < names.len() / 3, "{worst} of {} words are lost at once", names.len());
 }
+
+#[test]
+fn cards_glide_to_their_places_when_the_number_of_columns_changes() {
+    fn cards() -> Vec<El<()>> {
+        (1..=6).map(|n| text(n.to_string()).height(50.0)).collect()
+    }
+    let views: [fn(&(), &ViewCx) -> El<()>; 2] =
+        [|_, _| grid(100.0, 0.0, cards()), |_, _| masonry(100.0, 0.0, cards())];
+    for view in views {
+        let mut h = Harness::with_size((), 299.0, 200.0, view);
+        h.settle();
+        let before = h.get("3").rect.origin();
+        assert_eq!(before, pt(0.0, 50.0));
+        h.resize(300.0, 200.0);
+        h.step(1.0 / 60.0);
+        let mut last = h.get("3").rect.x;
+        assert!(last < 60.0, "jumped to {last}");
+        while h.is_animating() {
+            h.step(1.0 / 60.0);
+            let x = h.get("3").rect.x;
+            assert!((x - last).abs() < 45.0, "from {last} to {x}");
+            last = x;
+        }
+        assert_eq!(h.get("3").rect.origin(), pt(200.0, 0.0));
+    }
+}
