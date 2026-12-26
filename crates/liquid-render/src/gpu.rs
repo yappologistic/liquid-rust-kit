@@ -963,7 +963,7 @@ impl Renderer {
         let f = &mut self.frame;
         let (bounds, data) = match &p.kind {
             PrimKind::Glass(gl) => {
-                let s = &gl.style;
+                let (s, cover) = gl.style.emerging(gl.opacity * p.opacity);
                 let first = f.shapes.len() as u32;
                 f.shapes.extend(gl.shapes.iter().map(|s| {
                     let c = s.rect.center();
@@ -972,13 +972,14 @@ impl Renderer {
                         r: s.radii.map(|r| r * k).to_array(),
                     }
                 }));
-                let glow = gl.glow.map_or([0.0; 4], |(p, r, i)| [p.x * k, p.y * k, r * k, i]);
+                let glow =
+                    gl.glow.map_or([0.0; 4], |(at, r, i)| [at.x * k, at.y * k, r * k, i * gl.opacity * p.opacity]);
                 let data = GlassData {
                     tint: s.tint.to_array(),
                     shadow: s.shadow.to_array(),
                     a: [lod(s.blur * k), s.bezel * k, s.thickness * k, s.dispersion],
                     b: [s.saturation, s.adapt, s.rim, s.edge],
-                    c: [(s.shadow_blur * k).max(0.5), s.shadow_y * k, gl.merge * k, gl.opacity * p.opacity],
+                    c: [(s.shadow_blur * k).max(0.5), s.shadow_y * k, gl.merge * k, cover],
                     d: glow,
                     e: [first, gl.shapes.len() as u32, 0, 0],
                     f: [0.0; 4],

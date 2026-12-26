@@ -171,6 +171,24 @@ impl GlassStyle {
         self.shadow_y *= k;
         self
     }
+    /// The look of glass with the opacity `o`, and how much of what is behind it that
+    /// replaces. Glass does not fade in like a picture, which would leave the sharp backdrop
+    /// shining through. It takes shape: its blur, bending and colour grow.
+    pub(crate) fn emerging(mut self, o: f32) -> (Self, f32) {
+        let o = o.clamp(0.0, 1.0);
+        let cover = (o * 3.0).min(1.0);
+        let k = if cover > 0.0 { o / cover } else { 0.0 };
+        let less = |c: Color| c.alpha(c.a * k);
+        self.blur *= k;
+        self.thickness *= k;
+        self.saturation = 1.0 + (self.saturation - 1.0) * k;
+        self.tint = less(self.tint);
+        self.adapt *= k;
+        self.rim *= k;
+        self.edge *= k;
+        self.shadow = less(self.shadow);
+        (self, cover)
+    }
 }
 
 /// One rounded rectangle that belongs to a [`Glass`] body.
