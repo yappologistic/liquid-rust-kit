@@ -315,14 +315,6 @@ impl<S: 'static> Harness<S> {
         self.settle();
     }
 
-    /// Asks for an action the way a screen reader does, on the element with this label.
-    pub fn access(&mut self, label: &str, action: accesskit::Action, data: Option<accesskit::ActionData>) {
-        let target_node = self.get(label).id;
-        let target_tree = accesskit::TreeId::ROOT;
-        self.input(Input::Access(accesskit::ActionRequest { action, target_tree, target_node, data }));
-        self.settle();
-    }
-
     // ---- pixels --------------------------------------------------------------
 
     /// Renders the current frame. Needs a graphics adapter; software ones will do.

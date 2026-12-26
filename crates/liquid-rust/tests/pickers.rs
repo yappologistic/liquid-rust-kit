@@ -137,7 +137,6 @@ fn gallery(s: &Everything, cx: &ViewCx) -> El<Everything> {
 }
 
 #[test]
-#[ignore = "only for looking at"]
 fn looks() {
     for dark in [false, true] {
         let mut h = Harness::with_size(Everything::default(), 1440.0, 860.0, gallery).scale(2.0);
@@ -168,7 +167,6 @@ impl<S: 'static> Widget<S> for Backdrop {
 }
 
 #[test]
-#[ignore = "only for looking at"]
 fn looks_open() {
     for dark in [false, true] {
         for plain in [false, true] {
@@ -207,7 +205,6 @@ fn looks_open() {
 }
 
 #[test]
-#[ignore = "only for looking at"]
 fn looks_charts() {
     for dark in [false, true] {
         let view = |_: &(), _: &ViewCx| {
@@ -255,7 +252,6 @@ fn looks_charts() {
 }
 
 #[test]
-#[ignore = "only for looking at"]
 fn looks_states() {
     for dark in [false, true] {
         let view = |s: &Everything, _: &ViewCx| {
@@ -314,7 +310,6 @@ fn planner_app(w: f32, h: f32) -> Harness<planner::Planner> {
 }
 
 #[test]
-#[ignore = "only for looking at"]
 fn looks_planner() {
     for dark in [false, true] {
         let mut h = planner_app(1040.0, 760.0).scale(2.0);

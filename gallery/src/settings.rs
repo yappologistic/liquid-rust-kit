@@ -1,0 +1,59 @@
+use liquid_rust::*;
+
+use crate::{Gallery, card, cards, setting};
+
+/// Changes a setting for all windows at once.
+fn change(set: impl Fn(&mut Settings) + 'static) -> impl Fn(&mut Gallery, &mut Cx) + 'static {
+    move |app, cx| {
+        set(&mut app.settings);
+        cx.update_settings(&set);
+    }
+}
+
+pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
+    let (s, k) = (&app.settings, &cx.theme.colors);
+    let appearance = segmented(
+        [
+            (None, icons::MONITOR, "System"),
+            (Some(Appearance::Light), icons::SUN, "Light"),
+            (Some(Appearance::Dark), icons::MOON, "Dark"),
+        ],
+        s.appearance,
+    )
+    .label("Appearance")
+    .on_change(|app, v, cx| change(move |s| s.appearance = v)(app, cx));
+    let accents = [("Blue", k.blue), ("Purple", k.purple), ("Pink", k.pink), ("Orange", k.orange), ("Green", k.green)]
+        .map(|(name, c)| {
+            let selected = s.accent.unwrap_or(k.blue) == c;
+            let dot = icon(icons::CHECK).size(15.0).weight(3.0).color(if selected { Color::WHITE } else { c });
+            dot.center()
+                .size(28.0, 28.0)
+                .background(c, Corners::CAPSULE)
+                .on_tap(change(move |s| s.accent = Some(c)))
+                .access_label(name)
+        });
+    let switch = |label: &str, on: bool, set: fn(&mut Settings, bool)| {
+        let t = toggle(label, on).hide_label();
+        setting(label, t.on_change(move |app: &mut Gallery, v, cx| change(move |s| set(s, v))(app, cx)))
+    };
+    cards(vec![
+        card(
+            "Theme",
+            cx,
+            column((appearance.fill_width(), setting("Accent colour", row(accents).gap(10.0))))
+                .gap(14.0)
+                .items(Align::Stretch),
+        ),
+        card(
+            "Accessibility",
+            cx,
+            column((
+                switch("Reduce motion", s.reduce_motion, |s, v| s.reduce_motion = v),
+                switch("Reduce transparency", s.reduce_transparency, |s, v| s.reduce_transparency = v),
+                switch("Increase contrast", s.increase_contrast, |s, v| s.increase_contrast = v),
+            ))
+            .gap(8.0)
+            .items(Align::Stretch),
+        ),
+    ])
+}

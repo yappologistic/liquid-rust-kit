@@ -194,7 +194,11 @@ impl<T: Animatable> Animated<T> {
     pub fn is_settled(&self) -> bool {
         let Some(target) = self.target else { return true };
         let t = target.to_components();
-        (0..4).all(|i| (self.pos[i] - t[i]).abs() < T::EPSILON && self.vel[i].abs() < T::EPSILON * 20.0)
+        (0..4).all(|i| {
+            // Large values cannot come closer than their precision allows.
+            let e = T::EPSILON.max(t[i].abs() * 2.0 * f32::EPSILON);
+            (self.pos[i] - t[i]).abs() < e && self.vel[i].abs() < e * 20.0
+        })
     }
 }
 
@@ -217,6 +221,18 @@ mod tests {
             let (x, _) = s.step(100.0, 0.0, 5.0);
             assert!(x.abs() < 0.01);
         }
+    }
+
+    #[test]
+    fn large_values_settle_too() {
+        let mut a = Animated::new(Point::new(0.0, 1.0e6));
+        a.set_target(Point::new(0.0, 1.0e6 + 700.0));
+        let mut t = 0.0;
+        while a.tick(t, Spring::SMOOTH) {
+            t += 0.016;
+            assert!(t < 5.0);
+        }
+        assert_eq!(a.value().y, 1.0e6 + 700.0);
     }
 
     #[test]
