@@ -17,8 +17,8 @@ use std::rc::Rc;
 
 use crate::words::tr;
 use crate::{
-    AccessCx, Animated, Color, Constraints, Corners, Env, Gradient, GradientKind, LayoutCx, LayoutDirection, Locale,
-    Paint, PaintCx, Point, Rect, Size, Spring, TextOptions, TextStyle, Widget, impl_view, pt, rect, size,
+    AccessCx, Animated, Color, Constraints, Corners, Emphasis, Env, Gradient, GradientKind, LayoutCx, LayoutDirection,
+    Locale, Paint, PaintCx, Point, Rect, Size, Spring, TextOptions, TextStyle, Widget, impl_view, pt, rect, size,
 };
 
 /// Where a repeating animation is, `0..1`, while asking for the next frame if `r` can be
@@ -155,7 +155,7 @@ fn paint_title<S: 'static>(cx: &mut PaintCx<S>, r: Rect, label: &str, value: Opt
     let mut room = r.w;
     if let Some(v) = value {
         let l = cx.text(v, &plain, TextOptions::single_line(r.w));
-        cx.scene.text(&l, pt(r.right() - l.size().w, r.y), env.theme.colors.secondary_label);
+        cx.scene.text(&l, pt(r.right() - l.size().w, r.y), Emphasis::Secondary.color(&env));
         room -= l.size().w + 10.0;
     }
     let l = cx.text(label, &bold, TextOptions::single_line(room.max(0.0)));
@@ -199,7 +199,7 @@ fn paint_fill<S: 'static>(cx: &mut PaintCx<S>, track: Rect, f: f32, colors: &[Co
     let w = (track.w * f).max(track.h.min(track.w));
     let fade = (track.w * f / (track.h * 0.5)).min(1.0);
     let paint = match colors {
-        [] => cx.env().tint.into(),
+        [] => cx.env().tint_bar().into(),
         [c] => (*c).into(),
         _ => {
             let kind = GradientKind::Linear { start: pt(0.0, 0.0), end: pt(track.w / w, 0.0) };
@@ -236,11 +236,11 @@ impl<S: 'static> Widget<S> for ProgressBar {
             let (a, b) = (ease(t * 1.35 - 0.35), ease(t * 1.35));
             let x = |t: f32| track.x - h + t * (track.w + h);
             cx.scene.push_clip(track, h / 2.0);
-            cx.scene.fill(rect(x(a), track.y, x(b) - x(a), h), Corners::CAPSULE, env.tint);
+            cx.scene.fill(rect(x(a), track.y, x(b) - x(a), h), Corners::CAPSULE, env.tint_bar());
             cx.scene.pop_clip();
         } else {
             let a = breath(cx, track);
-            cx.scene.fill(track, Corners::CAPSULE, env.tint.fade(a * 0.8));
+            cx.scene.fill(track, Corners::CAPSULE, env.tint_bar().fade(a * 0.8));
         }
         cx.scene.pop_opacity();
     }
@@ -424,7 +424,7 @@ impl<S: 'static> Widget<S> for ProgressRing {
         cx.scene.push_opacity(dim(&env));
         paint_arc_track(cx, r.center(), radius, w, 0.0, TAU);
         if f > 0.001 {
-            let tint = [env.tint];
+            let tint = [env.tint_bar()];
             let colors = if self.colors.is_empty() { &tint[..] } else { &self.colors };
             let paint = along_arc(colors, -FRAC_PI_2, TAU, w / radius.max(0.1) * 0.6);
             cx.scene.arc(r.center(), radius, w, -FRAC_PI_2, TAU * f, paint);
@@ -695,20 +695,19 @@ impl Gauge {
             let small = Gauge::small(env);
             let lo = cx.text(&self.number(self.lo), &small, TextOptions::default());
             let hi = cx.text(&self.number(self.hi), &small, TextOptions::default());
-            let (y, c) = (track.bottom() + 4.0, env.theme.colors.secondary_label);
+            let (y, c) = (track.bottom() + 4.0, Emphasis::Secondary.color(env));
             cx.scene.text(&lo, pt(r.x, y), c);
             cx.scene.text(&hi, pt(r.right() - hi.size().w, y), c);
         }
     }
     fn paint_arc<S: 'static>(&self, cx: &mut PaintCx<S>, env: &Env, f: f32) {
         let b = cx.bounds();
-        let k = &env.theme.colors;
         let d = b.w.min(b.h / self.arc_height());
         let w = d * 0.085;
         let c = pt(b.center().x, b.y + d / 2.0);
         let radius = (d - w) / 2.0;
         paint_arc_track(cx, c, radius, w, ARC_START, ARC_SWEEP);
-        let tint = [env.tint];
+        let tint = [env.tint_bar()];
         let colors = if self.colors.is_empty() { &tint[..] } else { &self.colors };
         cx.scene.arc(c, radius, w, ARC_START, ARC_SWEEP * f, along_arc(colors, ARC_START, ARC_SWEEP, 0.3));
         // A marker, because the end of a gradient is hard to see.
@@ -729,7 +728,7 @@ impl Gauge {
         let small = TextStyle::new((d * 0.095).clamp(9.0, 15.0), 500.0).tabular();
         if labelled {
             let l = cx.text(&self.label, &small, TextOptions::single_line(inner * 0.76));
-            cx.scene.text(&l, pt(c.x - l.size().w / 2.0, y + v.size().h - d * 0.01), k.secondary_label);
+            cx.scene.text(&l, pt(c.x - l.size().w / 2.0, y + v.size().h - d * 0.01), Emphasis::Secondary.color(env));
         }
         if self.limits {
             let small = small.size((d * 0.08).clamp(8.0, 13.0));
@@ -738,7 +737,7 @@ impl Gauge {
                 // Centred below the round ends of the arc.
                 let end = c + pt(side, 1.0) * (radius * std::f32::consts::FRAC_1_SQRT_2);
                 let (x, y) = (end.x - l.size().w / 2.0, end.y + w * 0.75);
-                cx.scene.text(&l, pt(x, y), k.secondary_label);
+                cx.scene.text(&l, pt(x, y), Emphasis::Secondary.color(env));
             }
         }
     }

@@ -5,9 +5,9 @@ use std::rc::Rc;
 use super::super::badge::also;
 use super::{Date, DateLocale, Weekday};
 use crate::{
-    AccessCx, Animated, Binding, Color, Constraints, Corners, Cx, El, Event, EventCx, Key, KeyEvent, LayoutCx, Local,
-    NamedKey, PaintCx, Point, PointerButton, PressState, Rect, Size, Spring, TextOptions, View, WheelPhase, Widget,
-    icon_button, icons, impl_view, pt, rect, row, size, spacer, with_state,
+    AccessCx, Animated, Binding, Color, Constraints, Corners, Cx, El, Emphasis, Event, EventCx, Key, KeyEvent,
+    LayoutCx, Local, NamedKey, PaintCx, Point, PointerButton, PressState, Rect, Size, Spring, TextOptions, View,
+    WheelPhase, Widget, icon_button, icons, impl_view, pt, rect, row, size, spacer, with_state,
 };
 
 /// The first and the last day of a selection, both included.
@@ -667,7 +667,7 @@ impl<S: 'static, V: DateValue> Grid<S, V> {
                 let b = days.next_back().unwrap_or(a);
                 let (ra, rb) = (shape(cells.rect(a)), shape(cells.rect(b)));
                 let band = rect(ra.x + dx, ra.y, rb.right() - ra.x, round);
-                cx.scene.fill(band, round / 2.0, env.tint.alpha(if env.theme.is_dark() { 0.28 } else { 0.16 }));
+                cx.scene.fill(band, round / 2.0, env.tint_bar().alpha(if env.theme.is_dark() { 0.28 } else { 0.16 }));
             }
         }
         let base = env.theme.typography.body.clone().size(env.size.font_size() * 1.05).tabular();
@@ -678,7 +678,7 @@ impl<S: 'static, V: DateValue> Grid<S, V> {
         let widest = names.map(|n| cx.text(&n, &bold, TextOptions::default()).size().w).fold(1.0, f32::max);
         let room = cell.w - if level == Level::Days { 5.0 } else { 24.0 };
         let base = base.clone().size(base.size * (room / widest).clamp(0.6, 1.0));
-        let (fill, ink) = env.theme.fill_color(env.tint);
+        let (fill, ink) = env.tint_fill();
         for i in 0..count {
             let Some(d) = date(i) else { continue };
             let r = cells.rect(i).translate(pt(dx, 0.0));
@@ -699,14 +699,14 @@ impl<S: 'static, V: DateValue> Grid<S, V> {
                 cx.scene.fill(
                     s,
                     Corners::CAPSULE,
-                    if range.is_some_and(|r| r.contains(d)) { env.tint.alpha(0.2) } else { k.tertiary_fill },
+                    if range.is_some_and(|r| r.contains(d)) { env.tint_bar().alpha(0.2) } else { k.tertiary_fill },
                 );
             }
             let is_today = level.same_cell(d, today);
             let color = match () {
                 _ if selected => ink,
-                _ if !here || !enabled => k.quaternary_label,
-                _ if is_today => env.theme.text_color(env.tint),
+                _ if !here || !enabled => Emphasis::Quaternary.color(&env),
+                _ if is_today => env.tint_ink(),
                 _ => env.label(),
             };
             let font = base.clone().weight(if selected || is_today { 650.0 } else { 420.0 });
@@ -796,7 +796,7 @@ impl<S: 'static, V: DateValue> Widget<S> for Grid<S, V> {
                 let cell = cells.rect(i);
                 let t = cx.text(&names[(start + i) % 7], &font, TextOptions::single_line(cell.w));
                 let y = r.y + (heading(&env) - t.size().h) / 2.0;
-                cx.scene.text(&t, pt(cell.center().x - t.size().w / 2.0, y), env.theme.colors.secondary_label);
+                cx.scene.text(&t, pt(cell.center().x - t.size().w / 2.0, y), Emphasis::Secondary.color(&env));
             }
         }
         // The focus ring of cells at the edge reaches a little further.

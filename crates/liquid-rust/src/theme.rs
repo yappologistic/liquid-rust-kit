@@ -488,17 +488,38 @@ impl Env {
     pub fn label(&self) -> Color {
         self.foreground.unwrap_or(self.theme.colors.label)
     }
+    /// The colour for text on a surface of its own. An ink that was meant for a colour behind
+    /// it, such as white, is of no use on a white card.
+    pub(crate) fn label_on(&self, surface: Color) -> Color {
+        // Any other ink is somebody's choice, and orange text on white is no mistake.
+        let least = if self.on_own_tint().is_some() { 4.5 } else { 1.5 };
+        self.foreground.filter(|c| c.over(surface).contrast(surface) >= least).unwrap_or(self.theme.colors.label)
+    }
+    /// What stands on the tint takes this ink to be seen, as fills of the tint are lost there.
+    pub(crate) fn on_own_tint(&self) -> Option<Color> {
+        self.foreground.filter(|c| *c == self.on_tint())
+    }
+    /// The tint as the background of something chosen, and the colour for its text. On the tint
+    /// itself both change places.
+    pub(crate) fn tint_fill(&self) -> (Color, Color) {
+        let (fill, ink) = self.theme.fill_color(self.tint);
+        if self.on_own_tint().is_some() { (ink, fill.legible_on(ink, 4.5)) } else { (fill, ink) }
+    }
+    /// The tint for bars that fill up, carets and what marks selected text.
+    pub(crate) fn tint_bar(&self) -> Color {
+        self.on_own_tint().unwrap_or(self.tint)
+    }
     /// The colour of text and marks on the tint.
     pub(crate) fn on_tint(&self) -> Color {
         self.theme.fill_color(self.tint).1
     }
     /// The tint for icons and text, which has to be lighter in dark mode than that of fills.
     pub(crate) fn tint_ink(&self) -> Color {
-        self.theme.text_color(self.tint)
+        self.on_own_tint().unwrap_or_else(|| self.theme.text_color(self.tint))
     }
     /// The colour of the ring around what has the keyboard focus.
     pub(crate) fn ring(&self) -> Color {
-        if self.theme.is_dark() { self.tint_ink() } else { self.theme.mark_color(self.tint) }
+        if self.theme.is_dark() { self.theme.text_color(self.tint) } else { self.theme.mark_color(self.tint) }
     }
 }
 

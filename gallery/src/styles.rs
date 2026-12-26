@@ -26,7 +26,7 @@ pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
             .iter()
             .map(|(name, role)| {
                 let size = role.style(&cx.theme).size;
-                row((text(*name).role(*role).flex(1.0), text(size.to_string()).footnote().tertiary().tabular()))
+                row((text(*name).role(*role).flex(1.0), text(size.to_string()).footnote().secondary().tabular()))
                     .items(Align::Baseline)
             })
             .collect::<Vec<_>>(),
