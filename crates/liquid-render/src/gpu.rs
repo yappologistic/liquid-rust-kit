@@ -152,8 +152,12 @@ struct Buf {
 impl Buf {
     fn new(device: &wgpu::Device, usage: wgpu::BufferUsages, capacity: u64) -> Self {
         let usage = usage | wgpu::BufferUsages::COPY_DST;
-        let buffer =
-            device.create_buffer(&wgpu::BufferDescriptor { label: None, size: capacity, usage, mapped_at_creation: false });
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: capacity,
+            usage,
+            mapped_at_creation: false,
+        });
         Buf { buffer, usage, capacity }
     }
     /// Returns `true` if the buffer was replaced and must be bound again.
@@ -371,10 +375,8 @@ impl Pipes {
         let layout = |label, entries: &[wgpu::BindGroupLayoutEntry]| {
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some(label), entries })
         };
-        let quad_layout = layout(
-            "quad",
-            &[buf_entry(0, false), buf_entry(1, true), tex_entry(2), tex_entry(3), samp_entry(4)],
-        );
+        let quad_layout =
+            layout("quad", &[buf_entry(0, false), buf_entry(1, true), tex_entry(2), tex_entry(3), samp_entry(4)]);
         let image_layout = layout("image", &[tex_entry(0)]);
         let glass_layout = layout(
             "glass",
@@ -624,11 +626,7 @@ impl Renderer {
                 t.scene.as_image_copy(),
                 wgpu::TexelCopyBufferInfo {
                     buffer: &buffer,
-                    layout: wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(row),
-                        rows_per_image: None,
-                    },
+                    layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None },
                 },
                 wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
             );
@@ -721,11 +719,7 @@ impl Renderer {
         }
         let (Some((quad_bind, _)), Some(glass_bind)) = (&self.quad_bind, &self.glass_bind) else { return };
 
-        let mut stats = FrameStats {
-            quads: f.quads.len(),
-            glasses: f.glass_quads.len(),
-            ..Default::default()
-        };
+        let mut stats = FrameStats { quads: f.quads.len(), glasses: f.glass_quads.len(), ..Default::default() };
         let c = |v: f32| (v * clear.a) as f64;
         let mut load =
             wgpu::LoadOp::Clear(wgpu::Color { r: c(clear.r), g: c(clear.g), b: c(clear.b), a: clear.a as f64 });
@@ -834,9 +828,7 @@ impl Renderer {
                 let src = 1u32 << (i - 1);
                 let (sw, sh) = ((pw / src).max(1) as f32, (ph / src).max(1) as f32);
                 let (tx, ty) = (1.0 / sw, 1.0 / sh);
-                let limit = |full: u32, padded: u32, t: f32| {
-                    (full as f32 / padded as f32 - 0.5 * t).max(0.5 * t)
-                };
+                let limit = |full: u32, padded: u32, t: f32| (full as f32 / padded as f32 - 0.5 * t).max(0.5 * t);
                 let data: [f32; 8] = [
                     tx,
                     ty,
@@ -898,8 +890,8 @@ impl Renderer {
             }
             if let Some(region) = backdrop_region(p, k, window) {
                 let core = backdrop_core(p, k);
-                let fresh = captured.iter().any(|c| c.contains_rect(&region))
-                    && !drawn.iter().any(|d| d.intersects(&core));
+                let fresh =
+                    captured.iter().any(|c| c.contains_rect(&region)) && !drawn.iter().any(|d| d.intersects(&core));
                 if !fresh {
                     captured = plan_capture(&scene.prims[i..], region, k, window);
                     drawn.clear();
@@ -1294,10 +1286,7 @@ fn clip_px(c: Option<Clip>, window: Rect, k: f32) -> Clip {
         Some(c) => {
             // Whole pixels keep the edges of scrolling areas crisp.
             let p = |v: f32| (v * k).round();
-            let r = Rect::from_points(
-                pt(p(c.rect.x), p(c.rect.y)),
-                pt(p(c.rect.right()), p(c.rect.bottom())),
-            );
+            let r = Rect::from_points(pt(p(c.rect.x), p(c.rect.y)), pt(p(c.rect.right()), p(c.rect.bottom())));
             // A rounded clip must keep its full shape to stay round.
             let rect = if c.radius > 0.0 { r } else { r.intersect(&window) };
             Clip { rect, radius: c.radius * k }

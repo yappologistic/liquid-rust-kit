@@ -29,11 +29,20 @@ impl From<Gradient> for Paint {
 /// The geometry of a [`Gradient`], in unit coordinates of the painted rectangle.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum GradientKind {
-    Linear { start: Point, end: Point },
+    Linear {
+        start: Point,
+        end: Point,
+    },
     /// `radius` is relative to the shorter side.
-    Radial { center: Point, radius: f32 },
+    Radial {
+        center: Point,
+        radius: f32,
+    },
     /// Clockwise from `start` radians, where 0 points right.
-    Conic { center: Point, start: f32 },
+    Conic {
+        center: Point,
+        start: f32,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -170,13 +179,7 @@ pub struct Glass {
 
 impl Glass {
     pub fn new(rect: Rect, radii: impl Into<Corners>, style: GlassStyle) -> Self {
-        Glass {
-            shapes: vec![GlassShape { rect, radii: radii.into() }],
-            style,
-            merge: 0.0,
-            glow: None,
-            opacity: 1.0,
-        }
+        Glass { shapes: vec![GlassShape { rect, radii: radii.into() }], style, merge: 0.0, glow: None, opacity: 1.0 }
     }
     pub fn merged(shapes: Vec<GlassShape>, merge: f32, style: GlassStyle) -> Self {
         Glass { shapes, style, merge, glow: None, opacity: 1.0 }
@@ -231,9 +234,7 @@ impl Image {
         let i = image::load_from_memory(bytes)?.to_rgba8();
         let (w, h) = i.dimensions();
         Image::from_rgba(w, h, i.into_raw()).ok_or_else(|| {
-            image::ImageError::Limits(image::error::LimitError::from_kind(
-                image::error::LimitErrorKind::DimensionError,
-            ))
+            image::ImageError::Limits(image::error::LimitError::from_kind(image::error::LimitErrorKind::DimensionError))
         })
     }
     pub fn size(&self) -> Size {
@@ -326,12 +327,7 @@ impl Transform {
         p * self.scale + self.offset
     }
     fn r(&self, r: Rect) -> Rect {
-        rect(
-            r.x * self.scale + self.offset.x,
-            r.y * self.scale + self.offset.y,
-            r.w * self.scale,
-            r.h * self.scale,
-        )
+        rect(r.x * self.scale + self.offset.x, r.y * self.scale + self.offset.y, r.w * self.scale, r.h * self.scale)
     }
     fn c(&self, c: Corners) -> Corners {
         c.map(|r| r * self.scale)

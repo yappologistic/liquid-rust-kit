@@ -1,0 +1,146 @@
+# Writing your own widget
+
+Most interfaces only need to combine existing views in functions that return `El<S>`.
+Write a widget when you need custom drawing, layout or input. The built-in components
+use nothing but the API described here; `widgets/button.rs` and `widgets/scroll.rs`
+are good examples to read.
+
+## The life of a widget
+
+The view function runs again whenever the state may have changed, and creates new
+widget values every time. So a widget value is a cheap *description*. Whatever must
+last, such as animations, a scroll offset or a text cursor, belongs in `Widget::State`.
+It stays with the element as long as an element of the same type exists at the same
+place, or with the same `.key(..)`, in the tree.
+
+```rust
+use liquid_rust::*;
+
+/// A dot that fills when clicked.
+pub struct Dot<S: 'static> {
+    on: Binding<S, bool>,
+    label: String,
+}
+
+pub fn dot<S: 'static>(label: impl Into<String>, on: impl Into<Binding<S, bool>>) -> Dot<S> {
+    Dot { on: on.into(), label: label.into() }
+}
+impl_view!(Dot<S>);
+
+#[derive(Default)]
+pub struct DotState {
+    fill: Animated<f32>,
+}
+
+impl<S: 'static> Widget<S> for Dot<S> {
+    type State = DotState;
+
+    fn layout(&mut self, _: &mut DotState, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
+        c.clamp(Size::square(cx.env().size.height()))
+    }
+
+    fn paint(&mut self, st: &mut DotState, cx: &mut PaintCx<S>) {
+        let on = cx.animate(&mut st.fill, if self.on.value { 1.0 } else { 0.0 }, Spring::SNAPPY);
+        let (r, tint) = (cx.bounds(), cx.env().tint);
+        cx.scene.stroke(r, Corners::CAPSULE, 2.0, tint);
+        cx.scene.fill(r.shrink(r.w / 2.0 * (1.0 - on)), Corners::CAPSULE, tint);
+        cx.focus_ring(r, r.h / 2.0);
+    }
+
+    fn event(&mut self, _: &mut DotState, cx: &mut EventCx<S>, e: &Event) {
+        let toggle = match e {
+            Event::PointerDown(p) => p.button == PointerButton::Primary,
+            Event::KeyDown(k) => k.is_activation(),
+            Event::Activate => true, // from a screen reader
+            _ => false,
+        };
+        if toggle && !cx.is_disabled() {
+            cx.stop(); // parents do not see the event
+            if let Some(set) = &self.on.set {
+                cx.change(set, !self.on.value);
+            }
+        }
+    }
+
+    fn access(&self, _: &DotState, cx: &AccessCx) -> Option<accesskit::Node> {
+        let mut n = cx.node(accesskit::Role::CheckBox, self.label.clone());
+        n.set_toggled(self.on.value.into());
+        n.add_action(accesskit::Action::Click);
+        Some(n)
+    }
+    fn hit_test(&self) -> bool { true }
+    fn focusable(&self) -> bool { true }
+}
+```
+
+## The methods, in the order they run
+
+| Method | Purpose |
+|---|---|
+| `env` | Change the environment for descendants: tint, font, control size, disabled, on glass. |
+| `build` | After each run of the view function. Push `cx.children`, show overlays with `cx.overlay(..)`, register `cx.shortcut(..)`. |
+| `layout` | Measure and place children, return your size. Always `c.clamp(..)` it. Maximums can be infinite (inside scroll views). |
+| `paint` | Draw into `cx.scene`, advance animations, call `cx.paint_children()`. Runs for every frame, so keep it cheap. |
+| `event` | React to input. Events go to the deepest hit element, then to its ancestors until one calls `cx.stop()`. |
+| `access` | Describe the element to screen readers and to tests. Return `None` for purely visual elements. |
+
+`hit_test` says whether the element receives pointer events, `focusable` whether Tab
+reaches it, `clips` whether children outside the bounds can be hit, `inert` whether the
+pointer passes through it with everything inside, and `cursor` which cursor to show.
+
+## Rules that keep an interface fast and steady
+
+- **Nothing runs while nothing changes.** `cx.animate(..)` asks for the next frame by
+  itself for as long as it moves. Never call `request_frame` unconditionally in `paint`.
+- **Animate with springs**, with `Animated<T>` in the state. Interrupting one keeps its
+  velocity. With *reduce motion* on, `cx.animate` jumps to the target.
+- **Moving something in `paint`** is much cheaper than running layout again: use
+  `cx.place_child` or `cx.scene.push_transform`. If size changes over time, use
+  `LayoutCx::animate`, which keeps layout running until it settles.
+- **Text** comes from `cx.text(..)`, which caches. Use the same options in `layout` and
+  `paint` to hit the cache.
+- **Colours** come from `cx.theme().colors`, and `cx.env().label()` for the main text
+  colour, so that light, dark and tinted places all work. Do not hard-code them.
+- **Glass on glass looks muddy.** Check `cx.env().on_glass` and use a plain fill there.
+- Glass elements that can be drawn from the same captured backdrop are nearly free;
+  each layer of glass *above other glass* costs another capture.
+- Use `Shortcut`/`KeyEvent` helpers: `cmd` means Command on macOS and Ctrl elsewhere.
+
+## Overlays
+
+Anything that floats above the interface, such as a menu or a sheet, is an overlay owned
+by a widget. It exists as long as the widget declares it in `build`, and animates in and
+out by itself.
+
+```rust
+fn build(&mut self, open: &mut bool, cx: &mut BuildCx<S>) {
+    if *open {
+        cx.overlay(
+            Overlay::new(content)
+                .placement(Placement::Anchored { side: Edge::Bottom, align: AnchorAlign::Start, gap: 6.0 })
+                .menu(),
+        );
+    }
+}
+fn event(&mut self, open: &mut bool, cx: &mut EventCx<S>, e: &Event) {
+    // Sent for a click outside, Escape or cx.dismiss_overlay() from inside.
+    if let Event::OverlayDismissed(_) = e {
+        *open = false;
+        cx.request_rebuild();
+    }
+}
+```
+
+## Testing
+
+`Harness` runs an interface without a window. Time only moves when told to, and elements
+are found by what a screen reader would say, which also proves that they are accessible.
+
+```rust
+let mut h = Harness::with_size(false, 200.0, 100.0, |on: &bool, _| {
+    dot("Power", *on).on_change(|s, v, _| *s = v).el()
+});
+h.click_label("Power");
+assert!(h.state);
+h.scale(2.0).dark().screenshot("dot"); // out/dot.png
+```

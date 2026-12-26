@@ -1,0 +1,313 @@
+//! Colours, type and motion shared by all components, and the [`Env`] that carries
+//! them down the element tree.
+
+use std::rc::Rc;
+
+use crate::{Color, GlassStyle, TextStyle};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Appearance {
+    #[default]
+    Light,
+    Dark,
+}
+
+/// Colours named after their purpose. Pick these over fixed values so that an
+/// interface works in light, dark and high-contrast modes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Colors {
+    pub label: Color,
+    pub secondary_label: Color,
+    pub tertiary_label: Color,
+    pub quaternary_label: Color,
+    /// Window background.
+    pub background: Color,
+    /// Grouped content on top of `background`, such as cards and list sections.
+    pub surface: Color,
+    /// Content on top of `surface`.
+    pub raised: Color,
+    /// Translucent fills for controls, from strongest to faintest.
+    pub fill: Color,
+    pub secondary_fill: Color,
+    pub tertiary_fill: Color,
+    pub separator: Color,
+    pub accent: Color,
+    pub red: Color,
+    pub orange: Color,
+    pub yellow: Color,
+    pub green: Color,
+    pub mint: Color,
+    pub teal: Color,
+    pub cyan: Color,
+    pub blue: Color,
+    pub indigo: Color,
+    pub purple: Color,
+    pub pink: Color,
+    pub brown: Color,
+    pub gray: Color,
+}
+
+/// The type scale.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Typography {
+    pub large_title: TextStyle,
+    pub title: TextStyle,
+    pub title2: TextStyle,
+    pub title3: TextStyle,
+    pub headline: TextStyle,
+    pub body: TextStyle,
+    pub callout: TextStyle,
+    pub subheadline: TextStyle,
+    pub footnote: TextStyle,
+    pub caption: TextStyle,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Theme {
+    pub appearance: Appearance,
+    pub colors: Colors,
+    pub type_: Typography,
+    /// Everyday glass for bars, menus and controls.
+    pub glass: GlassStyle,
+    /// Glass for large panels such as sheets and sidebars.
+    pub glass_panel: GlassStyle,
+    /// Glass for use over photos and video.
+    pub glass_clear: GlassStyle,
+    /// Replaces movement with instant changes and fades.
+    pub reduce_motion: bool,
+    /// Replaces glass with solid surfaces.
+    pub reduce_transparency: bool,
+    pub increase_contrast: bool,
+}
+
+impl Theme {
+    pub fn new(appearance: Appearance) -> Self {
+        match appearance {
+            Appearance::Light => Self::light(),
+            Appearance::Dark => Self::dark(),
+        }
+    }
+    pub fn is_dark(&self) -> bool {
+        self.appearance == Appearance::Dark
+    }
+    pub fn light() -> Self {
+        let ink = |a| Color::rgba(0.09, 0.09, 0.11, a);
+        let fill = |a| Color::rgba(0.45, 0.45, 0.50, a);
+        Theme {
+            appearance: Appearance::Light,
+            colors: Colors {
+                label: ink(0.93),
+                secondary_label: ink(0.62),
+                tertiary_label: ink(0.38),
+                quaternary_label: ink(0.20),
+                background: Color::hex(0xF3F3F7),
+                surface: Color::hex(0xFFFFFF),
+                raised: Color::hex(0xFFFFFF),
+                fill: fill(0.24),
+                secondary_fill: fill(0.17),
+                tertiary_fill: fill(0.11),
+                separator: ink(0.11),
+                accent: Color::hex(0x0A7AFF),
+                red: Color::hex(0xFF3B30),
+                orange: Color::hex(0xFF9500),
+                yellow: Color::hex(0xFFCC00),
+                green: Color::hex(0x34C759),
+                mint: Color::hex(0x00C7BE),
+                teal: Color::hex(0x30B0C7),
+                cyan: Color::hex(0x32ADE6),
+                blue: Color::hex(0x0A7AFF),
+                indigo: Color::hex(0x5856D6),
+                purple: Color::hex(0xAF52DE),
+                pink: Color::hex(0xFF2D55),
+                brown: Color::hex(0xA2845E),
+                gray: Color::hex(0x8E8E93),
+            },
+            type_: Typography::default(),
+            glass: GlassStyle::LIGHT,
+            glass_panel: GlassStyle {
+                blur: 12.0,
+                bezel: 18.0,
+                tint: Color::rgba(0.98, 0.98, 1.0, 0.70),
+                shadow: Color::black(0.18),
+                shadow_blur: 26.0,
+                shadow_y: 10.0,
+                ..GlassStyle::LIGHT
+            },
+            glass_clear: GlassStyle::CLEAR,
+            reduce_motion: false,
+            reduce_transparency: false,
+            increase_contrast: false,
+        }
+    }
+    pub fn dark() -> Self {
+        let ink = |a| Color::rgba(0.96, 0.96, 0.98, a);
+        let fill = |a| Color::rgba(0.50, 0.50, 0.55, a);
+        Theme {
+            appearance: Appearance::Dark,
+            colors: Colors {
+                label: ink(0.95),
+                secondary_label: ink(0.62),
+                tertiary_label: ink(0.38),
+                quaternary_label: ink(0.20),
+                background: Color::hex(0x121214),
+                surface: Color::hex(0x1D1D20),
+                raised: Color::hex(0x2B2B2F),
+                fill: fill(0.42),
+                secondary_fill: fill(0.32),
+                tertiary_fill: fill(0.22),
+                separator: ink(0.13),
+                accent: Color::hex(0x1488FF),
+                red: Color::hex(0xFF453A),
+                orange: Color::hex(0xFF9F0A),
+                yellow: Color::hex(0xFFD60A),
+                green: Color::hex(0x30D158),
+                mint: Color::hex(0x63E6E2),
+                teal: Color::hex(0x40C8E0),
+                cyan: Color::hex(0x64D2FF),
+                blue: Color::hex(0x1488FF),
+                indigo: Color::hex(0x5E5CE6),
+                purple: Color::hex(0xBF5AF2),
+                pink: Color::hex(0xFF375F),
+                brown: Color::hex(0xAC8E68),
+                gray: Color::hex(0x8E8E93),
+            },
+            glass: GlassStyle::DARK,
+            glass_panel: GlassStyle {
+                blur: 12.0,
+                bezel: 18.0,
+                tint: Color::rgba(0.12, 0.12, 0.135, 0.70),
+                shadow: Color::black(0.42),
+                shadow_blur: 26.0,
+                shadow_y: 10.0,
+                ..GlassStyle::DARK
+            },
+            ..Theme::light()
+        }
+    }
+    /// Uses `c` for prominent controls and selection.
+    pub fn accent(mut self, c: Color) -> Self {
+        self.colors.accent = c;
+        self
+    }
+    /// Applies accessibility preferences to colours and materials.
+    pub fn accessibility(mut self, reduce_motion: bool, reduce_transparency: bool, increase_contrast: bool) -> Self {
+        (self.reduce_motion, self.reduce_transparency, self.increase_contrast) =
+            (reduce_motion, reduce_transparency, increase_contrast);
+        if reduce_transparency {
+            let solid = if self.is_dark() { Color::hex(0x2B2B2F) } else { Color::hex(0xFBFBFD) };
+            for g in [&mut self.glass, &mut self.glass_panel, &mut self.glass_clear] {
+                g.tint = solid.alpha(0.97);
+                g.thickness = 0.0;
+                g.dispersion = 0.0;
+            }
+        }
+        if increase_contrast {
+            let c = &mut self.colors;
+            c.label = c.label.alpha(1.0);
+            c.secondary_label = c.secondary_label.alpha(0.85);
+            c.tertiary_label = c.tertiary_label.alpha(0.7);
+            c.separator = c.separator.alpha(0.45);
+            for g in [&mut self.glass, &mut self.glass_panel, &mut self.glass_clear] {
+                g.tint = g.tint.alpha(g.tint.a.max(0.85));
+                g.edge = 0.45;
+            }
+        }
+        self
+    }
+}
+
+impl Default for Typography {
+    fn default() -> Self {
+        let t = |size, weight, line, tracking| TextStyle::new(size, weight).line_height(line).tracking(tracking);
+        Typography {
+            large_title: t(30.0, 700.0, 1.2, -0.3),
+            title: t(24.0, 700.0, 1.22, -0.2),
+            title2: t(19.0, 650.0, 1.25, -0.15),
+            title3: t(16.0, 600.0, 1.3, -0.1),
+            headline: t(14.0, 600.0, 1.35, -0.05),
+            body: t(14.0, 400.0, 1.4, -0.05),
+            callout: t(13.0, 400.0, 1.38, 0.0),
+            subheadline: t(12.5, 400.0, 1.36, 0.0),
+            footnote: t(12.0, 400.0, 1.35, 0.0),
+            caption: t(11.0, 500.0, 1.3, 0.05),
+        }
+    }
+}
+
+/// How large controls are.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ControlSize {
+    Small,
+    #[default]
+    Regular,
+    Large,
+    ExtraLarge,
+}
+impl ControlSize {
+    /// Height of buttons, fields and similar controls.
+    pub fn height(self) -> f32 {
+        match self {
+            ControlSize::Small => 24.0,
+            ControlSize::Regular => 32.0,
+            ControlSize::Large => 40.0,
+            ControlSize::ExtraLarge => 50.0,
+        }
+    }
+    pub fn font_size(self) -> f32 {
+        match self {
+            ControlSize::Small => 12.0,
+            ControlSize::Regular => 13.5,
+            ControlSize::Large => 15.0,
+            ControlSize::ExtraLarge => 17.0,
+        }
+    }
+    pub fn icon_size(self) -> f32 {
+        match self {
+            ControlSize::Small => 13.0,
+            ControlSize::Regular => 16.0,
+            ControlSize::Large => 19.0,
+            ControlSize::ExtraLarge => 22.0,
+        }
+    }
+    /// Space at both ends of a labelled control.
+    pub fn padding(self) -> f32 {
+        match self {
+            ControlSize::Small => 10.0,
+            ControlSize::Regular => 14.0,
+            ControlSize::Large => 18.0,
+            ControlSize::ExtraLarge => 24.0,
+        }
+    }
+}
+
+/// Values that elements inherit from their ancestors.
+#[derive(Clone, Debug)]
+pub struct Env {
+    pub theme: Rc<Theme>,
+    /// Colour of prominent controls, normally the accent colour.
+    pub tint: Color,
+    /// Overrides the label colour of text and icons.
+    pub foreground: Option<Color>,
+    /// Overrides the default text style.
+    pub font: Option<TextStyle>,
+    pub size: ControlSize,
+    pub disabled: bool,
+    /// Set inside glass containers. Controls use this to avoid stacking glass on glass.
+    pub on_glass: bool,
+}
+impl Env {
+    pub fn new(theme: Rc<Theme>) -> Self {
+        Env {
+            tint: theme.colors.accent,
+            theme,
+            foreground: None,
+            font: None,
+            size: ControlSize::Regular,
+            disabled: false,
+            on_glass: false,
+        }
+    }
+    pub fn label(&self) -> Color {
+        self.foreground.unwrap_or(self.theme.colors.label)
+    }
+}

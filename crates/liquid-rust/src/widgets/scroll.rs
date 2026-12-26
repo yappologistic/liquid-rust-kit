@@ -1,0 +1,510 @@
+//! Scrolling with momentum, rubber banding and indicators that fade out.
+
+use crate::{
+    AccessCx, Animated, Constraints, Edge, El, Event, EventCx, Insets, LayoutCx, PaintCx, Point, PointerButton, Rect,
+    Size, Spring, View, WheelPhase, Widget, pt, rect, size,
+};
+
+/// Makes content scrollable. Create one with [`scroll`].
+pub struct Scroll<S: 'static> {
+    child: El<S>,
+    x: bool,
+    y: bool,
+    inset: Insets,
+    top_fade: f32,
+    bottom_fade: f32,
+    indicators: bool,
+}
+
+/// Scrolls vertically.
+pub fn scroll<S: 'static>(child: impl View<S>) -> Scroll<S> {
+    Scroll {
+        child: child.el(),
+        x: false,
+        y: true,
+        inset: Insets::ZERO,
+        top_fade: 0.0,
+        bottom_fade: 0.0,
+        indicators: true,
+    }
+}
+impl<S: 'static> Scroll<S> {
+    /// Scrolls sideways instead.
+    pub fn horizontal(mut self) -> Self {
+        (self.x, self.y) = (true, false);
+        self
+    }
+    /// Scrolls in both directions.
+    pub fn both(mut self) -> Self {
+        (self.x, self.y) = (true, true);
+        self
+    }
+    /// Empty space around the content that scrolls with it. Lets content start below
+    /// a floating bar and still scroll beneath it.
+    pub fn content_inset(mut self, i: impl Into<Insets>) -> Self {
+        self.inset = i.into();
+        self
+    }
+    /// Blurs content that has scrolled within this distance of the top or bottom, as
+    /// it passes beneath floating bars.
+    pub fn edge_fade(mut self, top: f32, bottom: f32) -> Self {
+        (self.top_fade, self.bottom_fade) = (top, bottom);
+        self
+    }
+    pub fn hide_indicators(mut self) -> Self {
+        self.indicators = false;
+        self
+    }
+}
+impl<S: 'static> View<S> for Scroll<S> {
+    fn el(self) -> El<S> {
+        let Scroll { child, x, y, inset, top_fade, bottom_fade, indicators } = self;
+        El::with_children(ScrollBox { x, y, inset, fades: (top_fade, bottom_fade), indicators }, vec![child])
+    }
+}
+
+struct ScrollBox {
+    x: bool,
+    y: bool,
+    inset: Insets,
+    fades: (f32, f32),
+    indicators: bool,
+}
+
+/// The physics of one scrollable area. Public so that custom scrolling containers can
+/// behave exactly like the built-in ones.
+///
+/// Offsets grow as content moves up and to the left.
+#[derive(Default)]
+pub struct ScrollState {
+    pub offset: Point,
+    pub viewport: Size,
+    pub content: Size,
+    /// Where a notched wheel or a programmatic scroll is heading.
+    glide: Option<Animated<Point>>,
+    velocity: Point,
+    flinging: bool,
+    /// A finger or trackpad gesture is in progress.
+    held: bool,
+    last_time: Option<f64>,
+    last_wheel: f64,
+    active_until: f64,
+    bar_alpha: Animated<f32>,
+    bar_width: Animated<f32>,
+    drag: Option<(bool, f32)>,
+}
+
+impl ScrollState {
+    pub fn max_offset(&self) -> Point {
+        pt((self.content.w - self.viewport.w).max(0.0), (self.content.h - self.viewport.h).max(0.0))
+    }
+    pub fn clamp(&self, p: Point) -> Point {
+        let m = self.max_offset();
+        pt(p.x.clamp(0.0, m.x), p.y.clamp(0.0, m.y))
+    }
+    pub fn is_moving(&self) -> bool {
+        self.glide.is_some() || self.flinging || self.held
+    }
+    /// Scrolls to `to`, smoothly unless `jump` is set.
+    pub fn scroll_to(&mut self, to: Point, jump: bool) {
+        let to = self.clamp(to);
+        self.flinging = false;
+        if jump {
+            self.offset = to;
+            self.glide = None;
+        } else if to != self.offset {
+            let mut a = self.glide.take().unwrap_or_else(|| Animated::new(self.offset));
+            a.set_target(to);
+            self.glide = Some(a);
+        }
+    }
+    /// Scrolls just far enough to show `r`, given in content coordinates.
+    pub fn reveal(&mut self, r: Rect, margin: f32) {
+        let axis = |off: f32, view: f32, lo: f32, hi: f32| {
+            if lo - margin < off {
+                lo - margin
+            } else if hi + margin > off + view {
+                (hi + margin - view).min(lo - margin)
+            } else {
+                off
+            }
+        };
+        let to = pt(
+            axis(self.offset.x, self.viewport.w, r.x, r.right()),
+            axis(self.offset.y, self.viewport.h, r.y, r.bottom()),
+        );
+        self.scroll_to(to, false);
+    }
+    /// Keeps the position valid after the content or viewport changed size.
+    pub fn set_sizes(&mut self, viewport: Size, content: Size) {
+        let changed = self.viewport != viewport || self.content != content;
+        (self.viewport, self.content) = (viewport, content);
+        if changed && !self.is_moving() {
+            self.offset = self.clamp(self.offset);
+        }
+    }
+    /// Applies a wheel, trackpad or touch event. Returns whether it was used; if not,
+    /// it should go to an outer scrollable.
+    pub fn wheel(&mut self, e: &crate::WheelEvent, x: bool, y: bool, now: f64) -> bool {
+        let m = self.max_offset();
+        let (x, y) = (x && m.x > 0.0, y && m.y > 0.0);
+        if !x && !y {
+            return false;
+        }
+        let mut d = -e.delta;
+        // Shift turns a vertical wheel sideways; so does an area that only goes sideways.
+        if !e.precise && d.x == 0.0 && x && (!y || e.mods.shift) {
+            d = pt(d.y, 0.0);
+        }
+        let d = pt(if x { d.x } else { 0.0 }, if y { d.y } else { 0.0 });
+        self.active_until = now + 0.9;
+        match e.phase {
+            WheelPhase::Began => {
+                (self.held, self.flinging, self.glide) = (true, false, None);
+                (self.velocity, self.last_wheel) = (Point::ZERO, now);
+                true
+            }
+            WheelPhase::Ended => {
+                self.held = false;
+                // Touch screens report a release velocity. Trackpads do not, and only
+                // macOS keeps sending momentum events by itself.
+                let v = if e.delta != Point::ZERO {
+                    d
+                } else if cfg!(target_os = "macos") || now - self.last_wheel > 0.08 {
+                    Point::ZERO
+                } else {
+                    self.velocity
+                };
+                self.velocity = v;
+                self.flinging = v.length() > 40.0 || self.clamp(self.offset) != self.offset;
+                true
+            }
+            WheelPhase::Moved if e.precise => {
+                let dt = (now - self.last_wheel).clamp(0.002, 0.1) as f32;
+                self.last_wheel = now;
+                self.velocity = self.velocity.lerp(d / dt, 0.35);
+                self.glide = None;
+                if self.held {
+                    let resist = |off: f32, d: f32, max: f32, view: f32| {
+                        let over = if off < 0.0 { -off } else { (off - max).max(0.0) };
+                        let outward = (off <= 0.0 && d < 0.0) || (off >= max && d > 0.0);
+                        off + if outward { d * 0.5 / (1.0 + over / (view * 0.12).max(1.0)) } else { d }
+                    };
+                    self.offset.x = resist(self.offset.x, d.x, m.x, self.viewport.w);
+                    self.offset.y = resist(self.offset.y, d.y, m.y, self.viewport.h);
+                    true
+                } else {
+                    let to = self.clamp(self.offset + d);
+                    let used = to != self.offset;
+                    self.offset = to;
+                    self.flinging = false;
+                    used
+                }
+            }
+            WheelPhase::Moved => {
+                let from = self.glide.as_ref().and_then(Animated::target).unwrap_or(self.offset);
+                let to = self.clamp(from + d);
+                if to == from {
+                    return false;
+                }
+                self.scroll_to(to, false);
+                true
+            }
+        }
+    }
+    /// Advances momentum. Returns `true` while another frame is needed.
+    pub fn tick(&mut self, now: f64) -> bool {
+        let dt = self.last_time.map_or(0.0, |l| (now - l).clamp(0.0, 0.05)) as f32;
+        self.last_time = Some(now);
+        if let Some(g) = &mut self.glide {
+            let moving = g.tick(now, Spring::new(0.3, 1.0));
+            self.offset = g.value();
+            if !moving {
+                self.glide = None;
+            }
+        } else if self.flinging && !self.held {
+            let m = self.max_offset();
+            let mut busy = false;
+            let mut axis = |off: &mut f32, v: &mut f32, max: f32| {
+                let bound = off.clamp(0.0, max);
+                if *off != bound {
+                    let (x, nv) = Spring::new(0.42, 1.0).step(*off - bound, *v, dt);
+                    (*off, *v) = (bound + x, nv);
+                    if x.abs() < 0.3 && nv.abs() < 10.0 {
+                        (*off, *v) = (bound, 0.0);
+                    } else {
+                        busy = true;
+                    }
+                } else if v.abs() > 8.0 {
+                    let k = (-dt * 2.6).exp();
+                    *off += *v * (1.0 - k) / 2.6;
+                    *v *= k;
+                    busy = true;
+                } else {
+                    *v = 0.0;
+                }
+            };
+            axis(&mut self.offset.x, &mut self.velocity.x, m.x);
+            axis(&mut self.offset.y, &mut self.velocity.y, m.y);
+            self.flinging = busy;
+        }
+        let moving = self.glide.is_some() || self.flinging;
+        if moving {
+            self.active_until = now + 0.9;
+        } else {
+            self.last_time = None;
+        }
+        moving
+    }
+    /// The indicator's rectangle, if the content is larger than the viewport.
+    fn bar(&self, view: Rect, vertical: bool, inset: Insets, width: f32) -> Option<Rect> {
+        let m = self.max_offset();
+        let (track, len, content, off, max) = if vertical {
+            (view.h - inset.vertical() - 6.0, self.viewport.h, self.content.h, self.offset.y, m.y)
+        } else {
+            (view.w - inset.horizontal() - 6.0, self.viewport.w, self.content.w, self.offset.x, m.x)
+        };
+        if max <= 0.5 || track <= 30.0 {
+            return None;
+        }
+        // The indicator is squeezed against the end while rubber banding.
+        let over = (-off).max(off - max).max(0.0);
+        let bar = (track * len / content - over).max(24.0);
+        let at = (off / max).clamp(0.0, 1.0) * (track - bar);
+        Some(if vertical {
+            rect(view.right() - width - 3.0, view.y + inset.top + 3.0 + at, width, bar)
+        } else {
+            rect(view.x + inset.left + 3.0 + at, view.bottom() - width - 3.0, bar, width)
+        })
+    }
+    /// Draws the scroll indicators over `view`. Call from
+    /// [`Widget::paint`](crate::Widget::paint) after the content.
+    pub fn paint_bars<S: 'static>(&mut self, cx: &mut PaintCx<S>, view: Rect, inset: Insets) {
+        let now = cx.now();
+        let visible = self.held || self.drag.is_some() || self.active_until > now;
+        if visible && !self.held && self.drag.is_none() {
+            cx.wake_after(self.active_until - now + 0.01);
+        }
+        let mut alpha = std::mem::take(&mut self.bar_alpha);
+        let mut width = std::mem::take(&mut self.bar_width);
+        let a = cx.animate(&mut alpha, if visible { 1.0 } else { 0.0 }, Spring::new(0.25, 1.0));
+        let w = cx.animate(&mut width, if self.drag.is_some() { 9.0 } else { 6.0 }, Spring::QUICK);
+        (self.bar_alpha, self.bar_width) = (alpha, width);
+        if a <= 0.01 {
+            return;
+        }
+        let c = cx.theme().colors.label.alpha(0.42 * a);
+        for v in [true, false] {
+            if let Some(r) = self.bar(view, v, inset, w) {
+                cx.scene.fill(r, crate::Corners::CAPSULE, c);
+            }
+        }
+    }
+    /// Handles dragging an indicator, and shows it when the pointer comes near.
+    /// Returns whether the event was used.
+    pub fn bar_event<S: 'static>(&mut self, cx: &mut EventCx<S>, e: &Event, view: Rect, inset: Insets) -> bool {
+        match e {
+            Event::PointerDown(p) if p.button == PointerButton::Primary && !p.touch => {
+                if self.bar_alpha.value() < 0.3 {
+                    return false;
+                }
+                for v in [true, false] {
+                    if let Some(r) = self.bar(view, v, inset, 9.0)
+                        && r.expand(4.0).contains(p.pos)
+                    {
+                        self.drag = Some((v, if v { p.pos.y - r.y } else { p.pos.x - r.x }));
+                        self.glide = None;
+                        self.flinging = false;
+                        cx.lock_pointer();
+                        cx.request_frame();
+                        cx.stop();
+                        return true;
+                    }
+                }
+                false
+            }
+            Event::PointerMove(p) => {
+                if let Some((v, grab)) = self.drag {
+                    let (r, m) = (self.bar(view, v, inset, 9.0), self.max_offset());
+                    if let Some(r) = r {
+                        if v {
+                            let track = view.h - inset.vertical() - 6.0 - r.h;
+                            let t = (p.pos.y - grab - view.y - inset.top - 3.0) / track.max(1.0);
+                            self.offset.y = t.clamp(0.0, 1.0) * m.y;
+                        } else {
+                            let track = view.w - inset.horizontal() - 6.0 - r.w;
+                            let t = (p.pos.x - grab - view.x - inset.left - 3.0) / track.max(1.0);
+                            self.offset.x = t.clamp(0.0, 1.0) * m.x;
+                        }
+                    }
+                    cx.request_frame();
+                    return true;
+                }
+                let m = self.max_offset();
+                let near =
+                    (m.y > 0.0 && view.right() - p.pos.x < 14.0) || (m.x > 0.0 && view.bottom() - p.pos.y < 14.0);
+                if near {
+                    self.active_until = cx.now() + 0.9;
+                    cx.request_frame();
+                }
+                false
+            }
+            Event::PointerUp(_) | Event::PointerCancel if self.drag.is_some() => {
+                self.drag = None;
+                self.active_until = cx.now() + 0.9;
+                cx.request_frame();
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+impl ScrollBox {
+    fn place<S: 'static>(&self, st: &ScrollState) -> Point {
+        pt(self.inset.left - st.offset.x, self.inset.top - st.offset.y)
+    }
+}
+impl<S: 'static> Widget<S> for ScrollBox {
+    type State = ScrollState;
+    fn layout(&mut self, st: &mut ScrollState, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
+        let (iw, ih) = (self.inset.horizontal(), self.inset.vertical());
+        let inner = Constraints::new(
+            size(
+                if self.x || !c.max.w.is_finite() { 0.0 } else { (c.min.w - iw).max(0.0) },
+                if self.y || !c.max.h.is_finite() { 0.0 } else { (c.min.h - ih).max(0.0) },
+            ),
+            size(
+                if self.x { f32::INFINITY } else { (c.max.w - iw).max(0.0) },
+                if self.y { f32::INFINITY } else { (c.max.h - ih).max(0.0) },
+            ),
+        );
+        let s = cx.layout_child(0, inner);
+        let content = size(s.w + iw, s.h + ih);
+        let own = c.clamp(content);
+        st.set_sizes(own, content);
+        cx.place_child(0, self.place::<S>(st));
+        own
+    }
+    fn paint(&mut self, st: &mut ScrollState, cx: &mut PaintCx<S>) {
+        if st.tick(cx.now()) {
+            cx.request_frame();
+        }
+        let r = cx.bounds();
+        // Whole device pixels keep text sharp while it rests.
+        let k = cx.scale_factor();
+        let p = self.place::<S>(st);
+        cx.place_child(0, pt((p.x * k).round() / k, (p.y * k).round() / k));
+        cx.scene.push_clip(r, 0.0);
+        cx.paint_children();
+        cx.scene.pop_clip();
+        let tint = cx.theme().colors.background.alpha(0.55);
+        let m = st.max_offset();
+        // The blur grows with the distance scrolled, so nothing changes abruptly.
+        let top = (st.offset.y / 24.0).clamp(0.0, 1.0);
+        let bottom = ((m.y - st.offset.y) / 24.0).clamp(0.0, 1.0);
+        if self.fades.0 > 0.0 && top > 0.0 {
+            cx.scene.edge_blur(rect(r.x, r.y, r.w, self.fades.0), Edge::Top, 6.0 * top, tint.fade(top));
+        }
+        if self.fades.1 > 0.0 && bottom > 0.0 {
+            let f = rect(r.x, r.bottom() - self.fades.1, r.w, self.fades.1);
+            cx.scene.edge_blur(f, Edge::Bottom, 6.0 * bottom, tint.fade(bottom));
+        }
+        if self.indicators {
+            st.paint_bars(cx, r, self.inset);
+        }
+    }
+    fn event(&mut self, st: &mut ScrollState, cx: &mut EventCx<S>, e: &Event) {
+        let r = cx.bounds();
+        match e {
+            Event::Wheel(w) => {
+                if st.wheel(w, self.x, self.y, cx.now()) {
+                    cx.request_frame();
+                    cx.stop();
+                }
+            }
+            Event::ScrollIntoView(target) if !target.is_empty() => {
+                let shift = st.offset - r.origin();
+                let t = target.translate(shift);
+                // Bars cover the inset area, so keep the target clear of it.
+                let i = self.inset;
+                st.reveal(rect(t.x - i.left, t.y - i.top, t.w + i.horizontal(), t.h + i.vertical()), 8.0);
+                cx.request_frame();
+            }
+            _ => {
+                if self.indicators {
+                    st.bar_event(cx, e, r, self.inset);
+                }
+            }
+        }
+    }
+    fn access(&self, st: &ScrollState, cx: &AccessCx) -> Option<accesskit::Node> {
+        let mut n = cx.node(accesskit::Role::ScrollView, "");
+        let m = st.max_offset();
+        n.set_scroll_y(st.offset.y as f64);
+        n.set_scroll_y_min(0.0);
+        n.set_scroll_y_max(m.y as f64);
+        Some(n)
+    }
+    fn hit_test(&self) -> bool {
+        true
+    }
+    fn clips(&self) -> bool {
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Modifiers, WheelEvent};
+
+    fn st() -> ScrollState {
+        let mut s = ScrollState::default();
+        s.set_sizes(size(100.0, 100.0), size(100.0, 1000.0));
+        s
+    }
+    fn ev(dy: f32, precise: bool, phase: WheelPhase) -> WheelEvent {
+        WheelEvent { pos: Point::ZERO, delta: pt(0.0, dy), precise, phase, mods: Modifiers::NONE }
+    }
+    fn settle(s: &mut ScrollState, mut now: f64) -> f32 {
+        s.tick(now);
+        while s.is_moving() {
+            now += 0.016;
+            s.tick(now);
+            assert!(now < 30.0, "never settles");
+        }
+        s.offset.y
+    }
+
+    #[test]
+    fn notches_add_up_and_stop_at_the_end() {
+        let mut s = st();
+        assert!(s.wheel(&ev(-50.0, false, WheelPhase::Moved), false, true, 0.0));
+        assert!(s.wheel(&ev(-50.0, false, WheelPhase::Moved), false, true, 0.01));
+        assert_eq!(settle(&mut s, 0.02), 100.0);
+        s.wheel(&ev(-5000.0, false, WheelPhase::Moved), false, true, 5.0);
+        assert_eq!(settle(&mut s, 5.0), 900.0);
+        // At the end the event is left for an outer scrollable.
+        assert!(!s.wheel(&ev(-50.0, false, WheelPhase::Moved), false, true, 9.0));
+    }
+
+    #[test]
+    fn overscroll_springs_back() {
+        let mut s = st();
+        s.wheel(&ev(0.0, true, WheelPhase::Began), false, true, 0.0);
+        s.wheel(&ev(80.0, true, WheelPhase::Moved), false, true, 0.02);
+        assert!(s.offset.y < 0.0 && s.offset.y > -80.0);
+        s.wheel(&ev(0.0, true, WheelPhase::Ended), false, true, 0.5);
+        assert_eq!(settle(&mut s, 0.5), 0.0);
+    }
+
+    #[test]
+    fn flings_coast_and_stop_inside_the_content() {
+        let mut s = st();
+        s.wheel(&ev(0.0, true, WheelPhase::Began), false, true, 0.0);
+        s.wheel(&ev(-800.0, true, WheelPhase::Ended), false, true, 0.1);
+        let y = settle(&mut s, 0.1);
+        assert!(y > 150.0 && y < 500.0, "{y}");
+    }
+}

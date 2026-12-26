@@ -1,0 +1,327 @@
+//! Drives an interface without a window, for tests and screenshots.
+//!
+//! ```no_run
+//! # use liquid_rust::*;
+//! let mut h = Harness::new(0, |n: &i32, _| button(format!("{n}")).on_press(|n, _| *n += 1).el());
+//! h.click_label("0");
+//! assert_eq!(h.state, 1);
+//! h.screenshot("counter");
+//! ```
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::mpsc::Receiver;
+
+use crate::core::{Clipboard, Command, Cx, Input, Proxy, TouchPhase};
+use crate::event::{ImeEvent, Key, KeyEvent, Modifiers, NamedKey, PointerButton, Shortcut, WheelPhase};
+use crate::ui::{Ui, ViewCx};
+use crate::{Appearance, El, FrameStats, Gpu, Pixels, Point, Rect, Renderer, Settings, Size, TextSystem, pt, rect};
+
+type Jobs<S> = Receiver<Box<dyn FnOnce(&mut S, &mut Cx) + Send>>;
+
+/// A simulated window. Time only advances when told to, so tests are repeatable.
+pub struct Harness<S: 'static> {
+    pub state: S,
+    ui: Ui<S>,
+    jobs: Jobs<S>,
+    now: f64,
+    size: Size,
+    scale: f32,
+    /// Everything the app asked its host to do.
+    pub commands: Vec<Command>,
+}
+
+thread_local! {
+    static TEXT: Rc<RefCell<TextSystem>> = Rc::new(RefCell::new(TextSystem::new()));
+    static RENDERER: RefCell<Option<Renderer>> = const { RefCell::new(None) };
+}
+
+/// An element as assistive technology sees it.
+#[derive(Clone, Debug)]
+pub struct Found {
+    pub label: String,
+    pub value: Option<String>,
+    pub role: accesskit::Role,
+    /// In logical window coordinates.
+    pub rect: Rect,
+    pub node: accesskit::Node,
+    pub focused: bool,
+}
+
+impl<S: 'static> Harness<S> {
+    /// Creates an 800 by 600 window.
+    pub fn new(state: S, view: impl Fn(&S, &ViewCx) -> El<S> + 'static) -> Self {
+        Self::with_size(state, 800.0, 600.0, view)
+    }
+    pub fn with_size(state: S, w: f32, h: f32, view: impl Fn(&S, &ViewCx) -> El<S> + 'static) -> Self {
+        let (proxy, jobs) = Proxy::new(Arc::new(|| {}));
+        let ui = Ui::new(Rc::new(view), TEXT.with(Rc::clone), proxy, Clipboard::local());
+        let mut h = Harness { state, ui, jobs, now: 0.0, size: Size::new(w, h), scale: 1.0, commands: Vec::new() };
+        h.resize(w, h.size.h);
+        h
+    }
+    /// Uses a high-density display.
+    pub fn scale(mut self, k: f32) -> Self {
+        self.scale = k;
+        self.resize(self.size.w, self.size.h);
+        self
+    }
+    pub fn dark(mut self) -> Self {
+        self.set_appearance(Appearance::Dark);
+        self
+    }
+    pub fn set_appearance(&mut self, a: Appearance) {
+        self.input(Input::SystemAppearance(a));
+    }
+    pub fn settings(&mut self, s: Settings) {
+        self.ui.apply_settings(s);
+        self.frame();
+    }
+    pub fn resize(&mut self, w: f32, h: f32) {
+        self.size = Size::new(w, h);
+        self.input(Input::Resized { size: self.size, scale: self.scale });
+    }
+
+    /// Sends raw input and draws one frame.
+    pub fn input(&mut self, i: Input) {
+        self.ui.input(&mut self.state, self.now, i);
+        self.frame();
+    }
+    /// Draws one frame without advancing time.
+    pub fn frame(&mut self) {
+        while let Ok(j) = self.jobs.try_recv() {
+            let state = &mut self.state;
+            self.ui.with_cx(|cx| j(state, cx));
+            self.ui.invalidate();
+        }
+        self.ui.frame(&mut self.state, self.now);
+        self.commands.extend(self.ui.take_commands());
+    }
+    /// Lets `seconds` pass at 60 frames per second.
+    pub fn run(&mut self, seconds: f64) {
+        for _ in 0..(seconds * 60.0).ceil() as usize {
+            self.now += 1.0 / 60.0;
+            self.frame();
+        }
+    }
+    /// Runs until nothing moves any more. Returns the seconds it took.
+    ///
+    /// # Panics
+    ///
+    /// If the interface is still animating after 10 seconds.
+    pub fn settle(&mut self) -> f64 {
+        let start = self.now;
+        self.frame();
+        while self.ui.needs_frame() {
+            assert!(self.now - start < 10.0, "the interface never comes to rest");
+            self.run(1.0 / 60.0);
+        }
+        self.now - start
+    }
+    /// Whether the interface wants to draw again right away.
+    pub fn is_animating(&self) -> bool {
+        self.ui.needs_frame()
+    }
+    /// Waits for a background task to report back.
+    pub fn wait_for_job(&mut self) {
+        if let Ok(j) = self.jobs.recv_timeout(std::time::Duration::from_secs(10)) {
+            let state = &mut self.state;
+            self.ui.with_cx(|cx| j(state, cx));
+            self.ui.invalidate();
+            self.frame();
+        }
+    }
+    pub fn now(&self) -> f64 {
+        self.now
+    }
+
+    // ---- pointer -------------------------------------------------------------
+
+    pub fn move_to(&mut self, p: Point) {
+        self.input(Input::PointerMoved(p));
+    }
+    pub fn press(&mut self) {
+        self.input(Input::PointerButton { button: PointerButton::Primary, pressed: true });
+    }
+    pub fn release(&mut self) {
+        self.input(Input::PointerButton { button: PointerButton::Primary, pressed: false });
+    }
+    /// Clicks and lets things settle.
+    pub fn click(&mut self, p: Point) {
+        // Separate clicks must not count as a double click.
+        self.now += 1.0;
+        self.move_to(p);
+        self.press();
+        self.run(0.05);
+        self.release();
+        self.settle();
+    }
+    pub fn double_click(&mut self, p: Point) {
+        self.now += 1.0;
+        self.move_to(p);
+        for _ in 0..2 {
+            self.press();
+            self.release();
+            self.run(0.05);
+        }
+        self.settle();
+    }
+    pub fn right_click(&mut self, p: Point) {
+        self.now += 1.0;
+        self.move_to(p);
+        self.input(Input::PointerButton { button: PointerButton::Secondary, pressed: true });
+        self.input(Input::PointerButton { button: PointerButton::Secondary, pressed: false });
+        self.settle();
+    }
+    /// Drags in ten steps and lets things settle.
+    pub fn drag(&mut self, from: Point, to: Point) {
+        self.now += 1.0;
+        self.move_to(from);
+        self.press();
+        for i in 1..=10 {
+            self.move_to(from.lerp(to, i as f32 / 10.0));
+            self.run(1.0 / 60.0);
+        }
+        self.release();
+        self.settle();
+    }
+    /// Turns the wheel over `p`. Negative values reveal content further down.
+    pub fn wheel(&mut self, p: Point, dy: f32) {
+        self.move_to(p);
+        self.input(Input::Wheel { delta: pt(0.0, dy), precise: false, phase: WheelPhase::Moved });
+        self.settle();
+    }
+    /// Drags a finger across a touch screen.
+    pub fn swipe(&mut self, from: Point, to: Point, seconds: f64) {
+        self.input(Input::Touch { id: 1, phase: TouchPhase::Down, pos: from });
+        let n = (seconds * 60.0).ceil().max(1.0);
+        for i in 1..=n as usize {
+            self.run(1.0 / 60.0);
+            self.input(Input::Touch { id: 1, phase: TouchPhase::Move, pos: from.lerp(to, i as f32 / n as f32) });
+        }
+        self.input(Input::Touch { id: 1, phase: TouchPhase::Up, pos: to });
+    }
+
+    // ---- keyboard ------------------------------------------------------------
+
+    pub fn key_with(&mut self, k: NamedKey, mods: Modifiers) {
+        let text = match k {
+            NamedKey::Space => Some(" ".to_owned()),
+            _ => None,
+        };
+        self.send_key(KeyEvent { key: Key::Named(k), text, mods, repeat: false });
+    }
+    pub fn key(&mut self, k: NamedKey) {
+        self.key_with(k, Modifiers::NONE);
+    }
+    fn send_key(&mut self, e: KeyEvent) {
+        self.input(Input::Modifiers(e.mods));
+        self.input(Input::Key { event: e.clone(), pressed: true });
+        self.input(Input::Key { event: e, pressed: false });
+        self.input(Input::Modifiers(Modifiers::NONE));
+    }
+    /// Presses a combination such as `"cmd+a"`.
+    pub fn shortcut(&mut self, s: &str) {
+        let s = Shortcut::parse(s).expect("valid shortcut");
+        self.send_key(KeyEvent { key: s.key, text: None, mods: s.mods, repeat: false });
+    }
+    /// Types text one character at a time.
+    pub fn type_text(&mut self, t: &str) {
+        for c in t.chars() {
+            let key = match c {
+                ' ' => Key::Named(NamedKey::Space),
+                '\n' => Key::Named(NamedKey::Enter),
+                _ => Key::Character(c.to_string().into()),
+            };
+            let e = KeyEvent { key, text: Some(c.to_string()), mods: Modifiers::NONE, repeat: false };
+            self.input(Input::Key { event: e.clone(), pressed: true });
+            self.input(Input::Key { event: e, pressed: false });
+        }
+    }
+    pub fn ime(&mut self, e: ImeEvent) {
+        self.input(Input::Ime(e));
+    }
+    pub fn clipboard(&mut self) -> Option<String> {
+        self.ui.with_cx(|cx| cx.clipboard())
+    }
+    pub fn set_clipboard(&mut self, t: &str) {
+        self.ui.with_cx(|cx| cx.set_clipboard(t));
+    }
+
+    // ---- queries -------------------------------------------------------------
+
+    /// All elements visible to assistive technology, in reading order.
+    pub fn nodes(&self) -> Vec<Found> {
+        let tree = self.ui.access_tree("");
+        let k = self.scale as f64;
+        tree.nodes
+            .into_iter()
+            .map(|(id, n)| {
+                let b = n.bounds().unwrap_or_default();
+                Found {
+                    label: n.label().map(|s| s.to_string()).unwrap_or_default(),
+                    value: n.value().map(|s| s.to_string()),
+                    role: n.role(),
+                    rect: rect(
+                        (b.x0 / k) as f32,
+                        (b.y0 / k) as f32,
+                        ((b.x1 - b.x0) / k) as f32,
+                        ((b.y1 - b.y0) / k) as f32,
+                    ),
+                    focused: id == tree.focus,
+                    node: n,
+                }
+            })
+            .collect()
+    }
+    /// The first element with this label or text.
+    pub fn find(&self, label: &str) -> Option<Found> {
+        self.nodes().into_iter().find(|n| n.label == label || n.value.as_deref() == Some(label))
+    }
+    /// Like [`Harness::find`], but fails the test with a list of what is there.
+    pub fn get(&self, label: &str) -> Found {
+        self.find(label).unwrap_or_else(|| {
+            let all: Vec<_> =
+                self.nodes().iter().map(|n| format!("{:?} {:?} {:?}", n.role, n.label, n.value)).collect();
+            panic!("nothing is labelled {label:?}; found:\n{}", all.join("\n"))
+        })
+    }
+    pub fn exists(&self, label: &str) -> bool {
+        self.find(label).is_some()
+    }
+    /// The focused element, if any.
+    pub fn focused(&self) -> Option<Found> {
+        self.nodes().into_iter().find(|n| n.focused && n.role != accesskit::Role::Window)
+    }
+    /// Clicks the middle of the element with this label.
+    pub fn click_label(&mut self, label: &str) {
+        let p = self.get(label).rect.center();
+        self.click(p);
+    }
+
+    // ---- pixels --------------------------------------------------------------
+
+    /// Renders the current frame. Needs a graphics adapter; software ones will do.
+    pub fn render(&mut self) -> Pixels {
+        let (w, h) = ((self.size.w * self.scale).round() as u32, (self.size.h * self.scale).round() as u32);
+        RENDERER.with(|r| {
+            let mut r = r.borrow_mut();
+            let r = r.get_or_insert_with(|| Renderer::new(&Gpu::headless().expect("a graphics adapter")));
+            r.render_to_image(self.ui.scene(), w, h, self.scale, self.ui.background()).expect("rendering works")
+        })
+    }
+    /// What the last rendered frame cost.
+    pub fn stats(&self) -> FrameStats {
+        RENDERER.with(|r| r.borrow().as_ref().map(Renderer::stats).unwrap_or_default())
+    }
+    /// Renders to `out/<name>.png` in the workspace and returns the pixels.
+    pub fn screenshot(&mut self, name: &str) -> Pixels {
+        let p = self.render();
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../out");
+        if let Err(e) = p.save_png(dir.join(format!("{name}.png"))) {
+            log::error!("could not save {name}: {e}");
+        }
+        p
+    }
+}

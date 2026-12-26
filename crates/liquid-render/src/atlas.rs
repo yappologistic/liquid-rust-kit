@@ -190,16 +190,15 @@ impl Atlas {
     }
 
     fn raster_glyph(&mut self, queue: &wgpu::Queue, k: &GlyphKey, data: &[u8]) -> Result<Option<Entry>, AtlasFull> {
-        let font = self.fonts.entry((k.font, k.index)).or_insert_with(|| {
-            swash::FontRef::from_index(data, k.index as usize).map(|f| (f.offset, f.key))
-        });
+        let font = self
+            .fonts
+            .entry((k.font, k.index))
+            .or_insert_with(|| swash::FontRef::from_index(data, k.index as usize).map(|f| (f.offset, f.key)));
         let (Some((offset, ck)), Ok(glyph)) = (*font, u16::try_from(k.glyph)) else { return Ok(None) };
         let font = swash::FontRef { data, offset, key: ck };
         let size = f32::from_bits(k.size);
-        let mut scaler =
-            self.scale.builder(font).size(size).hint(false).normalized_coords(k.coords.as_slice()).build();
-        let sources =
-            [Source::ColorOutline(0), Source::ColorBitmap(StrikeWith::BestFit), Source::Outline];
+        let mut scaler = self.scale.builder(font).size(size).hint(false).normalized_coords(k.coords.as_slice()).build();
+        let sources = [Source::ColorOutline(0), Source::ColorBitmap(StrikeWith::BestFit), Source::Outline];
         let mut r = Render::new(&sources);
         r.format(zeno::Format::Alpha).offset(zeno::Vector::new(k.sub_x as f32 / 4.0, 0.0));
         if k.skew != 0 {
@@ -231,8 +230,8 @@ impl Atlas {
             return Ok(*e);
         }
         let k = size / d.view_box;
-        let path = d.path.as_str();
-        let mut m = zeno::Mask::new(path);
+        let path = crate::svg::parse(d.path.as_str());
+        let mut m = zeno::Mask::new(&path);
         let mut stroke = zeno::Stroke::new(d.stroke);
         stroke.join(zeno::Join::Round).cap(zeno::Cap::Round);
         if d.stroke > 0.0 {

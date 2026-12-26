@@ -1,0 +1,295 @@
+//! Behaviour of the framework itself: identity, layout, focus, overlays and time.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use liquid_rust::*;
+
+#[derive(Default)]
+struct S {
+    n: i32,
+    open: bool,
+    show_extra: bool,
+    log: Vec<String>,
+}
+
+fn harness(view: impl Fn(&S, &ViewCx) -> El<S> + 'static) -> Harness<S> {
+    Harness::with_size(S::default(), 400.0, 300.0, view)
+}
+fn add() -> Button<S> {
+    button("Add").on_press(|s: &mut S, _| s.n += 1)
+}
+
+#[test]
+fn buttons_work_with_pointer_keyboard_and_assistive_technology() {
+    let mut h = harness(|s, _| column((text(format!("n={}", s.n)), add())).el());
+    h.click_label("Add");
+    assert_eq!(h.state.n, 1);
+    assert!(h.exists("n=1"), "the interface shows the new state");
+    h.key(NamedKey::Tab);
+    assert_eq!(h.focused().unwrap().label, "Add");
+    h.key(NamedKey::Space);
+    h.key(NamedKey::Enter);
+    assert_eq!(h.state.n, 3);
+    // Releasing outside cancels the press.
+    let r = h.get("Add").rect;
+    h.drag(r.center(), pt(r.right() + 80.0, 200.0));
+    assert_eq!(h.state.n, 3);
+}
+
+#[test]
+fn disabled_views_ignore_input_and_focus() {
+    let mut h = harness(|_, _| add().disabled(true));
+    h.click_label("Add");
+    h.key(NamedKey::Tab);
+    assert!(h.focused().is_none());
+    assert_eq!(h.state.n, 0);
+    assert!(h.get("Add").node.is_disabled());
+}
+
+#[test]
+fn rows_share_space() {
+    let h = harness(|_, _| {
+        row((
+            View::<S>::el(text("a").access_label("a")).width(50.0),
+            text("b").access_label("b").flex(1.0),
+            text("c").access_label("c").flex(3.0),
+        ))
+        .gap(10.0)
+        .el()
+    });
+    let r = |l: &str| h.get(l).rect;
+    assert_eq!((r("a").x, r("a").w), (0.0, 50.0));
+    // 400 - 50 - 2 * 10 = 330, split one to three.
+    assert_eq!((r("b").x, r("b").w), (60.0, 82.5));
+    assert!((r("c").right() - 400.0).abs() <= 1.0);
+}
+
+#[test]
+fn long_text_gives_way_before_short_controls() {
+    let h = harness(|_, _| row((text("word ".repeat(60)).access_label("long"), add())).el());
+    let (long, add) = (h.get("long").rect, h.get("Add").rect);
+    assert!(add.right() <= 400.0 && add.w > 40.0, "{add:?}");
+    assert!(long.h > 40.0, "the text wraps: {long:?}");
+}
+
+#[test]
+fn keyed_state_follows_the_element_when_siblings_change() {
+    let counter = |name: &'static str| {
+        with_state(
+            || 0,
+            move |n: &Local<i32>| {
+                let m = n.clone();
+                button(format!("{name}{}", n.get())).on_press(move |_: &mut S, _| *m.borrow_mut() += 1)
+            },
+        )
+        .key(name)
+    };
+    let mut h = harness(move |s, _| {
+        let mut v = vec![counter("a"), counter("b")];
+        if s.show_extra {
+            v.insert(0, counter("x"));
+        }
+        column(v).el()
+    });
+    h.click_label("b0");
+    h.click_label("b1");
+    h.state.show_extra = true;
+    h.resize(401.0, 300.0);
+    assert!(h.exists("x0") && h.exists("a0") && h.exists("b2"));
+}
+
+/// Shows an overlay while the app says so.
+struct Pop;
+impl_view!(Pop for S);
+impl Widget<S> for Pop {
+    type State = bool;
+    fn build(&mut self, open: &mut bool, cx: &mut BuildCx<S>) {
+        cx.children.push(button("Open").on_press(|s: &mut S, _| s.log.push("pressed".into())).el());
+        if *open {
+            let inner = column((add(), button("Close me").on_press(|s: &mut S, _| s.open = false)));
+            cx.overlay(Overlay::new(inner.padding(10.0).glass(16.0)));
+        }
+    }
+    fn event(&mut self, open: &mut bool, cx: &mut EventCx<S>, e: &Event) {
+        match e {
+            Event::PointerDown(p) if p.button == PointerButton::Secondary => {
+                *open = true;
+                cx.request_rebuild();
+            }
+            Event::OverlayDismissed(_) => {
+                *open = false;
+                cx.request_rebuild();
+            }
+            _ => {}
+        }
+    }
+    fn hit_test(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn overlays_block_restore_focus_and_animate_out() {
+    let mut h = harness(|_, _| column((Pop, button("Behind").on_press(|s: &mut S, _| s.n = 99))).el());
+    h.key(NamedKey::Tab);
+    assert_eq!(h.focused().unwrap().label, "Open");
+    h.right_click(h.get("Open").rect.center());
+    assert!(h.exists("Add"));
+    assert!(!h.exists("Behind"), "content behind a modal overlay is hidden from screen readers");
+    assert_eq!(h.focused().unwrap().label, "Add");
+    h.click_label("Add");
+    assert_eq!(h.state.n, 1);
+    assert!(h.exists("Add"), "using the overlay keeps it open");
+
+    // A click outside closes it and does nothing else.
+    h.click(pt(390.0, 290.0));
+    assert!(!h.exists("Add"));
+    assert_eq!(h.focused().unwrap().label, "Open");
+    assert_eq!(h.state.n, 1);
+
+    h.right_click(h.get("Open").rect.center());
+    h.key(NamedKey::Escape);
+    assert!(h.is_animating(), "it fades out");
+    h.settle();
+    assert!(!h.exists("Add"));
+    h.click_label("Behind");
+    assert_eq!(h.state.n, 99);
+}
+
+#[test]
+fn an_overlay_can_reopen_while_it_is_closing() {
+    let mut h = harness(|_, _| Pop.el());
+    for _ in 0..3 {
+        let p = h.get("Open").rect.center();
+        h.right_click(p);
+        assert!(h.exists("Add"));
+        h.key(NamedKey::Escape);
+        h.run(0.03);
+    }
+    h.right_click(h.get("Open").rect.center());
+    h.settle();
+    assert!(h.exists("Add"));
+}
+
+#[test]
+fn wheel_passes_through_floating_controls() {
+    let mut h = harness(|_, _| {
+        layers((
+            scroll(column((0..40).map(|i| text(format!("line {i}"))).collect::<Vec<_>>())),
+            add().position_in(Align::Start, Align::Start),
+        ))
+    });
+    let before = h.get("line 9").rect.y;
+    h.wheel(h.get("Add").rect.center(), -60.0);
+    assert_eq!(h.get("line 9").rect.y, before - 60.0);
+}
+
+#[test]
+fn touches_tap_or_scroll_but_never_both() {
+    let mut h = harness(|_, _| {
+        scroll(column(
+            (0..40).map(|i| button(format!("b{i}")).on_press(move |s: &mut S, _| s.n = i)).collect::<Vec<_>>(),
+        ))
+        .el()
+    });
+    let p = h.get("b3").rect.center();
+    h.swipe(p, p, 0.05);
+    assert_eq!(h.state.n, 3);
+    let y = h.get("b5").rect.y;
+    let p = h.get("b5").rect.center();
+    h.swipe(p, p - pt(0.0, 120.0), 0.1);
+    h.settle();
+    assert_eq!(h.state.n, 3, "a swipe is not a tap");
+    assert!(h.get("b5").rect.y < y - 120.0, "it keeps coasting");
+}
+
+#[test]
+fn focus_scrolls_into_view() {
+    let mut h = harness(|_, _| scroll(column((0..40).map(|i| button(format!("b{i}"))).collect::<Vec<_>>())).el());
+    for _ in 0..15 {
+        h.key(NamedKey::Tab);
+    }
+    h.settle();
+    let f = h.focused().unwrap();
+    assert_eq!(f.label, "b14");
+    assert!(f.rect.y >= 0.0 && f.rect.bottom() <= 300.0, "{:?}", f.rect);
+}
+
+#[test]
+fn shortcuts_timers_and_threads_reach_the_app() {
+    let mut h = harness(|s, _| {
+        text(format!("n={}", s.n)).shortcut("cmd+k", |s: &mut S, cx| {
+            s.n = 1;
+            cx.after(0.5, |s: &mut S, _| s.n = 2);
+            cx.spawn(|| 20 + 1, |s: &mut S, v, _| s.log.push(format!("got {v}")));
+        })
+    });
+    h.shortcut("cmd+k");
+    assert_eq!(h.state.n, 1);
+    h.run(0.3);
+    assert_eq!(h.state.n, 1);
+    h.run(0.3);
+    assert_eq!(h.state.n, 2);
+    assert!(h.exists("n=2"));
+    if h.state.log.is_empty() {
+        h.wait_for_job();
+    }
+    assert_eq!(h.state.log, ["got 21"]);
+}
+
+#[test]
+fn an_idle_interface_draws_nothing() {
+    let paints = Rc::new(RefCell::new(0));
+    struct Count(Rc<RefCell<i32>>);
+    impl_view!(Count);
+    impl<T: 'static> Widget<T> for Count {
+        type State = ();
+        fn paint(&mut self, _: &mut (), _: &mut PaintCx<T>) {
+            *self.0.borrow_mut() += 1;
+        }
+    }
+    let p = paints.clone();
+    let mut h = harness(move |_, _| column((Count(p.clone()), add())).el());
+    h.settle();
+    assert!(!h.is_animating());
+    h.click_label("Add");
+    assert!(!h.is_animating(), "press feedback comes to rest");
+}
+
+#[test]
+fn settings_change_the_theme_everywhere() {
+    let mut h = harness(|_, cx| {
+        let dark = cx.theme.is_dark();
+        button(if dark { "dark" } else { "light" })
+            .on_press(|_: &mut S, cx| cx.set_appearance(Some(Appearance::Dark)))
+            .el()
+    });
+    h.click_label("light");
+    assert!(h.exists("dark"));
+    assert!(matches!(h.commands[0], Command::Settings(_)));
+    // An explicit choice wins over the system.
+    h.set_appearance(Appearance::Light);
+    assert!(h.exists("dark"));
+}
+
+#[test]
+fn bindings_reach_nested_fields() {
+    #[derive(Default)]
+    struct Inner {
+        v: i32,
+    }
+    #[derive(Default)]
+    struct Outer {
+        inner: Inner,
+        saved: bool,
+    }
+    let app = &Outer::default();
+    let b = bind!(app.inner.v).and_then(|s, _| s.saved = true);
+    let mut h = Harness::new(Outer::default(), move |_, _| {
+        let set = b.set.clone().unwrap();
+        button("set").on_press(move |s: &mut Outer, cx| set(s, 7, cx)).el()
+    });
+    h.click_label("set");
+    assert!(h.state.inner.v == 7 && h.state.saved);
+}

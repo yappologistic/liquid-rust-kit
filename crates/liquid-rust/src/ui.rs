@@ -1,0 +1,951 @@
+//! Runs one window's interface: rebuilds, lays out, paints and routes input. It knows
+//! nothing about the operating system, which is what makes headless tests possible.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use crate::core::{Clipboard, Command, Core, Cx, Input, LocalJob, Proxy, TouchPhase};
+use crate::el::{Constraints, El, Id, Shared};
+use crate::event::*;
+use crate::overlay::{self, Entry, Placement, Transition};
+use crate::{Animated, Color, Edge, Env, Point, Rect, Scene, Settings, Size, TextSystem, Theme, pt, rect};
+
+/// What a view function can know about its surroundings.
+pub struct ViewCx {
+    pub theme: Rc<Theme>,
+    /// Size of the window in logical pixels.
+    pub size: Size,
+    pub maximized: bool,
+    pub active: bool,
+}
+impl ViewCx {
+    /// Too narrow for a sidebar next to the content.
+    pub fn is_compact(&self) -> bool {
+        self.size.w < 640.0
+    }
+}
+
+pub(crate) type ViewFn<S> = Rc<dyn Fn(&S, &ViewCx) -> El<S>>;
+
+const ROOT: Id = Id(1);
+
+/// Which tree an element is in: the window itself or an overlay.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Layer {
+    Root,
+    Overlay(usize),
+}
+
+struct TouchState {
+    id: u64,
+    start: Point,
+    last: Point,
+    last_time: f64,
+    velocity: Point,
+    panning: bool,
+}
+
+pub(crate) struct Ui<S: 'static> {
+    pub core: Core,
+    view: ViewFn<S>,
+    root: Option<El<S>>,
+    overlays: Vec<Entry<S>>,
+    shared: Shared<S>,
+    /// Shortcuts with the overlay they were declared in, if any.
+    shortcuts: Vec<(Option<Id>, Shortcut, crate::Action<S>)>,
+    rebuilt: bool,
+    scene: Scene,
+    pointer: Option<Point>,
+    pointer_is_touch: bool,
+    mods: Modifiers,
+    last_click: Option<(f64, Point, PointerButton, u32)>,
+    touch: Option<TouchState>,
+    theme: Rc<Theme>,
+}
+
+impl<S: 'static> Ui<S> {
+    pub fn new(view: ViewFn<S>, text: Rc<RefCell<TextSystem>>, proxy: Proxy<S>, clipboard: Clipboard) -> Self {
+        Ui {
+            core: Core::new(text, Box::new(proxy), clipboard),
+            view,
+            root: None,
+            overlays: Vec::new(),
+            shared: Shared::default(),
+            shortcuts: Vec::new(),
+            rebuilt: false,
+            scene: Scene::new(),
+            pointer: None,
+            pointer_is_touch: false,
+            mods: Modifiers::NONE,
+            last_click: None,
+            touch: None,
+            theme: Rc::new(Theme::light()),
+        }
+    }
+    pub fn needs_frame(&self) -> bool {
+        self.core.frame || self.core.rebuild || self.core.relayout
+    }
+    /// When the next frame is due if nothing else happens.
+    pub fn next_wake(&self) -> Option<f64> {
+        self.core.timers.iter().map(|t| t.at).chain(self.core.wake_at).reduce(f64::min)
+    }
+    pub fn take_commands(&mut self) -> Vec<Command> {
+        std::mem::take(&mut self.core.commands)
+    }
+    pub fn apply_settings(&mut self, s: Settings) {
+        if self.core.settings != s {
+            self.core.settings = s;
+        }
+        self.invalidate();
+    }
+    /// Rebuilds before the next frame, because the app's state may have changed.
+    pub fn invalidate(&mut self) {
+        self.core.rebuild = true;
+    }
+    /// The background behind everything the app draws.
+    pub fn background(&self) -> Color {
+        self.theme.colors.background
+    }
+    pub fn scene(&self) -> &Scene {
+        &self.scene
+    }
+    pub fn with_cx<R>(&mut self, f: impl FnOnce(&mut Cx) -> R) -> R {
+        f(&mut Cx { core: &mut self.core })
+    }
+
+    // ---- frame ---------------------------------------------------------------
+
+    /// Brings everything up to date and paints. `now` is in seconds.
+    pub fn frame(&mut self, app: &mut S, now: f64) -> &Scene {
+        self.core.now = now;
+        if self.core.wake_at.is_some_and(|w| w <= now) {
+            self.core.wake_at = None;
+        }
+        self.run_timers(app);
+        // Reacting to the new layout can ask for another pass, for example when
+        // something slides under the pointer. A few passes are plenty; anything
+        // left over is picked up by the next frame.
+        for _ in 0..4 {
+            if self.core.rebuild {
+                self.rebuild(app);
+            }
+            if !self.core.relayout {
+                break;
+            }
+            self.layout();
+            self.after_layout(app);
+        }
+        self.paint();
+        self.core.text.borrow_mut().end_frame();
+        &self.scene
+    }
+
+    fn run_timers(&mut self, app: &mut S) {
+        let now = self.core.now;
+        let mut due: Vec<_> = Vec::new();
+        self.core.timers.retain_mut(|t| {
+            if t.at > now {
+                return true;
+            }
+            due.push((t.at, std::mem::replace(&mut t.run, Box::new(()))));
+            false
+        });
+        due.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (_, run) in due {
+            match run.downcast::<LocalJob<S>>() {
+                Ok(f) => {
+                    f(app, &mut Cx { core: &mut self.core });
+                    self.core.rebuild = true;
+                }
+                Err(_) => log::error!("a timer was started for a type other than the app's state"),
+            }
+        }
+    }
+
+    fn rebuild(&mut self, app: &S) {
+        self.core.rebuild = false;
+        self.core.relayout = true;
+        self.rebuilt = true;
+        let theme = self.core.settings.theme(self.core.system_appearance);
+        if *self.theme != theme {
+            self.theme = Rc::new(theme);
+        }
+        if let Some(r) = &mut self.root {
+            r.collect_states(&mut self.shared.states);
+        }
+        for o in &mut self.overlays {
+            o.spec.content.collect_states(&mut self.shared.states);
+        }
+        self.shortcuts.clear();
+        let cx = ViewCx {
+            theme: self.theme.clone(),
+            size: self.core.window,
+            maximized: self.core.maximized,
+            active: self.core.window_active,
+        };
+        let mut root = (self.view)(app, &cx);
+        let env = Rc::new(Env::new(self.theme.clone()));
+        root.attach(ROOT, 0, &env, &mut self.core, &mut self.shared);
+        self.take_shortcuts(None);
+        self.root = Some(root);
+    }
+
+    fn take_shortcuts(&mut self, layer: Option<Id>) {
+        self.shortcuts.extend(self.shared.shortcuts.drain(..).map(|(s, a)| (layer, s, a)));
+    }
+
+    fn layout(&mut self) {
+        self.core.relayout = false;
+        let win = self.core.window;
+        if let Some(root) = &mut self.root {
+            root.do_layout(Constraints::tight(win), &mut self.core, &mut self.shared);
+            root.position(Point::ZERO);
+        }
+        self.take_shortcuts(None);
+        self.reconcile_overlays();
+        for i in 0..self.overlays.len() {
+            if self.overlays[i].leaving {
+                continue;
+            }
+            self.layout_overlay(i);
+        }
+        self.shared.states.clear();
+    }
+
+    /// Matches newly declared overlays with the ones already shown. Overlays that are
+    /// no longer declared keep their last content while they animate out.
+    fn reconcile_overlays(&mut self) {
+        let rebuilt = std::mem::take(&mut self.rebuilt);
+        let mut old = std::mem::take(&mut self.overlays);
+        if !rebuilt {
+            // Only elements created during layout can have declared something new.
+            self.overlays = old;
+            old = Vec::new();
+        }
+        let mut queue: std::collections::VecDeque<_> = std::mem::take(&mut self.shared.overlays).into();
+        while let Some((owner, env, mut spec)) = queue.pop_front() {
+            let id = owner.child(spec.key);
+            let mut prev = None;
+            if let Some(i) = old.iter().position(|o| o.id == id) {
+                prev = Some(old.remove(i));
+            } else if let Some(i) = self.overlays.iter().position(|o| o.id == id) {
+                let mut o = self.overlays.remove(i);
+                o.spec.content.collect_states(&mut self.shared.states);
+                prev = Some(o);
+            }
+            spec.content.attach(id, 0, &env, &mut self.core, &mut self.shared);
+            self.take_shortcuts(Some(id));
+            queue.extend(std::mem::take(&mut self.shared.overlays));
+            let reopened = prev.as_ref().is_some_and(|p| p.leaving);
+            let fresh = prev.is_none() || reopened;
+            let (presence, restore_focus) = match prev {
+                Some(p) => (p.presence, p.restore_focus),
+                None => (Animated::new(0.0), None),
+            };
+            self.overlays.push(Entry {
+                id,
+                owner,
+                env,
+                spec,
+                presence,
+                leaving: false,
+                pivot: Point::ZERO,
+                restore_focus,
+                fresh,
+            });
+        }
+        for mut o in old {
+            o.spec.content.restore_states(&mut self.shared.states);
+            if !o.leaving {
+                o.leaving = true;
+                if let Some(f) = o.restore_focus.take() {
+                    self.core.set_focus(Some(f), self.core.focus_visible);
+                }
+            }
+            // Below what is open now, since it is on its way out.
+            self.overlays.insert(0, o);
+        }
+    }
+
+    fn layout_overlay(&mut self, i: usize) {
+        let win = self.core.window;
+        let owner = self.overlays[i].owner;
+        let anchor = match self.overlays[i].spec.placement {
+            Placement::AnchoredTo { rect, .. } => rect,
+            _ => self.rect_of(owner).unwrap_or(rect(win.w / 2.0, win.h / 2.0, 0.0, 0.0)),
+        };
+        let o = &mut self.overlays[i];
+        let max = overlay::available(o.spec.placement, anchor, win);
+        let min = match o.spec.placement {
+            Placement::Fill => win,
+            _ if o.spec.match_width => Size::new(anchor.w.min(max.w), 0.0),
+            _ => Size::ZERO,
+        };
+        let s = o.spec.content.do_layout(Constraints::new(min, max), &mut self.core, &mut self.shared);
+        let (r, pivot) = overlay::place(o.spec.placement, anchor, s, win);
+        o.pivot = pivot;
+        o.spec.content.node.pos = r.origin();
+        o.spec.content.position(Point::ZERO);
+    }
+
+    /// Settles focus and hover once positions are known.
+    fn after_layout(&mut self, app: &mut S) {
+        // Lazily created elements may have declared overlays while being laid out.
+        if !self.shared.overlays.is_empty() {
+            self.core.relayout = true;
+        }
+        if let Some(k) = self.core.focus_key.take() {
+            let mut found = None;
+            for el in self.trees() {
+                found = found.or_else(|| find_key(el, k));
+            }
+            if let Some(id) = found {
+                self.core.set_focus(Some(id), self.core.focus_visible);
+            }
+        }
+        for i in 0..self.overlays.len() {
+            let o = &mut self.overlays[i];
+            if std::mem::take(&mut o.fresh) && o.spec.take_focus {
+                let mut order = Vec::new();
+                o.spec.content.focus_order(&mut order);
+                let prev = self.core.focus;
+                // Something inside may already have claimed focus.
+                let inside = prev.is_some_and(|f| o.spec.content.find(f).is_some());
+                if !inside {
+                    o.restore_focus = o.restore_focus.or(prev);
+                    self.core.set_focus(order.first().copied(), self.core.focus_visible);
+                }
+            }
+        }
+        if let Some(f) = self.core.focus
+            && self.find(f).is_none()
+        {
+            self.core.focus = None;
+            self.core.frame = true;
+        }
+        self.flush(app);
+        if self.pointer.is_some() {
+            self.update_hover(app);
+        }
+    }
+
+    fn paint(&mut self) {
+        self.core.frame = false;
+        self.scene.clear();
+        if let Some(r) = &mut self.root {
+            r.do_paint(Point::ZERO, &mut self.core, &mut self.scene);
+        }
+        let win = Rect::from_origin_size(Point::ZERO, self.core.window);
+        let core = &mut self.core;
+        let scene = &mut self.scene;
+        let mut removed = false;
+        for o in &mut self.overlays {
+            let target = if o.leaving { 0.0 } else { 1.0 };
+            let spring = o.spec.transition.spring(o.leaving);
+            let moving = core.animate(&mut o.presence, target, spring, o.env.theme.reduce_motion);
+            let t = o.presence.value();
+            if moving {
+                core.frame = true;
+            } else if o.leaving {
+                removed = true;
+                continue;
+            }
+            let fade = t.clamp(0.0, 1.0);
+            if o.spec.scrim > 0.0 {
+                scene.fill(win, 0.0, Color::black(o.spec.scrim * fade));
+            }
+            let r = o.spec.content.node.rect();
+            let (scale, pivot, offset, alpha) = match o.spec.transition {
+                Transition::Pop => (0.72 + 0.28 * t, o.pivot, Point::ZERO, (fade * 1.8).min(1.0)),
+                Transition::Zoom => (1.12 - 0.12 * t, r.center(), Point::ZERO, fade),
+                Transition::Fade => (1.0, Point::ZERO, Point::ZERO, fade),
+                Transition::None => (1.0, Point::ZERO, Point::ZERO, if o.leaving { 0.0 } else { 1.0 }),
+                Transition::Slide(e) => {
+                    let k = 1.0 - t;
+                    let d = match e {
+                        Edge::Top => pt(0.0, -r.bottom() * k),
+                        Edge::Bottom => pt(0.0, (win.h - r.y) * k),
+                        Edge::Left => pt(-r.right() * k, 0.0),
+                        Edge::Right => pt((win.w - r.x) * k, 0.0),
+                    };
+                    (1.0, Point::ZERO, d, 1.0)
+                }
+            };
+            let transformed = (scale - 1.0).abs() > 1.0e-4 || offset != Point::ZERO;
+            if transformed {
+                scene.push_transform(scale, pivot, offset);
+            }
+            scene.push_opacity(alpha);
+            o.spec.content.do_paint(Point::ZERO, core, scene);
+            scene.pop_opacity();
+            if transformed {
+                scene.pop_transform();
+            }
+        }
+        if removed {
+            self.overlays.retain(|o| !o.leaving || !o.presence.is_settled());
+        }
+    }
+
+    // ---- lookup --------------------------------------------------------------
+
+    fn trees(&self) -> impl Iterator<Item = &El<S>> {
+        self.root.iter().chain(self.overlays.iter().filter(|o| !o.leaving).map(|o| &o.spec.content))
+    }
+    fn tree(&self, l: Layer) -> Option<&El<S>> {
+        match l {
+            Layer::Root => self.root.as_ref(),
+            Layer::Overlay(i) => self.overlays.get(i).map(|o| &o.spec.content),
+        }
+    }
+    fn find(&self, id: Id) -> Option<&El<S>> {
+        self.trees().find_map(|t| t.find(id))
+    }
+    fn rect_of(&self, id: Id) -> Option<Rect> {
+        self.find(id).map(|e| e.node.rect())
+    }
+    fn locate(&self, id: Id) -> Option<(Layer, Vec<usize>)> {
+        let mut path = Vec::new();
+        for i in (0..self.overlays.len()).rev() {
+            if !self.overlays[i].leaving && self.overlays[i].spec.content.path_to(id, &mut path) {
+                return Some((Layer::Overlay(i), path));
+            }
+            path.clear();
+        }
+        self.root.as_ref()?.path_to(id, &mut path).then_some((Layer::Root, path))
+    }
+    /// The topmost overlay that blocks input to what is beneath it.
+    fn modal(&self) -> Option<usize> {
+        self.overlays.iter().rposition(|o| o.spec.modal && !o.leaving)
+    }
+    /// Layers that can receive input, topmost first.
+    fn reachable(&self) -> Vec<Layer> {
+        let bottom = self.modal();
+        let mut v: Vec<_> = (bottom.unwrap_or(0)..self.overlays.len())
+            .rev()
+            .filter(|i| !self.overlays[*i].leaving)
+            .map(Layer::Overlay)
+            .collect();
+        if bottom.is_none() {
+            v.push(Layer::Root);
+        }
+        v
+    }
+    fn hits(&self, p: Point) -> Vec<(Layer, Vec<usize>)> {
+        let mut out = Vec::new();
+        for l in self.reachable() {
+            if let Some(t) = self.tree(l) {
+                let mut paths = Vec::new();
+                t.hits(p, &mut Vec::new(), &mut paths);
+                out.extend(paths.into_iter().map(|p| (l, p)));
+            }
+        }
+        out
+    }
+
+    // ---- input ---------------------------------------------------------------
+
+    fn dispatch(&mut self, app: &mut S, at: &(Layer, Vec<usize>), e: &Event, bubble: bool) -> bool {
+        let mut stopped = false;
+        let tree = match at.0 {
+            Layer::Root => self.root.as_mut(),
+            Layer::Overlay(i) => self.overlays.get_mut(i).map(|o| &mut o.spec.content),
+        };
+        if let Some(t) = tree {
+            t.dispatch(&at.1, e, bubble, app, &mut self.core, &mut stopped);
+        }
+        stopped
+    }
+    fn send(&mut self, app: &mut S, id: Id, e: &Event, bubble: bool) -> bool {
+        match self.locate(id) {
+            Some(at) => self.dispatch(app, &at, e, bubble),
+            None => false,
+        }
+    }
+
+    /// Delivers the follow-ups of an event: focus changes and overlay dismissals.
+    fn flush(&mut self, app: &mut S) {
+        for _ in 0..8 {
+            let changes = std::mem::take(&mut self.core.focus_changes);
+            let dismiss = self.core.dismiss.take();
+            if changes.is_empty() && dismiss.is_none() {
+                break;
+            }
+            for (old, new) in changes {
+                if let Some(o) = old {
+                    self.send(app, o, &Event::FocusOut, false);
+                }
+                if let Some(n) = new.filter(|n| self.core.focus == Some(*n)) {
+                    self.send(app, n, &Event::FocusIn, false);
+                    if let Some(r) = self.rect_of(n) {
+                        self.send(app, n, &Event::ScrollIntoView(r), true);
+                    }
+                }
+            }
+            if let Some((mut id, chain)) = dismiss {
+                while let Some((Layer::Overlay(i), _)) = self.locate(id) {
+                    let (owner, key, menu) = {
+                        let o = &self.overlays[i];
+                        (o.owner, o.spec.key, o.spec.menu)
+                    };
+                    self.send(app, owner, &Event::OverlayDismissed(key), false);
+                    if !(chain && menu) {
+                        break;
+                    }
+                    // Continue only while the owner is itself part of a menu.
+                    match self.locate(owner) {
+                        Some((Layer::Overlay(j), _)) if self.overlays[j].spec.menu => id = owner,
+                        _ => break,
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn input(&mut self, app: &mut S, now: f64, input: Input) {
+        self.core.now = now;
+        match input {
+            Input::PointerMoved(p) => {
+                self.pointer = Some(p);
+                self.pointer_is_touch = false;
+                self.pointer_moved(app);
+            }
+            Input::PointerLeft => {
+                if self.core.capture.is_none() {
+                    self.pointer = None;
+                    self.update_hover(app);
+                }
+            }
+            Input::PointerButton { button, pressed } => self.pointer_button(app, button, pressed),
+            Input::Wheel { delta, precise, phase } => {
+                if let Some(pos) = self.pointer {
+                    self.wheel(app, WheelEvent { pos, delta, precise, phase, mods: self.mods });
+                }
+            }
+            Input::Pinch(k) => {
+                if let Some(p) = self.pointer {
+                    for at in self.hits(p) {
+                        if self.dispatch(app, &at, &Event::Pinch(p, k), true) {
+                            break;
+                        }
+                    }
+                }
+            }
+            Input::Touch { id, phase, pos } => self.touch(app, id, phase, pos),
+            Input::Modifiers(m) => self.mods = m,
+            Input::Key { event, pressed } => self.key(app, event, pressed),
+            Input::Ime(e) => {
+                if let Some(f) = self.core.focus {
+                    self.send(app, f, &Event::Ime(e), true);
+                }
+            }
+            Input::WindowActive(a) => {
+                self.core.window_active = a;
+                self.core.rebuild = true;
+                if !a {
+                    self.cancel_press(app);
+                }
+            }
+            Input::Maximized(m) => {
+                if self.core.maximized != m {
+                    self.core.maximized = m;
+                    self.core.rebuild = true;
+                }
+            }
+            Input::Resized { size, scale } => {
+                if self.core.window != size || self.core.scale != scale {
+                    self.core.window = size;
+                    self.core.scale = scale;
+                    self.core.rebuild = true;
+                }
+            }
+            Input::SystemAppearance(a) => {
+                self.core.system_appearance = a;
+                self.core.rebuild = true;
+            }
+            Input::FilesHovered(f) => {
+                let at = self.hits(self.pointer.unwrap_or_default());
+                if let Some(at) = at.first() {
+                    self.dispatch(app, at, &Event::FilesHovered(f), true);
+                }
+            }
+            Input::FilesDropped(f) => {
+                let p = self.pointer.unwrap_or(pt(self.core.window.w / 2.0, self.core.window.h / 2.0));
+                for at in self.hits(p) {
+                    if self.dispatch(app, &at, &Event::FilesDropped(p, f.clone()), true) {
+                        break;
+                    }
+                }
+            }
+            Input::Access(r) => self.access_action(app, r),
+        }
+        self.flush(app);
+    }
+
+    fn pointer_event(&self, button: PointerButton, clicks: u32) -> PointerEvent {
+        PointerEvent {
+            pos: self.pointer.unwrap_or_default(),
+            button,
+            clicks,
+            mods: self.mods,
+            touch: self.pointer_is_touch,
+        }
+    }
+
+    fn pointer_moved(&mut self, app: &mut S) {
+        self.update_hover(app);
+        let e = Event::PointerMove(self.pointer_event(PointerButton::Primary, 0));
+        if let Some(c) = self.core.capture {
+            self.send(app, c, &e, false);
+        } else if let Some(at) = self.pointer.and_then(|p| self.hits(p).into_iter().next()) {
+            self.dispatch(app, &at, &e, true);
+        }
+    }
+
+    fn update_hover(&mut self, app: &mut S) {
+        let hit = match self.pointer {
+            Some(p) if !(self.pointer_is_touch && self.touch.is_none()) => self.hits(p).into_iter().next(),
+            _ => None,
+        };
+        let mut ids = Vec::new();
+        let mut cursor = None;
+        if let Some((l, path)) = &hit
+            && let Some(mut el) = self.tree(*l)
+        {
+            ids.push(el.node.id);
+            cursor = el.w.cursor();
+            for i in path {
+                el = &el.children[*i];
+                ids.push(el.node.id);
+                if !el.node.env.disabled {
+                    cursor = el.w.cursor().or(cursor);
+                }
+            }
+        }
+        if let Some(c) = self.core.capture {
+            cursor = self.find(c).and_then(|e| e.w.cursor());
+        }
+        self.core.cursor = cursor.unwrap_or_default();
+        if ids != self.core.hover {
+            let old = std::mem::replace(&mut self.core.hover, ids.clone());
+            for id in old.iter().filter(|i| !ids.contains(i)) {
+                self.send(app, *id, &Event::PointerLeave, false);
+            }
+            for id in ids.iter().filter(|i| !old.contains(i)) {
+                self.send(app, *id, &Event::PointerEnter, false);
+            }
+            self.core.frame = true;
+        }
+    }
+
+    fn pointer_button(&mut self, app: &mut S, button: PointerButton, pressed: bool) {
+        let Some(p) = self.pointer else { return };
+        if !pressed {
+            let clicks = self.last_click.map_or(1, |c| c.3);
+            let e = Event::PointerUp(self.pointer_event(button, clicks));
+            match self.core.capture {
+                Some(c) => {
+                    self.send(app, c, &e, false);
+                    self.core.capture = None;
+                    self.core.capture_locked = false;
+                    self.core.frame = true;
+                }
+                None => {
+                    if let Some(at) = self.hits(p).into_iter().next() {
+                        self.dispatch(app, &at, &e, true);
+                    }
+                }
+            }
+            self.update_hover(app);
+            return;
+        }
+        // A second button must not start another press.
+        if self.core.capture.is_some() {
+            return;
+        }
+        let now = self.core.now;
+        let clicks = match self.last_click {
+            Some((t, q, b, n)) if now - t < 0.4 && q.distance(p) < 6.0 && b == button => n + 1,
+            _ => 1,
+        };
+        self.last_click = Some((now, p, button, clicks));
+        let hit = self.hits(p).into_iter().next();
+        if self.dismiss_outside(app, hit.as_ref().map(|h| h.0)) {
+            return;
+        }
+        self.core.focus_visible = false;
+        self.core.frame = true;
+        let e = Event::PointerDown(self.pointer_event(button, clicks));
+        let handled = hit.is_some_and(|at| self.dispatch(app, &at, &e, true));
+        let background = !handled && button == PointerButton::Primary;
+        if background && self.core.focus.is_some() && self.modal().is_none() {
+            self.core.set_focus(None, false);
+        }
+    }
+
+    /// Closes overlays above the one that was clicked. Returns whether the click was
+    /// used up by doing so.
+    fn dismiss_outside(&mut self, app: &mut S, hit: Option<Layer>) -> bool {
+        let mut swallowed = false;
+        for i in (0..self.overlays.len()).rev() {
+            if hit == Some(Layer::Overlay(i)) {
+                break;
+            }
+            let o = &self.overlays[i];
+            if o.leaving {
+                continue;
+            }
+            // Clicks on plain content inside the overlay are not outside clicks.
+            let inside = self.pointer.is_some_and(|p| o.spec.content.node.rect().contains(p));
+            if inside {
+                break;
+            }
+            let modal = o.spec.modal;
+            if o.spec.dismissable {
+                let (owner, key) = (o.owner, o.spec.key);
+                self.send(app, owner, &Event::OverlayDismissed(key), false);
+            }
+            if modal {
+                swallowed = true;
+                if !self.overlays[i].spec.menu {
+                    break;
+                }
+            }
+        }
+        swallowed
+    }
+
+    fn cancel_press(&mut self, app: &mut S) {
+        if let Some(c) = self.core.capture.take() {
+            self.send(app, c, &Event::PointerCancel, false);
+        }
+        self.core.capture_locked = false;
+        self.core.frame = true;
+    }
+
+    fn wheel(&mut self, app: &mut S, e: WheelEvent) {
+        // Bars floating over a list let the list scroll.
+        for at in self.hits(e.pos) {
+            if self.dispatch(app, &at, &Event::Wheel(e), true) {
+                break;
+            }
+        }
+        self.update_hover(app);
+    }
+
+    fn touch(&mut self, app: &mut S, id: u64, phase: TouchPhase, pos: Point) {
+        if self.touch.as_ref().is_some_and(|t| t.id != id) {
+            return;
+        }
+        let now = self.core.now;
+        self.pointer = Some(pos);
+        self.pointer_is_touch = true;
+        let wheel = |delta, phase, mods| WheelEvent { pos, delta, precise: true, phase, mods };
+        match phase {
+            TouchPhase::Down => {
+                self.touch = Some(TouchState {
+                    id,
+                    start: pos,
+                    last: pos,
+                    last_time: now,
+                    velocity: Point::ZERO,
+                    panning: false,
+                });
+                self.update_hover(app);
+                self.pointer_button(app, PointerButton::Primary, true);
+            }
+            TouchPhase::Move => {
+                let Some(t) = &mut self.touch else { return };
+                let delta = pos - t.last;
+                let dt = (now - t.last_time).max(0.001) as f32;
+                t.velocity = t.velocity.lerp(delta / dt, 0.4);
+                (t.last, t.last_time) = (pos, now);
+                let start = t.start;
+                let begin = !t.panning && !self.core.capture_locked && start.distance(pos) > 9.0;
+                t.panning |= begin;
+                let panning = t.panning;
+                if begin {
+                    self.cancel_press(app);
+                    self.wheel(app, wheel(Point::ZERO, WheelPhase::Began, self.mods));
+                }
+                if panning {
+                    self.wheel(app, wheel(delta, WheelPhase::Moved, self.mods));
+                } else {
+                    self.pointer_moved(app);
+                }
+            }
+            TouchPhase::Up | TouchPhase::Cancel => {
+                let Some(t) = self.touch.take() else { return };
+                if t.panning {
+                    // A finger that rested before lifting does not fling.
+                    let v = if now - t.last_time > 0.08 { Point::ZERO } else { t.velocity };
+                    self.wheel(app, wheel(v, WheelPhase::Ended, self.mods));
+                } else if phase == TouchPhase::Up {
+                    self.pointer_button(app, PointerButton::Primary, false);
+                } else {
+                    self.cancel_press(app);
+                }
+                // Fingers do not hover.
+                self.pointer = None;
+                self.update_hover(app);
+            }
+        }
+    }
+
+    fn key(&mut self, app: &mut S, e: KeyEvent, pressed: bool) {
+        let target =
+            self.core.focus.and_then(|f| self.locate(f)).or_else(|| self.reachable().first().map(|l| (*l, Vec::new())));
+        if !pressed {
+            if let Some(at) = target {
+                self.dispatch(app, &at, &Event::KeyUp(e), true);
+            }
+            return;
+        }
+        if let Some(at) = target
+            && self.dispatch(app, &at, &Event::KeyDown(e.clone()), true)
+        {
+            return;
+        }
+        if e.is(NamedKey::Tab) && !e.mods.ctrl && !e.mods.alt && !e.mods.meta {
+            self.move_focus(e.mods.shift);
+            return;
+        }
+        if e.is(NamedKey::Escape) {
+            let top = self.overlays.iter().rev().find(|o| !o.leaving && o.spec.dismissable);
+            if let Some((owner, key)) = top.map(|o| (o.owner, o.spec.key)) {
+                self.send(app, owner, &Event::OverlayDismissed(key), false);
+                return;
+            }
+        }
+        let modal = self.modal();
+        let allowed = |layer: &Option<Id>| match (modal, layer) {
+            (None, _) => true,
+            (Some(_), None) => false,
+            (Some(m), Some(id)) => self.overlays[m..].iter().any(|o| o.id == *id),
+        };
+        let hit = self.shortcuts.iter().find(|(l, s, _)| allowed(l) && s.matches(&e)).map(|s| s.2.clone());
+        if let Some(a) = hit {
+            a(app, &mut Cx { core: &mut self.core });
+            self.core.rebuild = true;
+        }
+    }
+
+    fn move_focus(&mut self, back: bool) {
+        let mut order = Vec::new();
+        for l in self.reachable().into_iter().rev() {
+            if let Some(t) = self.tree(l) {
+                t.focus_order(&mut order);
+            }
+        }
+        if order.is_empty() {
+            return;
+        }
+        let n = order.len();
+        let next = match self.core.focus.and_then(|f| order.iter().position(|i| *i == f)) {
+            Some(i) if back => (i + n - 1) % n,
+            Some(i) => (i + 1) % n,
+            None if back => n - 1,
+            None => 0,
+        };
+        self.core.set_focus(Some(order[next]), true);
+    }
+
+    // ---- accessibility -------------------------------------------------------
+
+    fn access_action(&mut self, app: &mut S, r: accesskit::ActionRequest) {
+        use accesskit::{Action, ActionData};
+        let id = Id(r.target_node.0 as u64);
+        let e = match (r.action, r.data) {
+            (Action::Focus, _) => {
+                self.core.set_focus(Some(id), true);
+                return;
+            }
+            (Action::Blur, _) => {
+                self.core.set_focus(None, false);
+                return;
+            }
+            (Action::Click | Action::Expand | Action::Collapse, _) => Event::Activate,
+            (Action::Increment, _) => Event::Increment,
+            (Action::Decrement, _) => Event::Decrement,
+            (Action::SetValue | Action::ReplaceSelectedText, Some(ActionData::Value(v))) => Event::SetValue(v.into()),
+            (Action::SetValue, Some(ActionData::NumericValue(v))) => Event::SetValue(v.to_string()),
+            (Action::ScrollIntoView, _) => {
+                if let Some(r) = self.rect_of(id) {
+                    self.send(app, id, &Event::ScrollIntoView(r), true);
+                }
+                return;
+            }
+            _ => return,
+        };
+        self.send(app, id, &e, false);
+    }
+
+    /// Describes the whole window to assistive technology.
+    pub fn access_tree(&self, title: &str) -> accesskit::TreeUpdate {
+        use accesskit::{Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
+        let mut nodes = Vec::new();
+        let mut top = Vec::new();
+        for l in self.reachable().into_iter().rev() {
+            if let Some(t) = self.tree(l) {
+                access_nodes(t, self.core.scale, &mut nodes, &mut top);
+            }
+        }
+        let mut root = Node::new(Role::Window);
+        root.set_label(title);
+        root.set_children(top);
+        let known = |id: Id| nodes.iter().any(|(n, _): &(NodeId, Node)| n.0 as u64 == id.0);
+        let focus = self.core.focus.filter(|f| known(*f)).unwrap_or(ROOT);
+        nodes.push((NodeId(ROOT.0 as _), root));
+        TreeUpdate {
+            nodes,
+            tree: Some(TreeInfo::new(NodeId(ROOT.0 as _))),
+            tree_id: TreeId::ROOT,
+            focus: NodeId(focus.0 as _),
+        }
+    }
+}
+
+fn access_nodes<S: 'static>(
+    el: &El<S>,
+    scale: f32,
+    nodes: &mut Vec<(accesskit::NodeId, accesskit::Node)>,
+    parent: &mut Vec<accesskit::NodeId>,
+) {
+    let cx = crate::el::AccessCx { env: &el.node.env };
+    let own = el.w.access(&cx);
+    let mut kids = Vec::new();
+    if !el.w.inert() {
+        for c in &el.children {
+            access_nodes(c, scale, nodes, if own.is_some() { &mut kids } else { &mut *parent });
+        }
+    }
+    if let Some(mut n) = own {
+        let r = el.node.rect();
+        let k = scale as f64;
+        n.set_bounds(accesskit::Rect {
+            x0: r.x as f64 * k,
+            y0: r.y as f64 * k,
+            x1: r.right() as f64 * k,
+            y1: r.bottom() as f64 * k,
+        });
+        if !kids.is_empty() {
+            n.set_children(kids);
+        }
+        if el.w.focusable() && !el.node.env.disabled {
+            n.add_action(accesskit::Action::Focus);
+        }
+        let id = accesskit::NodeId(el.node.id.0 as _);
+        nodes.push((id, n));
+        parent.push(id);
+    }
+}
+
+fn find_key<S: 'static>(el: &El<S>, k: u64) -> Option<Id> {
+    if el.key == Some(k) {
+        // The key may be on a wrapper such as padding; focus what is inside.
+        let mut order = Vec::new();
+        el.focus_order(&mut order);
+        return order.first().copied();
+    }
+    el.children.iter().find_map(|c| find_key(c, k))
+}

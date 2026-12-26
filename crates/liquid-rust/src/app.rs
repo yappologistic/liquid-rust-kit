@@ -1,0 +1,675 @@
+//! The native window shell for macOS, Windows and Linux.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
+
+use winit::application::ApplicationHandler;
+use winit::dpi::{LogicalPosition, LogicalSize};
+use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::window::{Fullscreen, ResizeDirection, Window, WindowId};
+
+use crate::core::{Clipboard, Command, Cx, Input, Proxy, TouchPhase};
+use crate::event::{ImeEvent, KeyEvent, Modifiers, PointerButton, WheelPhase};
+use crate::ui::{Ui, ViewCx, ViewFn};
+use crate::{
+    Appearance, Color, Edge, El, Gpu, GpuError, Rect, Renderer, Settings, Size, TextSystem, WindowSurface, pt,
+};
+
+/// Who draws the title bar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TitleBar {
+    /// The operating system.
+    #[default]
+    System,
+    /// The app. Content reaches the top of the window. On macOS the standard window
+    /// buttons stay in place; elsewhere the app provides its own.
+    Integrated,
+}
+
+/// What shows through where the app draws nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Backdrop {
+    /// The theme's background colour.
+    #[default]
+    Solid,
+    /// The blurred desktop, where the system supports it: vibrancy on macOS, Mica or
+    /// Acrylic on Windows, and compositor blur on some Linux desktops. Falls back to
+    /// a translucent background.
+    Blurred,
+    /// Nothing at all.
+    Transparent,
+}
+
+#[derive(Clone, Debug)]
+pub struct WindowOptions {
+    pub title: String,
+    pub size: Size,
+    pub min_size: Size,
+    pub resizable: bool,
+    pub title_bar: TitleBar,
+    pub backdrop: Backdrop,
+}
+impl Default for WindowOptions {
+    fn default() -> Self {
+        WindowOptions {
+            title: "App".into(),
+            size: Size::new(960.0, 640.0),
+            min_size: Size::new(320.0, 240.0),
+            resizable: true,
+            title_bar: TitleBar::System,
+            backdrop: Backdrop::Solid,
+        }
+    }
+}
+
+type Job<S> = Box<dyn FnOnce(&mut S, &mut Cx) + Send>;
+type Start<S> = Box<dyn FnOnce(&mut S, &mut Cx)>;
+
+/// An application: its state, and the windows that show it.
+///
+/// ```no_run
+/// use liquid_rust::*;
+///
+/// App::new(0, |count: &i32, _| {
+///     button(format!("Pressed {count} times")).on_press(|c, _| *c += 1).center()
+/// })
+/// .title("Counter")
+/// .run()
+/// .unwrap();
+/// ```
+pub struct App<S: 'static> {
+    state: S,
+    main: (ViewFn<S>, WindowOptions),
+    others: HashMap<String, (ViewFn<S>, WindowOptions)>,
+    settings: Settings,
+    fonts: Vec<Vec<u8>>,
+    start: Option<Start<S>>,
+}
+
+#[derive(Debug)]
+pub enum AppError {
+    /// The window system is not available.
+    EventLoop(winit::error::EventLoopError),
+    Window(String),
+    Gpu(GpuError),
+}
+impl std::fmt::Display for AppError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            AppError::EventLoop(e) => write!(f, "could not connect to the window system: {e}"),
+            AppError::Window(e) => write!(f, "could not open a window: {e}"),
+            AppError::Gpu(e) => e.fmt(f),
+        }
+    }
+}
+impl std::error::Error for AppError {}
+
+impl<S: 'static> App<S> {
+    pub fn new(state: S, view: impl Fn(&S, &ViewCx) -> El<S> + 'static) -> Self {
+        App {
+            state,
+            main: (Rc::new(view), WindowOptions::default()),
+            others: HashMap::new(),
+            settings: Settings::default(),
+            fonts: Vec::new(),
+            start: None,
+        }
+    }
+    pub fn title(mut self, t: impl Into<String>) -> Self {
+        self.main.1.title = t.into();
+        self
+    }
+    pub fn size(mut self, w: f32, h: f32) -> Self {
+        self.main.1.size = Size::new(w, h);
+        self
+    }
+    pub fn min_size(mut self, w: f32, h: f32) -> Self {
+        self.main.1.min_size = Size::new(w, h);
+        self
+    }
+    /// Lets the app draw its own title bar.
+    pub fn integrated_title_bar(mut self) -> Self {
+        self.main.1.title_bar = TitleBar::Integrated;
+        self
+    }
+    pub fn backdrop(mut self, b: Backdrop) -> Self {
+        self.main.1.backdrop = b;
+        self
+    }
+    /// All options of the main window at once.
+    pub fn options(mut self, o: WindowOptions) -> Self {
+        self.main.1 = o;
+        self
+    }
+    /// Registers another window, to be shown with [`Cx::open_window`].
+    pub fn window(
+        mut self,
+        name: impl Into<String>,
+        options: WindowOptions,
+        view: impl Fn(&S, &ViewCx) -> El<S> + 'static,
+    ) -> Self {
+        self.others.insert(name.into(), (Rc::new(view), options));
+        self
+    }
+    pub fn settings(mut self, s: Settings) -> Self {
+        self.settings = s;
+        self
+    }
+    pub fn accent(mut self, c: Color) -> Self {
+        self.settings.accent = Some(c);
+        self
+    }
+    /// Makes a font file available through [`FontFace::Named`](crate::FontFace).
+    pub fn font(mut self, data: Vec<u8>) -> Self {
+        self.fonts.push(data);
+        self
+    }
+    /// Runs once before the first frame, for example to start background work.
+    pub fn on_start(mut self, f: impl FnOnce(&mut S, &mut Cx) + 'static) -> Self {
+        self.start = Some(Box::new(f));
+        self
+    }
+    /// Shows the main window and runs until the last window is closed.
+    pub fn run(self) -> Result<(), AppError> {
+        let event_loop = EventLoop::<UserEvent>::with_user_event().build().map_err(AppError::EventLoop)?;
+        let wake = event_loop.create_proxy();
+        let (proxy, jobs) = Proxy::new(Arc::new({
+            let wake = wake.clone();
+            move || drop(wake.send_event(UserEvent::Wake))
+        }));
+        let mut text = TextSystem::new();
+        for f in self.fonts {
+            if text.register_font(f).is_empty() {
+                log::warn!("a font passed to App::font could not be read");
+            }
+        }
+        let mut shell = Shell {
+            state: self.state,
+            main: self.main,
+            others: self.others,
+            settings: self.settings,
+            start: self.start,
+            windows: HashMap::new(),
+            gpu: None,
+            instance: None,
+            text: Rc::new(RefCell::new(text)),
+            clipboard: Clipboard::system(),
+            proxy,
+            jobs,
+            wake,
+            epoch: Instant::now(),
+            error: None,
+        };
+        event_loop.run_app(&mut shell).map_err(AppError::EventLoop)?;
+        shell.error.map_or(Ok(()), Err)
+    }
+}
+
+enum UserEvent {
+    Wake,
+    Access(accesskit_winit::Event),
+}
+impl From<accesskit_winit::Event> for UserEvent {
+    fn from(e: accesskit_winit::Event) -> Self {
+        UserEvent::Access(e)
+    }
+}
+
+struct Win<S: 'static> {
+    // Dropped before the window it belongs to.
+    surface: WindowSurface,
+    renderer: Renderer,
+    access: accesskit_winit::Adapter,
+    access_active: bool,
+    ui: Ui<S>,
+    name: Option<String>,
+    options: WindowOptions,
+    title: String,
+    ime_area: Option<Rect>,
+    cursor: crate::Cursor,
+    mods: Modifiers,
+    touches: usize,
+    shown: bool,
+    window: Arc<Window>,
+}
+
+struct Shell<S: 'static> {
+    state: S,
+    main: (ViewFn<S>, WindowOptions),
+    others: HashMap<String, (ViewFn<S>, WindowOptions)>,
+    settings: Settings,
+    start: Option<Start<S>>,
+    windows: HashMap<WindowId, Win<S>>,
+    gpu: Option<Gpu>,
+    instance: Option<wgpu::Instance>,
+    text: Rc<RefCell<TextSystem>>,
+    clipboard: Clipboard,
+    proxy: Proxy<S>,
+    jobs: Receiver<Job<S>>,
+    wake: EventLoopProxy<UserEvent>,
+    epoch: Instant,
+    error: Option<AppError>,
+}
+
+use liquid_render::wgpu;
+
+impl<S: 'static> Shell<S> {
+    fn now(&self) -> f64 {
+        self.epoch.elapsed().as_secs_f64()
+    }
+
+    fn open(&mut self, el: &ActiveEventLoop, name: Option<String>) -> Result<(), AppError> {
+        if let Some(w) = self.windows.values().find(|w| w.name == name) {
+            w.window.set_minimized(false);
+            w.window.focus_window();
+            return Ok(());
+        }
+        let (view, options) = match &name {
+            None => self.main.clone(),
+            Some(n) => match self.others.get(n) {
+                Some(w) => w.clone(),
+                None => {
+                    log::error!("no window is registered as {n:?}");
+                    return Ok(());
+                }
+            },
+        };
+        let transparent = options.backdrop != Backdrop::Solid;
+        let mut attrs = Window::default_attributes()
+            .with_title(options.title.clone())
+            .with_inner_size(LogicalSize::new(options.size.w, options.size.h))
+            .with_min_inner_size(LogicalSize::new(options.min_size.w, options.min_size.h))
+            .with_resizable(options.resizable)
+            .with_transparent(transparent)
+            .with_blur(options.backdrop == Backdrop::Blurred)
+            // Shown after the first frame, so that it never flashes empty.
+            .with_visible(false);
+        if options.title_bar == TitleBar::Integrated {
+            attrs = integrated(attrs);
+        }
+        let window = Arc::new(el.create_window(attrs).map_err(|e| AppError::Window(e.to_string()))?);
+        let access = accesskit_winit::Adapter::with_event_loop_proxy(el, &window, self.wake.clone());
+
+        let instance = self
+            .instance
+            .get_or_insert_with(|| {
+                wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(
+                    el.owned_display_handle(),
+                )))
+            })
+            .clone();
+        let surface = instance.create_surface(window.clone()).map_err(|e| AppError::Window(e.to_string()))?;
+        let gpu = match &self.gpu {
+            Some(g) => g.clone(),
+            None => {
+                let g = Gpu::new(instance, Some(&surface)).map_err(AppError::Gpu)?;
+                self.gpu = Some(g.clone());
+                g
+            }
+        };
+        let renderer = Renderer::new(&gpu);
+        let px = window.inner_size();
+        let surface =
+            WindowSurface::new(&gpu, &renderer, surface, px.width, px.height, transparent).map_err(AppError::Gpu)?;
+
+        let mut ui = Ui::new(view, self.text.clone(), self.proxy.clone(), self.clipboard.clone());
+        ui.apply_settings(self.settings.clone());
+        ui.core.system_appearance = appearance(window.theme());
+        let scale = window.scale_factor() as f32;
+        let size = Size::new(px.width as f32 / scale, px.height as f32 / scale);
+        ui.input(&mut self.state, self.epoch.elapsed().as_secs_f64(), Input::Resized { size, scale });
+        window.request_redraw();
+        self.windows.insert(
+            window.id(),
+            Win {
+                surface,
+                renderer,
+                access,
+                access_active: false,
+                ui,
+                name,
+                title: options.title.clone(),
+                options,
+                ime_area: None,
+                cursor: Default::default(),
+                mods: Modifiers::NONE,
+                touches: 0,
+                shown: false,
+                window,
+            },
+        );
+        Ok(())
+    }
+
+    fn fail(&mut self, el: &ActiveEventLoop, e: AppError) {
+        log::error!("{e}");
+        self.error = Some(e);
+        el.exit();
+    }
+
+    fn redraw(&mut self, el: &ActiveEventLoop, id: WindowId) {
+        let now = self.now();
+        let Some(w) = self.windows.get_mut(&id) else { return };
+        w.ui.frame(&mut self.state, now);
+        let clear = match w.options.backdrop {
+            Backdrop::Solid => w.ui.background(),
+            Backdrop::Blurred => w.ui.background().alpha(0.62),
+            Backdrop::Transparent => Color::TRANSPARENT,
+        };
+        let scale = w.ui.core.scale;
+        let window = w.window.clone();
+        let drawn = w.renderer.render(&mut w.surface, w.ui.scene(), scale, clear, || window.pre_present_notify());
+        match drawn {
+            Ok(_) => {}
+            Err(e) => return self.fail(el, AppError::Gpu(e)),
+        }
+        if !w.shown {
+            w.shown = true;
+            w.window.set_visible(true);
+            // Some systems discard what was drawn while hidden.
+            w.window.request_redraw();
+        }
+        if w.access_active {
+            let (ui, title) = (&w.ui, &w.title);
+            w.access.update_if_active(|| ui.access_tree(title));
+        }
+        if w.cursor != w.ui.core.cursor {
+            w.cursor = w.ui.core.cursor;
+            w.window.set_cursor(w.cursor);
+        }
+        if w.ime_area != w.ui.core.ime_area {
+            w.ime_area = w.ui.core.ime_area;
+            w.window.set_ime_allowed(w.ime_area.is_some());
+            if let Some(r) = w.ime_area {
+                w.window.set_ime_cursor_area(LogicalPosition::new(r.x, r.y), LogicalSize::new(r.w, r.h));
+            }
+        }
+        // Presenting waits for the display, which paces animations.
+        if w.ui.needs_frame() && drawn.is_ok_and(|d| d) {
+            w.window.request_redraw();
+        }
+        self.run_commands(el, id);
+    }
+
+    fn run_commands(&mut self, el: &ActiveEventLoop, id: WindowId) {
+        let Some(w) = self.windows.get_mut(&id) else { return };
+        for c in w.ui.take_commands() {
+            let Some(w) = self.windows.get_mut(&id) else { return };
+            match c {
+                Command::CloseWindow => self.close(el, id),
+                Command::Minimize => w.window.set_minimized(true),
+                Command::ToggleMaximize => w.window.set_maximized(!w.window.is_maximized()),
+                Command::ToggleFullscreen => {
+                    let on = w.window.fullscreen().is_none();
+                    w.window.set_fullscreen(on.then_some(Fullscreen::Borderless(None)));
+                }
+                Command::DragWindow => log_err(w.window.drag_window()),
+                Command::ResizeWindow(h, v) => {
+                    if let Some(d) = direction(h, v) {
+                        log_err(w.window.drag_resize_window(d));
+                    }
+                }
+                Command::SetTitle(t) => {
+                    w.window.set_title(&t);
+                    w.title = t;
+                }
+                Command::OpenWindow(n) => {
+                    if let Err(e) = self.open(el, Some(n)) {
+                        self.fail(el, e);
+                    }
+                }
+                Command::Settings(s) => {
+                    self.settings = s.clone();
+                    for w in self.windows.values_mut() {
+                        w.ui.apply_settings(s.clone());
+                        w.window.request_redraw();
+                    }
+                }
+                Command::Quit => el.exit(),
+            }
+        }
+    }
+
+    fn close(&mut self, el: &ActiveEventLoop, id: WindowId) {
+        self.windows.remove(&id);
+        if self.windows.is_empty() {
+            el.exit();
+        }
+    }
+
+    /// Runs updates sent from other threads.
+    fn run_jobs(&mut self) {
+        let mut any = false;
+        while let Ok(j) = self.jobs.try_recv() {
+            let Some(w) = self.windows.values_mut().next() else { return };
+            let state = &mut self.state;
+            w.ui.with_cx(|cx| j(state, cx));
+            any = true;
+        }
+        if any {
+            self.refresh_all();
+        }
+    }
+    /// All windows show the same state, so a change may concern any of them.
+    fn refresh_all(&mut self) {
+        for w in self.windows.values_mut() {
+            w.ui.invalidate();
+            w.window.request_redraw();
+        }
+    }
+
+    fn input(&mut self, el: &ActiveEventLoop, id: WindowId, i: Input) {
+        let now = self.now();
+        let Some(w) = self.windows.get_mut(&id) else { return };
+        let was_dirty = w.ui.core.rebuild;
+        w.ui.input(&mut self.state, now, i);
+        let changed = w.ui.core.rebuild && !was_dirty;
+        if w.ui.needs_frame() {
+            w.window.request_redraw();
+        }
+        if changed && self.windows.len() > 1 {
+            self.refresh_all();
+        }
+        // Some requests, such as moving the window, only work right away.
+        self.run_commands(el, id);
+    }
+}
+
+impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
+    fn resumed(&mut self, el: &ActiveEventLoop) {
+        if !self.windows.is_empty() {
+            return;
+        }
+        if let Err(e) = self.open(el, None) {
+            return self.fail(el, e);
+        }
+        if let (Some(f), Some(w)) = (self.start.take(), self.windows.values_mut().next()) {
+            let state = &mut self.state;
+            w.ui.with_cx(|cx| f(state, cx));
+            w.ui.invalidate();
+        }
+    }
+
+    fn new_events(&mut self, _: &ActiveEventLoop, cause: StartCause) {
+        if matches!(cause, StartCause::ResumeTimeReached { .. }) {
+            let now = self.now();
+            for w in self.windows.values().filter(|w| w.ui.next_wake().is_some_and(|t| t <= now + 0.001)) {
+                w.window.request_redraw();
+            }
+        }
+    }
+
+    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        let next = self.windows.values().filter_map(|w| w.ui.next_wake()).reduce(f64::min);
+        el.set_control_flow(match next {
+            Some(t) => ControlFlow::WaitUntil(self.epoch + Duration::from_secs_f64(t.max(0.0))),
+            None => ControlFlow::Wait,
+        });
+    }
+
+    fn user_event(&mut self, el: &ActiveEventLoop, e: UserEvent) {
+        match e {
+            UserEvent::Wake => self.run_jobs(),
+            UserEvent::Access(e) => {
+                use accesskit_winit::WindowEvent as W;
+                let Some(w) = self.windows.get_mut(&e.window_id) else { return };
+                match e.window_event {
+                    W::InitialTreeRequested => {
+                        w.access_active = true;
+                        let (ui, title) = (&w.ui, &w.title);
+                        w.access.update_if_active(|| ui.access_tree(title));
+                    }
+                    W::ActionRequested(r) => self.input(el, e.window_id, Input::Access(r)),
+                    W::AccessibilityDeactivated => w.access_active = false,
+                }
+            }
+        }
+    }
+
+    fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, e: WindowEvent) {
+        let Some(w) = self.windows.get_mut(&id) else { return };
+        w.access.process_event(&w.window, &e);
+        let scale = w.window.scale_factor();
+        let logical = |p: winit::dpi::PhysicalPosition<f64>| {
+            let p = p.to_logical::<f32>(scale);
+            pt(p.x, p.y)
+        };
+        let input = match e {
+            WindowEvent::RedrawRequested => return self.redraw(el, id),
+            WindowEvent::CloseRequested => return self.close(el, id),
+            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                let px = w.window.inner_size();
+                if px.width == 0 || px.height == 0 {
+                    return;
+                }
+                w.surface.resize(px.width, px.height);
+                let k = scale as f32;
+                w.window.request_redraw();
+                let maximized = w.window.is_maximized();
+                let size = Size::new(px.width as f32 / k, px.height as f32 / k);
+                self.input(el, id, Input::Maximized(maximized));
+                Input::Resized { size, scale: k }
+            }
+            WindowEvent::ThemeChanged(t) => Input::SystemAppearance(appearance(Some(t))),
+            WindowEvent::Focused(a) => Input::WindowActive(a),
+            WindowEvent::CursorMoved { position, .. } => {
+                if w.touches > 0 {
+                    return;
+                }
+                Input::PointerMoved(logical(position))
+            }
+            WindowEvent::CursorLeft { .. } => Input::PointerLeft,
+            WindowEvent::MouseInput { state, button, .. } => {
+                let button = match button {
+                    MouseButton::Left => PointerButton::Primary,
+                    MouseButton::Right => PointerButton::Secondary,
+                    MouseButton::Middle => PointerButton::Middle,
+                    MouseButton::Back => PointerButton::Back,
+                    MouseButton::Forward => PointerButton::Forward,
+                    MouseButton::Other(_) => return,
+                };
+                Input::PointerButton { button, pressed: state == ElementState::Pressed }
+            }
+            WindowEvent::MouseWheel { delta, phase, .. } => {
+                use winit::event::TouchPhase as T;
+                let phase = match phase {
+                    T::Started => WheelPhase::Began,
+                    T::Moved => WheelPhase::Moved,
+                    T::Ended | T::Cancelled => WheelPhase::Ended,
+                };
+                match delta {
+                    MouseScrollDelta::LineDelta(x, y) => {
+                        Input::Wheel { delta: pt(x * 60.0, y * 60.0), precise: false, phase: WheelPhase::Moved }
+                    }
+                    MouseScrollDelta::PixelDelta(p) => Input::Wheel { delta: logical(p), precise: true, phase },
+                }
+            }
+            WindowEvent::PinchGesture { delta, .. } => Input::Pinch(delta as f32),
+            WindowEvent::Touch(t) => {
+                use winit::event::TouchPhase as T;
+                let phase = match t.phase {
+                    T::Started => TouchPhase::Down,
+                    T::Moved => TouchPhase::Move,
+                    T::Ended => TouchPhase::Up,
+                    T::Cancelled => TouchPhase::Cancel,
+                };
+                match t.phase {
+                    T::Started => w.touches += 1,
+                    T::Ended | T::Cancelled => w.touches = w.touches.saturating_sub(1),
+                    T::Moved => {}
+                }
+                Input::Touch { id: t.id, phase, pos: logical(t.location) }
+            }
+            WindowEvent::ModifiersChanged(m) => {
+                let s = m.state();
+                w.mods =
+                    Modifiers { shift: s.shift_key(), ctrl: s.control_key(), alt: s.alt_key(), meta: s.super_key() };
+                Input::Modifiers(w.mods)
+            }
+            WindowEvent::KeyboardInput { event, is_synthetic, .. } => {
+                if is_synthetic {
+                    return;
+                }
+                let e = KeyEvent {
+                    key: event.logical_key,
+                    text: event.text.map(|t| t.to_string()),
+                    mods: w.mods,
+                    repeat: event.repeat,
+                };
+                Input::Key { event: e, pressed: event.state == ElementState::Pressed }
+            }
+            WindowEvent::Ime(Ime::Preedit(t, c)) => Input::Ime(ImeEvent::Preedit(t, c)),
+            WindowEvent::Ime(Ime::Commit(t)) => Input::Ime(ImeEvent::Commit(t)),
+            WindowEvent::HoveredFile(p) => Input::FilesHovered(vec![p]),
+            WindowEvent::HoveredFileCancelled => Input::FilesHovered(Vec::new()),
+            WindowEvent::DroppedFile(p) => Input::FilesDropped(vec![p]),
+            _ => return,
+        };
+        self.input(el, id, input);
+    }
+}
+
+fn log_err<E: std::fmt::Display>(r: Result<(), E>) {
+    if let Err(e) = r {
+        log::warn!("the window system refused a request: {e}");
+    }
+}
+fn appearance(t: Option<winit::window::Theme>) -> Appearance {
+    match t {
+        Some(winit::window::Theme::Dark) => Appearance::Dark,
+        _ => Appearance::Light,
+    }
+}
+fn direction(h: Option<Edge>, v: Option<Edge>) -> Option<ResizeDirection> {
+    use Edge::*;
+    Some(match (h, v) {
+        (Some(Left), Some(Top)) => ResizeDirection::NorthWest,
+        (Some(Right), Some(Top)) => ResizeDirection::NorthEast,
+        (Some(Left), Some(Bottom)) => ResizeDirection::SouthWest,
+        (Some(Right), Some(Bottom)) => ResizeDirection::SouthEast,
+        (Some(Left), _) => ResizeDirection::West,
+        (Some(Right), _) => ResizeDirection::East,
+        (_, Some(Top)) => ResizeDirection::North,
+        (_, Some(Bottom)) => ResizeDirection::South,
+        _ => return None,
+    })
+}
+#[cfg(target_os = "macos")]
+fn integrated(a: winit::window::WindowAttributes) -> winit::window::WindowAttributes {
+    use winit::platform::macos::WindowAttributesExtMacOS;
+    a.with_titlebar_transparent(true).with_title_hidden(true).with_fullsize_content_view(true)
+}
+#[cfg(windows)]
+fn integrated(a: winit::window::WindowAttributes) -> winit::window::WindowAttributes {
+    use winit::platform::windows::WindowAttributesExtWindows;
+    a.with_decorations(false).with_undecorated_shadow(true)
+}
+#[cfg(not(any(target_os = "macos", windows)))]
+fn integrated(a: winit::window::WindowAttributes) -> winit::window::WindowAttributes {
+    a.with_decorations(false)
+}

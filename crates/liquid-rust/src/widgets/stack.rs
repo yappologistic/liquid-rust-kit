@@ -1,0 +1,364 @@
+//! Layout containers.
+
+use crate::{
+    Align, Children, Color, Constraints, El, Insets, LayoutCx, PaintCx, Point, Rect, Size, View, Widget, pt, rect, size,
+};
+
+/// How children are spread along a row or column.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Justify {
+    #[default]
+    Start,
+    Center,
+    End,
+    /// The first and last child touch the ends.
+    SpaceBetween,
+}
+
+/// Arranges children in a line. Create one with [`row`] or [`column`].
+///
+/// Children get their natural size. If they do not fit, the largest ones give way
+/// first. Children with [`flex`](View::flex) share whatever space is left.
+pub struct Stack<S: 'static> {
+    horizontal: bool,
+    gap: f32,
+    align: Align,
+    justify: Justify,
+    children: Vec<El<S>>,
+}
+
+/// Places children next to each other, vertically centred.
+pub fn row<S: 'static>(children: impl Children<S>) -> Stack<S> {
+    Stack {
+        horizontal: true,
+        gap: 8.0,
+        align: Align::Center,
+        justify: Justify::Start,
+        children: children.into_children(),
+    }
+}
+/// Places children one below the other, aligned to the leading edge.
+pub fn column<S: 'static>(children: impl Children<S>) -> Stack<S> {
+    Stack { horizontal: false, align: Align::Start, ..row(children) }
+}
+
+impl<S: 'static> Stack<S> {
+    /// Space between children. The default is 8.
+    pub fn gap(mut self, g: f32) -> Self {
+        self.gap = g;
+        self
+    }
+    /// Position of children across the stack.
+    pub fn items(mut self, a: Align) -> Self {
+        self.align = a;
+        self
+    }
+    /// Position of children along the stack.
+    pub fn justify(mut self, j: Justify) -> Self {
+        self.justify = j;
+        self
+    }
+    pub fn child(mut self, v: impl View<S>) -> Self {
+        self.children.push(v.el());
+        self
+    }
+    pub fn children(mut self, v: impl Children<S>) -> Self {
+        self.children.extend(v.into_children());
+        self
+    }
+}
+impl<S: 'static> View<S> for Stack<S> {
+    fn el(self) -> El<S> {
+        let Stack { horizontal, gap, align, justify, children } = self;
+        El::with_children(Line { horizontal, gap, align, justify }, children)
+    }
+}
+
+struct Line {
+    horizontal: bool,
+    gap: f32,
+    align: Align,
+    justify: Justify,
+}
+impl Line {
+    /// Swaps width and height for columns, so that `w` is always the main axis.
+    fn s(&self, s: Size) -> Size {
+        if self.horizontal { s } else { size(s.h, s.w) }
+    }
+    fn p(&self, main: f32, cross: f32) -> Point {
+        if self.horizontal { pt(main, cross) } else { pt(cross, main) }
+    }
+    fn con(&self, min: Size, max: Size) -> Constraints {
+        Constraints::new(self.s(min), self.s(max))
+    }
+}
+
+/// Reduces sizes until they add up to `avail`, taking from the largest first.
+fn shrink_to_fit(sizes: &mut [(usize, f32)], avail: f32) {
+    sizes.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let mut left = avail.max(0.0);
+    let n = sizes.len();
+    for (i, s) in sizes.iter_mut().enumerate() {
+        s.1 = s.1.min(left / (n - i) as f32);
+        left -= s.1;
+    }
+}
+
+impl<S: 'static> Widget<S> for Line {
+    type State = ();
+    fn layout(&mut self, _: &mut (), cx: &mut LayoutCx<S>, c: Constraints) -> Size {
+        let n = cx.child_count();
+        let (min, max) = (self.s(c.min), self.s(c.max));
+        let gaps = self.gap * n.saturating_sub(1) as f32;
+        let tight_cross = min.h == max.h;
+        let stretch = |cx: &LayoutCx<S>, i: usize| cx.child_align(i).unwrap_or(self.align) == Align::Stretch;
+        let cross_min = |cx: &LayoutCx<S>, i: usize| if tight_cross && stretch(cx, i) { max.h } else { 0.0 };
+
+        let total_flex: f32 = (0..n).map(|i| cx.child_flex(i)).sum();
+        let flexible = total_flex > 0.0 && max.w.is_finite();
+        let mut sizes = vec![Size::ZERO; n];
+        let mut used = gaps;
+        for (i, out) in sizes.iter_mut().enumerate() {
+            if flexible && cx.child_flex(i) > 0.0 {
+                continue;
+            }
+            let k = self.con(size(0.0, cross_min(cx, i)), size(f32::INFINITY, max.h));
+            *out = self.s(cx.layout_child(i, k));
+            used += out.w;
+        }
+        if used > max.w + 0.01 {
+            let mut fixed: Vec<_> =
+                (0..n).filter(|i| !(flexible && cx.child_flex(*i) > 0.0)).map(|i| (i, sizes[i].w)).collect();
+            shrink_to_fit(&mut fixed, max.w - gaps);
+            for (i, w) in fixed {
+                if w + 0.01 < sizes[i].w {
+                    let k = self.con(size(0.0, cross_min(cx, i)), size(w, max.h));
+                    sizes[i] = self.s(cx.layout_child(i, k));
+                }
+            }
+            used = gaps + sizes.iter().map(|s| s.w).sum::<f32>();
+        }
+        if flexible {
+            let free = (max.w - used).max(0.0);
+            for (i, out) in sizes.iter_mut().enumerate() {
+                let f = cx.child_flex(i);
+                if f > 0.0 {
+                    let w = free * f / total_flex;
+                    *out = self.s(cx.layout_child(i, self.con(size(w, cross_min(cx, i)), size(w, max.h))));
+                    // Remaining children must not be affected by one that overflows.
+                    out.w = w;
+                }
+            }
+            used = used.max(max.w);
+        }
+
+        let baseline_row =
+            self.horizontal && (0..n).any(|i| cx.child_align(i).unwrap_or(self.align) == Align::Baseline);
+        let mut top = 0f32;
+        if baseline_row {
+            for (i, s) in sizes.iter().enumerate() {
+                if cx.child_align(i).unwrap_or(self.align) == Align::Baseline {
+                    top = top.max(cx.child_baseline(i).unwrap_or(s.h));
+                }
+            }
+        }
+        let mut cross = min.h;
+        for (i, s) in sizes.iter().enumerate() {
+            let shift = if baseline_row && cx.child_align(i).unwrap_or(self.align) == Align::Baseline {
+                top - cx.child_baseline(i).unwrap_or(s.h)
+            } else {
+                0.0
+            };
+            cross = cross.max(s.h + shift);
+        }
+        cross = cross.min(max.h);
+        if !tight_cross {
+            for i in 0..n {
+                if stretch(cx, i) && sizes[i].h != cross {
+                    let w = sizes[i].w;
+                    sizes[i] = self.s(cx.layout_child(i, self.con(size(w, cross), size(w, cross))));
+                }
+            }
+        }
+
+        let spread = self.justify != Justify::Start && max.w.is_finite();
+        let main = if spread { max.w } else { used.clamp(min.w, max.w.max(min.w)) };
+        let free = (main - used).max(0.0);
+        let (mut at, extra) = match self.justify {
+            Justify::Start => (0.0, 0.0),
+            Justify::Center => (free / 2.0, 0.0),
+            Justify::End => (free, 0.0),
+            Justify::SpaceBetween if n > 1 => (0.0, free / (n - 1) as f32),
+            Justify::SpaceBetween => (0.0, 0.0),
+        };
+        let mut baseline = None;
+        for (i, s) in sizes.iter().enumerate() {
+            let y = match cx.child_align(i).unwrap_or(self.align) {
+                Align::Start | Align::Stretch => 0.0,
+                Align::Center => (cross - s.h) / 2.0,
+                Align::End => cross - s.h,
+                Align::Baseline if self.horizontal => top - cx.child_baseline(i).unwrap_or(s.h),
+                Align::Baseline => 0.0,
+            };
+            let p = self.p(at.round(), y.round());
+            cx.place_child(i, p);
+            if baseline.is_none() {
+                baseline = cx.child_baseline(i).map(|b| b + p.y);
+            }
+            at += s.w + self.gap + extra;
+        }
+        cx.set_baseline(baseline);
+        c.clamp(self.s(size(main, cross)))
+    }
+}
+
+/// Takes up free space in a row or column.
+pub fn spacer<S: 'static>() -> El<S> {
+    View::<S>::flex((), 1.0)
+}
+/// A fixed gap in a row or column.
+pub fn gap<S: 'static>(length: f32) -> El<S> {
+    View::<S>::size((), length, length)
+}
+
+/// Layers children on top of each other; the last one is in front. Each child gets the
+/// full space, so use [`position_in`](View::position_in) to put it somewhere.
+pub fn layers<S: 'static>(children: impl Children<S>) -> El<S> {
+    El::with_children(Layers, children.into_children())
+}
+struct Layers;
+impl<S: 'static> Widget<S> for Layers {
+    type State = ();
+}
+
+/// Lets children flow into as many lines as needed.
+pub fn wrap_row<S: 'static>(gap: f32, children: impl Children<S>) -> El<S> {
+    El::with_children(Flow { gap }, children.into_children())
+}
+struct Flow {
+    gap: f32,
+}
+impl<S: 'static> Widget<S> for Flow {
+    type State = ();
+    fn layout(&mut self, _: &mut (), cx: &mut LayoutCx<S>, c: Constraints) -> Size {
+        let (mut x, mut y, mut line_h, mut w) = (0f32, 0f32, 0f32, 0f32);
+        for i in 0..cx.child_count() {
+            let s = cx.layout_child(i, Constraints::up_to(size(c.max.w, f32::INFINITY)));
+            if x > 0.0 && x + s.w > c.max.w + 0.01 {
+                y += line_h + self.gap;
+                (x, line_h) = (0.0, 0.0);
+            }
+            cx.place_child(i, pt(x, y));
+            x += s.w + self.gap;
+            line_h = line_h.max(s.h);
+            w = w.max(x - self.gap);
+        }
+        c.clamp(size(w, y + line_h))
+    }
+}
+
+/// Columns of equal width that adapt to the space: as many as fit with at least
+/// `min_width` each.
+pub fn grid<S: 'static>(min_width: f32, gap: f32, children: impl Children<S>) -> El<S> {
+    El::with_children(Grid { min_width, gap, columns: None }, children.into_children())
+}
+/// A fixed number of columns of equal width.
+pub fn grid_columns<S: 'static>(columns: usize, gap: f32, children: impl Children<S>) -> El<S> {
+    El::with_children(Grid { min_width: 0.0, gap, columns: Some(columns.max(1)) }, children.into_children())
+}
+struct Grid {
+    min_width: f32,
+    gap: f32,
+    columns: Option<usize>,
+}
+impl<S: 'static> Widget<S> for Grid {
+    type State = ();
+    fn layout(&mut self, _: &mut (), cx: &mut LayoutCx<S>, c: Constraints) -> Size {
+        let n = cx.child_count();
+        let g = self.gap;
+        let w = if c.max.w.is_finite() { c.max.w } else { (self.min_width.max(80.0) + g) * n as f32 - g };
+        let fit = ((w + g) / (self.min_width + g).max(1.0)).floor().max(1.0) as usize;
+        let cols = self.columns.unwrap_or(fit);
+        let cell = ((w - g * (cols - 1) as f32) / cols as f32).max(0.0);
+        let mut y = 0.0;
+        for start in (0..n).step_by(cols) {
+            let line = start..(start + cols).min(n);
+            let mut h = 0f32;
+            for i in line.clone() {
+                h = h.max(cx.layout_child(i, Constraints::new(size(cell, 0.0), size(cell, f32::INFINITY))).h);
+            }
+            for i in line {
+                // Cells in a line have equal height, so that cards line up.
+                if cx.child_size(i).h != h {
+                    cx.layout_child(i, Constraints::tight(size(cell, h)));
+                }
+                cx.place_child(i, pt((i - start) as f32 * (cell + g), y));
+            }
+            y += h + g;
+        }
+        c.clamp(size(w.max(0.0), (y - g).max(0.0)))
+    }
+}
+
+/// A thin separator line across a row or column.
+pub fn divider() -> Divider {
+    Divider { vertical: false, inset: Insets::ZERO, color: None }
+}
+pub struct Divider {
+    vertical: bool,
+    inset: Insets,
+    color: Option<Color>,
+}
+impl Divider {
+    /// For use in rows. Its height is that of the tallest neighbour.
+    pub fn vertical(mut self) -> Self {
+        self.vertical = true;
+        self
+    }
+    /// Space at the leading end, to line up with text after an icon.
+    pub fn leading(mut self, i: f32) -> Self {
+        self.inset.left = i;
+        self
+    }
+    pub fn color(mut self, c: Color) -> Self {
+        self.color = Some(c);
+        self
+    }
+}
+impl<S: 'static> View<S> for Divider {
+    fn el(self) -> El<S> {
+        let mut e = El::new(self);
+        e.align = Some(Align::Stretch);
+        e
+    }
+}
+impl<S: 'static> Widget<S> for Divider {
+    type State = ();
+    fn layout(&mut self, _: &mut (), cx: &mut LayoutCx<S>, c: Constraints) -> Size {
+        // One device pixel, whatever the scale.
+        let px = 1.0 / cx.scale_factor();
+        let s = if self.vertical { size(px, c.min.h) } else { size(c.min.w, px) };
+        c.clamp(s)
+    }
+    fn paint(&mut self, _: &mut (), cx: &mut PaintCx<S>) {
+        let c = self.color.unwrap_or(cx.theme().colors.separator);
+        let px = 1.0 / cx.scale_factor();
+        let b = cx.bounds().inset(self.inset);
+        let snap = |v: f32| (v / px).round() * px;
+        let r: Rect = if self.vertical { rect(snap(b.x), b.y, px, b.h) } else { rect(b.x, snap(b.y), b.w, px) };
+        cx.scene.fill(r, 0.0, c);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shrinking_takes_from_the_largest() {
+        let mut s = vec![(0, 100.0), (1, 20.0), (2, 200.0)];
+        shrink_to_fit(&mut s, 180.0);
+        s.sort_by_key(|s| s.0);
+        assert_eq!(s, vec![(0, 80.0), (1, 20.0), (2, 80.0)]);
+    }
+}

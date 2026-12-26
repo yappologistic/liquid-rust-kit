@@ -21,11 +21,7 @@ impl Color {
     }
     /// `0xRRGGBB`
     pub const fn hex(v: u32) -> Self {
-        Color::rgb(
-            ((v >> 16) & 255) as f32 / 255.0,
-            ((v >> 8) & 255) as f32 / 255.0,
-            (v & 255) as f32 / 255.0,
-        )
+        Color::rgb(((v >> 16) & 255) as f32 / 255.0, ((v >> 8) & 255) as f32 / 255.0, (v & 255) as f32 / 255.0)
     }
     pub const fn white(a: f32) -> Self {
         Color::rgba(1.0, 1.0, 1.0, a)

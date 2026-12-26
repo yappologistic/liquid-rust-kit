@@ -1,0 +1,319 @@
+//! State shared by all widgets in a window, and [`Cx`], the app-facing view of it.
+
+use std::any::Any;
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
+
+use crate::el::Id;
+use crate::event::Cursor;
+use crate::overlay::key_of;
+use crate::{Animatable, Animated, Appearance, Color, Edge, Rect, Size, Spring, TextSystem, Theme};
+
+/// Appearance choices that apply to the whole app.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Settings {
+    /// `None` follows the system.
+    pub appearance: Option<Appearance>,
+    pub accent: Option<Color>,
+    pub reduce_motion: bool,
+    pub reduce_transparency: bool,
+    pub increase_contrast: bool,
+}
+impl Settings {
+    pub(crate) fn theme(&self, system: Appearance) -> Theme {
+        let mut t = Theme::new(self.appearance.unwrap_or(system));
+        if let Some(c) = self.accent {
+            t = t.accent(c);
+        }
+        t.accessibility(self.reduce_motion, self.reduce_transparency, self.increase_contrast)
+    }
+}
+
+/// Requests to whatever hosts the interface: the window shell or a test harness.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Command {
+    CloseWindow,
+    Minimize,
+    ToggleMaximize,
+    ToggleFullscreen,
+    /// Lets the user move the window; valid while the primary button is pressed.
+    DragWindow,
+    /// Lets the user resize the window from an edge or corner.
+    ResizeWindow(Option<Edge>, Option<Edge>),
+    SetTitle(String),
+    /// Opens, or brings to the front, a window registered with the app.
+    OpenWindow(String),
+    Settings(Settings),
+    Quit,
+}
+
+pub(crate) struct Timer {
+    pub at: f64,
+    pub run: Box<dyn Any>,
+}
+
+pub(crate) struct Core {
+    pub text: Rc<RefCell<TextSystem>>,
+    pub now: f64,
+    pub scale: f32,
+    pub window: Size,
+    pub window_active: bool,
+    pub maximized: bool,
+    pub hover: Vec<Id>,
+    pub capture: Option<Id>,
+    pub capture_locked: bool,
+    pub focus: Option<Id>,
+    pub focus_visible: bool,
+    pub focus_changes: Vec<(Option<Id>, Option<Id>)>,
+    /// Element key that should receive focus after the next layout.
+    pub focus_key: Option<u64>,
+    pub frame: bool,
+    pub relayout: bool,
+    pub rebuild: bool,
+    pub wake_at: Option<f64>,
+    pub dismiss: Option<(Id, bool)>,
+    pub ime_area: Option<Rect>,
+    pub cursor: Cursor,
+    pub commands: Vec<Command>,
+    pub timers: Vec<Timer>,
+    pub clipboard: Clipboard,
+    pub proxy: Box<dyn Any>,
+    pub settings: Settings,
+    pub system_appearance: Appearance,
+}
+impl Core {
+    pub fn new(text: Rc<RefCell<TextSystem>>, proxy: Box<dyn Any>, clipboard: Clipboard) -> Self {
+        Core {
+            text,
+            now: 0.0,
+            scale: 1.0,
+            window: Size::ZERO,
+            window_active: true,
+            maximized: false,
+            hover: Vec::new(),
+            capture: None,
+            capture_locked: false,
+            focus: None,
+            focus_visible: false,
+            focus_changes: Vec::new(),
+            focus_key: None,
+            frame: true,
+            relayout: true,
+            rebuild: true,
+            wake_at: None,
+            dismiss: None,
+            ime_area: None,
+            cursor: Cursor::Default,
+            commands: Vec::new(),
+            timers: Vec::new(),
+            clipboard,
+            proxy,
+            settings: Settings::default(),
+            system_appearance: Appearance::Light,
+        }
+    }
+    pub fn animate<T: Animatable>(&mut self, a: &mut Animated<T>, target: T, s: Spring, reduce: bool) -> bool {
+        if reduce {
+            a.snap(target);
+            return false;
+        }
+        a.set_target(target);
+        a.tick(self.now, s)
+    }
+    pub fn set_focus(&mut self, id: Option<Id>, visible: bool) {
+        if self.focus != id {
+            self.focus_changes.push((self.focus, id));
+            self.focus = id;
+        }
+        self.focus_visible = visible;
+        self.frame = true;
+    }
+}
+
+/// The system clipboard, or a private one in tests and where there is no system one.
+#[derive(Clone)]
+pub(crate) struct Clipboard(Rc<RefCell<ClipboardKind>>);
+enum ClipboardKind {
+    Local(String),
+    /// Opened on first use, because connecting can be slow.
+    System(Option<arboard::Clipboard>),
+}
+impl Clipboard {
+    pub fn local() -> Self {
+        Clipboard(Rc::new(RefCell::new(ClipboardKind::Local(String::new()))))
+    }
+    pub fn system() -> Self {
+        Clipboard(Rc::new(RefCell::new(ClipboardKind::System(None))))
+    }
+    fn open(k: &mut ClipboardKind) {
+        if let ClipboardKind::System(c @ None) = k {
+            match arboard::Clipboard::new() {
+                Ok(n) => *c = Some(n),
+                Err(e) => {
+                    log::warn!("system clipboard unavailable: {e}");
+                    *k = ClipboardKind::Local(String::new());
+                }
+            }
+        }
+    }
+    fn get(&self) -> Option<String> {
+        let mut k = self.0.borrow_mut();
+        Self::open(&mut k);
+        match &mut *k {
+            ClipboardKind::Local(s) => Some(s.clone()).filter(|s| !s.is_empty()),
+            ClipboardKind::System(c) => c.as_mut()?.get_text().ok(),
+        }
+    }
+    fn set(&self, t: String) {
+        let mut k = self.0.borrow_mut();
+        Self::open(&mut k);
+        match &mut *k {
+            ClipboardKind::Local(s) => *s = t,
+            ClipboardKind::System(c) => {
+                if let Some(Err(e)) = c.as_mut().map(|c| c.set_text(t)) {
+                    log::warn!("could not write to the clipboard: {e}");
+                }
+            }
+        }
+    }
+}
+
+/// App-level services, passed to every callback.
+pub struct Cx<'a> {
+    pub(crate) core: &'a mut Core,
+}
+impl Cx<'_> {
+    pub fn command(&mut self, c: Command) {
+        self.core.commands.push(c);
+    }
+    pub fn close_window(&mut self) {
+        self.command(Command::CloseWindow);
+    }
+    pub fn quit(&mut self) {
+        self.command(Command::Quit);
+    }
+    /// Opens a window registered with [`App::window`](crate::App::window), or brings
+    /// it to the front.
+    pub fn open_window(&mut self, name: impl Into<String>) {
+        self.command(Command::OpenWindow(name.into()));
+    }
+    pub fn set_title(&mut self, t: impl Into<String>) {
+        self.command(Command::SetTitle(t.into()));
+    }
+    pub fn settings(&self) -> &Settings {
+        &self.core.settings
+    }
+    /// Changes the appearance of all windows.
+    pub fn update_settings(&mut self, f: impl FnOnce(&mut Settings)) {
+        let mut s = self.core.settings.clone();
+        f(&mut s);
+        if s != self.core.settings {
+            self.core.settings = s.clone();
+            self.core.rebuild = true;
+            self.core.frame = true;
+            self.command(Command::Settings(s));
+        }
+    }
+    /// Forces light or dark, or follows the system with `None`.
+    pub fn set_appearance(&mut self, a: Option<Appearance>) {
+        self.update_settings(|s| s.appearance = a);
+    }
+    pub fn set_accent(&mut self, c: Option<Color>) {
+        self.update_settings(|s| s.accent = c);
+    }
+    pub fn clipboard(&mut self) -> Option<String> {
+        self.core.clipboard.get()
+    }
+    pub fn set_clipboard(&mut self, t: impl Into<String>) {
+        self.core.clipboard.set(t.into());
+    }
+    /// Moves keyboard focus to the element with this [`key`](crate::View::key).
+    pub fn focus(&mut self, key: impl std::hash::Hash) {
+        self.core.focus_key = Some(key_of(key));
+        self.core.frame = true;
+    }
+    /// Runs `f` on the interface thread after a delay.
+    pub fn after<S: 'static>(&mut self, seconds: f64, f: impl FnOnce(&mut S, &mut Cx) + 'static) {
+        let run: LocalJob<S> = Box::new(f);
+        self.core.timers.push(Timer { at: self.core.now + seconds, run: Box::new(run) });
+        self.core.frame = true;
+    }
+    /// Runs `work` on another thread, then `done` with its result on this one.
+    pub fn spawn<S: 'static, T: Send + 'static>(
+        &mut self,
+        work: impl FnOnce() -> T + Send + 'static,
+        done: impl FnOnce(&mut S, T, &mut Cx) + Send + 'static,
+    ) {
+        let Some(proxy) = self.proxy::<S>() else { return };
+        std::thread::spawn(move || {
+            let v = work();
+            proxy.update(move |s, cx| done(s, v, cx));
+        });
+    }
+    /// A handle that can update the app from any thread. `S` must be the app's state
+    /// type, otherwise the result is `None`.
+    pub fn proxy<S: 'static>(&self) -> Option<Proxy<S>> {
+        let p = self.core.proxy.downcast_ref::<Proxy<S>>().cloned();
+        if p.is_none() {
+            log::error!("{} is not the app's state type", std::any::type_name::<S>());
+        }
+        p
+    }
+}
+
+pub(crate) type LocalJob<S> = Box<dyn FnOnce(&mut S, &mut Cx)>;
+type Job<S> = Box<dyn FnOnce(&mut S, &mut Cx) + Send>;
+
+/// Updates the app's state from another thread.
+pub struct Proxy<S> {
+    tx: Sender<Job<S>>,
+    wake: Arc<dyn Fn() + Send + Sync>,
+}
+impl<S> Clone for Proxy<S> {
+    fn clone(&self) -> Self {
+        Proxy { tx: self.tx.clone(), wake: self.wake.clone() }
+    }
+}
+impl<S> Proxy<S> {
+    pub(crate) fn new(wake: Arc<dyn Fn() + Send + Sync>) -> (Self, Receiver<Job<S>>) {
+        let (tx, rx) = channel();
+        (Proxy { tx, wake }, rx)
+    }
+    /// Queues `f` to run on the interface thread. Does nothing if the app has quit.
+    pub fn update(&self, f: impl FnOnce(&mut S, &mut Cx) + Send + 'static) {
+        if self.tx.send(Box::new(f)).is_ok() {
+            (self.wake)();
+        }
+    }
+}
+
+/// Raw input from the host.
+#[derive(Clone, Debug)]
+pub enum Input {
+    PointerMoved(crate::Point),
+    PointerLeft,
+    PointerButton { button: crate::PointerButton, pressed: bool },
+    Wheel { delta: crate::Point, precise: bool, phase: crate::WheelPhase },
+    Pinch(f32),
+    Touch { id: u64, phase: TouchPhase, pos: crate::Point },
+    Key { event: crate::KeyEvent, pressed: bool },
+    Modifiers(crate::Modifiers),
+    Ime(crate::ImeEvent),
+    WindowActive(bool),
+    Maximized(bool),
+    Resized { size: Size, scale: f32 },
+    SystemAppearance(Appearance),
+    FilesHovered(Vec<PathBuf>),
+    FilesDropped(Vec<PathBuf>),
+    Access(accesskit::ActionRequest),
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TouchPhase {
+    Down,
+    Move,
+    Up,
+    Cancel,
+}
