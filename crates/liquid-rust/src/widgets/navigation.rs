@@ -1750,6 +1750,12 @@ impl<S: 'static> Widget<S> for TabBox<S> {
             let scale = if clear { 1.0 + (LENS - 1.0) * lift } else { 1.0 };
             if clear && lift > 0.01 {
                 let (dark, solid) = (env.theme.is_dark(), env.theme.reduce_transparency);
+                // At its rim the glass also shows what lies right beneath, in the same colour.
+                cx.scene.push_clip(b, b.h.min(b.w) / 2.0);
+                for i in (0..self.tabs.len()).filter(|i| lit(*i) > 0.0) {
+                    tab(cx, i, env.tint_ink(), lift);
+                }
+                cx.scene.pop_clip();
                 let style = GlassStyle {
                     blur: 0.0,
                     thickness: 12.0,

@@ -728,6 +728,31 @@ fn light_and_dark_pass_into_each_other() {
     while h.is_animating() {
         h.step(1.0 / 60.0);
         seen.push(h.render().get(5, 5)[0]);
+#[test]
+fn a_lens_shows_tabs_in_one_colour_up_to_its_rim() {
+    let view = |s: &S, _: &ViewCx| {
+        let tabs = [tab(0, icons::HOUSE, "Home"), tab(1, icons::HEART, "Saved"), tab(2, icons::USER, "Me")];
+        tab_bar(tabs, bind!(s.choice)).center().background(Color::hex(0x7A2020), 0.0)
+    };
+    let mut h = Harness::with_size(S::default(), 400.0, 120.0, view).scale(2.0).dark();
+    h.settle();
+    let (home, saved) = (mid(&h, "Home"), mid(&h, "Saved"));
+    press(&mut h, home);
+    // Its rim goes through the house and the heart.
+    h.move_to(home.lerp(saved, 0.5));
+    h.settle();
+    let lens = h.drawn().into_iter().rfind(|d| d.kind == "glass").unwrap().rect.expand(-3.0);
+    let p = h.render();
+    let round = lens.h / 2.0;
+    let inside =
+        |at: Point| (at - pt(at.x.clamp(lens.x + round, lens.right() - round), lens.center().y)).length() < round;
+    for (x, y) in (0..p.height).flat_map(|y| (0..p.width).map(move |x| (x, y))) {
+        let [r, g, b, _] = p.get(x, y);
+        let at = pt(x as f32, y as f32) / 2.0;
+        assert!(!inside(at) || r.min(g).min(b) < 190, "white at {at:?}: {r} {g} {b}");
+    }
+}
+
     }
     assert!(light > 200 && seen.last().is_some_and(|c| *c < 50));
     // The soft edge of the dark passes by. In a window this small that does not take long.
