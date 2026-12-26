@@ -86,6 +86,21 @@ impl Desktop {
         CGEvent::set_location(e.as_deref(), self.at);
         CGEvent::post(CGEventTapLocation::HIDEventTap, e.as_deref());
     }
+    /// Moves two fingers on a trackpad to the left, by 150 pixels in all. Returns whether that
+    /// is possible.
+    pub fn swipe(&mut self) -> bool {
+        let (began, changed, ended) = (1, 2, 4);
+        let steps = [(began, -15)].into_iter().chain([(changed, -15); 9]).chain([(ended, 0)]);
+        for (phase, by) in steps {
+            let e = CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Pixel, 2, 0, by, 0);
+            CGEvent::set_location(e.as_deref(), self.at);
+            CGEvent::set_integer_value_field(e.as_deref(), CGEventField::ScrollWheelEventIsContinuous, 1);
+            CGEvent::set_integer_value_field(e.as_deref(), CGEventField::ScrollWheelEventScrollPhase, phase);
+            CGEvent::post(CGEventTapLocation::HIDEventTap, e.as_deref());
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        true
+    }
 
     fn code(&self, code: u16, down: bool) {
         let e = CGEvent::new_keyboard_event(None, code, down);

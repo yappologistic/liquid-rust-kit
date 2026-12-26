@@ -89,6 +89,16 @@ impl Desktop {
             self.mouse((0, 0), (y * 120.0) as i32, MOUSEEVENTF_WHEEL);
         }
     }
+    /// Moves two fingers on a trackpad to the left, by 150 pixels in all. Returns whether that
+    /// is possible.
+    pub fn swipe(&mut self) -> bool {
+        // They send small parts of a notch.
+        for _ in 0..10 {
+            self.wheel(-0.25, 0.0);
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        true
+    }
 
     fn virtual_key(&self, key: VIRTUAL_KEY, down: bool) {
         // SAFETY: the layout was loaded and never unloaded.

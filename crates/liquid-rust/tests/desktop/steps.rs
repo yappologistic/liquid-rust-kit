@@ -30,6 +30,7 @@ pub fn run() -> bool {
     t.step("clicks", Test::clicks);
     t.step("drags", Test::drags);
     t.step("turns the wheel", Test::wheel);
+    t.step("swipes a row away", Test::swipes);
     t.step("types", Test::types);
     t.step("uses shortcuts", Test::shortcuts);
     t.step("copies and pastes", Test::clipboard);
@@ -195,18 +196,17 @@ impl Test {
         if MAC {
             return self.app.wait_for("offset", "more than 0", |v| (!v.ends_with(" 0")).then_some(()));
         }
-        self.app.wait("offset", "0 60")?;
-        if cfg!(windows) { self.trackpad() } else { Ok(()) }
+        self.app.wait("offset", "0 60")
     }
-    /// Trackpads send small parts of a notch on Windows.
-    fn trackpad(&mut self) -> Result {
+
+    fn swipes(&mut self) -> Result {
         self.point_at("rows", 0.9, 0.5)?;
         self.app.wait("pointer", "rows")?;
-        for _ in 0..10 {
-            self.desk.wheel(-0.25, 0.0);
-            std::thread::sleep(Duration::from_millis(16));
+        if self.desk.swipe() {
+            return self.app.wait("removed", "row 1");
         }
-        self.app.wait("removed", "row 1")
+        println!("        cannot be done here");
+        Ok(())
     }
 
     fn types(&mut self) -> Result {
@@ -389,6 +389,10 @@ impl Test {
         let (w, h) = self.desk.screen();
         self.window("the window to fill the screen", |s| s.fullscreen && (s.w, s.h) == (w, h))?;
         self.app.wait("size", &format!("{} {}", w / before.scale, h / before.scale))?;
+        if MAC {
+            // The size is right long before the animation ends.
+            std::thread::sleep(Duration::from_millis(1500));
+        }
         self.desk.photo("desktop-full-screen");
         // macOS does not listen while it is still moving things.
         let mut asked = None::<Instant>;
