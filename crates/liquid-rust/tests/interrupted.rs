@@ -752,6 +752,28 @@ fn rows_at_rest_do_not_move_when_the_view_is_built_again() {
 }
 
 #[test]
+fn a_list_on_its_way_to_a_row_follows_that_row() {
+    let list = ListHandle::default();
+    let l = list.clone();
+    let mut h = harness(move |s, _| {
+        let rows = lazy_list(s.rows.len(), |s: &S, i| text(format!("row {}", s.rows[i])).height(40.0));
+        rows.row_key(|s: &S, i| s.rows[i]).handle(&l).el()
+    });
+    change(&mut h, |s| s.rows = (100..150).collect());
+    list.jump_to(30);
+    h.settle();
+    list.scroll_to(20);
+    change(&mut h, |_| {});
+    // Older rows arrive in each frame.
+    for n in 0..30 {
+        h.run(1.0 / 60.0);
+        change(&mut h, |s| s.rows.insert(0, 99 - n));
+    }
+    h.settle();
+    assert_eq!(h.get("row 120").rect.y, 0.0);
+}
+
+#[test]
 fn a_screen_reader_that_is_late_cannot_reach_beneath_an_alert() {
     let mut h = harness(|s, _| {
         button("Delete").on_press(|s: &mut S, _| s.n += 1).alert(

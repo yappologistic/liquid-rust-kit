@@ -599,6 +599,8 @@ struct ListState {
     /// Distance scrolled in the last frame.
     step: f32,
     goal: Option<(usize, Goal)>,
+    /// Which row that is, to follow it when others arrive or go.
+    goal_key: Option<(usize, u64)>,
     /// The goal has been turned into motion.
     gliding: bool,
     /// The row that the keyboard acts on, and the other end of a range selection.
@@ -910,6 +912,11 @@ impl<S: 'static> ListBox<S> {
                 let next = after.into_iter().find_map(|r| find(i, &|i| self.key(app, i) == r.key));
                 st.resume = Some(next.unwrap_or(n));
             }
+        }
+        if let Some((g, (i, key))) = st.goal.as_mut().zip(st.goal_key).filter(|(g, k)| g.0 == k.0)
+            && let Some(new) = find(i, &|i| self.key(app, i) == key)
+        {
+            g.0 = new;
         }
         if st.heights.len() != n {
             st.heights.resize(n);
@@ -1942,6 +1949,7 @@ impl<S: 'static> Widget<S> for ListBox<S> {
         }
         st.cursor_key = st.cursor.map(|i| self.key(cx.app(), i));
         st.pivot_key = st.pivot.map(|i| (i, self.key(cx.app(), i)));
+        st.goal_key = st.goal.map(|g| (g.0, self.key(cx.app(), g.0)));
         st.active = st.cursor.filter(|i| st.range().contains(i)).map(|i| cx.children[i - st.start].node.id);
         // Drawing places the rows again, but the pointer looks for them before that.
         let base = (st.first_top + inset.top as f64 - st.scroll.position()) as f32;
