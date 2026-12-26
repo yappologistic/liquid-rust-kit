@@ -241,6 +241,11 @@ impl Morph {
             return;
         }
         self.controls = controls;
+        // Something that never stops changing, such as a number that counts, shows what it has
+        // come to on the way. It would never arrive if it started again each time.
+        if self.under.len() > 1 {
+            return;
+        }
         if let Some((mut scene, parts)) = self.last.take() {
             let bar = BarPicture::take(&mut scene, parts, rtl);
             self.under.push((bar, std::mem::replace(&mut self.now, Animated::new(0.0))));

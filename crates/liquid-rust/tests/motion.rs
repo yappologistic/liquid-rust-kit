@@ -647,6 +647,25 @@ fn toolbars_stay_while_pages_move() {
     assert!(h.state.path.is_empty());
 }
 
+#[test]
+fn a_toolbar_that_always_changes_can_be_read() {
+    let mut h = harness(500.0, 300.0, |s, _| {
+        let left = button(format!("{} left", s.choice)).on_press(|_: &mut S, _| {});
+        fixed_page(toolbar("Copy").trailing(left), text("Files")).el()
+    });
+    let resting = h.drawn().len();
+    let mut readable = 0;
+    for _ in 0..200 {
+        h.update(|s| s.choice += 1);
+        h.run(0.05);
+        let drawn = h.drawn();
+        assert!(drawn.len() < resting + 12, "{} things instead of {resting}", drawn.len());
+        let labels = drawn.iter().filter(|d| d.kind == "text" && d.rect.x > 350.0);
+        readable += labels.filter(|d| d.alpha > 0.8).count().min(1);
+    }
+    assert!(readable > 40, "it could be read {readable} times");
+}
+
 /// The largest picture of a label or icon that can be seen.
 fn largest(h: &H, kind: &str, rest: Rect) -> f32 {
     let same = |d: &&Drawn| d.kind == kind && d.alpha > 0.9 && (d.rect.w / d.rect.h - rest.w / rest.h).abs() < 0.01;
