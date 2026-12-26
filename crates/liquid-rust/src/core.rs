@@ -180,6 +180,8 @@ pub(crate) struct Core {
     pub reveal: Option<(Id, Rect)>,
     /// When a button or key was last pressed.
     pub last_press: f64,
+    /// How long the event that is being handled may have waited for its turn.
+    pub waited: f64,
     pub cursor: Cursor,
     pub commands: Vec<Command>,
     pub timers: Vec<Timer>,
@@ -255,6 +257,7 @@ impl Core {
             ime_restart: false,
             reveal: None,
             last_press: f64::NEG_INFINITY,
+            waited: 0.0,
             cursor: Cursor::Default,
             commands: Vec::new(),
             timers: Vec::new(),
