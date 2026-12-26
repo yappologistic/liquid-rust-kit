@@ -35,16 +35,19 @@ pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
     )
     .label("Appearance")
     .on_change(|app, v, cx| change(move |s| s.appearance = v)(app, cx));
-    let accents = [("Blue", k.blue), ("Purple", k.purple), ("Pink", k.pink), ("Orange", k.orange), ("Green", k.green)]
-        .map(|(name, c)| {
-            let selected = s.accent.unwrap_or(k.blue) == c;
-            icon_button(icons::CHECK, name)
-                .plain()
-                .on_press(change(move |s| s.accent = Some(c)))
-                .foreground(if selected { c.on_color() } else { c })
-                .size(28.0, 28.0)
-                .background(c, Corners::CAPSULE)
-        });
+    // Always those of the light theme, or none would be chosen after changing to the dark one.
+    let all = Theme::light().colors;
+    let accents =
+        [("Blue", all.blue), ("Purple", all.purple), ("Pink", all.pink), ("Orange", all.orange), ("Green", all.green)];
+    let accents = accents.map(|(name, c)| {
+        let selected = s.accent.unwrap_or(all.blue) == c;
+        icon_button(icons::CHECK, name)
+            .plain()
+            .on_press(change(move |s| s.accent = Some(c)))
+            .foreground(if selected { c.on_color() } else { c })
+            .size(28.0, 28.0)
+            .background(c, Corners::CAPSULE)
+    });
     let switch = |label: &str, on: bool, set: fn(&mut Settings, bool)| {
         let t = toggle(label, on).hide_label();
         setting(label, t.on_change(move |app: &mut Gallery, v, cx| change(move |s| set(s, v))(app, cx)))
