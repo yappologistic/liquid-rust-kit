@@ -1308,10 +1308,10 @@ fn the_example_works() {
     assert_eq!(h.state.files.len(), 1200);
     h.click_label("Size");
     h.shortcut("cmd+a");
-    assert!(h.exists("1200 files"), "focus is still in the sidebar");
+    assert!(h.exists("1,200 files"), "focus is still in the sidebar");
     h.click(pt(500.0, 200.0));
     h.key(NamedKey::Delete);
-    assert!(h.exists("1199 files"));
+    assert!(h.exists("1,199 files"));
     for page in ["List", "Options", "Table"] {
         h.click_label(page);
     }
