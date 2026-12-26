@@ -14,6 +14,7 @@ use crate::words::tr;
 pub(crate) fn put_into_words(mut t: TreeUpdate) -> TreeUpdate {
     name_rows(&mut t);
     keep_selections_quiet(&mut t);
+    say_errors_once(&mut t);
     for (_, n) in &mut t.nodes {
         if n.role() == Role::AlertDialog {
             // Orca reads all the text in it.
@@ -26,6 +27,18 @@ pub(crate) fn put_into_words(mut t: TreeUpdate) -> TreeUpdate {
         }
     }
     t
+}
+
+/// Orca reads the description of what has the focus, also when that changes. The error that it
+/// repeats does not have to be announced as well.
+fn say_errors_once(t: &mut TreeUpdate) {
+    let focus = t.nodes.iter().find(|n| n.0 == t.focus).and_then(|n| n.1.description()).map(str::to_owned);
+    let Some(said) = focus.filter(|d| !d.is_empty()) else { return };
+    for (_, n) in &mut t.nodes {
+        if n.live().is_some() && n.label().or(n.value()).is_some_and(|w| said.contains(w)) {
+            n.clear_live();
+        }
+    }
 }
 
 /// Orca follows every selection that changes or appears, also one in a list that does not have
@@ -185,6 +198,20 @@ mod tests {
         let first = selected(&h);
         h.key(NamedKey::Tab);
         assert!(first.len() == 1 && selected(&h).len() == 1 && first != selected(&h));
+    }
+
+    #[test]
+    fn an_error_is_not_announced_and_described_at_once() {
+        let mut h = Harness::new(String::new(), |_: &String, _| {
+            column((text_field(String::new()).label("To").error(Some("Missing")), button("Send"))).el()
+        });
+        let announced = |h: &Harness<String>| {
+            let nodes = put_into_words(h.access_tree()).nodes;
+            nodes.into_iter().filter(|n| n.1.live().is_some()).count()
+        };
+        assert_eq!(announced(&h), 1);
+        h.key(NamedKey::Tab);
+        assert_eq!(announced(&h), 0);
     }
 
     #[test]
