@@ -973,6 +973,21 @@ fn toasts_can_be_answered_or_swiped_away() {
 }
 
 #[test]
+fn a_new_toast_takes_no_press_that_was_meant_for_another() {
+    let mut h = harness(|s, _| with_toasts(s));
+    h.update(|s| s.toasts.push(toast("One").undo(|s: &mut S, _| s.add("one"))));
+    h.settle();
+    let undo = h.get("Undo").rect.center();
+    h.update(|s| s.toasts.push(toast("Two").undo(|s: &mut S, _| s.add("two"))));
+    // The first one has hardly moved yet, and the second one cannot be seen.
+    h.step(1.0 / 120.0);
+    h.move_to(undo);
+    h.press();
+    h.release();
+    assert_eq!(h.state.log, ["one"]);
+}
+
+#[test]
 fn what_toasts_are_about_can_be_undone_when_they_are_gone() {
     let mut h = harness(|s, _| {
         let page = text_field(Binding::new(String::new(), |_: &mut S, _, _| {})).label("Name");

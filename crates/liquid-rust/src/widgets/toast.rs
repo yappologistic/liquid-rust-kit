@@ -462,8 +462,10 @@ impl<S: 'static> Widget<S> for Pile<S> {
             let shift = if still { 0.0 } else { outward * (1.0 - rise) * (s.height + MARGIN) };
             let scale = if still || s.thrown.is_some() { 1.0 } else { 0.85 + 0.15 * show };
             let pull = pt(cx.to_pixels(s.pull.value().x), cx.to_pixels(s.pull.value().y));
-            cx.place_child(i, pt(((own.w - card.w) / 2.0).round(), top) + pull);
-            cx.scene.push_transform(scale, cx.child_bounds(i).center(), pt(0.0, cx.to_pixels(shift)));
+            // Presses have to find it where it is seen, or a new one takes those for the one that
+            // still is where it is going to.
+            cx.place_child(i, pt(((own.w - card.w) / 2.0).round(), top + cx.to_pixels(shift)) + pull);
+            cx.scene.push_transform(scale, cx.child_bounds(i).center(), Point::ZERO);
             cx.scene.push_appearance(show.clamp(0.0, 1.0) * rise.clamp(0.0, 1.0));
             cx.paint_child(i);
             cx.scene.pop_opacity();
