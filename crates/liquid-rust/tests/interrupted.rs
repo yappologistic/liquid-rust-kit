@@ -661,6 +661,27 @@ fn a_field_that_a_drawer_covers_notices_that_focus_has_left() {
     assert_eq!((h.state.log.join(" ").as_str(), h.state.text.as_str()), ("true false", "abc"));
 }
 
+#[test]
+fn nothing_leaves_a_page_that_is_disabled() {
+    let mut h = harness(|s, _| {
+        let page = |n: &u32| scroll_page(format!("Page {n}"), text("Detail"));
+        let stack = navigation_stack(bind!(s.path), scroll_page("Home", text("Root")), page);
+        stack.el().disabled(s.off)
+    });
+    change(&mut h, |s| s.path = vec![1]);
+    h.settle();
+    h.move_to(pt(200.0, 200.0));
+    wheel(&mut h, 60.0, 0.0, WheelPhase::Began);
+    wheel(&mut h, 150.0, 0.0, WheelPhase::Moved);
+    change(&mut h, |s| s.off = true);
+    wheel(&mut h, 150.0, 0.0, WheelPhase::Moved);
+    wheel(&mut h, 0.0, 0.0, WheelPhase::Ended);
+    h.settle();
+    h.input(Input::PointerButton { button: PointerButton::Back, pressed: true });
+    h.input(Input::PointerButton { button: PointerButton::Back, pressed: false });
+    assert_eq!((h.state.path.as_slice(), h.get("Detail").rect.x < 30.0), (&[1][..], true));
+}
+
 /// Rows of which several can be selected, by what they stand for.
 fn picked(s: &S, _: &ViewCx) -> El<S> {
     let selected: std::collections::HashSet<u32> = s.path.iter().copied().collect();

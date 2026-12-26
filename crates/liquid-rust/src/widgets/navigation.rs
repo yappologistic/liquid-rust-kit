@@ -1154,7 +1154,7 @@ impl<S: 'static> Widget<S> for NavBox<S> {
     fn event(&mut self, st: &mut NavState<S>, cx: &mut EventCx<S>, e: &Event) {
         let (Some(back), Some((over, depth))) = (&self.back, st.top) else { return };
         let step = match e {
-            Event::PointerDown(p) if p.button == PointerButton::Back => {
+            Event::PointerDown(p) if p.button == PointerButton::Back && !cx.is_disabled() => {
                 cx.stop();
                 return cx.emit(back);
             }
@@ -1262,6 +1262,9 @@ pub(crate) enum SwipeStep {
 impl Swipe {
     /// Tracks a press that began on this widget. Vertical movement is left to scrolling.
     pub fn event<S: 'static>(&mut self, cx: &mut EventCx<S>, e: &Event) -> Option<SwipeStep> {
+        if cx.is_disabled() {
+            return self.cancel();
+        }
         match e {
             Event::PointerDown(p) if p.button == PointerButton::Primary => {
                 *self = Swipe { start: Some(p.pos), trace: Trace::new(p.pos, cx.now()), ..Swipe::default() };
@@ -1283,13 +1286,19 @@ impl Swipe {
                 let s = std::mem::take(self);
                 s.active.then(|| SwipeStep::Ended(s.trace.velocity(cx.now()).x))
             }
-            Event::PointerCancel => std::mem::take(self).active.then_some(SwipeStep::Cancelled),
+            Event::PointerCancel => self.cancel(),
             _ => None,
         }
+    }
+    fn cancel(&mut self) -> Option<SwipeStep> {
+        std::mem::take(self).active.then_some(SwipeStep::Cancelled)
     }
     /// Follows fingers on a trackpad, or on something that scrolls, if they set out to the
     /// side of `sign`.
     pub fn wheel<S: 'static>(&mut self, cx: &mut EventCx<S>, w: &WheelEvent, sign: f32) -> Option<SwipeStep> {
+        if cx.is_disabled() {
+            return self.cancel();
+        }
         if w.phase == WheelPhase::Began {
             *self = Swipe::default();
             if w.delta.x * sign > w.delta.y.abs() {
