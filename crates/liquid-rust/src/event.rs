@@ -225,19 +225,17 @@ impl Shortcut {
     /// keyboards in the language of the user.
     pub fn label(&self) -> String {
         let mac = cfg!(target_os = "macos");
-        let name = |sym: &str, word: &str| if mac { sym.into() } else { tr(word) };
-        let mut parts: Vec<String> = Vec::new();
+        let same = |sym: &str, word: &str| if mac { sym } else { word }.to_owned();
+        let name = |sym: &str, word: &str| if mac { sym.to_owned() } else { tr(word) };
         let m = &self.mods;
-        for (on, sym, word) in [
-            (m.ctrl, "⌃", "Ctrl"),
-            (m.alt, "⌥", "Alt"),
-            (m.shift, "⇧", "Shift"),
-            (m.meta, "⌘", if cfg!(windows) { "Win" } else { "Super" }),
-        ] {
-            if on {
-                parts.push(name(sym, word));
-            }
-        }
+        let held = [
+            m.ctrl.then(|| name("⌃", "Ctrl")),
+            // These are on all keyboards.
+            m.alt.then(|| same("⌥", "Alt")),
+            m.shift.then(|| name("⇧", "Shift")),
+            m.meta.then(|| same("⌘", if cfg!(windows) { "Win" } else { "Super" })),
+        ];
+        let mut parts: Vec<String> = held.into_iter().flatten().collect();
         parts.push(match &self.key {
             Key::Character(c) => c.to_uppercase(),
             Key::Named(n) => match n {
@@ -245,7 +243,7 @@ impl Shortcut {
                 NamedKey::Escape => name("⎋", "Esc"),
                 NamedKey::Backspace => name("⌫", "Backspace"),
                 NamedKey::Delete => name("⌦", "Del"),
-                NamedKey::Tab => name("⇥", "Tab"),
+                NamedKey::Tab => same("⇥", "Tab"),
                 NamedKey::Home => name("↖", "Home"),
                 NamedKey::End => name("↘", "End"),
                 NamedKey::PageUp => name("⇞", "Page Up"),
