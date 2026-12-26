@@ -1030,6 +1030,7 @@ impl EditState {
             }
             // The menu borrows the focus. To the user and the app the text keeps it.
             Event::FocusIn if self.focused => {}
+            Event::FocusOut if !self.focused => {}
             Event::FocusOut if self.menu.is_open() => cx.set_ime_area(None),
             Event::FocusIn => {
                 self.focused = true;
@@ -1800,8 +1801,8 @@ impl EditState {
                 self.scroll.reveal(rect(0.0, r.y, 0.0, r.h), inset.top.max(4.0));
             }
             // Paragraphs on the way may turn out larger than estimated, so keep
-            // checking until the caret has been reached.
-            let moving = self.scroll.is_moving();
+            // checking until the caret has been reached. Fingers go where they want.
+            let moving = self.scroll.is_moving() && !self.scroll.is_held();
             (self.follow, self.lead) = (moving, moving && self.lead);
             if moving {
                 cx.request_frame();
