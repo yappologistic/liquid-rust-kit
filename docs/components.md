@@ -37,10 +37,15 @@ take a binding (`bind!(app.field)`), or a plain value together with `.on_change(
 | --- | --- |
 | `form(sections)`, `section(header, rows, footer)`, `form_row(label, control)` | Settings and other forms |
 | `list_row(title)` | `.subtitle(..)`, `.detail(..)`, `.icon_tile(..)`, `.chevron()`, `.trailing(..)` |
-| `lazy_list(count, row)` | `.selection(..)`, `.on_reorder(..)`, `.swipe_actions(..)`, `.on_end_reached(..)` |
-| `table(columns, count)`, `table_column(title, cell)` | `.sort(..)`, `.zebra()`, `.on_resize(..)` |
+| `lazy_list(count, row)` | `.selection(..)`, `.selection_by_key(..)`, `.on_reorder(..)`, `.swipe_actions(..)`, `.on_end_reached(..)` |
+| `table(columns, count)`, `table_column(title, cell)` | `.sort(..)`, `.selection_by_key(..)`, `.zebra()`, `.on_resize(..)` |
 | `outline(roots, children, row)` | A tree. `.expanded(..)`, `.selection(..)` |
 | `disclosure(title, open, content)` | Folds away |
+
+What is selected can be known in two ways. `selection` takes positions: an `Option<usize>` for
+one row, or a `Selection` for several. `selection_by_key` takes something of your own, such as an
+id: an `Option` or a `HashSet` of it. Use keys for rows that are sorted, filtered, added or
+removed, so that the same things stay selected. An `outline` always works like that.
 
 ## Menus and dialogs
 

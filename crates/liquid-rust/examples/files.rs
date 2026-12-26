@@ -66,7 +66,8 @@ pub struct Files {
     pub folder: Option<usize>,
     pub open: HashSet<usize>,
     pub files: Vec<File>,
-    pub selected: Selection,
+    /// By id, so that sorting and deleting do not select something else.
+    pub selected: HashSet<u32>,
     pub sort: Option<TableSort>,
     pub list: ListHandle,
     pub zebra: bool,
@@ -80,7 +81,7 @@ impl Default for Files {
             folder: None,
             open: HashSet::from([0, 1]),
             files: Vec::new(),
-            selected: Selection::new(),
+            selected: HashSet::new(),
             sort: None,
             list: ListHandle::default(),
             zebra: false,
@@ -115,20 +116,13 @@ impl Files {
             };
             if descending { order.reverse() } else { order }
         });
-        // Rows are at other places now, so the old selection means nothing.
-        self.selected.clear();
     }
     pub fn delete_selected(&mut self) {
-        let mut i = 0;
-        self.files.retain(|_| {
-            i += 1;
-            !self.selected.contains(i - 1)
-        });
+        self.files.retain(|f| !self.selected.contains(&f.id));
         self.selected.clear();
     }
     fn reorder(&mut self, r: Reorder) {
         r.apply(&mut self.files);
-        self.selected = self.selected.map(|i| Some(r.map(i)));
         self.sort = None;
     }
 }
@@ -173,8 +167,7 @@ fn file_table(app: &Files) -> El<Files> {
     )
     .label("Files")
     .sort(bind!(app.sort).and_then(|app, _| app.sort_files()))
-    .selection(bind!(app.selected))
-    .row_key(|app: &Files, i| app.files[i].id)
+    .selection_by_key(|app: &Files, i| app.files[i].id, bind!(app.selected))
     .handle(&app.list)
     .rows(|l| l.on_delete(|app: &mut Files, _| app.delete_selected()));
     if app.zebra { t.zebra().el() } else { t.el() }
@@ -189,14 +182,13 @@ fn file_list(app: &Files) -> El<Files> {
     })
     .label("Files")
     .separators()
-    .row_key(|app: &Files, i| app.files[i].id)
-    .selection(bind!(app.selected))
+    .selection_by_key(|app: &Files, i| app.files[i].id, bind!(app.selected))
     .handle(&app.list)
     .on_reorder(|app, r, _| app.reorder(r))
     .on_delete(|app, _| app.delete_selected())
     .swipe_actions(|_, i| {
         vec![swipe_action(icons::TRASH, "Delete").color(Color::hex(0xFF3B30)).on_press(move |app: &mut Files, _| {
-            app.selected = Selection::from(i..i + 1);
+            app.selected = HashSet::from([app.files[i].id]);
             app.delete_selected();
         })]
     })

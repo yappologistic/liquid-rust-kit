@@ -3,7 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use super::list::{ListSelection, PerRow, RowSpec, Wide};
+use super::list::{KeySelection, ListSelection, PerRow, RowSpec, Wide};
 use crate::{
     AccessCx, Align, Animated, Binding, BuildCx, Color, Constraints, Cursor, Cx, El, Env, Event, EventCx, Glass,
     GlassStyle, Insets, LayoutCx, LazyList, ListHandle, NamedKey, OnChange, PaintCx, Point, PointerButton, PressState,
@@ -168,6 +168,15 @@ impl<S: 'static> Table<S> {
     /// See [`LazyList::selection`].
     pub fn selection<T: ListSelection>(self, b: Binding<S, T>) -> Self {
         self.rows(|l| l.selection(b))
+    }
+    /// See [`LazyList::selection_by_key`]. The same rows stay selected when the table is
+    /// sorted.
+    pub fn selection_by_key<K: std::hash::Hash + 'static, T: KeySelection<K>>(
+        self,
+        key: impl Fn(&S, usize) -> K + 'static,
+        b: Binding<S, T>,
+    ) -> Self {
+        self.rows(|l| l.selection_by_key(key, b))
     }
     /// See [`LazyList::on_activate`].
     pub fn on_activate(self, f: impl Fn(&mut S, usize, &mut Cx) + 'static) -> Self {

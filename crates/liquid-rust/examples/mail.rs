@@ -203,13 +203,11 @@ fn messages(app: &Mail, cx: &ViewCx) -> El<Mail> {
             let ids = ids.clone();
             move |i: usize| ids[i]
         };
-        let (row, key, swipe, chosen) = (id(&ids), id(&ids), id(&ids), id(&ids));
-        let selected = app.open.and_then(|open| ids.iter().position(|id| *id == open));
+        let (row, key, swipe) = (id(&ids), id(&ids), id(&ids));
         let list = lazy_list(ids.len(), move |app: &Mail, i| message_row(app, row(i)))
-            .row_key(move |_, i| key(i))
             .label("Messages")
             .separators()
-            .selection(Binding::new(selected, move |app: &mut Mail, i: Option<usize>, _| app.show(i.map(&chosen))))
+            .selection_by_key(move |_, i| key(i), Binding::new(app.open, |app: &mut Mail, id, _| app.show(id)))
             .on_delete(|app, _| {
                 if let Some(id) = app.open {
                     app.delete(id);

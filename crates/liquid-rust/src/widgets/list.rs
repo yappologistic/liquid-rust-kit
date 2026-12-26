@@ -64,14 +64,86 @@ pub struct LazyList<S: 'static> {
     /// What a page shows above the rows.
     pub(crate) lead: Option<Lead>,
 }
-pub(crate) type Prepare<S> = Box<dyn Fn(&S) -> (usize, Selection)>;
+pub(crate) type Prepare<S> = Box<dyn Fn(&S) -> usize>;
 /// Computes something for the row at an index.
 pub(crate) type PerRow<S, T> = Box<dyn Fn(&S, usize) -> T>;
 
+/// Which rows are selected, and how that changes.
 pub(crate) struct Picker<S: 'static> {
-    pub current: Selection,
-    pub multiple: bool,
-    pub set: Option<OnChange<S, Selection>>,
+    chosen: Chosen<S>,
+    multiple: bool,
+    set: Option<OnChange<S, Pick>>,
+}
+enum Chosen<S> {
+    Rows(Selection),
+    /// Known by keys, so only asked for rows that matter.
+    Keys {
+        contains: PerRow<S, bool>,
+        count: usize,
+    },
+}
+/// What the user does to the selection.
+enum Pick {
+    Rows(Selection),
+    Toggle(usize),
+}
+impl<S: 'static> Picker<S> {
+    fn by_index<T: ListSelection>(b: crate::Binding<S, T>) -> Self {
+        let now = b.value.to_selection();
+        let set = b.set.map(|set| -> OnChange<S, Pick> {
+            let now = now.clone();
+            Rc::new(move |app, pick, cx| {
+                let rows = match pick {
+                    Pick::Rows(rows) => rows,
+                    Pick::Toggle(i) => {
+                        let mut rows = now.clone();
+                        rows.toggle(i);
+                        rows
+                    }
+                };
+                set(app, T::from_selection(&rows), cx)
+            })
+        });
+        Picker { chosen: Chosen::Rows(now), multiple: T::MULTIPLE, set }
+    }
+    /// `key` may return `None` for rows that are gone.
+    pub fn by_key<K: 'static, T: KeySelection<K>>(
+        key: impl Fn(&S, usize) -> Option<K> + 'static,
+        b: crate::Binding<S, T>,
+    ) -> Self {
+        let (key, now) = (Rc::new(key), Rc::new(b.value));
+        let set = b.set.map(|set| -> OnChange<S, Pick> {
+            let (key, now) = (key.clone(), now.clone());
+            Rc::new(move |app, pick, cx| {
+                let next = match pick {
+                    Pick::Rows(rows) => T::from_items(rows.iter().filter_map(|i| key(app, i)).collect()),
+                    // What is selected but not in the list right now stays selected.
+                    Pick::Toggle(i) => {
+                        let mut next = T::clone(&now);
+                        key(app, i).into_iter().for_each(|k| next.toggle(k));
+                        next
+                    }
+                };
+                set(app, next, cx)
+            })
+        });
+        let count = now.count();
+        let contains = Box::new(move |app: &S, i| count > 0 && key(app, i).is_some_and(|k| now.is_selected(&k)));
+        Picker { chosen: Chosen::Keys { contains, count }, multiple: T::MULTIPLE, set }
+    }
+    fn contains(&self, app: &S, i: usize) -> bool {
+        match &self.chosen {
+            Chosen::Rows(s) => s.contains(i),
+            Chosen::Keys { contains, .. } => contains(app, i),
+        }
+    }
+    /// Whether exactly these rows are selected.
+    fn is(&self, app: &S, rows: &Selection) -> bool {
+        match &self.chosen {
+            Chosen::Rows(s) => s == rows,
+            Chosen::Keys { contains, count } => rows.len() == *count && rows.iter().all(|i| contains(app, i)),
+        }
+    }
 }
 /// Content that can be wider than the list.
 pub(crate) struct Wide {
@@ -187,9 +259,39 @@ impl<S: 'static> LazyList<S> {
     /// Lets the user select rows. The binding holds an `Option<usize>` for one row or a
     /// [`Selection`] for several.
     pub fn selection<T: ListSelection>(mut self, b: crate::Binding<S, T>) -> Self {
-        let set =
-            b.set.map(|set| -> OnChange<S, Selection> { Rc::new(move |s, v, cx| set(s, T::from_selection(&v), cx)) });
-        self.picker = Some(Picker { current: b.value.to_selection(), multiple: T::MULTIPLE, set });
+        self.picker = Some(Picker::by_index(b));
+        self
+    }
+    /// Lets the user select rows, which are known by a key such as a database id instead of
+    /// their index. The same things stay selected when rows are sorted, filtered, added or
+    /// removed. The binding holds an `Option` of a key for one row, or a `HashSet` of keys for
+    /// several.
+    ///
+    /// ```
+    /// # use liquid_rust::*;
+    /// # struct App { files: Vec<File>, selected: std::collections::HashSet<u64> }
+    /// # struct File { id: u64, name: String }
+    /// # fn view(app: &App) -> impl View<App> {
+    /// lazy_list(app.files.len(), |app: &App, i| list_row(&app.files[i].name))
+    ///     .selection_by_key(|app: &App, i| app.files[i].id, bind!(app.selected))
+    ///     .on_delete(|app, _| app.files.retain(|f| !app.selected.contains(&f.id)))
+    /// # }
+    /// ```
+    ///
+    /// Every row needs a key of its own. It is the [`row_key`](LazyList::row_key) as well,
+    /// unless there is another. Keys that are not in the list right now do no harm, and stay
+    /// selected until the user selects something else.
+    pub fn selection_by_key<K: Hash + 'static, T: KeySelection<K>>(
+        mut self,
+        key: impl Fn(&S, usize) -> K + 'static,
+        b: crate::Binding<S, T>,
+    ) -> Self {
+        let key = Rc::new(key);
+        if self.key.is_none() {
+            let key = key.clone();
+            self.key = Some(Box::new(move |app, i| key_of(key(app, i))));
+        }
+        self.picker = Some(Picker::by_key(move |app, i| Some(key(app, i)), b));
         self
     }
     /// Runs `f` with the index of a row that is double clicked, tapped or confirmed with
@@ -414,6 +516,7 @@ struct Row {
     top: f32,
     h: f32,
     text_inset: Option<f32>,
+    selected: bool,
     /// Where it was last drawn, from the top of the list. `NaN` if it was not.
     drawn: f32,
     /// Distance from its place while it moves there.
@@ -552,19 +655,29 @@ impl<S: 'static> ListBox<S> {
     fn key(&self, app: &S, i: usize) -> u64 {
         self.list.key.as_ref().map_or(i as u64, |k| k(app, i))
     }
-    fn is_selected(&self, i: usize) -> bool {
-        self.list.picker.as_ref().is_some_and(|p| p.current.contains(i))
+    fn is_selected(&self, app: &S, i: usize) -> bool {
+        self.list.picker.as_ref().is_some_and(|p| p.contains(app, i))
+    }
+    /// Lets the keyboard continue from the selected row, wherever that is by now. Rows on
+    /// screen are found by themselves, and looking through all others can wait until a key
+    /// is pressed.
+    fn find_cursor(&self, st: &mut ListState, app: &S) {
+        let Some(p) = &self.list.picker else { return };
+        let Chosen::Keys { contains, count } = &p.chosen else { return };
+        let lost = match st.cursor {
+            Some(i) => *count == 1 && !contains(app, i),
+            None => *count > 0,
+        };
+        if lost && let Some(i) = (0..self.list.count).find(|i| contains(app, *i)) {
+            (st.cursor, st.pivot) = (Some(i), Some(i));
+        }
     }
 
     /// Adapts to new data after a rebuild and returns the rows that used to exist.
     fn refresh(&mut self, st: &mut ListState, app: &S) -> Vec<Row> {
         self.ready = true;
         if let Some(p) = &self.list.prepare {
-            let (count, current) = p(app);
-            self.list.count = count;
-            if let Some(p) = &mut self.list.picker {
-                p.current = current;
-            }
+            self.list.count = p(app);
         }
         let n = self.list.count;
         st.heights.set_estimate(self.list.estimate);
@@ -594,11 +707,11 @@ impl<S: 'static> ListBox<S> {
         if st.heights.len() != n {
             st.heights.resize(n);
         }
-        if let Some(p) = &self.list.picker
-            && p.current.len() == 1
-            && st.cursor != p.current.first()
+        if let Some(Picker { chosen: Chosen::Rows(s), .. }) = &self.list.picker
+            && s.len() == 1
+            && st.cursor != s.first()
         {
-            st.cursor = p.current.first();
+            st.cursor = s.first();
             st.pivot = st.cursor;
         }
         st.cursor = st.cursor.filter(|i| *i < n);
@@ -617,28 +730,29 @@ impl<S: 'static> ListBox<S> {
         };
         let key = self.key(app, i);
         let picker = self.list.picker.as_ref();
+        let row = Row {
+            key,
+            top: 0.0,
+            h: 0.0,
+            text_inset: None,
+            selected: picker.is_some_and(|p| p.contains(app, i)),
+            drawn: f32::NAN,
+            dy: Animated::default(),
+            fade: Animated::default(),
+        };
         let shell = Shell {
             index: i,
             role,
             level,
             expanded,
             place,
-            selected: picker.map(|p| p.current.contains(i)),
+            selected: picker.map(|_| row.selected),
             focused,
             select: picker.and_then(|p| p.set.clone()),
             activate: self.list.on_activate.clone(),
         };
         let mut el = El::with_children(shell, vec![el]);
         el.key = Some(key);
-        let row = Row {
-            key,
-            top: 0.0,
-            h: 0.0,
-            text_inset: None,
-            drawn: f32::NAN,
-            dy: Animated::default(),
-            fade: Animated::default(),
-        };
         (el, row)
     }
 
@@ -848,9 +962,9 @@ impl<S: 'static> ListBox<S> {
     fn select(&self, cx: &mut EventCx<S>, s: Selection) {
         if let Some(p) = &self.list.picker
             && let Some(set) = &p.set
-            && s != p.current
+            && !p.is(cx.app, &s)
         {
-            cx.change(set, s);
+            cx.change(set, Pick::Rows(s));
         }
     }
     /// Makes `i` the current row. `extend` selects everything from the last row that
@@ -906,14 +1020,12 @@ impl<S: 'static> ListBox<S> {
         if self.list.picker.is_some() && !p.touch {
             if multiple && p.mods.command() {
                 (st.cursor, st.pivot, st.cursor_key) = (Some(i), Some(i), None);
-                if let Some(k) = &self.list.picker {
-                    let mut s = k.current.clone();
-                    s.toggle(i);
-                    self.select(cx, s);
+                if let Some(set) = self.list.picker.as_ref().and_then(|p| p.set.as_ref()) {
+                    cx.change(set, Pick::Toggle(i));
                 }
             } else if multiple && p.mods.shift {
                 self.go_to(st, cx, i, true);
-            } else if self.is_selected(i) {
+            } else if self.is_selected(cx.app, i) {
                 collapse = true;
             } else {
                 self.go_to(st, cx, i, false);
@@ -1034,6 +1146,9 @@ impl<S: 'static> ListBox<S> {
             cx.request_layout();
             return cx.stop();
         }
+        if matches!(k.key, crate::Key::Named(_)) {
+            self.find_cursor(st, cx.app);
+        }
         if let (Some(hook), Some(i)) = (&self.list.on_key, st.cursor) {
             match hook(cx.app, i, k, &mut Cx { core: cx.core }) {
                 KeyReply::Ignored => {}
@@ -1087,7 +1202,7 @@ impl<S: 'static> ListBox<S> {
             NamedKey::PageDown => page(st, cursor.unwrap_or(first), 1.0),
             NamedKey::Enter | NamedKey::Space => {
                 let Some(i) = cursor else { return };
-                if *named == NamedKey::Space && self.list.picker.is_some() && !self.is_selected(i) {
+                if *named == NamedKey::Space && self.list.picker.is_some() && !self.is_selected(cx.app, i) {
                     self.go_to(st, cx, i, false);
                 } else if self.list.on_activate.is_some() && !k.repeat {
                     self.activate(cx, i);
@@ -1249,7 +1364,8 @@ impl<S: 'static> ListBox<S> {
 
         let slide = self.paint_swipe(st, cx, key, area);
         let mark = mark.translate(pt(slide, 0.0));
-        let selected = self.is_selected(i);
+        let is_selected = |k: Option<usize>| k.and_then(|k| st.rows.get(k)).is_some_and(|r| r.selected);
+        let (selected, above, below) = (is_selected(Some(k)), is_selected(k.checked_sub(1)), is_selected(Some(k + 1)));
         // It has to cover other rows as soon as it can touch them.
         let solid = (lift * 4.0).min(1.0);
         if lift > 0.0 {
@@ -1267,7 +1383,6 @@ impl<S: 'static> ListBox<S> {
         }
         if selected {
             // Neighbouring selected rows form one shape.
-            let (above, below) = (i > 0 && self.is_selected(i - 1), self.is_selected(i + 1));
             let corner = |joined: bool| if joined { RADIUS * solid } else { RADIUS };
             let (t, b) = (corner(above), corner(below));
             let color = if cx.is_focused() { cx.env().tint } else { c.fill };
@@ -1281,7 +1396,7 @@ impl<S: 'static> ListBox<S> {
         if st.cursor == Some(i) && !selected && cx.is_focus_visible() {
             cx.scene.stroke(mark.expand_xy(0.0, -1.0), RADIUS, 2.0, cx.env().tint.fade(0.65));
         }
-        if list.separators && i + 1 < list.count && !selected && !self.is_selected(i + 1) && solid < 1.0 {
+        if list.separators && i + 1 < list.count && !selected && !below && solid < 1.0 {
             let px = 1.0 / cx.scale_factor();
             let inset = st.rows[k].text_inset.unwrap_or(14.0);
             let line = rect(area.x + inset + slide, area.bottom() - px, area.w - inset - 14.0, px);
@@ -1448,6 +1563,13 @@ impl<S: 'static> Widget<S> for ListBox<S> {
                 }
             }
         }
+        if let Some(Picker { chosen: Chosen::Keys { count: 1, .. }, .. }) = &self.list.picker
+            && !st.cursor.is_some_and(|i| self.is_selected(cx.app(), i))
+            && let Some(k) = st.rows.iter().position(|r| r.selected)
+        {
+            st.cursor = Some(st.start + k);
+            st.pivot = st.cursor;
+        }
         st.cursor_key = st.cursor.map(|i| self.key(cx.app(), i));
         st.active = st.cursor.filter(|i| st.range().contains(i)).map(|i| cx.children[i - st.start].node.id);
 
@@ -1603,7 +1725,7 @@ impl<S: 'static> Widget<S> for ListBox<S> {
             Event::PointerDown(p) if p.button == PointerButton::Secondary => {
                 // A context menu acts on the selection, so it should include this row.
                 if self.list.picker.is_some()
-                    && let Some(i) = st.row_at(p.pos.y - r.y).filter(|i| !self.is_selected(*i))
+                    && let Some(i) = st.row_at(p.pos.y - r.y).filter(|i| !self.is_selected(cx.app, *i))
                 {
                     self.go_to(st, cx, i, false);
                 }
@@ -1666,7 +1788,7 @@ struct Shell<S: 'static> {
     /// `None` if rows cannot be selected.
     selected: Option<bool>,
     focused: bool,
-    select: Option<OnChange<S, Selection>>,
+    select: Option<OnChange<S, Pick>>,
     activate: Option<OnChange<S, usize>>,
 }
 impl<S: 'static> Widget<S> for Shell<S> {
@@ -1683,7 +1805,9 @@ impl<S: 'static> Widget<S> for Shell<S> {
         }
         // The first activation selects, as a click does, and the next one opens.
         match (&self.select, &self.activate) {
-            (Some(f), _) if self.selected == Some(false) => cx.change(f, (self.index..self.index + 1).into()),
+            (Some(f), _) if self.selected == Some(false) => {
+                cx.change(f, Pick::Rows((self.index..self.index + 1).into()))
+            }
             (_, Some(f)) => cx.change(f, self.index),
             _ => {}
         }

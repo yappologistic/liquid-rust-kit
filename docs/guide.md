@@ -266,6 +266,26 @@ fn songs(app: &Library) -> El<Library> {
 }
 ```
 
+A `Selection` holds positions, so it means other songs once the list is sorted. If rows can
+move, let your own ids say what is selected:
+
+```rust
+use std::collections::HashSet;
+use liquid_rust::*;
+struct Song { id: u64, title: String }
+struct Library {
+    songs: Vec<Song>,
+    selected: HashSet<u64>, // or Option<u64> for one at a time
+}
+
+fn songs(app: &Library) -> El<Library> {
+    lazy_list(app.songs.len(), |app: &Library, i| list_row(&app.songs[i].title))
+        .selection_by_key(|app: &Library, i| app.songs[i].id, bind!(app.selected))
+        .on_delete(|app, _| app.songs.retain(|s| !app.selected.contains(&s.id)))
+        .el()
+}
+```
+
 ## Other languages
 
 Components bring few words of their own, such as "Back" and "Copy". `BUILT_IN_WORDS` lists

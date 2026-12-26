@@ -26,6 +26,7 @@ struct S {
     sort: Option<TableSort>,
     open: HashSet<u32>,
     picked: Option<u32>,
+    keys: HashSet<u32>,
     flag: bool,
     log: Vec<String>,
 }
@@ -419,6 +420,93 @@ fn the_current_row_moves_with_its_key() {
     h.resize(301.0, 300.0);
     h.key(NamedKey::ArrowDown);
     assert_eq!(h.state.items[h.state.many.first().unwrap()], 6);
+}
+
+/// The same list, but what is selected is known by its number.
+fn by_key(app: &S) -> LazyList<S> {
+    list(app).selection_by_key(|app: &S, i| app.items[i], bind!(app.keys))
+}
+fn keys(h: &Harness<S>) -> Vec<u32> {
+    let mut all: Vec<_> = h.state.keys.iter().copied().collect();
+    all.sort();
+    all
+}
+fn marked(h: &Harness<S>) -> Vec<String> {
+    rows(h).into_iter().filter(|r| r.node.is_selected() == Some(true)).map(|r| r.label).collect()
+}
+
+#[test]
+fn rows_selected_by_key_stay_selected_when_data_changes() {
+    let mut h = harness(items(1000), |s, _| by_key(s).el());
+    click_with(&mut h, "item 2", Modifiers::NONE);
+    click_with(&mut h, "item 4", Modifiers::SHIFT);
+    click_with(&mut h, "item 3", Modifiers::COMMAND);
+    assert_eq!(keys(&h), [2, 4]);
+    h.update(|s| s.items.insert(0, 5000));
+    h.settle();
+    assert_eq!(marked(&h), ["item 2", "item 4"]);
+    h.update(|s| s.items.reverse());
+    h.settle();
+    assert_eq!((keys(&h), marked(&h).len()), (vec![2, 4], 0), "far below now");
+    h.update(|s| s.items.retain(|i| *i != 4 && *i < 10));
+    h.settle();
+    assert_eq!(marked(&h), ["item 2"]);
+    // What is filtered away stays selected, until something else is.
+    click_with(&mut h, "item 7", Modifiers::COMMAND);
+    assert_eq!(keys(&h), [2, 4, 7]);
+    h.shortcut("cmd+a");
+    assert_eq!(keys(&h), (0..10).filter(|i| *i != 4).collect::<Vec<_>>());
+    click_with(&mut h, "item 5", Modifiers::NONE);
+    assert_eq!(keys(&h), [5]);
+}
+
+#[test]
+fn the_keyboard_goes_on_from_the_selected_key() {
+    let mut h = harness(items(100_000), |s, _| list(s).selection_by_key(|s: &S, i| s.items[i], bind!(s.picked)).el());
+    h.click(row_of(&h, "item 3").rect.center());
+    assert_eq!(h.state.picked, Some(3));
+    // It is now far away, where nobody has looked for it yet.
+    h.update(|s| s.items.reverse());
+    h.settle();
+    h.key(NamedKey::ArrowDown);
+    assert_eq!(h.state.picked, Some(2));
+    h.settle();
+    let r = h.get("item 2").rect;
+    assert!(r.y >= 0.0 && r.bottom() <= 300.0, "{r:?}");
+    // The app chooses another one.
+    h.update(|s| s.picked = Some(70_000));
+    h.key(NamedKey::ArrowUp);
+    assert_eq!(h.state.picked, Some(70_001));
+    // Something that is not there does no harm.
+    h.update(|s| s.picked = Some(u32::MAX));
+    h.key(NamedKey::ArrowDown);
+    assert_eq!(h.state.picked, Some(70_000));
+}
+
+#[test]
+fn tables_and_trees_keep_what_is_selected() {
+    let mut h = harness(items(500), |s, _| sample_table(s).selection_by_key(|s: &S, i| s.items[i], bind!(s.keys)).el());
+    click_with(&mut h, "item 1", Modifiers::NONE);
+    click_with(&mut h, "item 3", Modifiers::COMMAND);
+    h.click_label("Name");
+    h.click_label("Name");
+    assert_eq!(top(&h, "item 499"), 30.0);
+    assert_eq!((keys(&h), marked(&h).len()), (vec![1, 3], 0));
+    h.click_label("Name");
+    h.settle();
+    assert_eq!(marked(&h), ["item 1, 2, 0", "item 3, 6, 1"]);
+
+    let mut h = harness(S { open: HashSet::from([1]), ..S::default() }, |s, _| {
+        tree(s).expanded(bind!(s.open)).selection(bind!(s.keys)).el()
+    });
+    h.click_label("n12");
+    h.click_label("Collapse");
+    h.input(Input::Modifiers(Modifiers::COMMAND));
+    h.click_label("n2");
+    h.input(Input::Modifiers(Modifiers::NONE));
+    assert_eq!(keys(&h), [2, 12], "what is inside a closed branch stays selected");
+    h.click_label("Expand");
+    assert_eq!(marked(&h), ["n12", "n2"]);
 }
 
 #[test]
@@ -897,8 +985,11 @@ fn frames_stay_cheap_with_a_million_rows() {
         // Generous, for debug builds on busy machines.
         assert!(us < 50_000.0, "{name} takes {us} us");
     };
-    for (name, table) in [("list", false), ("table", true)] {
+    for (name, table) in [("list", false), ("table", true), ("list by key", false)] {
         let mut h = Harness::with_size(items(1_000_000), 800.0, 600.0, move |s, _| {
+            if name == "list by key" {
+                return by_key(s).el();
+            }
             if table {
                 return sample_table(s).handle(&s.list).el();
             }
@@ -919,7 +1010,20 @@ fn frames_stay_cheap_with_a_million_rows() {
             h.state.list.jump_to(i * 7919);
             h.input(Input::WindowActive(true));
         });
+        // The list, or a title of the table before it.
+        while h.focused().is_none_or(|f| f.role == Role::ColumnHeader) {
+            h.key(NamedKey::Tab);
+        }
         measure(&format!("{name}, selecting"), &mut h, 100, &mut |h, _| h.key(NamedKey::ArrowDown));
+        if name == "list by key" {
+            // A set of a million keys has to be made, which takes a moment, but only once.
+            let t = std::time::Instant::now();
+            h.shortcut("cmd+a");
+            println!("selecting a million keys: {:?}", t.elapsed());
+            assert_eq!(h.state.keys.len(), 1_000_000);
+            measure("scrolling with a million keys", &mut h, 50, &mut |h, _| h.input(wheel(-20.0)));
+            measure("rebuilding with a million keys", &mut h, 5, &mut |h, _| h.input(Input::WindowActive(true)));
+        }
     }
 }
 

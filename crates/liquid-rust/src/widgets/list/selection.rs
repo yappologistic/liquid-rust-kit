@@ -1,12 +1,16 @@
 //! Which rows are selected, and how the user changes that.
 
+use std::collections::HashSet;
+use std::hash::Hash;
 use std::ops::Range;
 
 /// A set of selected rows, for lists in which several can be selected.
 ///
 /// It stores ranges, so selecting everything in a list of a million rows is instant.
 /// Indices refer to positions, so adjust the selection when the data changes: with
-/// [`Selection::map`], [`Reorder::map`], or by clearing it.
+/// [`Selection::map`], [`Reorder::map`], or by clearing it. For data that is sorted,
+/// filtered or added to, [`LazyList::selection_by_key`](crate::LazyList::selection_by_key)
+/// needs none of that.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Selection {
     /// In increasing order, never empty and never touching each other.
@@ -128,6 +132,52 @@ impl ListSelection for Option<usize> {
     }
     fn from_selection(s: &Selection) -> Self {
         s.first()
+    }
+}
+
+/// App state that can hold what is selected by something that stays the same when the data
+/// changes, such as an id: `Option<K>` for at most one, `HashSet<K>` for any number. For
+/// [`selection_by_key`](crate::LazyList::selection_by_key) and
+/// [`Outline::selection`](crate::Outline::selection).
+pub trait KeySelection<K>: Clone + 'static {
+    const MULTIPLE: bool;
+    fn is_selected(&self, key: &K) -> bool;
+    /// How many are selected.
+    fn count(&self) -> usize;
+    fn from_items(keys: Vec<K>) -> Self;
+    /// Adds a key, or removes it if it is already there.
+    fn toggle(&mut self, key: K);
+}
+impl<K: Clone + PartialEq + 'static> KeySelection<K> for Option<K> {
+    const MULTIPLE: bool = false;
+    fn is_selected(&self, key: &K) -> bool {
+        self.as_ref() == Some(key)
+    }
+    fn count(&self) -> usize {
+        self.is_some() as usize
+    }
+    fn from_items(keys: Vec<K>) -> Self {
+        keys.into_iter().next()
+    }
+    fn toggle(&mut self, key: K) {
+        *self = if self.is_selected(&key) { None } else { Some(key) };
+    }
+}
+impl<K: Clone + Eq + Hash + 'static> KeySelection<K> for HashSet<K> {
+    const MULTIPLE: bool = true;
+    fn is_selected(&self, key: &K) -> bool {
+        self.contains(key)
+    }
+    fn count(&self) -> usize {
+        self.len()
+    }
+    fn from_items(keys: Vec<K>) -> Self {
+        keys.into_iter().collect()
+    }
+    fn toggle(&mut self, key: K) {
+        if !self.remove(&key) {
+            self.insert(key);
+        }
     }
 }
 

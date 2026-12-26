@@ -5,7 +5,9 @@ use std::collections::HashSet;
 use std::hash::Hash;
 use std::rc::Rc;
 
-use super::list::{KeyReply, Picker, RowSpec, Selection};
+#[doc(hidden)]
+pub use super::list::KeySelection as OutlineSelection;
+use super::list::{KeyReply, KeySelection, Picker, RowSpec};
 use crate::widgets::badge::also;
 use crate::words::tr;
 use crate::{
@@ -35,12 +37,8 @@ pub struct Outline<S: 'static, T: 'static> {
     on_activate: Option<OnChange<S, T>>,
     custom: Option<Customize<S>>,
 }
-/// The app's selection, translated from and to row indices.
-struct Select<S: 'static, T> {
-    multiple: bool,
-    contains: Box<dyn Fn(&T) -> bool>,
-    set: Option<OnChange<S, Vec<T>>>,
-}
+/// Makes the selection that a list needs out of the one that the app has.
+type Select<S, T> = Box<dyn FnOnce(Rc<Tree<T>>) -> Picker<S>>;
 
 /// Creates a tree. Items are known by a value of your choice, such as an id or a path.
 /// `children` returns those below an item, and `row` shows one. Both receive the app's
@@ -77,32 +75,6 @@ pub fn outline<S: 'static, T: Clone + Eq + Hash + 'static, V: View<S>>(
     }
 }
 
-/// App state that can hold what is selected in an [`outline`]: `Option<T>` for at most
-/// one item, `HashSet<T>` for any number.
-pub trait OutlineSelection<T>: Clone + 'static {
-    const MULTIPLE: bool;
-    fn is_selected(&self, item: &T) -> bool;
-    fn from_items(items: Vec<T>) -> Self;
-}
-impl<T: Clone + PartialEq + 'static> OutlineSelection<T> for Option<T> {
-    const MULTIPLE: bool = false;
-    fn is_selected(&self, item: &T) -> bool {
-        self.as_ref() == Some(item)
-    }
-    fn from_items(items: Vec<T>) -> Self {
-        items.into_iter().next()
-    }
-}
-impl<T: Clone + Eq + Hash + 'static> OutlineSelection<T> for HashSet<T> {
-    const MULTIPLE: bool = true;
-    fn is_selected(&self, item: &T) -> bool {
-        self.contains(item)
-    }
-    fn from_items(items: Vec<T>) -> Self {
-        items.into_iter().collect()
-    }
-}
-
 impl<S: 'static, T: Clone + Eq + Hash + 'static> Outline<S, T> {
     /// The items whose children are shown. Without it, the tree remembers this by
     /// itself for as long as it exists.
@@ -110,11 +82,11 @@ impl<S: 'static, T: Clone + Eq + Hash + 'static> Outline<S, T> {
         self.expanded = Some(b.into());
         self
     }
-    /// Lets the user select items.
-    pub fn selection<B: OutlineSelection<T>>(mut self, b: Binding<S, B>) -> Self {
-        let set = b.set.map(|set| -> OnChange<S, Vec<T>> { Rc::new(move |s, v, cx| set(s, B::from_items(v), cx)) });
-        let value = b.value;
-        self.select = Some(Select { multiple: B::MULTIPLE, contains: Box::new(move |t| value.is_selected(t)), set });
+    /// Lets the user select items. The binding holds an `Option` of an item, or a `HashSet`
+    /// for several.
+    pub fn selection<B: KeySelection<T>>(mut self, b: Binding<S, B>) -> Self {
+        self.select =
+            Some(Box::new(move |tree| Picker::by_key(move |_, i| tree.items.borrow().get(i).map(|t| t.id.clone()), b)));
         self
     }
     /// Runs `f` when an item is double clicked, tapped or confirmed with Enter. Without
@@ -211,30 +183,14 @@ impl<S: 'static, T: Clone + Eq + Hash + 'static> Widget<S> for OutlineBox<S, T> 
             let tree = tree.clone();
             move |_, i| key_of(&tree.items.borrow()[i].id)
         }));
-        let (multiple, contains, set) = match select {
-            Some(s) => (s.multiple, s.contains, s.set),
-            None => (false, Box::new(|_: &T| false) as Box<dyn Fn(&T) -> bool>, None),
-        };
-        list.picker = set.map(|set| Picker {
-            // Filled in by `prepare`, once it is known what is visible.
-            current: Selection::new(),
-            multiple,
-            set: Some(Rc::new({
-                let tree = tree.clone();
-                move |app, s: Selection, cx| {
-                    let ids = s.iter().filter_map(|i| Some(tree.items.borrow().get(i)?.id.clone())).collect();
-                    set(app, ids, cx)
-                }
-            })),
-        });
+        list.picker = select.map(|s| s(tree.clone()));
         list.prepare = Some(Box::new({
             let (tree, children) = (tree.clone(), children.clone());
             move |app| {
                 let items = tree.flatten(app, &roots, &children);
-                let chosen = items.iter().enumerate().filter(|(_, t)| contains(&t.id)).map(|(i, _)| i).collect();
                 let count = items.len();
                 tree.items.replace(items);
-                (count, chosen)
+                count
             }
         }));
         list.on_activate = Some(Rc::new({

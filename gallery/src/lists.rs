@@ -15,6 +15,8 @@ enum Kind {
 pub struct State {
     kind: Kind,
     selected: Selection,
+    /// By name, so that they stay selected when the table is sorted.
+    planets: HashSet<&'static str>,
     sort: Option<TableSort>,
     /// Row numbers of the table in the order they are shown.
     order: Vec<usize>,
@@ -30,6 +32,7 @@ impl Default for State {
         State {
             kind: Kind::Form,
             selected: Default::default(),
+            planets: HashSet::from(["Earth"]),
             sort: None,
             order: (0..PLANETS.len()).collect(),
             open: HashSet::from([1]),
@@ -132,7 +135,6 @@ fn planets(app: &Gallery) -> El<Gallery> {
             };
             if s.descending { by.reverse() } else { by }
         });
-        app.lists.selected = Selection::default();
     });
     let columns = [
         table_column("Planet", move |app, i| text(planet(app, i).0).medium()).sortable().flex(2.0),
@@ -141,7 +143,12 @@ fn planets(app: &Gallery) -> El<Gallery> {
             .align(Align::End),
         table_column("Moons", move |app, i| text(planet(app, i).2.to_string()).tabular()).sortable().align(Align::End),
     ];
-    table(columns, PLANETS.len()).label("Planets").sort(sort).zebra().selection(bind!(app.lists.selected)).el()
+    table(columns, PLANETS.len())
+        .label("Planets")
+        .sort(sort)
+        .zebra()
+        .selection_by_key(move |app, i| planet(app, i).0, bind!(app.lists.planets))
+        .el()
 }
 
 fn tree(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
