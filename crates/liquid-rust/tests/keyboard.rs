@@ -387,6 +387,23 @@ fn searching_needs_no_mouse() {
 }
 
 #[test]
+fn after_a_click_on_a_segment_the_keyboard_goes_on_in_the_list() {
+    let mut h = window(|_, _| {
+        let kinds = segmented([(0, "All"), (1, "Ripe")], Binding::new(0, |s: &mut S, _, _| s.log.push("kind")));
+        let list = lazy_list(3, |_: &S, i| text(["Apple", "Banana", "Cherry"][i]));
+        let pick = Binding::new(None::<usize>, |s: &mut S, _, _| s.log.push("picked"));
+        column((kinds, list.label("Fruit").selection(pick).height(100.0))).el()
+    });
+    h.click_label("Ripe");
+    h.key(NamedKey::ArrowDown);
+    assert_eq!((h.focused().unwrap().label.as_str(), &h.state.log[..]), ("Fruit", &["kind", "picked"][..]));
+    // Whoever got there with the Tab key sees the focus and chooses with all arrow keys.
+    h.key_with(NamedKey::Tab, Modifiers::SHIFT);
+    h.key(NamedKey::ArrowDown);
+    assert_eq!(h.state.log, ["kind", "picked", "kind"]);
+}
+
+#[test]
 fn arrow_keys_go_through_a_grid() {
     let mut h = window(|_, _| {
         let cell = |i: usize| match i {

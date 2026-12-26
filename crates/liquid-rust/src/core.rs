@@ -305,7 +305,7 @@ pub(crate) struct Core {
     /// The key being handled belongs to the text it was pressed in, even if that has no use
     /// for it, so it must not scroll.
     pub key_taken: bool,
-    /// The key goes on in what a search field has found.
+    /// The key goes on in the list after this, such as what a search field has found.
     pub leaves_search: bool,
     /// The layout has found something to change in the app's state before anything is drawn.
     pub before_paint: bool,

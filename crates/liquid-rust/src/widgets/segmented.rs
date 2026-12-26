@@ -11,8 +11,8 @@ use crate::widgets::toggle::{Drag, INSET, Knob, LENS, Slide, also, dim, is_drag,
 use crate::words::tr;
 use crate::{
     AccessCx, Animated, Binding, BuildCx, Color, Constraints, Corners, Cx, El, Emphasis, Event, EventCx, Icon,
-    KeyEvent, LayoutCx, Locale, NamedKey, OnChange, PaintCx, Point, PointerButton, Rect, Size, Spring, TextOptions,
-    TextStyle, View, Widget, icons, impl_view, pt, rect, size,
+    KeyEvent, LayoutCx, Locale, Modifiers, NamedKey, OnChange, PaintCx, Point, PointerButton, Rect, Size, Spring,
+    TextOptions, TextStyle, View, Widget, icons, impl_view, pt, rect, size,
 };
 
 /// An option of a [`segmented`] control, a [`picker`](crate::picker) or a
@@ -393,6 +393,11 @@ impl<S: 'static> Widget<S> for Segments<S> {
             Event::PointerCancel => {
                 st.held = None;
                 cx.request_frame();
+            }
+            // After a click nobody sees that the focus is here: the key is meant for what the
+            // click has brought up.
+            Event::KeyDown(k) if k.is(NamedKey::ArrowDown) && k.mods == Modifiers::NONE && !cx.core.focus_visible => {
+                cx.core.leaves_search = true;
             }
             _ => self.choices.key_event(cx, e, false),
         }
