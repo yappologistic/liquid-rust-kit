@@ -121,19 +121,29 @@ impl Mail {
             self.show(all.get(i + 1).or(all[..i].last()).copied());
         }
     }
+    /// Opens a message that has come back, if this is where it belongs.
+    fn reopen(&mut self, id: u32) {
+        if self.visible().contains(&id) {
+            self.show(Some(id));
+        }
+    }
     fn delete(&mut self, id: u32) {
         self.leave(id);
         let Some(i) = self.messages.iter().position(|m| m.id == id) else { return };
         let gone = self.messages.remove(i);
-        let undo = move |app: &mut Mail, _: &mut Cx| app.messages.insert(i.min(app.messages.len()), gone.clone());
-        self.toasts.push(toast("Deleted").icon(icons::TRASH).action("Undo", undo));
+        self.toasts.push(toast("Deleted").icon(icons::TRASH).undo(move |app: &mut Mail, _| {
+            app.messages.insert(i.min(app.messages.len()), gone.clone());
+            app.reopen(id);
+        }));
     }
     fn archive(&mut self, id: u32) {
         let Some(from) = self.message(id).map(|m| m.place) else { return };
         self.leave(id);
         self.edit(id, |m| m.place = Place::Archive);
-        let undo = move |app: &mut Mail, _: &mut Cx| app.edit(id, |m| m.place = from);
-        self.toasts.push(toast("Archived").icon(icons::ARCHIVE).action("Undo", undo));
+        self.toasts.push(toast("Archived").icon(icons::ARCHIVE).undo(move |app: &mut Mail, _| {
+            app.edit(id, |m| m.place = from);
+            app.reopen(id);
+        }));
     }
     fn write(&mut self, cx: &mut Cx, reply_to: Option<u32>) {
         let mut draft = Draft::default();
@@ -143,6 +153,15 @@ impl Mail {
         }
         self.draft = Some(draft);
         cx.focus(if reply_to.is_some() { "body" } else { "to" });
+    }
+    /// Closes the draft. What was written can be brought back.
+    fn discard(&mut self) {
+        if let Some(draft) = self.draft.take().filter(|d| !d.body.is_empty()) {
+            self.toasts.push(toast("Draft discarded").undo(move |app: &mut Mail, _| {
+                // Unless there is another one by now.
+                app.draft.get_or_insert(draft.clone());
+            }));
+        }
     }
     fn send(&mut self, cx: &mut Cx) {
         let Some(draft) = &mut self.draft else { return };
@@ -189,9 +208,8 @@ pub fn view(app: &Mail, cx: &ViewCx) -> El<Mail> {
         split_view(sidebar(sections, place), page).shown(bind!(app.sidebar)).window_bar().el()
     };
     let page = page
-        .sheet(app.draft.is_some(), |app: &mut Mail, _| app.draft = None, || compose(app))
-        .shortcut("cmd+n", |app: &mut Mail, cx| app.write(cx, None))
-        .shortcut("cmd+f", |_, cx| cx.focus("search"));
+        .sheet(app.draft.is_some(), |app: &mut Mail, _| app.discard(), || compose(app))
+        .shortcut("cmd+n", |app: &mut Mail, cx| app.write(cx, None));
     window_frame(layers((page, toasts(&app.toasts, |app| &mut app.toasts)))).el()
 }
 
@@ -199,7 +217,7 @@ fn messages(app: &Mail, cx: &ViewCx) -> El<Mail> {
     let sidebar = icon_button(icons::PANEL_LEFT, "Sidebar").on_press(|app: &mut Mail, _| app.sidebar = !app.sidebar);
     let write = icon_button(icons::SQUARE_PEN, "New message").on_press(|app: &mut Mail, cx| app.write(cx, None));
     let bar = toolbar(app.place.name()).leading((!cx.is_compact()).then_some(sidebar)).trailing(write);
-    let search = search_field(bind!(app.query)).placeholder("Search").key("search");
+    let search = search_field(bind!(app.query));
 
     let ids: std::rc::Rc<[u32]> = app.visible().into();
     let list = if ids.is_empty() {
@@ -274,10 +292,11 @@ fn message_page(m: &Message, cx: &ViewCx) -> PageView<Mail> {
     let id = m.id;
     let button = |icon, name: &str| toolbar_button(icon, name);
     let bar = toolbar(&*m.subject).trailing(toolbar_group((
-        button(icons::REPLY, "Reply").on_press(move |app: &mut Mail, cx| app.write(cx, Some(id))),
+        button(icons::REPLY, "Reply").hotkey("cmd+r").on_press(move |app: &mut Mail, cx| app.write(cx, Some(id))),
         button(icons::FLAG, if m.flagged { "Unflag" } else { "Flag" })
+            .hotkey("cmd+shift+l")
             .on_press(move |app: &mut Mail, _| app.edit(id, |m| m.flagged = !m.flagged)),
-        button(icons::ARCHIVE, "Archive").on_press(move |app: &mut Mail, _| app.archive(id)),
+        button(icons::ARCHIVE, "Archive").hotkey("cmd+shift+a").on_press(move |app: &mut Mail, _| app.archive(id)),
         button(icons::TRASH, "Delete").on_press(move |app: &mut Mail, _| app.delete(id)),
     )));
     let head = row((
@@ -299,20 +318,26 @@ fn message_page(m: &Message, cx: &ViewCx) -> PageView<Mail> {
 
 fn compose(app: &Mail) -> Sheet<Mail> {
     let error = app.draft.as_ref().and_then(Draft::to_error);
+    let to = text_field(bind!(app.draft?.to)).label("To").placeholder("name@example.com").error(error);
+    let subject = text_field(bind!(app.draft?.subject)).label("Subject").placeholder("Subject");
     let fields = column((
-        text_field(bind!(app.draft?.to)).label("To").placeholder("name@example.com").error(error).key("to"),
-        text_field(bind!(app.draft?.subject)).label("Subject").placeholder("Subject"),
+        // Enter goes on, as it would be a pity to send half a message.
+        to.on_submit(|_, cx| cx.focus("subject")).key("to"),
+        subject.on_submit(|_, cx| cx.focus("body")).key("subject"),
         text_editor(bind!(app.draft?.body)).label("Message").placeholder("Write something").min_lines(6).key("body"),
         toggle("Important", bind!(app.draft?.important)),
         row((
             spacer(),
-            button("Cancel").on_press(|app: &mut Mail, _| app.draft = None),
-            button("Send").prominent().icon(icons::SEND).on_press(|app: &mut Mail, cx| app.send(cx)),
+            button("Cancel").on_press(|app: &mut Mail, _| app.discard()),
+            button("Send")
+                .prominent()
+                .icon(icons::SEND)
+                .hotkey("cmd+enter")
+                .on_press(|app: &mut Mail, cx| app.send(cx)),
         )),
     ))
     .gap(12.0)
-    .items(Align::Stretch)
-    .shortcut("cmd+enter", |app: &mut Mail, cx| app.send(cx));
+    .items(Align::Stretch);
     sheet(fields).title("New message").width(520.0)
 }
 
@@ -398,6 +423,20 @@ mod tests {
     }
 
     #[test]
+    fn closing_a_draft_by_mistake() {
+        let mut h = at(1160.0, 760.0);
+        h.shortcut("cmd+r");
+        h.settle();
+        h.type_text("See you there.");
+        h.key(NamedKey::Escape);
+        h.settle();
+        assert!(h.state.draft.is_none());
+        h.run(20.0);
+        h.shortcut("cmd+z");
+        assert_eq!(h.state.draft.as_ref().unwrap().body, "See you there.");
+    }
+
+    #[test]
     fn on_a_phone() {
         let mut h = at(390.0, 780.0);
         h.screenshot("mail-phone-message");
@@ -421,6 +460,8 @@ mod tests {
         assert_eq!(h.state.open, Some(2));
         h.click_label("Undo");
         assert_eq!(h.state.messages.len(), before);
+        assert_eq!(h.state.open, Some(1));
+        h.click_label("Tomás Rivera");
         // With the keyboard, the focus stays on the button.
         while h.focused().is_none_or(|n| n.label != "Delete") {
             h.key(NamedKey::Tab);
@@ -434,6 +475,8 @@ mod tests {
     #[test]
     fn deleting_with_the_keyboard() {
         let mut h = at(1160.0, 760.0);
+        h.key(NamedKey::ArrowDown);
+        assert_eq!(h.state.open, Some(2), "without a click first");
         h.click_label("Library");
         assert_eq!(h.state.open, Some(3));
         h.key(NamedKey::Delete);
