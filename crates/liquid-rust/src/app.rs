@@ -313,10 +313,10 @@ impl<S: 'static> App<S> {
         self.start = Some(Box::new(f));
         self
     }
-    /// Runs when the user wants to close the main window, and says whether it may. An app with
-    /// unsaved changes can return `false` and ask first. Other windows close without asking,
-    /// and so do [`Cx::quit`] and *Quit* in the menu of macOS: [`on_quit`](App::on_quit) runs
-    /// in every case.
+    /// Runs when the user wants to close the main window, or to quit with the menu of the app on
+    /// macOS, and says whether that may happen. An app with unsaved changes can return `false`
+    /// and ask first. Other windows close without asking, and so do [`Cx::quit`] and *Quit* in
+    /// the Dock of macOS: [`on_quit`](App::on_quit) runs in every case.
     ///
     /// ```no_run
     /// # use liquid_rust::*;
@@ -386,6 +386,9 @@ impl<S: 'static> App<S> {
         let mut event_loop = EventLoop::<UserEvent>::with_user_event();
         #[cfg(windows)]
         crate::windows::listen(&mut event_loop);
+        // The app has its own, which say what this one does in the language of the app.
+        #[cfg(target_os = "macos")]
+        winit::platform::macos::EventLoopBuilderExtMacOS::with_default_menu(&mut event_loop, false);
         let event_loop = event_loop.build().map_err(AppError::EventLoop)?;
         let display = event_loop.owned_display_handle();
         let card = cfg!(target_os = "linux").then(|| std::thread::spawn(|| open_card(display)));
@@ -425,6 +428,8 @@ impl<S: 'static> App<S> {
             frames: 0,
             #[cfg(not(any(windows, target_os = "macos")))]
             x11: None,
+            #[cfg(target_os = "macos")]
+            menus: None,
             #[cfg(not(any(windows, target_os = "macos")))]
             buttons: Default::default(),
             #[cfg(not(any(windows, target_os = "macos")))]
@@ -447,6 +452,9 @@ enum UserEvent {
     /// Something about the window manager, the compositor or the place of a window.
     #[cfg(not(any(windows, target_os = "macos")))]
     Surroundings,
+    /// An item in the bar at the top of the screen was chosen.
+    #[cfg(target_os = "macos")]
+    Menu(isize),
     Access(accesskit_winit::Event),
 }
 impl From<accesskit_winit::Event> for UserEvent {
@@ -600,6 +608,18 @@ impl Turn {
     }
 }
 
+/// The bar at the top of the screen, and whose menus it shows.
+#[cfg(target_os = "macos")]
+struct SystemMenus {
+    bar: crate::macos::MenuBar,
+    /// The window that is in use, or was the last one to be.
+    front: Option<WindowId>,
+    /// Whether one is in use now.
+    active: bool,
+    /// The window that knows the app's own items.
+    owner: Option<WindowId>,
+}
+
 struct Shell<S: 'static> {
     state: S,
     main: (ViewFn<S>, WindowOptions),
@@ -634,6 +654,8 @@ struct Shell<S: 'static> {
     /// How many frames have been shown.
     frames: u64,
     exit_after: Option<f64>,
+    #[cfg(target_os = "macos")]
+    menus: Option<SystemMenus>,
     #[cfg(not(any(windows, target_os = "macos")))]
     x11: Option<crate::x11::X11>,
     #[cfg(not(any(windows, target_os = "macos")))]
@@ -736,6 +758,7 @@ impl<S: 'static> Shell<S> {
             self.system = crate::system::read(appearance(window.theme()));
         }
         ui.core.system = self.system.clone();
+        ui.core.system_menus = cfg!(target_os = "macos");
         let zoom = self.zoom(el);
         if zoom != 1.0 {
             // Only now is it known how much room the app needs. The size of a window that was
@@ -1197,6 +1220,23 @@ impl<S: 'static> Shell<S> {
 
     /// Closes a window if the app agrees.
     fn ask_to_close(&mut self, el: &ActiveEventLoop, id: WindowId) {
+        if self.may_go(el, id) {
+            self.close(el, id);
+        }
+    }
+    /// Ends the app if it agrees, which it is asked if its main window is open.
+    #[cfg(target_os = "macos")]
+    fn ask_to_quit(&mut self, el: &ActiveEventLoop) {
+        if self.main_window().is_none_or(|id| self.may_go(el, id)) {
+            el.exit();
+        }
+    }
+    #[cfg(target_os = "macos")]
+    fn main_window(&self) -> Option<WindowId> {
+        self.windows.iter().find(|(_, w)| w.name.is_none()).map(|(id, _)| *id)
+    }
+    /// Whether the app agrees that a window closes.
+    fn may_go(&mut self, el: &ActiveEventLoop, id: WindowId) -> bool {
         let now = self.now();
         let main = self.windows.get_mut(&id).filter(|w| w.name.is_none());
         if let (Some(w), Some(may_close)) = (main, self.may_close.clone()) {
@@ -1215,10 +1255,63 @@ impl<S: 'static> Shell<S> {
                 if let Some(w) = self.windows.get(&id) {
                     w.window.set_minimized(false);
                 }
-                return;
             }
+            return may;
         }
-        self.close(el, id);
+        true
+    }
+
+    /// Shows what every app has in the bar at the top of the screen. This comes before the first
+    /// window, because the system adds windows to the menus when they open.
+    #[cfg(target_os = "macos")]
+    fn open_menus(&mut self) {
+        use crate::menus::{Has, bar};
+        let wake = self.wake.clone();
+        let new = crate::macos::MenuBar::new(move |tag| drop(wake.send_event(UserEvent::Menu(tag))));
+        let Some(mut system) = new else { return };
+        system.show(bar::<S>(&[], &system.name, Has { open: true, edits: Default::default() }));
+        self.menus = Some(SystemMenus { bar: system, front: None, active: false, owner: None });
+    }
+    /// Lets the bar at the top of the screen show the menus of the window that is in use.
+    #[cfg(target_os = "macos")]
+    fn show_menus(&mut self) {
+        let main = self.main_window();
+        let Some(m) = &mut self.menus else { return };
+        let active = self.windows.iter().find(|(_, w)| w.ui.core.window_active).map(|(id, _)| *id);
+        let front = active.or(m.front).filter(|id| self.windows.contains_key(id)).or(main);
+        let turned = (m.front, m.active) != (front, active.is_some());
+        (m.front, m.active) = (front, active.is_some());
+        // Not `any`, because all of them have to be reset.
+        let changed = self.windows.values_mut().fold(turned, |c, w| c | std::mem::take(&mut w.ui.core.menus_changed));
+        let Some(w) = front.filter(|_| changed).and_then(|id| self.windows.get(&id)) else { return };
+        let main_ui = main.and_then(|id| self.windows.get(&id)).map(|w| &w.ui);
+        m.owner = if w.ui.has_menus() { front } else { main };
+        m.bar.show(w.ui.system_menus(main_ui, &m.bar.name));
+        m.bar.leave_keys(m.active, m.owner != front);
+    }
+    #[cfg(target_os = "macos")]
+    fn choose(&mut self, el: &ActiveEventLoop, tag: isize) {
+        use crate::menus::Act;
+        let now = self.now();
+        let Some(m) = &self.menus else { return };
+        let act = m.bar.act(tag).cloned();
+        log::debug!("menus: {act:?} was chosen");
+        match act {
+            Some(Act::Own(path)) => {
+                let Some(id) = m.owner else { return };
+                let Some(w) = self.windows.get_mut(&id) else { return };
+                w.ui.choose(&mut self.state, now, &path);
+                self.settle(el, id);
+            }
+            Some(Act::Edit(c)) => {
+                let active = self.windows.iter_mut().find(|(_, w)| w.ui.core.window_active);
+                let Some((&id, w)) = active else { return crate::macos::edit_in_panel(c) };
+                w.ui.edit(&mut self.state, now, c);
+                self.settle(el, id);
+            }
+            Some(Act::Quit) => self.ask_to_quit(el),
+            Some(Act::Nothing | Act::Native(_)) | None => {}
+        }
     }
 
     /// Notes where a window is, for the next time.
@@ -1406,6 +1499,11 @@ impl<S: 'static> Shell<S> {
         let Some(w) = self.windows.get_mut(&id) else { return };
         w.ui.core.waited = self.turn.waited;
         w.ui.input(&mut self.state, now, i);
+        self.settle(el, id);
+    }
+    /// Lets everybody know after something has happened in a window.
+    fn settle(&mut self, el: &ActiveEventLoop, id: WindowId) {
+        let Some(w) = self.windows.get_mut(&id) else { return };
         let changed = std::mem::take(&mut w.ui.core.changed);
         if w.ui.needs_frame() {
             w.window.request_redraw();
@@ -1423,6 +1521,8 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
         if !self.windows.is_empty() {
             return;
         }
+        #[cfg(target_os = "macos")]
+        self.open_menus();
         if let Err(e) = self.open(el, None) {
             self.fail(el, e);
         }
@@ -1498,6 +1598,8 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
             }
             self.input(el, id, Input::FilesDropped(files));
         }
+        #[cfg(target_os = "macos")]
+        self.show_menus();
         let windows = self.windows.values();
         let next = windows.flat_map(|w| [w.next_wake(), w.strokes.ends_at()]).flatten().chain(self.exit_after);
         let next = next.reduce(f64::min);
@@ -1513,6 +1615,8 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
         match e {
             #[cfg(not(any(windows, target_os = "macos")))]
             UserEvent::Surroundings => self.surroundings_changed(el),
+            #[cfg(target_os = "macos")]
+            UserEvent::Menu(tag) => self.choose(el, tag),
             UserEvent::Wake => {
                 if let Some(s) = self.system_news.try_iter().last() {
                     self.set_system(el, s);

@@ -12,6 +12,7 @@ use crate::core::{Core, Cx, Wishes};
 use crate::event::{Cursor, Event, KeyEvent, Shortcut};
 use crate::overlay::{Overlay, key_of};
 use crate::widgets::drag::Part;
+use crate::widgets::menu::Menus;
 use crate::{
     Animatable, Animated, Color, Env, Point, Rect, Scene, Size, Spring, TextLayout, TextOptions, TextStyle, Theme, size,
 };
@@ -173,6 +174,11 @@ pub trait Widget<S: 'static>: 'static {
     fn menu_item(&self) -> Option<crate::MenuItem<S>> {
         None
     }
+    /// The menus of the app, for the bar at the top of the screen on macOS.
+    #[doc(hidden)]
+    fn menus(&self) -> Option<Rc<Menus<S>>> {
+        None
+    }
 }
 
 /// Object-safe side of [`Widget`], bundled with its state.
@@ -197,6 +203,7 @@ pub(crate) trait AnyWidget<S: 'static> {
     fn cursor(&self) -> Option<Cursor>;
     fn is_coasting(&self) -> bool;
     fn menu_item(&self) -> Option<crate::MenuItem<S>>;
+    fn menus(&self) -> Option<Rc<Menus<S>>>;
 }
 struct Holder<S: 'static, W: Widget<S>> {
     w: W,
@@ -260,6 +267,9 @@ impl<S: 'static, W: Widget<S>> AnyWidget<S> for Holder<S, W> {
     }
     fn menu_item(&self) -> Option<crate::MenuItem<S>> {
         self.w.menu_item()
+    }
+    fn menus(&self) -> Option<Rc<Menus<S>>> {
+        self.w.menus()
     }
     fn cursor(&self) -> Option<Cursor> {
         self.w.cursor(&self.st)
@@ -945,7 +955,8 @@ impl<'a, S: 'static> LayoutCx<'a, S> {
     }
     /// Whether child `i` is `None` or `()` and should not even get a gap.
     pub fn child_absent(&self, i: usize) -> bool {
-        self.children[i].absent && self.children[i].flex == 0.0
+        let c = &self.children[i];
+        (c.absent || self.core.system_menus && c.w.menus().is_some()) && c.flex == 0.0
     }
     /// The share of free space child `i` asked for with `flex`.
     pub fn child_flex(&self, i: usize) -> f32 {

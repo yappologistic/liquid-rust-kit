@@ -5,13 +5,15 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use liquid_rust::PointerButton;
-use objc2::MainThreadMarker;
-use objc2_app_kit::{NSApplication, NSScreen, NSWindow, NSWindowStyleMask};
+use objc2::rc::Retained;
+use objc2::{MainThreadMarker, Message};
+use objc2_app_kit::{NSApplication, NSControlStateValueOn, NSMenu, NSScreen, NSWindow, NSWindowStyleMask};
 use objc2_core_foundation::CGPoint;
 use objc2_core_graphics::{
     CGDisplayBounds, CGEvent, CGEventField, CGEventFlags, CGEventTapLocation, CGEventType, CGMainDisplayID,
     CGMouseButton, CGPreflightPostEventAccess, CGScrollEventUnit,
 };
+use objc2_foundation::NSString;
 
 use crate::running::{Key, Running, Seen};
 
@@ -209,6 +211,28 @@ impl Desktop {
     pub fn has_menu(&self, _app: u32) -> bool {
         false
     }
+    /// Where a menu in the bar of the app with this process number is, if this program may ask.
+    pub fn place_of_menu(&self, app: u32, title: &str) -> Option<(f64, f64)> {
+        let script = format!(
+            "tell app \"System Events\" to get {{position, size}} of menu bar item \"{title}\" of menu bar 1 \
+             of (first process whose unix id is {app})"
+        );
+        let r = Command::new("osascript").args(["-e", &script]).output().ok()?;
+        let (said, wrong) = (String::from_utf8_lossy(&r.stdout), String::from_utf8_lossy(&r.stderr));
+        println!("        the menu {title}: {} {}", said.trim(), wrong.trim());
+        let n: Vec<f64> = said.split(',').filter_map(|n| n.trim().parse().ok()).collect();
+        let [x, y, w, h] = n[..] else { return None };
+        Some((x + w / 2.0, y + h / 2.0))
+    }
+    /// Chooses the first item of the menu that is open.
+    pub fn choose_first(&mut self) {
+        let (down, enter) = (125, 36);
+        for key in [down, enter] {
+            self.code(key, true);
+            self.code(key, false);
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
     pub fn screen(&self) -> (f64, f64) {
         let b = CGDisplayBounds(CGMainDisplayID());
         (b.size.width, b.size.height)
@@ -229,7 +253,7 @@ impl Desktop {
 
 // ---- in the process of the app -----------------------------------------------
 
-fn windows() -> Vec<objc2::rc::Retained<NSWindow>> {
+fn windows() -> Vec<Retained<NSWindow>> {
     let main = MainThreadMarker::new().expect("the app does this on its main thread");
     NSApplication::sharedApplication(main).windows().to_vec()
 }
@@ -256,4 +280,41 @@ pub fn restore_window() {
     for w in windows().iter().filter(|w| w.isMiniaturized()) {
         w.deminiaturize(None);
     }
+}
+
+fn main_menu() -> Retained<NSMenu> {
+    let main = MainThreadMarker::new().expect("the app does this on its main thread");
+    NSApplication::sharedApplication(main).mainMenu().expect("the app has menus")
+}
+/// Says what is in the bar at the top of the screen, with what the system has added.
+pub fn tell_menus() {
+    fn tell(menu: &NSMenu, depth: usize) {
+        // Otherwise only opening it finds out which items are pale.
+        menu.update();
+        for i in menu.itemArray() {
+            let keys = i.keyEquivalent().to_string();
+            let keys = if keys.is_empty() { keys } else { format!(" [{keys}]") };
+            let on = if i.state() == NSControlStateValueOn { " on" } else { "" };
+            let pale = if i.isEnabled() || i.isSeparatorItem() { "" } else { " pale" };
+            let title = if i.isSeparatorItem() { "-".into() } else { i.title().to_string() };
+            println!("menu {}{title}{keys}{on}{pale}", "  ".repeat(depth));
+            if let Some(m) = i.submenu() {
+                tell(&m, depth + 1);
+            }
+        }
+    }
+    tell(&main_menu(), 0);
+}
+/// Does what choosing an item does.
+pub fn choose(title: &str) {
+    fn find(menu: &NSMenu, title: &str) -> Option<(Retained<NSMenu>, isize)> {
+        let at = menu.indexOfItemWithTitle(&NSString::from_str(title));
+        if at >= 0 {
+            return Some((menu.retain(), at));
+        }
+        menu.itemArray().iter().find_map(|i| find(&*i.submenu()?, title))
+    }
+    let Some((menu, at)) = find(&main_menu(), title) else { return println!("no item is called {title}") };
+    menu.update();
+    menu.performActionForItemAtIndex(at);
 }

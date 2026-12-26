@@ -59,8 +59,14 @@ libc = "0.2"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSAccessibility",
+    "NSApplication",
+    "NSCell",
     "NSEvent",
+    "NSImage",
+    "NSMenu",
+    "NSMenuItem",
     "NSResponder",
+    "NSRunningApplication",
     "NSToolbar",
     "NSView",
     "NSWindow",
@@ -69,8 +75,11 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
 objc2-foundation = { version = "0.3", default-features = false, features = [
     "NSArray",
     "NSCalendar",
+    "NSData",
     "NSDateFormatter",
+    "NSDictionary",
     "NSFormatter",
+    "NSGeometry",
     "NSLocale",
     "NSString",
     "NSUserDefaults",

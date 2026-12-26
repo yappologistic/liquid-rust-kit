@@ -34,6 +34,13 @@ pub fn run() -> bool {
     t.step("types", Test::types);
     t.step("uses shortcuts", Test::shortcuts);
     t.step("copies and pastes", Test::clipboard);
+    if MAC {
+        t.step("shows its menus at the top of the screen", Test::menu_bar);
+        t.step("uses the shortcuts of the menu bar once", Test::menu_shortcuts);
+        t.step("edits text from the menu bar", Test::menu_edits);
+        t.step("chooses from the menu bar with the mouse", Test::menu_click);
+        t.step("asks before it quits", Test::quits);
+    }
     t.step("forgets keys that are let go elsewhere", Test::leaves_with_a_key);
     t.step("moves the window", Test::moves_window);
     t.step("resizes the window", Test::resizes_window);
@@ -54,7 +61,7 @@ pub fn run() -> bool {
 
 impl Test {
     fn step(&mut self, name: &str, f: impl FnOnce(&mut Test) -> Result) {
-        let start = std::time::Instant::now();
+        let (start, mark) = (std::time::Instant::now(), self.app.mark());
         let r = f(self);
         let r = r.and_then(|_| if self.app.is_running() { Ok(()) } else { Err("the app is gone".into()) });
         let time = start.elapsed().as_secs_f32();
@@ -63,6 +70,9 @@ impl Test {
             Err(e) => {
                 println!("FAILED  {time:4.1} s  {name}: {e}");
                 println!("        the app said last: {}", self.app.last().join(" | "));
+                for n in self.app.since(mark, "note") {
+                    println!("        the toolkit noted: {n}");
+                }
                 self.desk.photo(&format!("desktop-failed-{}", name.replace(' ', "-")));
                 self.failed += 1;
                 // The next step starts with nothing held.
@@ -299,6 +309,95 @@ impl Test {
         board.set_text(other).map_err(|e| e.to_string())?;
         self.press(&[COMMAND, Key::Char('v')]);
         self.app.wait("text", other)
+    }
+
+    /// All items of the bar at the top of the screen, as the system knows them.
+    fn menus(&mut self) -> Result<Vec<String>> {
+        let mark = self.app.mark();
+        self.app.tell("menus");
+        self.app.catch_up()?;
+        Ok(self.app.since(mark, "menu"))
+    }
+    fn menu_bar(&mut self) -> Result {
+        self.focus("probe")?;
+        self.app.draw()?;
+        let all = self.menus()?;
+        all.iter().for_each(|m| println!("        {m}"));
+        let titles: Vec<_> = all.iter().filter(|m| !m.starts_with(' ')).skip(1).map(|m| m.trim()).collect();
+        expect(titles == ["File", "Edit", "View", "Window"], || format!("the menus are {titles:?}"))?;
+        // Edit is first of all what the kit says about it, whatever the system adds.
+        for want in
+            ["  Count [j]", "  Pale pale", "  Rests on", "    Inside", "  Select All [a] pale", "  Minimize [m]"]
+        {
+            expect(all.iter().any(|m| m == want), || format!("{want:?} is missing"))?;
+        }
+        expect(all.iter().any(|m| m.contains(TITLE)), || "the window is not in the list of windows".into())?;
+        let quits = all.iter().filter(|m| m.contains("[q]")).count();
+        expect(quits == 1, || format!("{quits} items quit"))
+    }
+    /// Waits until a number has the value that it should have, and a little longer, because it
+    /// should not get any larger.
+    fn stays_at(&mut self, name: &str, value: &str) -> Result {
+        self.app.wait(name, value)?;
+        std::thread::sleep(Duration::from_millis(300));
+        self.app.catch_up()?;
+        self.app.wait(name, value)
+    }
+    fn menu_shortcuts(&mut self) -> Result {
+        for (place, count) in [("probe", "1"), ("field", "2")] {
+            self.focus(place)?;
+            self.press(&[COMMAND, Key::Char('j')]);
+            self.stays_at("counted", count)?;
+        }
+        Ok(())
+    }
+    fn menu_edits(&mut self) -> Result {
+        let mut board = arboard::Clipboard::new().map_err(|e| e.to_string())?;
+        self.empty_field()?;
+        self.desk.type_text("from the menu");
+        self.app.wait("text", "from the menu")?;
+        for item in ["Select All", "Cut"] {
+            self.app.draw()?;
+            self.app.tell(&format!("choose {item}"));
+            self.app.catch_up()?;
+        }
+        self.app.wait("text", "")?;
+        until("the text on the clipboard", || board.get_text().ok().filter(|t| t == "from the menu"))?;
+        self.app.draw()?;
+        self.app.tell("choose Undo");
+        self.app.wait("text", "from the menu")
+    }
+    /// Opens a menu with the mouse and chooses its first item with the keyboard.
+    fn menu_click(&mut self) -> Result {
+        // First without the mouse. If this works and the rest does not, only the test is wrong.
+        self.app.tell("choose Choose, done 0 times");
+        self.app.wait("chosen", "1")?;
+        self.app.draw()?;
+        let all = self.menus()?;
+        for want in ["  Choose, done 1 times", "  Often on"] {
+            expect(all.iter().any(|m| m == want), || format!("{want:?} is missing in {all:?}"))?;
+        }
+        let Some((x, y)) = self.desk.place_of_menu(self.app.id(), "View") else {
+            println!("        the system does not say where the menu is, so the mouse is not tried");
+            return Ok(());
+        };
+        println!("        the menu is at {x}, {y}");
+        self.desk.point_at(x, y);
+        self.desk.click(Primary);
+        std::thread::sleep(Duration::from_millis(800));
+        self.desk.photo("desktop-menu");
+        self.desk.choose_first();
+        self.app.wait("chosen", "2")?;
+        self.app.wait("active", "true")?;
+        self.click_works()
+    }
+    fn quits(&mut self) -> Result {
+        self.app.tell("stay");
+        self.app.catch_up()?;
+        self.press(&[COMMAND, Key::Char('q')]);
+        self.stays_at("asked", "1")?;
+        self.app.tell("go");
+        self.click_works()
     }
 
     /// Brings the other window to the front, and opens it if there is none.

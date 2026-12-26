@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 
-use super::editing::{Document, Look};
+use super::editing::{Document, EditCommand, Edits, Look};
 use super::menu::ContextMenuState;
 use super::modifiers::EnvMod;
 use crate::core::Clipboard;
@@ -217,6 +217,12 @@ impl<S: 'static> Widget<S> for SelectionArea {
         }
     }
     fn paint(&mut self, st: &mut AreaState, cx: &mut PaintCx<S>) {
+        if cx.core.focus == Some(cx.id()) {
+            cx.core.edits = Edits::new(|c| match c {
+                EditCommand::Copy => !st.is_empty(),
+                c => c == EditCommand::SelectAll,
+            });
+        }
         cx.paint_children();
         st.area.tidy(cx.children);
     }

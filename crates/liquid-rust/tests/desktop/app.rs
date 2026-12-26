@@ -27,6 +27,12 @@ struct State {
     moves: bool,
     /// What to say once this is on the screen.
     drawn: String,
+    /// How often an item of the menu bar was chosen, and the one with a shortcut.
+    chosen: u32,
+    counted: u32,
+    /// Do not let the main window close.
+    stays: bool,
+    asked: u32,
 }
 
 thread_local!(static TOLD: RefCell<HashMap<String, String>> = RefCell::default());
@@ -140,6 +146,9 @@ fn view(app: &State, cx: &ViewCx) -> El<State> {
     tell("text", &app.text);
     tell("shortcut", &app.shortcut);
     tell("removed", &app.removed);
+    tell("chosen", app.chosen);
+    tell("counted", app.counted);
+    tell("asked", app.asked);
     let bar = row((spot("title", text(TITLE).headline()), spacer(), spot("controls", window_controls())));
     let lines = column((0..200).map(|i| text(format!("Line {i}"))));
     let far = row((0..60).map(|i| text(format!("{i}")).width(40.0)));
@@ -165,6 +174,8 @@ fn view(app: &State, cx: &ViewCx) -> El<State> {
         spot("probe", probe.el()).flex(1.0),
     ));
     let all = column((
+        // Only there because it belongs to the screen. In the window it would be in the way.
+        cfg!(target_os = "macos").then(|| menu_bar(menus(app))),
         window_drag_area(bar.padding(8.0).padding((if cfg!(target_os = "macos") { 78.0 } else { 0.0 }, 0.0))),
         content.gap(14.0).items(Align::Stretch).padding(14.0).flex(1.0),
     ));
@@ -175,6 +186,25 @@ fn view(app: &State, cx: &ViewCx) -> El<State> {
         .shortcut("cmd+shift+1", shortcut("cmd+shift+1"))
 }
 impl_view!(Probe);
+
+fn menus(app: &State) -> [(&'static str, Menu<State>); 3] {
+    let count = |app: &mut State, _: &mut Cx| app.counted += 1;
+    let more = menu([menu_item("Inside").on_select(|app: &mut State, _| app.chosen += 10)]);
+    let file = menu([
+        menu_item("Count").icon(icons::PLUS).shortcut("cmd+j").on_select(count),
+        menu_item("Pale").icon(icons::TRASH).disabled(true),
+        menu_separator(),
+        menu_item("More").submenu(more),
+    ]);
+    let view = menu([
+        menu_item(format!("Choose, done {} times", app.chosen)).on_select(|app: &mut State, _| app.chosen += 1),
+        menu_item("Often").checked(app.chosen > 0),
+        menu_header("Speed"),
+        menu_item("Moves").selected(app.moves),
+        menu_item("Rests").selected(!app.moves),
+    ]);
+    [("File", file), ("Edit", edit_menu()), ("View", view)]
+}
 
 /// Says which keys arrive in the other window.
 struct Ear;
@@ -223,17 +253,39 @@ fn obey(app: &mut State, cx: &mut Cx, line: &str) {
         "look" => crate::system::tell_windows(),
         #[cfg(target_os = "macos")]
         "restore" => crate::system::restore_window(),
+        #[cfg(target_os = "macos")]
+        "menus" => crate::system::tell_menus(),
+        "stay" => app.stays = true,
+        "go" => app.stays = false,
         _ => match line.split_once(' ') {
             Some(("text", t)) => app.text = t.into(),
             Some(("draw", t)) => app.drawn = t.into(),
+            #[cfg(target_os = "macos")]
+            Some(("choose", t)) => crate::system::choose(t),
             Some(("echo", t)) => println!("echo {t}"),
             _ => panic!("the test asks for something unknown: {line}"),
         },
     }
 }
 
+/// Says what the toolkit notes about the menu bar of macOS.
+struct Notes;
+impl log::Log for Notes {
+    fn enabled(&self, m: &log::Metadata) -> bool {
+        m.target().starts_with("liquid_rust")
+    }
+    fn log(&self, r: &log::Record) {
+        if self.enabled(r.metadata()) {
+            println!("note {}", r.args());
+        }
+    }
+    fn flush(&self) {}
+}
+
 /// Runs the app, which keeps the places of its windows in `file`.
 pub fn run(file: &str) {
+    log::set_logger(&Notes).expect("there is no other");
+    log::set_max_level(log::LevelFilter::Debug);
     let options = WindowOptions { title: OTHER.into(), size: size(320.0, 240.0), ..Default::default() };
     let start = |_: &mut State, cx: &mut Cx| {
         let app = cx.proxy::<State>();
@@ -247,5 +299,9 @@ pub fn run(file: &str) {
     };
     let app = App::new(State::default(), view).title(TITLE).size(720.0, 480.0).integrated_title_bar();
     let app = app.window("other", options, other).remember_windows(file).on_start(start);
-    app.on_quit(|_| tell("quit", true)).run().expect("the app runs");
+    let may_close = |app: &mut State, _: &mut Cx| {
+        app.asked += 1;
+        !app.stays
+    };
+    app.on_close(may_close).on_quit(|_| tell("quit", true)).run().expect("the app runs");
 }
