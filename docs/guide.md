@@ -262,7 +262,7 @@ fn editor(app: &Notes, _: &ViewCx) -> El<Notes> {
 }
 
 fn settings(app: &Notes, _: &ViewCx) -> El<Notes> {
-    form([section("", toggle("Lock the text", bind!(app.locked)), "")]).el()
+    form(section((), toggle("Lock the text", bind!(app.locked)))).el()
 }
 
 fn main() -> Result<(), AppError> {
@@ -446,7 +446,7 @@ fn view(app: &App, _: &ViewCx) -> El<App> {
                 true => Songs(app.selected.iter().copied().collect()),
                 false => Songs(vec![id]),
             },
-            |_, songs| text(format!("{} songs", songs.0.len())).el(),
+            |_, songs| text(format!("{} songs", songs.0.len())),
         )
     })
     .selection_by_key(|app: &App, i| app.songs[i].0, bind!(app.selected));

@@ -20,11 +20,11 @@ use winit::window::{Fullscreen, ResizeDirection, Window, WindowId};
 use crate::core::{Clipboard, Command, Cx, Input, Proxy, TouchPhase, mistake};
 use crate::event::{ImeEvent, Key, KeyEvent, Modifiers, PointerButton, WheelPhase};
 use crate::places::{Place, Places};
-use crate::ui::{Ui, ViewCx, ViewFn};
+use crate::ui::{self, Ui, ViewCx, ViewFn};
 use crate::wheel::{self, Strokes};
 use crate::{
     Appearance, Color, Edge, El, Gpu, GpuError, Image, Point, Rect, Renderer, Settings, Size, SystemSettings,
-    TextSystem, WindowSurface, pt,
+    TextSystem, View, WindowSurface, pt,
 };
 use liquid_render::wgpu;
 
@@ -175,10 +175,10 @@ impl std::fmt::Display for AppError {
 impl std::error::Error for AppError {}
 
 impl<S: 'static> App<S> {
-    pub fn new(state: S, view: impl Fn(&S, &ViewCx) -> El<S> + 'static) -> Self {
+    pub fn new<V: View<S>>(state: S, view: impl Fn(&S, &ViewCx) -> V + 'static) -> Self {
         App {
             state,
-            main: (Rc::new(view), WindowOptions::default()),
+            main: (ui::erase(view), WindowOptions::default()),
             others: HashMap::new(),
             settings: Settings::default(),
             identity: Identity::default(),
@@ -241,13 +241,13 @@ impl<S: 'static> App<S> {
     /// App::new(Notes, view).window("settings", WindowOptions::default(), settings)
     /// # ;
     /// ```
-    pub fn window(
+    pub fn window<V: View<S>>(
         mut self,
         name: impl Into<String>,
         options: WindowOptions,
-        view: impl Fn(&S, &ViewCx) -> El<S> + 'static,
+        view: impl Fn(&S, &ViewCx) -> V + 'static,
     ) -> Self {
-        self.others.insert(name.into(), (Rc::new(view), options));
+        self.others.insert(name.into(), (ui::erase(view), options));
         self
     }
     pub fn settings(mut self, s: Settings) -> Self {

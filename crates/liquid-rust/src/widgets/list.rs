@@ -1929,7 +1929,11 @@ impl<S: 'static> Widget<S> for ListBox<S> {
             // Rows on the way may have changed where the goal is.
             let to = self.goal_position(st, cx.app(), g, own.h) - (st.scroll.position() - st.scroll.offset.y as f64);
             let to = pt(st.scroll.offset.x, to as f32);
-            st.scroll.scroll_to(to, cx.theme().reduce_motion);
+            if cx.theme().reduce_motion {
+                st.scroll.jump_to(to)
+            } else {
+                st.scroll.scroll_to(to)
+            }
             st.gliding = true;
         }
         if let Some(old) = old {

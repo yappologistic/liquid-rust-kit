@@ -226,17 +226,17 @@ pub trait View<S: 'static>: Sized {
     ///     let id = app.songs[i].id;
     ///     list_row(&app.songs[i].title).draggable_with(
     ///         move |app: &App| app.with_selection(id),
-    ///         |_, ids| label(icons::MUSIC, format!("{} songs", ids.len())).el(),
+    ///         |_, ids| label(icons::MUSIC, format!("{} songs", ids.len())),
     ///     )
     /// })
     /// # }
     /// ```
-    fn draggable_with<T: 'static>(
+    fn draggable_with<T: 'static, V: View<S>>(
         self,
         value: impl Fn(&S) -> T + 'static,
-        preview: impl Fn(&S, &T) -> El<S> + 'static,
+        preview: impl Fn(&S, &T) -> V + 'static,
     ) -> El<S> {
-        let part = source(value, move |app, v| Some(preview(app, v)));
+        let part = source(value, move |app, v| Some(preview(app, v).el()));
         El { part: Some(part), ..wrap(self, Draggable) }
     }
     /// Runs `f` with what was dragged here from a [`draggable`](View::draggable) view, if it
@@ -616,7 +616,7 @@ only_child! {
     [] El<S>, [] &str, [] String, [] &String, [V: View<S>] Option<V>,
     [] AvatarStack, [] Card<S>, [] Chip<S>, [] ColorPanel<S>, [] ColorWell<S>, [] Disclosure<S>, [] Divider,
     [] DurationWheel<S>, [] EmptyState<S>, [] Label, [] LazyList<S>, [] ListDetail<S>, [] ListRow<S>, [] PageView<S>,
-    [] Scroll<S>, [] SplitView<S>, [] Stack<S>, [] Table<S>, [] Text, [] TextEditor<S>, [] TextField<S>, [] TimeWheel<S>,
+    [] Scroll<S>, [] Section<S>, [] SplitView<S>, [] Stack<S>, [] Table<S>, [] Text, [] TextEditor<S>, [] TextField<S>, [] TimeWheel<S>,
     [] Toolbar<S>, [] WheelGroup<S>, [] WheelPicker<S>, [] WindowFrame<S>,
     [T: NumericValue] Slider<S, T>, [T: NumericValue] RangeSlider<S, T>, [T: NumericValue] Stepper<S, T>,
     [T: Clone + PartialEq + 'static] Picker<S, T>, [T: Clone + PartialEq + 'static] RadioGroup<S, T>,

@@ -366,19 +366,22 @@ impl ScrollState {
     pub(crate) fn is_held(&self) -> bool {
         self.held
     }
-    /// Scrolls to `to`, smoothly unless `jump` is set.
-    pub fn scroll_to(&mut self, to: Point, jump: bool) {
+    /// Scrolls smoothly until `to` is at the top left.
+    pub fn scroll_to(&mut self, to: Point) {
         let to = self.clamp(to);
         self.flinging = false;
-        if jump {
-            self.offset = to;
-            self.glide = None;
-        } else if to != self.offset {
+        if to != self.offset {
             self.pace = 0.3;
             let mut a = self.glide.take().unwrap_or_else(|| Animated::new(self.offset));
             a.set_target(to);
             self.glide = Some(a);
         }
+    }
+    /// Shows `to` at the top left right away.
+    pub fn jump_to(&mut self, to: Point) {
+        self.offset = self.clamp(to);
+        self.flinging = false;
+        self.glide = None;
     }
     /// Scrolls by keyboard. `covered` is the space that bars take up. Returns whether there
     /// was anything to scroll; if not, it is up to an outer scrollable.

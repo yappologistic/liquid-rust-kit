@@ -96,7 +96,7 @@ fn missing_children_leave_no_gap() {
 
     let rows = |extra: bool| {
         let h = Harness::new(app(), move |_: &App, _| {
-            section("Head", ("One", extra.then_some("Two")), "Foot").position_in(Align::Start, Align::Start)
+            section("Head", ("One", extra.then_some("Two"))).footer("Foot").position_in(Align::Start, Align::Start)
         });
         h.get("Foot").rect.y
     };
@@ -279,13 +279,13 @@ fn wrapped_rows_centre_their_children_and_masonry_leaves_no_gaps() {
 fn empty_headers_and_footers_take_no_space() {
     let height = |header: &'static str, footer: &'static str| {
         let h = Harness::with_size((), 320.0, 400.0, move |_: &(), _| {
-            column((section(header, (list_row("Row"),), footer), text("After"))).gap(0.0).el()
+            column((section(header, list_row("Row")).footer(footer), text("After"))).gap(0.0).el()
         });
         h.get("After").rect.y
     };
     assert!(height("", "") < height("Header", "") && height("", "") < height("", "Footer"));
     let none = Harness::with_size((), 320.0, 400.0, |_: &(), _| {
-        column((section((), (list_row("Row"),), ()), text("After"))).gap(0.0).el()
+        column((section((), list_row("Row")), text("After"))).gap(0.0).el()
     });
     assert_eq!(height("", ""), none.get("After").rect.y);
 }
@@ -406,7 +406,7 @@ fn lines_and_columns_can_have_gaps_of_their_own() {
 fn one_child_needs_no_tuple() {
     let h = Harness::new(0.5f32, |v: &f32, _| {
         let volume = Binding::new(*v, |s: &mut f32, v, _| *s = v);
-        let rows = section("Sound", slider(0.0..=1.0, volume).label("Volume"), "");
+        let rows = section("Sound", slider(0.0..=1.0, volume).label("Volume"));
         column((column(text("alone")), row("words"), row((*v > 1.0).then(|| text("loud"))), form(rows))).el()
     });
     assert!(h.exists("alone") && h.exists("words") && h.exists("Volume") && !h.exists("loud"));

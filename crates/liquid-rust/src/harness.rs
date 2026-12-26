@@ -2,7 +2,7 @@
 //!
 //! ```no_run
 //! # use liquid_rust::*;
-//! let mut h = Harness::new(0, |n: &i32, _| button(format!("{n}")).on_press(|n, _| *n += 1).el());
+//! let mut h = Harness::new(0, |n: &i32, _| button(format!("{n}")).on_press(|n, _| *n += 1));
 //! h.click_label("0");
 //! assert_eq!(h.state, 1);
 //! h.screenshot("counter");
@@ -16,10 +16,10 @@ use std::sync::mpsc::Receiver;
 
 use crate::core::{Clipboard, Command, Cx, Input, Proxy, TouchPhase};
 use crate::event::{ImeEvent, Key, KeyEvent, Modifiers, NamedKey, PointerButton, Shortcut, WheelPhase};
-use crate::ui::{Ui, ViewCx};
+use crate::ui::{self, Ui, ViewCx};
 use crate::{
     Appearance, Color, El, FrameStats, Gpu, GpuError, Pixels, Point, Rect, Renderer, Scene, Settings, Size, TextSystem,
-    pt, rect,
+    View, pt, rect,
 };
 
 /// How long tests wait for work on other threads.
@@ -83,12 +83,12 @@ pub struct Found {
 
 impl<S: 'static> Harness<S> {
     /// Creates an 800 by 600 window.
-    pub fn new(state: S, view: impl Fn(&S, &ViewCx) -> El<S> + 'static) -> Self {
+    pub fn new<V: View<S>>(state: S, view: impl Fn(&S, &ViewCx) -> V + 'static) -> Self {
         Self::with_size(state, 800.0, 600.0, view)
     }
-    pub fn with_size(state: S, w: f32, h: f32, view: impl Fn(&S, &ViewCx) -> El<S> + 'static) -> Self {
+    pub fn with_size<V: View<S>>(state: S, w: f32, h: f32, view: impl Fn(&S, &ViewCx) -> V + 'static) -> Self {
         let (proxy, jobs) = Proxy::new(Arc::new(|| {}));
-        let ui = Ui::new(Rc::new(view), TEXT.with(Rc::clone), proxy, Clipboard::local());
+        let ui = Ui::new(ui::erase(view), TEXT.with(Rc::clone), proxy, Clipboard::local());
         let mut h = Harness { state, ui, jobs, now: 0.0, size: Size::new(w, h), scale: 1.0, commands: Vec::new() };
         h.resize(w, h.size.h);
         h

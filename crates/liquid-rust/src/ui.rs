@@ -43,6 +43,9 @@ impl ViewCx {
 }
 
 pub(crate) type ViewFn<S> = Rc<dyn Fn(&S, &ViewCx) -> El<S>>;
+pub(crate) fn erase<S: 'static, V: View<S>>(view: impl Fn(&S, &ViewCx) -> V + 'static) -> ViewFn<S> {
+    Rc::new(move |app, cx| view(app, cx).el())
+}
 
 const ROOT: Id = Id(1);
 

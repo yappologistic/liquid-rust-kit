@@ -12,7 +12,7 @@ fn read(view: impl Fn(&(), &ViewCx) -> El<()> + 'static) -> Vec<String> {
 
 #[test]
 fn sections_have_headings_and_end_with_their_footer() {
-    let h = Harness::new((), |_, _| section("Sound", [list_row("Volume"), list_row("Alerts")], "For all apps."));
+    let h = Harness::new((), |_, _| section("Sound", [list_row("Volume"), list_row("Alerts")]).footer("For all apps."));
     let t = h.access_tree();
     let by = |id| &t.nodes.iter().find(|n| n.0 == id).unwrap().1;
     let group = by(by(t.tree.as_ref().unwrap().root).children()[0]);
@@ -22,7 +22,7 @@ fn sections_have_headings_and_end_with_their_footer() {
     assert_eq!(names, [(Heading, "Sound"), (Group, "Volume"), (Group, "Alerts"), (Label, "For all apps.")]);
     assert_eq!(group.labelled_by(), [group.children()[0]]);
 
-    assert_eq!(read(|_, _| section((), [list_row("Only")], ())), ["Group Only", "Group "]);
+    assert_eq!(read(|_, _| section((), list_row("Only"))), ["Group Only", "Group "]);
 }
 
 #[test]

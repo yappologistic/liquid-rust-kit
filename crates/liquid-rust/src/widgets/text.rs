@@ -254,8 +254,8 @@ impl Text {
         LinkedText { text: self, links: Vec::new() }.link(range, f)
     }
     /// Overrides style and colour for parts of the text.
-    pub fn spans(mut self, s: Vec<TextSpan>) -> Self {
-        self.spans = s;
+    pub fn spans(mut self, spans: impl IntoIterator<Item = TextSpan>) -> Self {
+        self.spans = spans.into_iter().collect();
         self
     }
     /// Tells screen readers that a part of the page begins here, which people can jump to. It

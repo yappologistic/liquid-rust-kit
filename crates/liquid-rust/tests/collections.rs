@@ -814,9 +814,9 @@ fn sections_group_rows_that_act_as_buttons() {
                     form_row("Control", button("Go").on_press(|s: &mut S, _| s.loads += 10)),
                     list_row("Choice").checked(s.flag).on_press(|s: &mut S, _| s.flag ^= true),
                 ),
-                "Footer",
-            ),
-            section((), Vec::<El<S>>::new(), ()),
+            )
+            .footer("Footer"),
+            section((), Vec::<El<S>>::new()),
         ))
         .el()
     });
@@ -841,7 +841,7 @@ fn rows_cope_with_little_space() {
     let long = "word ".repeat(40);
     let mut h = harness(S::default(), move |_, _| {
         let r = list_row(&long).subtitle(&long).detail(&long).icon_tile(icons::BELL, Color::BLACK).chevron();
-        section(&*long, (r.trailing(button("Button")), list_row("").single_line()), ())
+        section(&*long, (r.trailing(button("Button")), list_row("").single_line()))
     });
     for w in [300.0, 120.0, 30.0, 0.0] {
         h.resize(w, 300.0);
@@ -1607,7 +1607,7 @@ fn fields_of_a_form_line_up() {
             form_row("Code", text_field(bind!(app.0)).label("Short").width(80.0)),
             form_row("Size", segmented(sizes, bind!(app.1)).label("Sizes")),
         );
-        form(section("Person", rows, "")).el()
+        form(section("Person", rows)).el()
     };
     for w in [700.0, 560.0, 340.0] {
         let mut h = Harness::with_size(Form::default(), w, 480.0, view).scale(2.0);

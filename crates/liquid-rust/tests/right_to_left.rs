@@ -516,7 +516,7 @@ fn a_page_in_arabic_hebrew_and_persian() {
             text_field(bind!(s.text)).label("الاسم").icon(icons::USER),
             text_editor(bind!(s.text)).label("ملاحظات").min_lines(2),
             slider(0.0..=100.0, bind!(s.value)).label("الصوت"),
-            section("عام", (list_row("الصور").icon_tile(icons::IMAGE, cx.theme.colors.pink).detail("48 GB").chevron(),), ()),
+            section("عام", list_row("الصور").icon_tile(icons::IMAGE, cx.theme.colors.pink).detail("48 GB").chevron()),
             row((
                 date_picker(bind!(s.date)).locale(arabic()).label("التاريخ"),
                 time_picker(bind!(s.time)).locale(arabic()).hour12(true).label("الوقت"),
