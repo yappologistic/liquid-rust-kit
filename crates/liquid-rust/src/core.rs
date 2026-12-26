@@ -148,6 +148,8 @@ pub(crate) struct Core {
     pub thrown: f32,
     /// A sheet that can become higher, which it does before what is in it scrolls on.
     pub grows: Option<Id>,
+    /// Elements of which it has to be known what they draw, and which part of the scene that is.
+    pub marks: Vec<(Id, std::ops::Range<usize>)>,
     /// Focus rings that can be seen, and whether they were drawn in this frame.
     pub rings: Vec<(Id, Animated<f32>, bool)>,
     /// Element key that should receive focus after the next layout.
@@ -232,6 +234,7 @@ impl Core {
             overlay_shown: 1.0,
             thrown: 0.0,
             grows: None,
+            marks: Vec::new(),
             rings: Vec::new(),
             focus_key: None,
             tabs: 0.0,

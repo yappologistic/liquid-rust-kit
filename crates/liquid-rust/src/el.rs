@@ -449,10 +449,14 @@ impl<S: 'static> El<S> {
     pub(crate) fn do_paint(&mut self, parent: Point, core: &mut Core, scene: &mut Scene) {
         self.node.place(parent);
         let outside = self.node.turn.map(|_| scene.set_mirror(self.node.mirror));
+        let from = scene.len();
         let mut cx = PaintCx { core, node: &self.node, children: &mut self.children, scene };
         self.w.paint(&mut cx);
         if let Some(m) = outside {
             scene.set_mirror(m);
+        }
+        if let Some(m) = core.marks.iter_mut().find(|m| m.0 == self.node.id) {
+            m.1 = from..scene.len();
         }
     }
     /// Draws it into a scene of its own, without moving it.

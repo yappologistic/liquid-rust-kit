@@ -165,6 +165,29 @@ const SCENES: &[Scene] = &[
         },
     },
     Scene {
+        name: "menus from a bar",
+        make: || {
+            harness(500.0, 400.0, |_, _| {
+                let more = || menu([menu_item::<S>("Copy"), menu_item("Share"), menu_item("Close")]);
+                let sort = || menu([menu_item::<S>("Name"), menu_item("Date").icon(icons::CALENDAR)]);
+                let group = toolbar_group((
+                    menu_button(toolbar_button(icons::ARROW_DOWN_UP, "Sort"), sort()),
+                    menu_button(toolbar_button(icons::ELLIPSIS, "More"), more()),
+                ));
+                scroll_page(toolbar("Songs").trailing(group), menu_button("Here", more())).el()
+            })
+        },
+        act: |h, beat| match beat {
+            2 => click(h, "Sort"),
+            // Back before it is open, and open again before it is closed.
+            5 | 30 | 60 | 73 => h.key(NamedKey::Escape),
+            8 => click(h, "Sort"),
+            33 => click(h, "More"),
+            70 => click(h, "Here"),
+            _ => {}
+        },
+    },
+    Scene {
         name: "sheet",
         make: sheet_from_below,
         act: |h, beat| match beat {
@@ -351,7 +374,7 @@ fn play(s: &Scene, h: &mut H, hz: f64) -> Film {
 fn is_expected(scene: &str, what: &str) -> bool {
     match scene {
         // The highlight is there as soon as the pointer is.
-        "menu" => !what.starts_with("speed"),
+        "menu" | "menus from a bar" => !what.starts_with("speed"),
         // A new title and a wider one, so what follows it is elsewhere.
         "calendar" => what.contains("20.4 alpha") || what.contains("icon "),
         // The edge of a page that covers another one from here on.
@@ -482,6 +505,47 @@ fn motion_is_mirrored_from_right_to_left() {
         });
     }
     assert!(out.is_empty(), "{out}");
+}
+
+#[test]
+fn a_menu_flows_out_of_its_button_and_back() {
+    let make = |prominent: bool| {
+        harness(400.0, 300.0, move |_, _| {
+            let b = button("File");
+            let b = if prominent { b.prominent() } else { b };
+            menu_button(b, menu([menu_item::<S>("New"), menu_item("Share"), menu_item("Close")])).center()
+        })
+    };
+    let glass = |h: &H| h.drawn().into_iter().filter(|d| d.kind == "glass").map(|d| d.rect).collect::<Vec<_>>();
+    let mut h = make(false);
+    let button = glass(&h)[0];
+    let near = |a: Rect, b: Rect| edges(a).iter().zip(edges(b)).all(|(a, b)| (a - b).abs() < 6.0);
+    click(&mut h, "File");
+    h.step(1.0 / 240.0);
+    let first = glass(&h);
+    assert!(first.len() == 2 && near(first[0], button) && near(first[1], button), "{first:?}");
+    // One edge leads, and all of them only ever go one way until they are nearly there.
+    let mut last = first[1];
+    for _ in 0..40 {
+        h.step(1.0 / 240.0);
+        let r = glass(&h)[1];
+        assert!(r.y >= last.y && r.bottom() > last.bottom() && r.w >= last.w, "{r:?} after {last:?}");
+        last = r;
+    }
+    h.settle();
+    h.key(NamedKey::Escape);
+    let mut end = Rect::ZERO;
+    while h.is_animating() {
+        h.step(1.0 / 240.0);
+        end = glass(&h).get(1).copied().unwrap_or(end);
+    }
+    assert!(near(end, button), "{end:?} is not {button:?}");
+    // It would lose its colour, so the menu starts beside it.
+    let mut h = make(true);
+    let button = glass(&h)[0];
+    click(&mut h, "File");
+    h.step(1.0 / 60.0);
+    assert!(!glass(&h)[1].intersects(&button));
 }
 
 /// The widest glass and the brightest light of the frames that follow.

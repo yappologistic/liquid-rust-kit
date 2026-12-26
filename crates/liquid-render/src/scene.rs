@@ -174,6 +174,24 @@ impl GlassStyle {
         self.shadow_y *= k;
         self
     }
+    /// The look between this one and `o`, for glass that turns into other glass.
+    pub fn mix(&self, o: &GlassStyle, t: f32) -> Self {
+        let f = |a: f32, b: f32| a + (b - a) * t;
+        GlassStyle {
+            blur: f(self.blur, o.blur),
+            bezel: f(self.bezel, o.bezel),
+            thickness: f(self.thickness, o.thickness),
+            dispersion: f(self.dispersion, o.dispersion),
+            saturation: f(self.saturation, o.saturation),
+            tint: self.tint.mix(o.tint, t),
+            adapt: f(self.adapt, o.adapt),
+            rim: f(self.rim, o.rim),
+            edge: f(self.edge, o.edge),
+            shadow: self.shadow.mix(o.shadow, t),
+            shadow_blur: f(self.shadow_blur, o.shadow_blur),
+            shadow_y: f(self.shadow_y, o.shadow_y),
+        }
+    }
     /// The look of glass with the opacity `o`, and how much of what is behind it that
     /// replaces. Glass does not fade in like a picture, which would leave the sharp backdrop
     /// shining through. It takes shape: its blur, bending and colour grow.
@@ -517,6 +535,38 @@ pub(crate) struct Prim {
     pub kind: PrimKind,
     pub clip: Option<Clip>,
     pub opacity: f32,
+}
+
+impl Prim {
+    const NOTHING: Prim = Prim {
+        kind: PrimKind::Fill { rect: Rect::ZERO, radii: Corners::ZERO, paint: Paint::Solid(Color::TRANSPARENT) },
+        clip: None,
+        opacity: 0.0,
+    };
+    /// Whether it is a body of glass all around `part`.
+    fn holds_glass(&self, part: Rect) -> bool {
+        matches!(&self.kind, PrimKind::Glass(g) if g.shapes.iter().any(|s| s.rect.expand(1.0).contains_rect(&part)))
+    }
+}
+impl PrimKind {
+    /// Whether all of it can be seen within `r`.
+    fn lies_in(&self, r: &Rect) -> bool {
+        r.contains_rect(&match self {
+            PrimKind::Fill { rect, .. }
+            | PrimKind::Stroke { rect, .. }
+            | PrimKind::Mesh { rect, .. }
+            | PrimKind::Icon { rect, .. }
+            | PrimKind::Image { rect, .. } => *rect,
+            PrimKind::Arc { center, radius, width, .. } => {
+                Rect::from_center_size(*center, Size::square((radius + width) * 2.0))
+            }
+            PrimKind::Line { a, b, width, .. } => Rect::from_points(*a, *b).expand(*width / 2.0),
+            PrimKind::Text { layout, origin, scale, .. } => {
+                rect(origin.x, origin.y, layout.size().w * scale, layout.size().h * scale)
+            }
+            PrimKind::Shadow { .. } | PrimKind::Glass(_) | PrimKind::EdgeBlur { .. } => return false,
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -877,6 +927,46 @@ impl Scene {
             self.push(r, PrimKind::EdgeBlur { rect: r, edge, sigma: blur * t.scale, tint });
         }
     }
+    /// Splits it into the glass that it starts with, if any, and what lies on that.
+    pub fn take_glass(&mut self) -> Option<(Glass, Scene)> {
+        let Prim { kind: PrimKind::Glass(g), opacity, .. } = self.prims.first()? else { return None };
+        let glass = Glass { opacity: g.opacity * opacity, ..g.clone() };
+        Some((glass, Scene { prims: self.prims.drain(..).skip(1).collect(), ..Scene::default() }))
+    }
+    /// Takes out a body of glass and what is on it, to draw them elsewhere with
+    /// [`glass`](Scene::glass) and [`picture`](Scene::picture). It is the glass that `items`,
+    /// counted by [`len`](Scene::len), start with, or else the one that they lie on at `part`,
+    /// without its neighbours. Does nothing if some of it is hidden, or if it could not flow
+    /// into `other` because that has another colour or covers it.
+    pub fn lift(&mut self, items: std::ops::Range<usize>, part: Rect, other: &Glass) -> Option<(Glass, Scene)> {
+        let own = matches!(self.prims.get(items.start)?.kind, PrimKind::Glass(_));
+        let at = if own { items.start } else { self.prims[..items.start].iter().rposition(|p| p.holds_glass(part))? };
+        let Prim { kind: PrimKind::Glass(g), clip, opacity } = &self.prims[at] else { return None };
+        let i = g.shapes.iter().position(|s| own || s.rect.expand(1.0).contains_rect(&part))?;
+        let body = g.shapes[i];
+        let near = |s: &GlassShape| s.rect.expand(g.merge).intersects(&body.rect);
+        if clip.is_some_and(|c| !c.holds(&body.rect))
+            || other.bounds().intersects(&body.rect)
+            || !g.style.tint.resembles(other.style.tint)
+            || g.shapes.iter().enumerate().any(|(n, s)| n != i && near(s))
+        {
+            return None;
+        }
+        let taken: Vec<usize> = if own && g.shapes.len() == 1 {
+            (at + 1..items.end).collect()
+        } else {
+            let on = |k: &usize| self.prims[*k].kind.lies_in(&body.rect.expand(1.0));
+            (at + 1..self.prims.len()).filter(on).collect()
+        };
+        let glass = Glass { shapes: vec![body], opacity: g.opacity * opacity, ..g.clone() };
+        // What is left keeps its number.
+        let rest = taken.into_iter().map(|k| std::mem::replace(&mut self.prims[k], Prim::NOTHING)).collect();
+        match &mut self.prims[at].kind {
+            PrimKind::Glass(g) if g.shapes.len() > 1 => drop(g.shapes.remove(i)),
+            _ => self.prims[at] = Prim::NOTHING,
+        }
+        Some((glass, Scene { prims: rest, ..Scene::default() }))
+    }
     /// Draws everything in `other` as one picture, scaled around `anchor` and then moved by
     /// `offset`, all in window coordinates. For what has to be seen in a place, or for longer,
     /// than the views it was made from.
@@ -890,6 +980,11 @@ impl Scene {
                 for r in c.rounds.iter_mut().filter(|r| r.radius > 0.0) {
                     *r = Round { rect: t.r(r.rect), radius: r.radius * scale };
                 }
+            }
+            if let Some(outer) = self.clips.last() {
+                let inner = p.clip.unwrap_or_else(|| Clip::new(outer.rect));
+                let all = outer.rounds().chain(inner.rounds()).fold(Clip::new(outer.rect), |c, r| c.within(*r));
+                p.clip = Some(all.within(Round { rect: inner.rect, radius: 0.0 }));
             }
             let (glass, rest) = self.both_opacities();
             p.opacity *= if matches!(p.kind, PrimKind::Glass(_)) { glass } else { rest };
@@ -942,15 +1037,23 @@ impl Scene {
                     ("icon", data.path.as_str().as_ptr() as usize as u64, *rect, 0.0, *color)
                 }
                 PrimKind::Image { image, rect, radii, .. } => ("image", image.0.id, *rect, radii.tl, Color::BLACK),
-                PrimKind::Glass(g) => {
-                    let first = &g.shapes[0];
-                    ("glass", g.shapes.len() as u64, g.bounds(), first.radii.tl, Color::BLACK.fade(g.opacity))
-                }
+                PrimKind::Glass(g) => ("glass", 0, g.bounds(), g.shapes[0].radii.tl, Color::BLACK.fade(g.opacity)),
                 PrimKind::EdgeBlur { rect, tint, .. } => ("blur", 0, *rect, 0.0, *tint),
             };
             Drawn { kind, id, rect, radius, alpha: color.a * p.opacity, color, clip: p.clip.map(|c| c.rect) }
         };
-        self.prims.iter().map(one).collect()
+        let mut all = Vec::with_capacity(self.prims.len());
+        for p in &self.prims {
+            let d = one(p);
+            match &p.kind {
+                // Drops flow together and part without a visible change.
+                PrimKind::Glass(g) => {
+                    all.extend(g.shapes.iter().map(|s| Drawn { rect: s.rect, radius: s.radii.tl, ..d.clone() }))
+                }
+                _ => all.push(d),
+            }
+        }
+        all
     }
 }
 
@@ -980,6 +1083,51 @@ mod tests {
         draw(&mut direct);
         let all = |s: &Scene| s.prims.iter().map(|p| format!("{p:?}")).collect::<Vec<_>>();
         assert_eq!((picture.len(), all(&picture)), (7, all(&direct)));
+    }
+
+    #[test]
+    fn a_picture_stays_within_the_clip_around_it() {
+        let mut inner = Scene::new();
+        inner.fill(rect(0.0, 0.0, 50.0, 50.0), 0.0, Color::BLACK);
+        inner.push_clip(rect(10.0, 10.0, 60.0, 60.0), 0.0);
+        inner.fill(rect(0.0, 0.0, 50.0, 50.0), 0.0, Color::BLACK);
+        let mut s = Scene::new();
+        s.push_clip(rect(0.0, 0.0, 40.0, 40.0), 8.0);
+        s.picture(&inner, 1.0, Point::ZERO, Point::ZERO);
+        let clips: Vec<_> = s.prims.iter().map(|p| p.clip.unwrap().rect).collect();
+        assert_eq!(clips, [rect(0.0, 0.0, 40.0, 40.0), rect(10.0, 10.0, 30.0, 30.0)]);
+        assert_eq!(s.prims[0].clip.unwrap().rounds().next().unwrap().radius, 8.0);
+    }
+
+    #[test]
+    fn glass_is_lifted_with_what_is_on_it() {
+        let (r, next) = (rect(0.0, 0.0, 40.0, 40.0), rect(60.0, 0.0, 90.0, 40.0));
+        let on = rect(100.0, 5.0, 30.0, 30.0);
+        let far = Glass::new(rect(500.0, 0.0, 9.0, 9.0), 0.0, GlassStyle::LIGHT);
+        let draw = || {
+            let mut s = Scene::new();
+            let shape = |rect| GlassShape { rect, radii: Corners::all(9.0) };
+            s.fill(rect(0.0, 0.0, 200.0, 200.0), 0.0, Color::BLACK);
+            s.glass(Glass::merged(vec![shape(r), shape(next)], 10.0, GlassStyle::LIGHT));
+            s.fill(rect(65.0, 5.0, 30.0, 30.0), 2.0, Color::WHITE);
+            s.fill(on, 3.0, Color::WHITE);
+            s.fill(r, 4.0, Color::WHITE);
+            s
+        };
+        // Of two bodies only the one that the item lies on, and all that is on that.
+        let mut s = draw();
+        let (glass, rest) = s.lift(3..4, on, &far).unwrap();
+        assert_eq!((glass.shapes[0].rect, glass.shapes.len()), (next, 1));
+        assert_eq!(rest.drawn().iter().map(|d| d.radius).collect::<Vec<_>>(), [2.0, 3.0]);
+        let left: Vec<_> = s.drawn().iter().map(|d| (d.rect.w, d.alpha)).collect();
+        assert_eq!(left, [(200.0, 1.0), (40.0, 1.0), (0.0, 0.0), (0.0, 0.0), (40.0, 1.0)]);
+        let red = Glass { style: GlassStyle::LIGHT.tinted(Color::rgb(1.0, 0.0, 0.0), 0.9), ..far.clone() };
+        assert!(draw().lift(3..4, on, &red).is_none(), "it would change its colour");
+        assert!(draw().lift(3..4, on, &Glass::new(on, 0.0, GlassStyle::LIGHT)).is_none(), "it is covered");
+        assert!(draw().lift(0..1, on, &far).is_none(), "there is no glass beneath");
+        s.push_clip(rect(0.0, 0.0, 20.0, 40.0), 0.0);
+        s.glass(Glass::new(r, 9.0, GlassStyle::LIGHT));
+        assert!(s.lift(5..6, r, &far).is_none(), "a part of it is hidden");
     }
 
     #[test]
