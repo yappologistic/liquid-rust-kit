@@ -426,7 +426,7 @@ impl<S: 'static> Ui<S> {
             let o = &mut self.overlays[i];
             if std::mem::take(&mut o.fresh) && o.spec.take_focus {
                 let mut order = Vec::new();
-                o.spec.content.focus_order(&mut order);
+                o.spec.content.focus_order(None, &mut order);
                 let prev = self.core.focus;
                 // Something inside may already have claimed focus.
                 let inside = prev.is_some_and(|f| o.spec.content.find(f).is_some());
@@ -1158,7 +1158,7 @@ impl<S: 'static> Ui<S> {
         let mut order = Vec::new();
         for l in self.reachable().into_iter().rev() {
             if let Some(t) = self.tree(l) {
-                t.focus_order(&mut order);
+                t.focus_order(self.core.focus, &mut order);
             }
         }
         if order.is_empty() {
@@ -1205,6 +1205,9 @@ impl<S: 'static> Ui<S> {
             }
             _ => return,
         };
+        // A part of an element, such as the month in a date.
+        let owner = matches!(e, Event::Increment | Event::Decrement) && self.locate(id).is_none();
+        let id = owner.then(|| self.part(r.target_node)).flatten().map_or(id, |(id, _)| Id(id.0));
         self.send(app, id, &e, false);
     }
 
@@ -1262,7 +1265,6 @@ fn access_nodes<S: 'static>(
     let (first, before) = (nodes.len(), parent.len());
     if own.is_some() {
         kids.extend(parts.iter().map(|p| p.0));
-        nodes.extend(parts);
     }
     if !el.w.inert() {
         for c in el.reading_order() {
@@ -1289,6 +1291,7 @@ fn access_nodes<S: 'static>(
         }
         let id = accesskit::NodeId(el.node.id.0 as _);
         nodes.push((id, n));
+        nodes.extend(parts);
         parent.push(id);
     }
     let Some(t) = description.filter(|t| !t.is_empty()) else { return };
@@ -1321,7 +1324,7 @@ fn find_key<S: 'static>(el: &El<S>, k: u64) -> Option<Id> {
     if el.key == Some(k) {
         // The key may be on a wrapper such as padding; focus what is inside.
         let mut order = Vec::new();
-        el.focus_order(&mut order);
+        el.focus_order(None, &mut order);
         return order.first().copied();
     }
     el.children.iter().find_map(|c| find_key(c, k))

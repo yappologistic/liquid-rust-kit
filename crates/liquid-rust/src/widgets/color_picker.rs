@@ -581,6 +581,9 @@ impl<S: 'static> Code<S> {
     fn current(&self) -> String {
         hex(self.0.get().color())
     }
+    fn shown(&self, st: &CodeState) -> String {
+        st.typed.as_ref().map_or_else(|| self.current(), |t| format!("#{t}"))
+    }
     fn finish(&self, st: &mut CodeState, cx: &mut EventCx<S>) {
         if let Some(c) = st.typed.take().and_then(|t| Color::parse_hex(&t)) {
             self.0.choose(cx, c);
@@ -642,9 +645,13 @@ impl<S: 'static> Widget<S> for Code<S> {
     }
     fn paint(&mut self, st: &mut CodeState, cx: &mut PaintCx<S>) {
         let env = cx.env().clone();
+        if env.disabled {
+            // Nobody is going to finish it.
+            st.typed = None;
+        }
         let (r, k) = (cx.bounds(), &env.theme.colors);
         cx.scene.fill(r, Corners::CAPSULE, k.tertiary_fill);
-        let text = st.typed.as_ref().map_or_else(|| self.current(), |t| format!("#{t}"));
+        let text = self.shown(st);
         let pad = env.size.padding();
         let l = cx.text(&text, &Code::<S>::font(&env), TextOptions::single_line((r.w - pad * 2.0).max(0.0)));
         let at = pt(r.x + pad, r.center().y - l.size().h / 2.0);
@@ -683,9 +690,9 @@ impl<S: 'static> Widget<S> for Code<S> {
             _ => {}
         }
     }
-    fn access(&self, _: &CodeState, cx: &AccessCx) -> Option<accesskit::Node> {
+    fn access(&self, st: &CodeState, cx: &AccessCx) -> Option<accesskit::Node> {
         let mut n = cx.node(accesskit::Role::TextInput, self.0.names.code.clone());
-        n.set_value(self.current());
+        n.set_value(self.shown(st));
         n.add_action(accesskit::Action::SetValue);
         Some(n)
     }

@@ -1118,3 +1118,23 @@ fn candidates_appear_below_what_they_are_for() {
     h.settle();
     assert!(h.ime_area().unwrap().x > area.x && h.ime_area().unwrap().w < 4.0);
 }
+
+#[test]
+fn a_field_that_becomes_disabled_stops_composing() {
+    let mut h = Harness::new(S::default(), |s: &S, _| {
+        text_field(bind!(s.text)).label("field").error(s.error.as_deref()).disabled(s.error.is_some())
+    });
+    h.click_label("field");
+    h.ime(ImeEvent::Preedit("に".into(), None));
+    h.settle();
+    assert!(h.ime_area().is_some());
+    h.state.error = Some("Too late".into());
+    h.input(Input::WindowActive(true));
+    h.settle();
+    assert!(h.ime_area().is_none());
+    h.ime(ImeEvent::Commit("に".into()));
+    h.state.error = None;
+    h.input(Input::WindowActive(true));
+    h.settle();
+    assert_eq!((h.state.text.as_str(), h.get("field").value.as_deref()), ("", Some("")));
+}

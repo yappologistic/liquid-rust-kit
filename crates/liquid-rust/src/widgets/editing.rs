@@ -1463,8 +1463,12 @@ impl EditState {
             cx.scene.text(&l, pt(origin.x, snap(origin.y + self.doc.para_y(i))), env.label());
         }
         self.doc.trim(visible);
-        if self.focused {
+        if self.focused && !cx.is_disabled() {
             self.paint_caret(cx, sys, o, now);
+        } else if self.focused {
+            // Focus stays here in case the text becomes available again.
+            self.doc.set_preedit(None);
+            cx.set_ime_area(None);
         }
         self.place_handles(cx, sys);
         cx.scene.pop_clip();

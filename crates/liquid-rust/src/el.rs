@@ -483,14 +483,15 @@ impl<S: 'static> El<S> {
         let mut cx = EventCx { app, core, node: &mut self.node, children: &mut self.children, stopped };
         self.w.event(&mut cx, e);
     }
-    /// Visits elements that can take focus, in reading order.
-    pub(crate) fn focus_order(&self, out: &mut Vec<Id>) {
-        if self.w.focusable() && !self.node.env.disabled {
+    /// Visits elements that can take focus, in reading order, and also `now` if it cannot
+    /// any more.
+    pub(crate) fn focus_order(&self, now: Option<Id>, out: &mut Vec<Id>) {
+        if self.w.focusable() && !self.node.env.disabled || now == Some(self.node.id) {
             out.push(self.node.id);
         }
         if !self.w.inert() {
             for c in self.reading_order() {
-                c.focus_order(out);
+                c.focus_order(now, out);
             }
         }
     }
@@ -585,7 +586,7 @@ macro_rules! common_cx {
                 !self.node.env.disabled && self.core.hover.contains(&self.node.id)
             }
             pub fn is_focused(&self) -> bool {
-                self.core.focus == Some(self.node.id) && self.core.window_active
+                self.core.focus == Some(self.node.id) && self.core.window_active && !self.node.env.disabled
             }
             /// Focused by keyboard, so a focus ring should be visible.
             pub fn is_focus_visible(&self) -> bool {
