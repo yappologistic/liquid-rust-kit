@@ -117,7 +117,7 @@ fn act<S: 'static>(r: &mut Rng, h: &mut Harness<S>, touches: &mut Vec<(u64, Poin
     let button = |r: &mut Rng| {
         r.pick(&[PointerButton::Primary, PointerButton::Primary, PointerButton::Secondary, PointerButton::Middle])
     };
-    match r.below(34) {
+    match r.below(36) {
         0..=6 => {
             let (p, button) = (aim(r, h), button(r));
             say(format!("click {button:?} at {p:?}"));
@@ -262,6 +262,27 @@ fn act<S: 'static>(r: &mut Rng, h: &mut Harness<S>, touches: &mut Vec<(u64, Poin
                 }
                 let target_tree = accesskit::TreeId::ROOT;
                 h.input(Input::Access(accesskit::ActionRequest { action, target_node, target_tree, data: None }));
+            }
+        }
+        32..=33 => {
+            // Two fingers on a trackpad from their landing to their leaving, mostly straight
+            // up, down or sideways, and sometimes the momentum of macOS.
+            let (p, far) = (aim(r, h), (r.unit() - 0.5) * 700.0);
+            let way = if r.below(2) == 0 { pt(far, far * 0.1) } else { pt(far * 0.1, far) };
+            let (n, coasts) = (1 + r.below(12), r.below(3) == 0);
+            say(format!("two fingers at {p:?} by {way:?} in {n} steps, momentum: {coasts}"));
+            h.move_to(p);
+            let mut send = |delta, phase| {
+                h.input(Input::Wheel { delta, precise: true, phase });
+                h.step(0.008);
+            };
+            send(Point::ZERO, WheelPhase::Began);
+            (0..n).for_each(|_| send(way / n as f32, WheelPhase::Moved));
+            send(Point::ZERO, WheelPhase::Ended);
+            if coasts {
+                send(way / n as f32, WheelPhase::Began);
+                (0..n).for_each(|i| send(way / (n + i) as f32, WheelPhase::Moved));
+                send(Point::ZERO, WheelPhase::Ended);
             }
         }
         _ => {
