@@ -159,6 +159,39 @@ impl<S: 'static> Overlay<S> {
     }
 }
 
+/// How a panel is drawn while it is on its way. What paints it uses this, and so does what
+/// finds out what was clicked, so that the two always agree.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Flight {
+    /// Its content is drawn at this size, seen from `anchor`, and then moved by `offset`.
+    pub scale: f32,
+    pub anchor: Point,
+    pub offset: Point,
+    /// What it covers of the window.
+    pub shape: Rect,
+    /// How much of its content can be seen, from 0 to 1.
+    pub seen: f32,
+}
+impl Flight {
+    /// Before it has been drawn for the first time.
+    pub const AHEAD: Flight =
+        Flight { scale: 1.0, anchor: Point::ZERO, offset: Point::ZERO, shape: Rect::ZERO, seen: 0.0 };
+
+    /// Whether there is enough to see to know what one presses.
+    pub fn is_clear(&self) -> bool {
+        self.seen >= 0.5
+    }
+    /// Where something is drawn that the layout has at `r`.
+    pub fn drawn(&self, r: Rect) -> Rect {
+        let o = self.anchor + (r.origin() - self.anchor) * self.scale + self.offset;
+        Rect::from_origin_size(o, Size::new(r.w * self.scale, r.h * self.scale))
+    }
+    /// Where the layout has what is drawn at `p`.
+    pub fn laid_out(&self, p: Point) -> Point {
+        self.anchor + (p - self.offset - self.anchor) / self.scale.max(0.01)
+    }
+}
+
 pub(crate) struct Entry<S: 'static> {
     pub id: Id,
     pub owner: Id,
@@ -177,6 +210,8 @@ pub(crate) struct Entry<S: 'static> {
     /// Whether it flows out of the glass of what it belongs to, once that is known. It stays
     /// that way until it has arrived.
     pub flows: Option<bool>,
+    /// How it was drawn last, unless it was at rest.
+    pub flight: Option<Flight>,
     pub restore_focus: Option<Id>,
     pub fresh: bool,
     /// Counts up, so that what opened later has a larger number.

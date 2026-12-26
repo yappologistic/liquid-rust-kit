@@ -1,7 +1,7 @@
 //! Panels that flow out of what they belong to like a drop, and back into it.
 
 use crate::core::Core;
-use crate::overlay::{Entry, Transition};
+use crate::overlay::{Entry, Flight, Transition};
 use crate::{Corners, Glass, GlassShape, Point, Rect, Scene, Size, pt, rect};
 
 /// How close two drops have to be to flow together, when that is strongest.
@@ -19,8 +19,12 @@ pub(super) fn paint<S: 'static>(o: &mut Entry<S>, core: &mut Core, scene: &mut S
     o.spec.content.do_paint(Point::ZERO, core, &mut panel);
     core.marks = marks;
     let Some((glass, content)) = panel.take_glass() else {
-        scene.push_appearance((t * 1.8).min(1.0));
-        scene.picture(&panel, 0.72 + 0.28 * t, o.pivot, Point::ZERO);
+        let (scale, seen) = (0.72 + 0.28 * t, (t * 1.8).min(1.0));
+        let mut f = Flight { scale, anchor: o.pivot, seen, ..Flight::AHEAD };
+        f.shape = f.drawn(o.spec.content.node.window_rect());
+        o.flight = Some(f);
+        scene.push_appearance(seen);
+        scene.picture(&panel, f.scale, f.anchor, f.offset);
         scene.pop_opacity();
         return;
     };
@@ -55,8 +59,11 @@ pub(super) fn paint<S: 'static>(o: &mut Entry<S>, core: &mut Core, scene: &mut S
     let wide = drop.w / to.w;
     let scale = 0.5 + 0.5 * (wide - 0.5 + ((wide - 0.5).powi(2) + 0.006 * (1.0 - wide).powi(2)).sqrt());
     scene.push_clip(drop, round(from).tl + (round(glass.shapes[0]).tl - round(from).tl) * t.min(1.0));
-    scene.push_opacity(smooth((t - 0.3) / 0.5));
-    scene.picture(&content, scale, at(to), at(drop) - at(to));
+    let seen = smooth((t - 0.3) / 0.5);
+    let f = Flight { scale, anchor: at(to), offset: at(drop) - at(to), shape: drop, seen };
+    o.flight = Some(f);
+    scene.push_opacity(seen);
+    scene.picture(&content, f.scale, f.anchor, f.offset);
     scene.pop_opacity();
     scene.pop_clip();
 }

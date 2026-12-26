@@ -80,8 +80,9 @@ fn press_drag_and_release_chooses_with_one_movement() {
     h.move_to(center(&h, "File"));
     h.press();
     h.run(0.1);
-    let to = center(&h, "Cut");
     for i in 0..=10 {
+        // The menu is still on its way, and the hand follows what it sees.
+        let to = center(&h, "Cut");
         h.move_to(pt(to.x, 20.0).lerp(to, i as f32 / 10.0));
         h.run(0.01);
     }
