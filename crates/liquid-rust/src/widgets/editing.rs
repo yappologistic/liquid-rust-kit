@@ -14,10 +14,10 @@ use super::menu::ContextMenuState;
 use crate::core::Clipboard;
 use crate::words::tr;
 use crate::{
-    AccessCx, Action, Animated, BuildCx, Color, Corners, Env, Event, EventCx, Glass, Icon, ImeEvent, Insets, Key,
-    KeyEvent, LayoutDirection, Menu, Modifiers, NamedKey, OnChange, PaintCx, Point, PointerButton, PointerEvent, Rect,
-    ScrollState, Spring, TextAlign, TextOptions, TextSpan, TextStyle, TextSystem, WheelEvent, icons, menu, menu_item,
-    menu_separator, pt, rect, size,
+    AccessCx, Action, Animated, BuildCx, Color, Corners, Cursor, Env, Event, EventCx, Glass, Icon, ImeEvent, Insets,
+    Key, KeyEvent, LayoutDirection, Menu, Modifiers, NamedKey, OnChange, PaintCx, Point, PointerButton, PointerEvent,
+    Rect, ScrollState, Spring, TextAlign, TextOptions, TextSpan, TextStyle, TextSystem, WheelEvent, icons, menu,
+    menu_item, menu_separator, pt, rect, size,
 };
 use document::{Caret, Document, Look, Preedit, characters, diff};
 use handles::{Handles, Pull, Side, Spot};
@@ -342,9 +342,13 @@ struct Drag {
     handle: Option<Side>,
     /// What the press selected, which stays selected whatever the direction.
     from: Range<usize>,
+    /// Where the press was, if it was on the selection, which then moves instead.
+    carries: Option<Point>,
     pointer: Point,
     last: f64,
 }
+/// The pointer has to move this far before it takes the selection along.
+const PICK_UP: f32 = 4.0;
 
 /// Caret, selection and everything else that lasts between frames.
 #[derive(Default)]
@@ -932,7 +936,10 @@ impl EditState {
                     self.press(cx, p, o);
                     self.touched(cx, o);
                 }
-                if self.drag.take().is_some() {
+                if let Some(d) = self.drag.take() {
+                    if let Some(from) = d.carries {
+                        self.put_down(cx, p, o, from);
+                    }
                     self.offer_primary(&cx.core.clipboard, o);
                     if o.display && !p.touch && p.clicks < 2 && !p.mods.shift && self.selection().is_empty() {
                         cx.pass_click(p);
@@ -1066,7 +1073,14 @@ impl EditState {
             // The finger is beside the line it is about.
             self.grab = spot.line.center() - from;
             let (unit, from) = (Unit::Character, self.anchor..self.anchor);
-            self.drag = Some(Drag { unit, handle: Some(spot.side), from, pointer: spot.line.center(), last: now });
+            self.drag = Some(Drag {
+                unit,
+                handle: Some(spot.side),
+                from,
+                carries: None,
+                pointer: spot.line.center(),
+                last: now,
+            });
             if self.menu.is_open() {
                 self.menu.close();
                 cx.request_rebuild();
@@ -1176,10 +1190,14 @@ impl EditState {
         }
         let from = self.unit_at(sys, unit, at);
         let below = o.multiline && at.y > self.doc.height();
-        if p.mods.shift && unit == Unit::Character {
+        let may_carry = self.focused && o.is_editable() && !p.touch && !p.mods.shift && unit == Unit::Character;
+        if may_carry && self.is_on_selection(sys, at) {
+            let (from, carries) = (self.selection(), Some(p.pos));
+            self.drag = Some(Drag { unit, handle: None, from, carries, pointer: p.pos, last: now });
+        } else if p.mods.shift && unit == Unit::Character {
             // Goes on from where the selection started.
             let from = self.anchor..self.anchor;
-            self.drag = Some(Drag { unit, handle: None, from, pointer: p.pos, last: now });
+            self.drag = Some(Drag { unit, handle: None, from, carries: None, pointer: p.pos, last: now });
             self.drag_to(sys, now);
         } else {
             let caret = match unit {
@@ -1192,9 +1210,60 @@ impl EditState {
                 self.anchor = from.start;
             }
             let from = self.selection();
-            self.drag = Some(Drag { unit, handle: None, from, pointer: p.pos, last: now });
+            self.drag = Some(Drag { unit, handle: None, from, carries: None, pointer: p.pos, last: now });
         }
         self.focus(cx);
+    }
+    pub fn cursor(&self) -> Option<Cursor> {
+        let carries = self.drag.as_ref().is_some_and(|d| d.carries.is_some_and(|p| p != d.pointer));
+        Some(if carries { Cursor::Default } else { Cursor::Text })
+    }
+    fn is_on_selection(&mut self, sys: &mut TextSystem, p: Point) -> bool {
+        let (sel, mut on) = (self.selection(), false);
+        let i = self.doc.para_at_y(p.y);
+        self.doc.selection_rects(sys, i, &sel, self.view.w, |r| on |= r.contains(p));
+        on
+    }
+    /// Where the selection would go if it was let go of now.
+    fn target_of_carried(&mut self, sys: &mut TextSystem) -> Option<Caret> {
+        let d = self.drag.as_ref()?;
+        let moved = (d.pointer - d.carries?).length() > PICK_UP;
+        let (p, near) = (d.pointer - self.origin, self.view.expand(12.0).contains(d.pointer));
+        (moved && near).then(|| self.doc.hit(sys, p))
+    }
+    /// Ends a press on the selection by moving or copying it to where the pointer is.
+    fn put_down<S: 'static>(&mut self, cx: &mut EventCx<S>, p: &PointerEvent, o: &Editable<S>, from: Point) {
+        let (now, sel) = (cx.now(), self.selection());
+        let to = self.doc.hit(&mut cx.text_system().borrow_mut(), p.pos - self.origin);
+        if (p.pos - from).length() <= PICK_UP {
+            return self.move_to(to, false, now);
+        }
+        let copy = if cfg!(target_os = "macos") { p.mods.alt } else { p.mods.ctrl };
+        let inside = (sel.start..=sel.end).contains(&to.at);
+        if !self.view.expand(12.0).contains(p.pos) || !copy && inside {
+            return;
+        }
+        self.history.close();
+        let text = self.doc.text()[sel.clone()].to_owned();
+        let (start, changed) = if copy {
+            self.place(to.at, to);
+            (to.at, self.insert(cx, o, &text, Kind::Single))
+        } else {
+            // One change, so that it is undone in one step.
+            let (r, new) = if to.at < sel.start {
+                (to.at..sel.end, format!("{text}{}", &self.doc.text()[to.at..sel.start]))
+            } else {
+                (sel.start..to.at, format!("{}{text}", &self.doc.text()[sel.end..to.at]))
+            };
+            let changed = self.replace(r.clone(), &new, Kind::Single, now);
+            let end = if to.at < sel.start { to.at + text.len() } else { r.end };
+            self.place(end, Caret { at: end, upstream: true });
+            (end - text.len(), changed)
+        };
+        if changed {
+            self.anchor = start;
+        }
+        self.finish(cx, o, changed);
     }
     fn unit_at(&mut self, sys: &mut TextSystem, unit: Unit, p: Point) -> Range<usize> {
         match unit {
@@ -1208,7 +1277,7 @@ impl EditState {
     }
     /// Extends the selection to the pointer, by whole words after a double click.
     fn drag_to(&mut self, sys: &mut TextSystem, now: f64) {
-        let Some(d) = self.drag.clone() else { return };
+        let Some(d) = self.drag.clone().filter(|d| d.carries.is_none()) else { return };
         let p = d.pointer - self.origin;
         let to = self.unit_at(sys, d.unit, p);
         let (anchor, caret) = if to.start < d.from.start {
@@ -1267,6 +1336,10 @@ impl EditState {
                 }
             }
             return;
+        }
+        if k.is(NamedKey::Escape) && self.drag.take_if(|d| d.carries.is_some()).is_some() {
+            cx.request_frame();
+            return cx.stop();
         }
         if k.is(NamedKey::Escape) {
             self.tab_free = true;
@@ -1536,6 +1609,14 @@ impl EditState {
         let at = self.doc.active_rect(sys).unwrap_or(rect(r.x, r.y, CARET_WIDTH, r.h));
         let area = cx.node.to_window(at.translate(self.origin));
         cx.set_ime_area(input.then_some(area));
+        if let Some(c) = self.target_of_carried(sys) {
+            let r = self.doc.caret_rect(sys, c).translate(self.origin);
+            return cx.scene.fill(
+                rect(r.x - CARET_WIDTH / 2.0, r.y, CARET_WIDTH, r.h),
+                Corners::CAPSULE,
+                cx.env().tint,
+            );
+        }
         let to = r.origin();
         // The caret glides along a line, but jumps between lines and over long distances.
         if self.caret_at.target().is_none_or(|t| t.y != to.y || (t.x - to.x).abs() > r.h * 2.0) {

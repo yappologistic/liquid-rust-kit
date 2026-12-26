@@ -181,8 +181,8 @@ impl<S: 'static> Widget<S> for Editor<S> {
     fn focusable(&self) -> bool {
         true
     }
-    fn cursor(&self, _: &EditorState) -> Option<Cursor> {
-        Some(Cursor::Text)
+    fn cursor(&self, st: &EditorState) -> Option<Cursor> {
+        st.edit.cursor()
     }
 }
 

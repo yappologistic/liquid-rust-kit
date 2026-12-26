@@ -1138,3 +1138,81 @@ fn a_field_that_becomes_disabled_stops_composing() {
     h.settle();
     assert_eq!((h.state.text.as_str(), h.get("field").value.as_deref()), ("", Some("")));
 }
+
+// ---- dragging the selection ---------------------------------------------------
+
+/// Selects "two" and drags it to before the character at `to`, without letting go.
+fn carry(to: usize) -> Harness<S> {
+    carry_in(editor("one two three"), to)
+}
+fn carry_in(mut h: Harness<S>, to: usize) -> Harness<S> {
+    focus(&mut h);
+    let at = |h: &mut Harness<S>, i: usize| {
+        h.shortcut("cmd+a");
+        h.key(NamedKey::ArrowLeft);
+        (0..i).for_each(|_| h.key(NamedKey::ArrowRight));
+        h.settle();
+        h.ime_area().unwrap().center()
+    };
+    let (word, to) = (at(&mut h, 5), at(&mut h, to));
+    h.double_click(word);
+    h.run(1.0);
+    assert_eq!(selected(&mut h), "two");
+    h.move_to(word);
+    h.press();
+    h.move_to(word.lerp(to, 0.5));
+    h.move_to(to);
+    h
+}
+
+fn text_and_selection(h: &mut Harness<S>) -> (String, String) {
+    (h.state.text.clone(), selected(h))
+}
+
+#[test]
+fn the_selection_is_dragged_to_another_place() {
+    for (to, want) in [(0, "twoone  three"), (13, "one  threetwo"), (6, "one two three")] {
+        let mut h = carry(to);
+        assert_eq!(h.state.text, "one two three");
+        h.screenshot("text-carried");
+        h.release();
+        assert_eq!(text_and_selection(&mut h), (want.to_owned(), "two".to_owned()));
+        h.shortcut("cmd+z");
+        assert_eq!(text_and_selection(&mut h), ("one two three".to_owned(), "two".to_owned()));
+    }
+}
+
+#[test]
+fn a_selection_is_copied_or_put_back() {
+    let mut h = carry(13);
+    h.input(Input::Modifiers(WORD));
+    h.release();
+    h.input(Input::Modifiers(Modifiers::NONE));
+    assert_eq!(text_and_selection(&mut h), ("one two threetwo".to_owned(), "two".to_owned()));
+
+    let mut h = carry(13);
+    h.key(NamedKey::Escape);
+    h.release();
+    assert_eq!(text_and_selection(&mut h), ("one two three".to_owned(), "two".to_owned()));
+
+    // Only as much as there is room for.
+    let mut h = carry_in(custom_editor("one two three", |e| e.max_length(15)), 13);
+    h.input(Input::Modifiers(WORD));
+    h.release();
+    h.input(Input::Modifiers(Modifiers::NONE));
+    assert_eq!(text_and_selection(&mut h), ("one two threetw".to_owned(), "tw".to_owned()));
+
+    // Outside of the text nothing happens, and without moving it is a click.
+    let mut h = carry(13);
+    h.move_to(pt(150.0, 190.0));
+    h.release();
+    assert_eq!(h.state.text, "one two three");
+    h.press();
+    h.release();
+    let mut h = carry(6);
+    h.release();
+    h.run(1.0);
+    h.press();
+    h.release();
+    assert_eq!(selected(&mut h), "");
+}

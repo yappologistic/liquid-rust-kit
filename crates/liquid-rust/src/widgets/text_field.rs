@@ -341,8 +341,8 @@ impl<S: 'static> Widget<S> for Field<S> {
     fn focusable(&self) -> bool {
         true
     }
-    fn cursor(&self, _: &FieldState) -> Option<Cursor> {
-        Some(Cursor::Text)
+    fn cursor(&self, st: &FieldState) -> Option<Cursor> {
+        st.edit.cursor()
     }
 }
 
