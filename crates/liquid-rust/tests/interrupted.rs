@@ -623,3 +623,25 @@ fn a_title_that_is_held_beyond_the_end_comes_to_rest() {
     h.move_to(pt(-60.0, from.y));
     h.settle();
 }
+
+#[test]
+fn a_drawer_that_the_app_closes_beneath_two_fingers_goes_away() {
+    let mut h = harness(|s, _| {
+        let shown = Binding::new(!s.off, |s: &mut S, on: bool, _| s.off = !on);
+        split_view(button("Inside").fill(), text("Page")).shown(shown).el()
+    });
+    // It closed for lack of room.
+    h.settle();
+    change(&mut h, |s| s.off = false);
+    h.settle();
+    let p = center(&h, "Inside");
+    h.move_to(p);
+    wheel(&mut h, 0.0, 0.0, WheelPhase::Began);
+    wheel(&mut h, -60.0, 0.0, WheelPhase::Moved);
+    change(&mut h, |s| s.off = true);
+    wheel(&mut h, -10.0, 0.0, WheelPhase::Moved);
+    wheel(&mut h, 0.0, 0.0, WheelPhase::Ended);
+    h.settle();
+    assert!(!h.exists("Inside"));
+    assert!(h.drawn().iter().all(|d| d.kind != "glass"), "{:?}", h.drawn());
+}

@@ -283,6 +283,12 @@ impl<S: 'static> Widget<S> for SplitBox<S> {
             });
             parts.extend([grip(true), body, handle, grip(false)]);
         }
+        let is_open_drawer = |s: &Shared| s.borrow().open && s.borrow().drawer == Some(true);
+        if st.swipe.is_active() && !st.panels.iter().any(is_open_drawer) {
+            // The app was quicker, so there is nothing left to push out.
+            st.swipe = Swipe::default();
+            st.panels.iter().for_each(|s| s.borrow_mut().dragged = false);
+        }
         if self.full_bleed {
             st.insets = st.resting_insets();
         }
