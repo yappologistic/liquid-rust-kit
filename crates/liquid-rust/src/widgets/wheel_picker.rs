@@ -339,14 +339,17 @@ impl<S: 'static> Wheel<S> {
         self.commit(st, cx, st.pos);
         cx.request_frame();
     }
-    fn wheel(&mut self, st: &mut WheelState, cx: &mut EventCx<S>, e: &WheelEvent) {
+    /// Returns whether the drum could turn that way.
+    fn wheel(&mut self, st: &mut WheelState, cx: &mut EventCx<S>, e: &WheelEvent) -> bool {
         let rows = -e.delta.y / cx.env().size.height();
         if !e.precise {
-            if rows != 0.0 {
-                let to = self.heading(st) + rows.signum() * rows.abs().round().max(1.0);
-                self.go(st, cx, to);
+            let at = self.heading(st);
+            let to = self.nearest(at + rows.signum() * rows.abs().round().max(1.0));
+            if rows == 0.0 || to == at {
+                return false;
             }
-            return;
+            self.go(st, cx, to);
+            return true;
         }
         match e.phase {
             WheelPhase::Began => {
@@ -360,6 +363,7 @@ impl<S: 'static> Wheel<S> {
             WheelPhase::Ended if cfg!(target_os = "macos") => {}
             WheelPhase::Ended => self.release(st, cx),
         }
+        true
     }
     fn key(&mut self, st: &mut WheelState, cx: &mut EventCx<S>, k: &KeyEvent) {
         if k.mods.command() || k.mods.alt || k.mods.ctrl {
@@ -610,8 +614,9 @@ impl<S: 'static> Widget<S> for Wheel<S> {
                 self.release(st, cx);
             }
             Event::Wheel(w) => {
-                cx.stop();
-                self.wheel(st, cx, w);
+                if self.wheel(st, cx, w) {
+                    cx.stop();
+                }
             }
             Event::KeyDown(k) => self.key(st, cx, k),
             // Upwards is where larger numbers are not, but "more" is what was asked for.

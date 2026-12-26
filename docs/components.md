@@ -52,9 +52,9 @@ unfolded.
 | --- | --- |
 | `form(sections)`, `section(header, rows, footer)`, `form_row(label, control)` | Settings and other forms |
 | `list_row(title)` | `.subtitle(..)`, `.detail(..)`, `.icon_tile(..)`, `.chevron()`, `.trailing(..)` |
-| `lazy_list(count, row)` | `.selection(..)`, `.selection_by_key(..)`, `.on_reorder(..)`, `.swipe_actions(..)` with `swipe_action(icon, label)`, `.on_end_reached(..)` |
-| `table(columns, count)`, `table_column(title, cell)` | `.sort(..)`, `.selection_by_key(..)`, `.row_menu(..)`, `.zebra()`, `.on_resize(..)`. Columns that sort need `.sortable()` |
-| `outline(roots, children, row)` | A tree. `.expanded(..)`, `.selection(..)` |
+| `lazy_list(count, row)` | `.selection(..)`, `.selection_by_key(..)`, `.section_title(..)`, `.on_reorder(..)`, `.swipe_actions(..)` with `swipe_action(icon, label)`, `.on_end_reached(..)`, `.starts_at_end()` for conversations, `.on_refresh(..)`, `.type_to_select(..)` |
+| `table(columns, count)`, `table_column(title, cell)` | `.sort(..)`, `.selection_by_key(..)`, `.row_menu(..)`, `.zebra()`, `.order(..)`, `.on_resize(..)`. Columns that sort need `.sortable()` |
+| `outline(roots, children, row)` | A tree. `.expanded(..)`, `.selection(..)`, `.type_to_select(..)` |
 | `disclosure(title, open, content)` | Folds away |
 
 What is selected can be known in two ways. `selection` takes positions: an `Option<usize>` for

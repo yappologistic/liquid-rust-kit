@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 #[doc(hidden)]
 pub use super::list::KeySelection as OutlineSelection;
-use super::list::{KeyReply, KeySelection, Picker, RowSpec};
+use super::list::{KeyReply, KeySelection, PerRow, Picker, RowSpec};
 use crate::widgets::badge::also;
 use crate::words::tr;
 use crate::{
@@ -35,6 +35,7 @@ pub struct Outline<S: 'static, T: 'static> {
     expanded: Option<Binding<S, HashSet<T>>>,
     select: Option<Select<S, T>>,
     on_activate: Option<OnChange<S, T>>,
+    words: Option<PerItem<S, T, String>>,
     custom: Option<Customize<S>>,
 }
 /// Makes the selection that a list needs out of the one that the app has.
@@ -71,6 +72,7 @@ pub fn outline<S: 'static, T: Clone + Eq + Hash + 'static, V: View<S>>(
         expanded: None,
         select: None,
         on_activate: None,
+        words: None,
         custom: None,
     }
 }
@@ -93,6 +95,12 @@ impl<S: 'static, T: Clone + Eq + Hash + 'static> Outline<S, T> {
     /// it, this opens and closes branches.
     pub fn on_activate(mut self, f: impl Fn(&mut S, T, &mut Cx) + 'static) -> Self {
         self.on_activate = Some(Rc::new(f));
+        self
+    }
+    /// Lets the user find an item by typing how its text begins. See
+    /// [`LazyList::type_to_select`].
+    pub fn type_to_select(mut self, text: impl Fn(&S, &T) -> String + 'static) -> Self {
+        self.words = Some(Rc::new(text));
         self
     }
     /// Gives access to everything else that a [`LazyList`] can do, such as insets.
@@ -138,7 +146,7 @@ impl<S: 'static, T: Clone + Eq + Hash + 'static> Widget<S> for OutlineBox<S, T> 
 
     fn build(&mut self, st: &mut TreeState<T>, cx: &mut BuildCx<S>) {
         let Some(o) = self.0.take() else { return };
-        let Outline { roots, children, row, expanded, select, on_activate, custom } = o;
+        let Outline { roots, children, row, expanded, select, on_activate, words, custom } = o;
         let tree = st.0.clone();
         if let Some(b) = &expanded {
             tree.open.borrow_mut().clone_from(&b.value);
@@ -183,6 +191,10 @@ impl<S: 'static, T: Clone + Eq + Hash + 'static> Widget<S> for OutlineBox<S, T> 
             let tree = tree.clone();
             move |_, i| key_of(&tree.items.borrow()[i].id)
         }));
+        list.words = words.map(|words| -> PerRow<S, String> {
+            let tree = tree.clone();
+            Box::new(move |app, i| words(app, &tree.items.borrow()[i].id))
+        });
         list.picker = select.map(|s| s(tree.clone()));
         list.prepare = Some(Box::new({
             let (tree, children) = (tree.clone(), children.clone());

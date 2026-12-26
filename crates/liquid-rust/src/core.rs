@@ -125,6 +125,8 @@ pub(crate) struct Core {
     pub overlay_shown: f32,
     /// Pixels per second at which the user threw away an overlay.
     pub thrown: f32,
+    /// A sheet that can become higher, which it does before what is in it scrolls on.
+    pub grows: Option<Id>,
     /// Focus rings that can be seen, and whether they were drawn in this frame.
     pub rings: Vec<(Id, Animated<f32>, bool)>,
     /// Element key that should receive focus after the next layout.
@@ -140,6 +142,10 @@ pub(crate) struct Core {
     pub changed: bool,
     pub wake_at: Option<f64>,
     pub dismiss: Option<(Id, bool)>,
+    /// The pointer was a finger on the screen when it was seen last.
+    pub pointer_is_touch: bool,
+    /// The element that used up the last event.
+    pub stopped_by: Option<Id>,
     /// A click that an element leaves to the ones around it.
     pub passed: Option<(Id, crate::PointerEvent)>,
     pub ime_area: Option<Rect>,
@@ -190,6 +196,7 @@ impl Core {
             focus_changes: Vec::new(),
             overlay_shown: 1.0,
             thrown: 0.0,
+            grows: None,
             rings: Vec::new(),
             focus_key: None,
             tabs: 0.0,
@@ -202,6 +209,8 @@ impl Core {
             changed: false,
             wake_at: None,
             dismiss: None,
+            pointer_is_touch: false,
+            stopped_by: None,
             passed: None,
             ime_area: None,
             ime_restart: false,

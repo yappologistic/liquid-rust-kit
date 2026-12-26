@@ -197,6 +197,8 @@ struct SplitState {
     covered: Rc<Cell<bool>>,
     /// What the content was told about the panels at both sides that lie above it.
     insets: (f32, f32),
+    /// Fingers that push out a drawer.
+    swipe: Swipe,
 }
 impl SplitState {
     /// Space the panels take up at both sides once nothing moves any more.
@@ -406,6 +408,23 @@ impl<S: 'static> Widget<S> for SplitBox<S> {
         }
         cx.scene.pop_clip();
     }
+
+    /// An open drawer can be pushed out from anywhere, unless what is there scrolls sideways.
+    fn event(&mut self, st: &mut SplitState, cx: &mut EventCx<S>, e: &Event) {
+        let is_open = |s: &Shared| s.borrow().open && s.borrow().drawer == Some(true);
+        let Some(i) = st.panels.iter().position(is_open) else { return };
+        let Some(set) = self.panels[i].as_ref().and_then(|p| p.shown.set.as_ref()) else { return };
+        let step = match e {
+            Event::Wheel(w) if w.precise => st.swipe.wheel(cx, w, -SIDES[i].sign()),
+            Event::PointerCancel => st.swipe.event(cx, e),
+            _ => None,
+        };
+        let Some(step) = step else { return };
+        cx.request_layout();
+        if !follow(&st.panels[i], SIDES[i], true, step) {
+            cx.change(set, false);
+        }
+    }
 }
 
 /// Reacts to a panel turning into a drawer or back.
@@ -549,6 +568,28 @@ impl<S: 'static> Widget<S> for Handle<S> {
     }
 }
 
+/// Moves a drawer with fingers. Returns whether it should be open.
+fn follow(shared: &Shared, side: Side, was_open: bool, step: SwipeStep) -> bool {
+    let mut s = shared.borrow_mut();
+    let w = (s.actual + INSET).max(1.0);
+    if !std::mem::replace(&mut s.dragged, matches!(step, SwipeStep::Moved(_))) {
+        s.caught = s.shown.value();
+    }
+    match step {
+        SwipeStep::Moved(d) => {
+            let at = s.caught + d * side.sign() / w;
+            s.shown.snap(at.clamp(0.0, 1.0));
+            was_open
+        }
+        SwipeStep::Ended(v) => {
+            let v = v * side.sign();
+            s.shown.set_velocity(v / w);
+            v > 300.0 || (v > -300.0 && s.shown.value() > 0.5)
+        }
+        SwipeStep::Cancelled => was_open,
+    }
+}
+
 /// Moves a drawer with the finger: from the edge of the window to open it, or anywhere
 /// outside it to close it, where a tap does the same.
 struct Grip<S: 'static> {
@@ -565,34 +606,13 @@ impl<S: 'static> Widget<S> for Grip<S> {
     }
     fn event(&mut self, st: &mut Swipe, cx: &mut EventCx<S>, e: &Event) {
         let Some(set) = &self.shown.set else { return };
-        let was_active = st.is_active();
-        let tap = matches!(e, Event::PointerUp(_)) && !was_active;
+        let tap = matches!(e, Event::PointerUp(_)) && !st.is_active();
         let step = st.event(cx, e);
         if self.scrim && (tap || matches!(e, Event::Activate)) {
             return cx.change(set, false);
         }
         let Some(step) = step else { return };
-        let open = {
-            let mut s = self.shared.borrow_mut();
-            let w = (s.actual + INSET).max(1.0);
-            s.dragged = matches!(step, SwipeStep::Moved(_));
-            if !was_active {
-                s.caught = s.shown.value();
-            }
-            let start = s.caught;
-            match step {
-                SwipeStep::Moved(d) => {
-                    s.shown.snap((start + d * self.side.sign() / w).clamp(0.0, 1.0));
-                    self.scrim
-                }
-                SwipeStep::Ended(v) => {
-                    let v = v * self.side.sign();
-                    s.shown.set_velocity(v / w);
-                    v > 300.0 || (v > -300.0 && s.shown.value() > 0.5)
-                }
-                SwipeStep::Cancelled => self.scrim,
-            }
-        };
+        let open = follow(&self.shared, self.side, self.scrim, step);
         cx.request_layout();
         if open != self.scrim {
             cx.change(set, open);

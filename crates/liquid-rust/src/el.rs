@@ -137,6 +137,12 @@ pub trait Widget<S: 'static>: 'static {
     fn cursor(&self, st: &Self::State) -> Option<Cursor> {
         None
     }
+    /// Whether content goes on moving by itself after a gesture, as in
+    /// [`ScrollState::is_coasting`](crate::ScrollState::is_coasting). A finger that comes down
+    /// on it only stops it, and does not press what happens to be there.
+    fn is_coasting(&self, st: &Self::State) -> bool {
+        false
+    }
     /// What stands for the widget in a menu, for toolbars that have no room for it.
     fn menu_item(&self) -> Option<crate::MenuItem<S>> {
         None
@@ -160,6 +166,7 @@ pub(crate) trait AnyWidget<S: 'static> {
     fn inert(&self) -> bool;
     fn first_read(&self) -> usize;
     fn cursor(&self) -> Option<Cursor>;
+    fn is_coasting(&self) -> bool;
     fn menu_item(&self) -> Option<crate::MenuItem<S>>;
 }
 struct Holder<S: 'static, W: Widget<S>> {
@@ -218,6 +225,9 @@ impl<S: 'static, W: Widget<S>> AnyWidget<S> for Holder<S, W> {
     }
     fn cursor(&self) -> Option<Cursor> {
         self.w.cursor(&self.st)
+    }
+    fn is_coasting(&self) -> bool {
+        self.w.is_coasting(&self.st)
     }
 }
 
@@ -494,6 +504,9 @@ impl<S: 'static> El<S> {
         }
         let mut cx = EventCx { app, core, node: &mut self.node, children: &mut self.children, stopped };
         self.w.event(&mut cx, e);
+        if *stopped {
+            core.stopped_by = Some(self.node.id);
+        }
     }
     /// Visits elements that can take focus, in reading order.
     pub(crate) fn focus_order(&self, out: &mut Vec<Id>) {

@@ -295,31 +295,50 @@ impl<S: 'static> Widget<S> for Spinner {
     fn paint(&mut self, _: &mut (), cx: &mut PaintCx<S>) {
         let env = cx.env().clone();
         let r = cx.bounds();
-        let d = r.w.min(r.h);
-        let w = d * 0.115;
         let color = env.foreground.unwrap_or(env.theme.colors.secondary_label);
         cx.scene.push_opacity(dim(&env));
-        // Eight spokes that stay in place while the light goes round. Without motion they
-        // slowly breathe instead.
-        let (turn, strength) = match phase(cx, r, 1.0) {
-            Some(t) => (t, 1.0),
-            None => (0.0, breath(cx, r)),
-        };
-        for i in 0..8 {
-            let at = i as f32 / 8.0;
-            let age = (turn - at).rem_euclid(1.0);
-            // Bright as the light arrives, then fading. The quick rise avoids a hard switch.
-            let light = if age > 0.94 { (age - 0.94) / 0.06 } else { 1.0 - age / 0.94 };
-            let (sin, cos) = (at * TAU - FRAC_PI_2).sin_cos();
-            let (near, far) = (d * 0.25, (d - w) / 2.0);
-            let from = r.center() + pt(cos * near, sin * near);
-            let to = r.center() + pt(cos * far, sin * far);
-            cx.scene.line(from, to, w, color.fade((0.2 + 0.8 * light * light) * strength));
-        }
+        paint_turning(cx, r, color);
         cx.scene.pop_opacity();
     }
     fn access(&self, _: &(), cx: &AccessCx) -> Option<accesskit::Node> {
         Some(access_progress(cx, &self.label, None, None))
+    }
+}
+
+/// Eight spokes that stay in place while the light goes round. Without motion they slowly
+/// breathe instead.
+fn paint_turning<S: 'static>(cx: &mut PaintCx<S>, r: Rect, color: Color) {
+    let (turn, strength) = match phase(cx, r, 1.0) {
+        Some(t) => (t, 1.0),
+        None => (0.0, breath(cx, r)),
+    };
+    paint_spokes(cx, r, color, |at| {
+        let age = (turn - at).rem_euclid(1.0);
+        // Bright as the light arrives, then fading. The quick rise avoids a hard switch.
+        let light = if age > 0.94 { (age - 0.94) / 0.06 } else { 1.0 - age / 0.94 };
+        (0.2 + 0.8 * light * light) * strength
+    });
+}
+/// `light` returns the opacity of the spoke at a part of the way round.
+fn paint_spokes<S: 'static>(cx: &mut PaintCx<S>, r: Rect, color: Color, light: impl Fn(f32) -> f32) {
+    let d = r.w.min(r.h);
+    let w = d * 0.115;
+    for i in 0..8 {
+        let at = i as f32 / 8.0;
+        let (sin, cos) = (at * TAU - FRAC_PI_2).sin_cos();
+        let (near, far) = (d * 0.25, (d - w) / 2.0);
+        let from = r.center() + pt(cos * near, sin * near);
+        let to = r.center() + pt(cos * far, sin * far);
+        cx.scene.line(from, to, w, color.fade(light(at)));
+    }
+}
+/// A spinner that appears spoke by spoke while the user pulls content down, and turns once
+/// there is something to wait for, when `pulled` is `None`.
+pub(super) fn paint_pulled<S: 'static>(cx: &mut PaintCx<S>, r: Rect, pulled: Option<f32>) {
+    let color = cx.theme().colors.secondary_label;
+    match pulled {
+        None => paint_turning(cx, r, color),
+        Some(k) => paint_spokes(cx, r, color, |at| (k * 8.0 - at * 8.0).clamp(0.0, 1.0)),
     }
 }
 

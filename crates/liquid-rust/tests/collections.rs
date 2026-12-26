@@ -29,6 +29,7 @@ struct S {
     keys: HashSet<u32>,
     flag: bool,
     log: Vec<String>,
+    order: Vec<usize>,
 }
 fn items(n: u32) -> S {
     S { items: (0..n).collect(), ..S::default() }
@@ -409,6 +410,94 @@ fn several_rows_are_selected_with_the_keyboard() {
     assert_eq!(h.state.log, ["delete 1000000"]);
     h.key(NamedKey::Home);
     assert_eq!(selected(&h), [0]);
+}
+
+#[test]
+fn rows_are_selected_by_dragging_across_them() {
+    let mut h =
+        harness(items(1000), |s, _| list(s).selection(bind!(s.many)).on_activate(|s, i, _| s.opened.push(i)).el());
+    let at = |h: &Harness<S>, label: &str| row_of(h, label).rect.center();
+    h.move_to(at(&h, "item 3"));
+    h.press();
+    h.move_to(at(&h, "item 3") + pt(0.0, 3.0));
+    assert_eq!(selected(&h), [3]);
+    h.move_to(at(&h, "item 6"));
+    assert_eq!(selected(&h), [3, 4, 5, 6]);
+    h.move_to(at(&h, "item 2"));
+    assert_eq!(selected(&h), [2, 3], "the other way");
+    // Beyond the end of the list it scrolls on.
+    h.move_to(pt(100.0, 320.0));
+    h.run(1.0);
+    let far = h.state.many.last().unwrap();
+    assert!(h.state.many.first() == Some(3) && (20..60).contains(&far) && h.state.many.len() == far - 2);
+    h.release();
+    h.run(0.5);
+    assert_eq!((h.state.many.last(), h.state.opened.len()), (Some(far), 0));
+    // The keyboard goes on from there.
+    h.key_with(NamedKey::ArrowDown, Modifiers::SHIFT);
+    assert_eq!(h.state.many.ranges().to_vec(), Selection::from(3..far + 2).ranges());
+}
+
+#[test]
+fn rows_that_are_not_next_to_each_other_are_selected_with_keys() {
+    let mut h = harness(items(1000), |s, _| by_key(s).el());
+    click_with(&mut h, "item 1", Modifiers::NONE);
+    click_with(&mut h, "item 4", Modifiers::COMMAND);
+    let both = Modifiers { shift: true, ..Modifiers::COMMAND };
+    click_with(&mut h, "item 6", both);
+    assert_eq!(keys(&h), [1, 4, 5, 6], "a range is added");
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    h.key_with(NamedKey::ArrowDown, Modifiers::COMMAND);
+    h.key_with(NamedKey::ArrowDown, Modifiers::COMMAND);
+    assert_eq!(keys(&h), [1, 4, 5, 6]);
+    h.key_with(NamedKey::Space, Modifiers::COMMAND);
+    assert_eq!(keys(&h), [1, 4, 5, 6, 8]);
+    h.key_with(NamedKey::Space, Modifiers::COMMAND);
+    assert_eq!(keys(&h), [1, 4, 5, 6]);
+}
+
+#[test]
+fn typing_selects_a_row_that_begins_with_it() {
+    let names = ["Apple", "banana", "Bilberry", "Blackberry", "cherry", "\u{c4}pfel two"];
+    let mut h =
+        harness(items(6), move |s, _| list(s).selection(bind!(s.one)).type_to_select(move |_, i| names[i].into()).el());
+    h.key(NamedKey::Tab);
+    h.type_text("bl");
+    assert_eq!(h.state.one, Some(3));
+    h.run(1.1);
+    let mut seen = Vec::new();
+    for _ in 0..4 {
+        h.type_text("B");
+        seen.extend(h.state.one);
+    }
+    assert_eq!(seen, [1, 2, 3, 1]);
+    h.run(1.1);
+    h.type_text("\u{e4}pfel t");
+    assert_eq!(h.state.one, Some(5), "with spaces");
+    h.run(1.1);
+    h.type_text("x");
+    assert_eq!(h.state.one, Some(5));
+}
+
+#[test]
+fn the_keyboard_goes_on_where_rows_were_deleted() {
+    let mut h = harness(items(100), |s, _| by_key(s).on_delete(|s, _| s.items.retain(|i| !s.keys.contains(i))).el());
+    click_with(&mut h, "item 5", Modifiers::NONE);
+    click_with(&mut h, "item 7", Modifiers::SHIFT);
+    h.key(NamedKey::Delete);
+    h.settle();
+    assert!(!h.exists("item 5") && marked(&h).is_empty());
+    h.key(NamedKey::ArrowDown);
+    assert_eq!(keys(&h), [8], "the one that took their place");
+    h.key(NamedKey::Delete);
+    h.key(NamedKey::ArrowUp);
+    assert_eq!(keys(&h), [4]);
+    h.key(NamedKey::End);
+    h.key(NamedKey::Delete);
+    h.key(NamedKey::ArrowDown);
+    assert_eq!(keys(&h), [98], "or the last one");
 }
 
 #[test]
@@ -858,6 +947,155 @@ fn columns_are_resized_and_scroll_sideways_when_they_do_not_fit() {
     assert_eq!(h.get("Twice").rect.w, 264.0);
 }
 
+fn movable_table(app: &S) -> El<S> {
+    sample_table(app).order(bind!(app.order)).el()
+}
+/// The titles of the columns from left to right, and where they begin.
+fn shown_columns(h: &Harness<S>) -> Vec<(String, f32)> {
+    let mut heads: Vec<_> = h.nodes().into_iter().filter(|n| n.role == Role::ColumnHeader).collect();
+    heads.sort_by_key(|n| n.node.column_index());
+    heads.into_iter().map(|n| (n.label, n.rect.x)).collect()
+}
+fn titles_in_order(h: &Harness<S>) -> Vec<String> {
+    shown_columns(h).into_iter().map(|c| c.0).collect()
+}
+
+#[test]
+fn columns_are_moved_by_dragging_their_titles() {
+    let mut h = harness(items(500), |s, _| movable_table(s));
+    let before = shown_columns(&h);
+    let (from, w) = (h.get("Name").rect.center(), h.get("Name").rect.w);
+    h.move_to(from);
+    h.press();
+    h.move_to(from + pt(3.0, 0.0));
+    assert_eq!(h.get("Name").rect.center(), from, "it could still be a click");
+    // The title stays under the pointer, and the others make way softly.
+    let mut last = h.get("Twice").rect.x;
+    for i in 1..=30 {
+        h.move_to(from + pt(3.0 + 2.0 * i as f32, 0.0));
+        assert!((h.get("Name").rect.center().x - from.x - 3.0 - 2.0 * i as f32).abs() < 0.6);
+        let now = h.get("Twice").rect.x;
+        assert!(now <= last && last - now < 40.0, "{last} {now}");
+        last = now;
+    }
+    assert!(h.state.order.is_empty(), "the app hears of it at the end");
+    h.release();
+    h.settle();
+    assert_eq!((h.state.order.as_slice(), h.state.sort), (&[1, 0, 2][..], None));
+    assert_eq!(shown_columns(&h), [("Twice".into(), 6.0), ("Name".into(), 86.0), before[2].clone()]);
+    // Cells are below their title, and are read in the order in which they are seen.
+    let r = row_of(&h, "8");
+    assert_eq!((h.get("item 4").rect.x, r.label.as_str()), (94.0, "8, item 4, 2"));
+
+    // Everything else goes on with the same columns.
+    h.click_label("Twice");
+    assert_eq!(h.state.sort, Some(TableSort { column: 1, descending: false }));
+    assert!(h.get("Twice").node.sort_direction().is_some());
+    let e = h.get("Name").rect.right();
+    h.drag(pt(e, 15.0), pt(e - 20.0, 15.0));
+    assert_eq!(h.state.log, [format!("0: {}", w - 20.0)]);
+    h.update(|s| s.order = vec![2, 0]);
+    h.settle();
+    assert_eq!(titles_in_order(&h), ["Half", "Name", "Twice"]);
+    assert_eq!(h.get("Name").rect.w, w - 20.0, "it keeps its width");
+
+    // With the keyboard, and the focus goes along.
+    while h.focused().is_none_or(|f| f.label != "Name") {
+        h.key(NamedKey::Tab);
+    }
+    let alt = Modifiers { alt: true, ..Modifiers::NONE };
+    h.key_with(NamedKey::ArrowLeft, alt);
+    h.key_with(NamedKey::ArrowLeft, alt);
+    h.settle();
+    assert_eq!((h.state.order.as_slice(), h.focused().unwrap().label.as_str()), (&[0, 2, 1][..], "Name"));
+}
+
+#[test]
+fn columns_are_moved_by_finger_and_across_a_wide_table() {
+    let mut h = harness(S { order: vec![9, 0, 0], ..items(50) }, |s, _| {
+        let columns = (0..8).map(|c| table_column(format!("C{c}"), move |_: &S, i| format!("{c} {i}")).width(90.0));
+        table(columns, s.items.len()).order(bind!(s.order)).el()
+    });
+    let c0 = h.get("C0").rect.center();
+    // A finger that moves at once does not pick it up.
+    h.swipe(c0, c0 + pt(120.0, 0.0), 0.2);
+    h.settle();
+    assert_eq!(h.state.order, [9, 0, 0]);
+    h.input(Input::Touch { id: 1, phase: TouchPhase::Down, pos: c0 });
+    h.run(0.5);
+    h.input(Input::Touch { id: 1, phase: TouchPhase::Move, pos: pt(290.0, 15.0) });
+    // At the edge, the table scrolls on beneath it.
+    h.run(3.0);
+    h.input(Input::Touch { id: 1, phase: TouchPhase::Up, pos: pt(290.0, 15.0) });
+    h.settle();
+    assert_eq!(h.state.order, [1, 2, 3, 4, 5, 6, 7, 0]);
+    let r = h.get("C0").rect;
+    assert!(r.right() <= 300.0 && (r.x + 8.0 - h.get("0 3").rect.x).abs() < 0.6, "{r:?}");
+
+    // A touch that the system takes away puts the title back.
+    let c7 = h.get("C7").rect.center();
+    h.input(Input::Touch { id: 2, phase: TouchPhase::Down, pos: c7 });
+    h.run(0.5);
+    h.input(Input::Touch { id: 2, phase: TouchPhase::Move, pos: c7 - pt(150.0, 0.0) });
+    h.run(0.3);
+    assert_ne!(titles_in_order(&h)[6], "C7");
+    h.input(Input::Touch { id: 2, phase: TouchPhase::Cancel, pos: c7 });
+    h.settle();
+    assert_eq!((h.state.order[7], titles_in_order(&h)[6].as_str()), (0, "C7"));
+}
+
+#[test]
+fn a_column_on_the_move_looks_right() {
+    for (name, dark, rtl) in [("column_moved", false, false), ("column_moved_dark_rtl", true, true)] {
+        let s = S { sort: Some(TableSort::default()), many: Selection::from_iter([2]), ..items(60) };
+        let mut h =
+            Harness::with_size(s, 420.0, 260.0, |s: &S, _: &ViewCx| sample_table(s).order(bind!(s.order)).zebra().el());
+        h.settings(Settings {
+            appearance: Some(if dark { Appearance::Dark } else { Appearance::Light }),
+            direction: if rtl { LayoutDirection::RightToLeft } else { LayoutDirection::LeftToRight },
+            ..Default::default()
+        });
+        h.wheel(pt(100.0, 150.0), -50.0);
+        h.settle();
+        let at = h.get("Name").rect.center();
+        h.move_to(at);
+        h.press();
+        for i in 1..=12 {
+            h.move_to(at + pt(if rtl { -9.0 } else { 9.0 } * i as f32, 0.0));
+            h.step(1.0 / 60.0);
+        }
+        h.screenshot(name);
+        h.release();
+        h.settle();
+        assert_eq!(h.state.order, [1, 0, 2]);
+        h.screenshot(&format!("{name}_after"));
+    }
+}
+
+#[test]
+fn a_double_click_makes_a_column_as_wide_as_its_content() {
+    let long = "a name that is much longer than its column";
+    let mut h = harness(items(500), move |s, _| {
+        let name = move |_: &S, i: usize| text(if i == 2 { long } else { "short" }).single_line();
+        let wide = |_: &S, _: usize| text("x").fill_width();
+        let columns = [table_column("Name", name).width(80.0), table_column("Fill", wide).width(100.0)];
+        table(columns, s.items.len()).on_resize(|s, (i, w), _| s.log.push(format!("{i} {w}"))).el()
+    });
+    let width = |h: &Harness<S>, l: &str| h.get(l).rect.w;
+    let edge = |h: &Harness<S>, l: &str| pt(h.get(l).rect.right(), 15.0);
+    h.double_click(edge(&h, "Name"));
+    let w = width(&h, "Name");
+    // On one line now, with all of its letters.
+    assert_eq!((h.get(long).rect.w, w > 200.0), (w - 16.0, true));
+    assert_eq!(h.state.log, [format!("0 {w}")]);
+    h.double_click(edge(&h, "Name"));
+    assert_eq!(width(&h, "Name"), 80.0, "and back");
+    assert_eq!(h.state.log.last().unwrap(), "0 80", "which the app is told as well");
+    h.double_click(edge(&h, "Fill"));
+    let w = width(&h, "Fill");
+    assert!((30.0..70.0).contains(&w), "no more than the title needs, not {w}");
+}
+
 #[test]
 fn odd_tables_do_not_panic() {
     let mut h = harness(items(5), |s, _| table(Vec::<TableColumn<S>>::new(), s.items.len()).el());
@@ -1096,4 +1334,197 @@ fn looks() {
         h.run(0.2);
         h.screenshot(&format!("options-{n}"));
     }
+}
+
+// ---- sections ----------------------------------------------------------------
+
+/// Ten rows for each letter.
+fn letter(app: &S, i: usize) -> String {
+    char::from(b'A' + (app.items[i] / 10) as u8).into()
+}
+fn people(app: &S) -> LazyList<S> {
+    list(app).section_title(letter).selection(bind!(app.many))
+}
+/// Where the titles of sections are drawn, which are quieter than the rows.
+fn titles(h: &Harness<S>) -> Vec<f32> {
+    let quiet = Theme::light().colors.secondary_label;
+    let drawn = h.drawn().into_iter().filter(|d| d.kind == "text" && d.color == quiet);
+    let mut all: Vec<_> = drawn.map(|d| d.rect.y).collect();
+    all.sort_by(f32::total_cmp);
+    all
+}
+
+#[test]
+fn titles_stand_above_sections_and_stay_at_the_top() {
+    let mut h = harness(items(100), |s, _| people(s).el());
+    assert_eq!((top(&h, "item 0"), top(&h, "item 9")), (32.0, 302.0));
+    let rest = titles(&h);
+    assert_eq!(rest.len(), 1);
+    let rest = rest[0];
+    h.wheel(pt(50.0, 100.0), -100.0);
+    h.settle();
+    assert_eq!((top(&h, "item 3"), titles(&h)), (22.0, vec![rest, rest + 232.0]), "it stays");
+    // The next one takes its place.
+    h.wheel(pt(50.0, 100.0), -222.0);
+    h.settle();
+    assert_eq!(top(&h, "item 10"), 42.0);
+    assert_eq!(titles(&h), [rest - 22.0, rest + 10.0]);
+    h.wheel(pt(50.0, 100.0), -30.0);
+    h.settle();
+    assert_eq!(titles(&h), [rest]);
+    // Neither a title nor what it covers can be pressed.
+    h.click(pt(50.0, 10.0));
+    assert!(selected(&h).is_empty());
+    h.click(row_of(&h, "item 12").rect.center());
+    assert_eq!(selected(&h), [12]);
+}
+
+#[test]
+fn rows_are_shown_clear_of_the_title_that_stays() {
+    let mut h = harness(items(260), |s, _| people(s).el());
+    h.state.list.jump_to(105);
+    h.resize(300.0, 301.0);
+    h.settle();
+    assert_eq!(top(&h, "item 105"), 32.0);
+    h.click(row_of(&h, "item 105").rect.center());
+    h.key(NamedKey::ArrowUp);
+    h.settle();
+    assert_eq!((selected(&h), top(&h, "item 104")), (vec![104], 32.0));
+    h.state.list.jump_to(110);
+    h.resize(300.0, 300.0);
+    h.settle();
+    assert_eq!(top(&h, "item 110"), 32.0, "below its own title");
+    // Data that changes above does not move what is visible, and titles follow.
+    h.update(|s| drop(s.items.drain(0..20)));
+    h.settle();
+    assert_eq!((top(&h, "item 110"), titles(&h).len()), (32.0, 1));
+}
+
+#[test]
+fn a_row_can_be_dragged_out_of_its_section() {
+    let mut h = harness(items(30), |s, _| people(s).on_reorder(|s, r, _| r.apply(&mut s.items)).el());
+    // The first one of a section leaves the title behind.
+    let (a, b) = (row_of(&h, "item 0").rect.center(), row_of(&h, "item 2").rect.center());
+    h.move_to(a);
+    h.press();
+    for i in 1..=20 {
+        h.move_to(a.lerp(b, i as f32 / 20.0));
+        h.step(0.016);
+    }
+    h.run(0.5);
+    let y = titles(&h);
+    assert!(y.len() == 1 && y[0] < 32.0, "{y:?}");
+    assert_eq!(top(&h, "item 1"), 32.0, "the next one is below it");
+    h.release();
+    h.settle();
+    assert_eq!(h.state.items[..4], [1, 2, 0, 3]);
+    assert_eq!((top(&h, "item 1"), top(&h, "item 0")), (32.0, 92.0));
+}
+
+#[test]
+fn sections_look_right() {
+    let names = ["Ada", "Alan", "Anita", "Barbara", "Bjarne", "Claude", "Dennis", "Donald", "Edsger", "Grace", "Hedy"];
+    let view = move |s: &S, _: &ViewCx| {
+        let rows = lazy_list(s.items.len(), move |_: &S, i| list_row(names[i / 3 % 11]).subtitle("Mathematics"))
+            .selection(bind!(s.one))
+            .separators()
+            .section_title(move |_, i| names[i / 3 % 11][..1].into());
+        if s.flag { rows.fill().glass(20.0) } else { list_page("People", rows).el() }
+    };
+    for (name, dark, rtl, flag, by) in [
+        ("sections", false, false, false, 0.0),
+        ("sections_scrolled", false, false, false, -230.0),
+        ("sections_dark_rtl", true, true, false, -230.0),
+        ("sections_glass", false, false, true, -120.0),
+    ] {
+        let mut s = items(33);
+        (s.flag, s.one) = (flag, Some(4));
+        let mut h = Harness::with_size(s, 340.0, 480.0, view);
+        h.settings(Settings {
+            appearance: Some(if dark { Appearance::Dark } else { Appearance::Light }),
+            direction: if rtl { LayoutDirection::RightToLeft } else { LayoutDirection::LeftToRight },
+            ..Default::default()
+        });
+        h.wheel(pt(170.0, 300.0), by);
+        h.settle();
+        h.screenshot(name);
+    }
+}
+
+// ---- conversations -----------------------------------------------------------
+
+/// Messages of different heights. New ones come at the end and older ones at the start.
+fn chat(s: &S) -> LazyList<S> {
+    lazy_list(s.items.len(), |s: &S, i| text(label(s, i)).height(tall(s.items[i] as usize) + s.loads as f32))
+        .row_key(|s: &S, i| s.items[i])
+        .handle(&s.list)
+        .starts_at_end()
+}
+fn bottom(h: &Harness<S>, label: &str) -> f32 {
+    row_of(h, label).rect.bottom()
+}
+
+#[test]
+fn a_conversation_starts_at_its_end_and_follows_it() {
+    let mut h = harness(S { items: (1000..1500).collect(), ..S::default() }, |s, _| chat(s).el());
+    assert_eq!(bottom(&h, "item 1499"), 300.0, "in the first frame");
+    // New messages slide in, even if the next one arrives while the last one still moves.
+    let before = top(&h, "item 1499");
+    for n in 1500..1504 {
+        h.update(|s| s.items.push(n));
+        h.run(0.1);
+    }
+    let now = rows(&h).last().unwrap().rect.bottom();
+    assert!(now > 300.0 && top(&h, "item 1501") < before + 200.0, "it moves softly");
+    h.settle();
+    assert_eq!(bottom(&h, "item 1503"), 300.0);
+    // The last message grows, the window shrinks and comes back.
+    h.update(|s| s.loads = 9);
+    h.settle();
+    assert_eq!(bottom(&h, "item 1503"), 300.0);
+    for height in [180.0, 300.0] {
+        h.resize(300.0, height);
+        assert_eq!(bottom(&h, "item 1503"), height);
+    }
+    // Someone who reads further up is left alone.
+    h.wheel(pt(50.0, 100.0), 400.0);
+    h.settle();
+    let seen = rows(&h)[3].clone();
+    h.update(|s| s.items.push(1504));
+    h.settle();
+    assert_eq!(top(&h, &seen.label), seen.rect.y);
+}
+
+#[test]
+fn older_messages_do_not_move_what_is_visible() {
+    let mut h = harness(S { items: (1000..1040).collect(), ..S::default() }, |s, _| {
+        chat(s)
+            .on_start_reached(|s, _| {
+                let first = s.items[0];
+                s.opened.push(first as usize);
+                s.items.splice(0..0, first.saturating_sub(20).max(900)..first);
+            })
+            .el()
+    });
+    h.settle();
+    assert!(h.state.opened.is_empty());
+    // A long pull upwards passes several loads without a jump.
+    h.move_to(pt(50.0, 150.0));
+    h.input(Input::Wheel { delta: Point::ZERO, precise: true, phase: WheelPhase::Began });
+    for _ in 0..250 {
+        let before = rows(&h);
+        h.input(Input::Wheel { delta: pt(0.0, 11.0), precise: true, phase: WheelPhase::Moved });
+        h.step(1.0 / 60.0);
+        let after = rows(&h);
+        let way: Vec<f32> =
+            before.iter().filter_map(|b| Some(after.iter().find(|a| a.label == b.label)?.rect.y - b.rect.y)).collect();
+        assert!(!way.is_empty() && way.iter().all(|d| (d - 11.0).abs() < 1.1), "{way:?}");
+    }
+    assert!(h.state.opened.len() >= 2, "{:?}", h.state.opened);
+    // At the very top as well, where there is nothing to scroll into.
+    h.state.list.jump_to(0);
+    h.input(Input::WindowActive(true));
+    let first = rows(&h)[0].clone();
+    h.update(|s| s.items.splice(0..0, 100..120).count());
+    assert_eq!(top(&h, &first.label), first.rect.y);
 }

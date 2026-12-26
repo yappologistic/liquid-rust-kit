@@ -107,7 +107,8 @@ impl Heights {
         let i = i.min(self.n);
         let b = i / BLOCK;
         let before: f64 = (0..b).map(|b| self.block_height(b)).sum();
-        before + (b * BLOCK..i).map(|i| self.get(i) as f64).sum::<f64>()
+        // Added up as in `index_at`, so that both agree to the last bit.
+        (b * BLOCK..i).fold(before, |top, i| top + self.get(i) as f64)
     }
     /// The row at position `y`; the first or last one if it is outside.
     pub fn index_at(&self, y: f64) -> usize {

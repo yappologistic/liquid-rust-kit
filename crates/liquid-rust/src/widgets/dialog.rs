@@ -283,6 +283,9 @@ impl<S: 'static> Widget<S> for SheetPanel {
         if self.detents.is_empty() || !self.compact {
             h = head + cx.layout_child(0, Constraints::new(size(w, 0.0), size(w, room))).h;
         }
+        if cx.core.grows == Some(cx.node.id) {
+            cx.core.grows = None;
+        }
         if self.compact {
             st.heights.clear();
             let win = cx.window_size().h;
@@ -298,6 +301,7 @@ impl<S: 'static> Widget<S> for SheetPanel {
                     cx.animate(&mut st.extent, st.heights[st.detent], Spring::SNAPPY);
                 }
             }
+            cx.core.grows = (st.detent + 1 < st.heights.len()).then_some(cx.node.id);
             let (lo, hi) = st.range();
             h = st.extent.value().min(hi).max(lo);
             // The window becomes lighter as the sheet is pulled down.
@@ -356,6 +360,11 @@ impl<S: 'static> Widget<S> for SheetPanel {
             Event::PointerUp(_) | Event::PointerCancel if st.drag.is_some() => self.release(st, cx),
             // Swipes that nothing inside can use for scrolling move the sheet.
             Event::Wheel(w) if self.compact && w.precise => {
+                // At its full height, there is nothing to gain from pulling it up.
+                let up = w.delta.y < 0.0 && st.detent + 1 >= st.heights.len();
+                if w.phase == WheelPhase::Began && (up || w.delta.x.abs() > w.delta.y.abs()) {
+                    return;
+                }
                 match w.phase {
                     WheelPhase::Began => st.begin(w.pos.y, now, false),
                     WheelPhase::Moved => {

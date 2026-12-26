@@ -60,9 +60,29 @@ struct Gesture {
     /// Everything that was hit, topmost first, each from the root of its tree inwards.
     over: Vec<Vec<Id>>,
     pos: Point,
-    /// Whether the direction is known.
-    aimed: bool,
+    /// How far the fingers went until now, while that is too little to tell the direction.
+    unaimed: Option<Point>,
+    /// What the fingers caught while it moved, until the direction is known.
+    caught: Option<Id>,
+    /// When the fingers left. macOS goes on with momentum of its own.
+    left: Option<f64>,
 }
+/// Whether fingers that moved this far are clearly going somewhere.
+fn is_aimed(way: Point) -> bool {
+    let (x, y) = (way.x.abs(), way.y.abs());
+    x.max(y) >= 6.0 || x.max(y) >= 2.0 && x.max(y) >= 2.0 * x.min(y)
+}
+/// What a notched wheel turned last. It goes on turning that until it rests, so that
+/// neither the end of a list moves the page around it, nor does a list that comes under the
+/// pointer hold up the page.
+struct Turning {
+    id: Id,
+    pos: Point,
+    sideways: bool,
+    at: f64,
+}
+/// Seconds without a notch after which a wheel counts as resting.
+const WHEEL_RESTS: f64 = 0.4;
 /// Seconds until a resting finger counts as a long press.
 const LONG_PRESS: f64 = 0.5;
 
@@ -78,11 +98,11 @@ pub(crate) struct Ui<S: 'static> {
     rebuilt: bool,
     scene: Scene,
     pointer: Option<Point>,
-    pointer_is_touch: bool,
     mods: Modifiers,
     last_click: Option<(f64, Point, PointerButton, u32)>,
     touch: Option<TouchState>,
     gesture: Option<Gesture>,
+    turning: Option<Turning>,
     /// Alt is held and nothing else has been pressed since.
     alt_tap: bool,
     theme: Rc<Theme>,
@@ -103,11 +123,11 @@ impl<S: 'static> Ui<S> {
             rebuilt: false,
             scene: Scene::new(),
             pointer: None,
-            pointer_is_touch: false,
             mods: Modifiers::NONE,
             last_click: None,
             touch: None,
             gesture: None,
+            turning: None,
             alt_tap: false,
             theme: Rc::new(Theme::light()),
             old_look: None,
@@ -580,7 +600,7 @@ impl<S: 'static> Ui<S> {
         for l in self.reachable() {
             if let Some(t) = self.tree(l) {
                 let mut paths = Vec::new();
-                t.hits(p, self.pointer_is_touch, &mut Vec::new(), &mut paths);
+                t.hits(p, self.core.pointer_is_touch, &mut Vec::new(), &mut paths);
                 out.extend(paths.into_iter().map(|p| (l, p)));
             }
         }
@@ -680,7 +700,7 @@ impl<S: 'static> Ui<S> {
         match input {
             Input::PointerMoved(p) => {
                 self.pointer = Some(p);
-                self.pointer_is_touch = false;
+                self.core.pointer_is_touch = false;
                 self.pointer_moved(app);
             }
             Input::PointerLeft => {
@@ -765,7 +785,7 @@ impl<S: 'static> Ui<S> {
             button,
             clicks,
             mods: self.mods,
-            touch: self.pointer_is_touch,
+            touch: self.core.pointer_is_touch,
         }
     }
 
@@ -781,7 +801,7 @@ impl<S: 'static> Ui<S> {
 
     fn update_hover(&mut self, app: &mut S) {
         let hit = match self.pointer {
-            Some(p) if !(self.pointer_is_touch && self.touch.is_none()) => self.hits(p).into_iter().next(),
+            Some(p) if !(self.core.pointer_is_touch && self.touch.is_none()) => self.hits(p).into_iter().next(),
             _ => None,
         };
         let mut ids = Vec::new();
@@ -855,6 +875,12 @@ impl<S: 'static> Ui<S> {
         if self.dismiss_outside(app, hit.as_ref().map(|h| h.0)) {
             return;
         }
+        if self.coasting_at(p).is_some() {
+            // A click is meant for what can be seen, so that has to stay where it is.
+            self.begin(app, p);
+            self.lift(app, WheelEvent { pos: p, precise: true, phase: WheelPhase::Ended, ..Default::default() });
+            self.gesture = None;
+        }
         self.core.focus_visible = false;
         self.core.frame = true;
         let e = Event::PointerDown(self.pointer_event(button, clicks));
@@ -923,40 +949,140 @@ impl<S: 'static> Ui<S> {
     }
 
     fn wheel(&mut self, app: &mut S, e: WheelEvent) {
+        let now = self.core.now;
+        let left = self.gesture.as_ref().and_then(|g| g.left);
+        // Momentum begins when the fingers have just left. No hand is that quick.
+        let coasts = left.is_some_and(|t| e.phase != WheelPhase::Began || e.delta != Point::ZERO && now - t < 0.07);
         if !e.precise {
-            self.scroll(app, e);
-        } else if e.phase == WheelPhase::Began {
-            // With a finger on the screen and two on the trackpad.
-            self.cancel_gesture(app, e);
-            let over = self.hits(e.pos).iter().map(|at| self.ids_along(at)).collect();
-            self.gesture = Some(Gesture { over, pos: e.pos, aimed: e.delta != Point::ZERO });
-            self.scroll(app, e);
-        } else {
-            if e.delta != Point::ZERO
-                && e.phase == WheelPhase::Moved
-                && let Some(g) = &mut self.gesture
-                && !std::mem::replace(&mut g.aimed, true)
-            {
-                // Only now can areas tell whether they scroll in this direction.
-                self.scroll(app, WheelEvent { phase: WheelPhase::Began, ..e });
-            }
-            self.scroll(app, e);
-            if e.phase == WheelPhase::Ended {
+            self.notch(app, e);
+        } else if coasts {
+            let phase = if e.phase == WheelPhase::Began { WheelPhase::Moved } else { e.phase };
+            self.scroll(app, WheelEvent { phase, ..e });
+            if phase == WheelPhase::Ended {
                 self.gesture = None;
             }
+        } else if e.phase == WheelPhase::Began
+            && !self.gesture.as_ref().is_some_and(|g| g.left.is_none() && g.unaimed == Some(Point::ZERO))
+        {
+            // With a finger on the screen and two on the trackpad.
+            self.cancel_gesture(app, e);
+            self.begin(app, e.pos);
+            self.follow(app, e);
+        } else {
+            self.follow(app, e);
         }
         self.update_hover(app);
+    }
+    /// Starts a gesture whose direction is not known yet.
+    fn begin(&mut self, app: &mut S, pos: Point) {
+        let over = self.hits(pos).iter().map(|at| self.ids_along(at)).collect();
+        let caught = self.coasting_at(pos);
+        self.gesture = Some(Gesture { over, pos, unaimed: Some(Point::ZERO), caught, left: None });
+        let e = WheelEvent { pos, precise: true, phase: WheelPhase::Began, ..Default::default() };
+        match caught {
+            Some(id) => self.send(app, id, &Event::Wheel(e), false),
+            None => self.scroll(app, e),
+        };
+    }
+    /// Lets go of what the fingers caught.
+    fn uncatch(&mut self, app: &mut S, e: WheelEvent) -> bool {
+        let caught = self.gesture.as_mut().and_then(|g| g.caught.take());
+        let e = WheelEvent { phase: WheelPhase::Ended, ..e };
+        caught.is_some_and(|id| self.send(app, id, &Event::Wheel(e), false))
+    }
+    /// Lets areas tell whether they scroll in the direction of `way`.
+    fn aim(&mut self, app: &mut S, e: WheelEvent, way: Point) {
+        if let Some(g) = &mut self.gesture {
+            g.unaimed = None;
+        }
+        self.uncatch(app, WheelEvent { delta: Point::ZERO, ..e });
+        let e = WheelEvent { delta: way, phase: WheelPhase::Began, ..e };
+        if let (Some(id), Some(g)) = (self.core.grows, &mut self.gesture)
+            && way.y < -way.x.abs()
+            && let Some(n) = g.over.first().and_then(|ids| ids.iter().position(|i| *i == id))
+        {
+            g.over.truncate(1);
+            g.over[0].truncate(n + 1);
+        }
+        if !self.scroll(app, e) {
+            // Nothing goes any further that way. The first area may show that.
+            self.scroll(app, WheelEvent { delta: Point::ZERO, ..e });
+        }
+    }
+    /// The fingers of a gesture move or leave.
+    fn follow(&mut self, app: &mut S, mut e: WheelEvent) {
+        let ends = e.phase == WheelPhase::Ended;
+        if let Some(way) = self.gesture.as_mut().and_then(|g| g.unaimed.as_mut()) {
+            if !ends {
+                *way += e.delta;
+            }
+            let way = *way;
+            if !is_aimed(way) && !(ends && way != Point::ZERO) {
+                if ends {
+                    self.lift(app, e);
+                }
+                return;
+            }
+            self.aim(app, e, way);
+            if ends {
+                self.scroll(app, WheelEvent { delta: way, phase: WheelPhase::Moved, ..e });
+            } else {
+                e.delta = way;
+            }
+        }
+        if ends {
+            self.lift(app, e);
+        } else if e.delta != Point::ZERO {
+            self.scroll(app, WheelEvent { phase: WheelPhase::Moved, ..e });
+        }
+    }
+    fn lift(&mut self, app: &mut S, e: WheelEvent) {
+        if !self.uncatch(app, e) {
+            self.scroll(app, e);
+        }
+        if let Some(g) = &mut self.gesture {
+            g.left = Some(self.core.now);
+        }
+    }
+
+    /// Turns a wheel by a notch or a part of one.
+    fn notch(&mut self, app: &mut S, e: WheelEvent) {
+        let now = self.core.now;
+        let sideways = e.delta.x.abs() > e.delta.y.abs() || e.mods.shift;
+        let goes_on = |t: &Turning| now - t.at < WHEEL_RESTS && t.sideways == sideways && t.pos.distance(e.pos) < 12.0;
+        if let Some(t) = self.turning.as_mut().filter(|t| goes_on(t)) {
+            t.at = now;
+            let id = t.id;
+            if self.locate(id).is_some() {
+                self.send(app, id, &Event::Wheel(e), false);
+                return;
+            }
+        }
+        let used = self.scroll(app, e);
+        let by = self.core.stopped_by.filter(|_| used);
+        self.turning = by.map(|id| Turning { id, pos: e.pos, sideways, at: now });
     }
 
     /// Ends a gesture that the user did not finish.
     fn cancel_gesture(&mut self, app: &mut S, e: WheelEvent) {
+        let Some(g) = self.gesture.as_ref().filter(|g| g.left.is_none()) else { return };
+        let e = WheelEvent { pos: g.pos, delta: Point::ZERO, phase: WheelPhase::Ended, ..e };
         for at in self.gesture_over() {
             self.dispatch(app, &at, &Event::PointerCancel, true);
         }
-        if self.gesture.is_some() {
-            self.scroll(app, WheelEvent { delta: Point::ZERO, phase: WheelPhase::Ended, ..e });
-            self.gesture = None;
-        }
+        self.lift(app, e);
+        self.gesture = None;
+    }
+
+    /// What still moves at `p` after an earlier gesture.
+    fn coasting_at(&self, p: Point) -> Option<Id> {
+        let (layer, path) = self.hits(p).into_iter().next()?;
+        let mut el = self.tree(layer);
+        let along = std::iter::once(el).chain(path.iter().map(|i| {
+            el = el.and_then(|e| e.children.get(*i));
+            el
+        }));
+        along.flatten().filter(|e| e.w.is_coasting()).last().map(|e| e.node.id)
     }
 
     /// The elements where the gesture began, topmost first.
@@ -965,14 +1091,12 @@ impl<S: 'static> Ui<S> {
         let last = |ids: &Vec<Id>| ids.iter().rev().find_map(|id| self.locate(*id));
         self.gesture.iter().flat_map(|g| &g.over).filter_map(last).collect()
     }
-    fn scroll(&mut self, app: &mut S, e: WheelEvent) {
+    /// Returns whether something used the event.
+    fn scroll(&mut self, app: &mut S, e: WheelEvent) -> bool {
         let over = if e.precise { self.gesture_over() } else { Vec::new() };
         // Bars floating over a list let the list scroll.
-        for at in if over.is_empty() { self.hits(e.pos) } else { over } {
-            if self.dispatch(app, &at, &Event::Wheel(e), true) {
-                break;
-            }
-        }
+        let over = if over.is_empty() { self.hits(e.pos) } else { over };
+        over.iter().any(|at| self.dispatch(app, at, &Event::Wheel(e), true))
     }
     fn ids_along(&self, (layer, path): &(Layer, Vec<usize>)) -> Vec<Id> {
         let mut ids = Vec::new();
@@ -991,25 +1115,33 @@ impl<S: 'static> Ui<S> {
         }
         let now = self.core.now;
         self.pointer = Some(pos);
-        self.pointer_is_touch = true;
+        self.core.pointer_is_touch = true;
         let wheel = |delta, phase, mods| WheelEvent { pos, delta, precise: true, phase, mods };
         match phase {
             TouchPhase::Down => {
+                // A finger catches what moves, without pressing what happens to be there.
+                let caught = self.coasting_at(pos).is_some();
                 self.touch = Some(TouchState {
                     id,
                     start: pos,
                     last: pos,
                     trace: Trace::new(pos, now),
-                    panning: false,
-                    hold_at: Some(now + LONG_PRESS),
+                    panning: caught,
+                    hold_at: (!caught).then_some(now + LONG_PRESS),
                     button: PointerButton::Primary,
                 });
                 self.update_hover(app);
-                self.pointer_button(app, PointerButton::Primary, true);
+                if caught {
+                    let layer = self.hits(pos).first().map(|h| h.0);
+                    self.dismiss_outside(app, layer);
+                    self.wheel(app, wheel(Point::ZERO, WheelPhase::Began, self.mods));
+                } else {
+                    self.pointer_button(app, PointerButton::Primary, true);
+                }
             }
             TouchPhase::Move => {
                 let Some(t) = &mut self.touch else { return };
-                let delta = pos - t.last;
+                let (delta, way) = (pos - t.last, pos - t.start);
                 t.last = pos;
                 t.trace.add(pos, now);
                 let far = t.start.distance(pos) > 9.0;
@@ -1027,6 +1159,7 @@ impl<S: 'static> Ui<S> {
                     }
                     self.cancel_press(app);
                     self.wheel(app, wheel(Point::ZERO, WheelPhase::Began, self.mods));
+                    self.aim(app, wheel(way, WheelPhase::Began, self.mods), way);
                 }
                 if let Some(t) = &mut self.touch {
                     t.panning = true;
@@ -1041,6 +1174,7 @@ impl<S: 'static> Ui<S> {
                     // A finger that rested before lifting does not fling.
                     let v = t.trace.velocity(now);
                     self.wheel(app, wheel(v, WheelPhase::Ended, self.mods));
+                    self.gesture = None;
                 } else if phase == TouchPhase::Up {
                     self.pointer_button(app, t.button, false);
                 } else {

@@ -354,6 +354,9 @@ fn songs(app: &Library) -> El<Library> {
 }
 ```
 
+Rows are selected with the pointer and the keyboard as people know it from their system.
+`.type_to_select(..)` also finds a row by the first letters of its name.
+
 A `Selection` holds positions, so it means other songs once the list is sorted. If rows can
 move, let your own ids say what is selected:
 
