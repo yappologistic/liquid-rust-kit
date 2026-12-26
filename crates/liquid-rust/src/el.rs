@@ -121,6 +121,11 @@ pub trait Widget<S: 'static>: 'static {
     fn focusable(&self) -> bool {
         false
     }
+    /// Whether the Tab key can move focus here if it finds nothing inside. For areas that
+    /// scroll, whose content would otherwise be out of reach of the keyboard.
+    fn focusable_alone(&self, st: &Self::State) -> bool {
+        false
+    }
     /// Whether the pointer cannot reach children outside this widget's bounds.
     fn clips(&self) -> bool {
         false
@@ -156,6 +161,7 @@ pub(crate) trait AnyWidget<S: 'static> {
     fn access(&self, cx: &AccessCx<'_>) -> Option<accesskit::Node>;
     fn hit_test(&self, touch: bool) -> bool;
     fn focusable(&self) -> bool;
+    fn focusable_alone(&self) -> bool;
     fn clips(&self) -> bool;
     fn inert(&self) -> bool;
     fn first_read(&self) -> usize;
@@ -203,6 +209,9 @@ impl<S: 'static, W: Widget<S>> AnyWidget<S> for Holder<S, W> {
     }
     fn focusable(&self) -> bool {
         self.w.focusable()
+    }
+    fn focusable_alone(&self) -> bool {
+        self.w.focusable_alone(&self.st)
     }
     fn clips(&self) -> bool {
         self.w.clips()
@@ -486,6 +495,7 @@ impl<S: 'static> El<S> {
     /// Visits elements that can take focus, in reading order, and also `now` if it cannot
     /// any more.
     pub(crate) fn focus_order(&self, now: Option<Id>, out: &mut Vec<Id>) {
+        let before = out.len();
         if self.w.focusable() && !self.node.env.disabled || now == Some(self.node.id) {
             out.push(self.node.id);
         }
@@ -494,6 +504,18 @@ impl<S: 'static> El<S> {
                 c.focus_order(now, out);
             }
         }
+        if out.len() == before && self.w.focusable_alone() {
+            out.push(self.node.id);
+        }
+    }
+    /// Whether the Tab key stops at this element itself.
+    pub(crate) fn is_tab_stop(&self) -> bool {
+        let alone = || {
+            let mut inside = Vec::new();
+            self.focus_order(None, &mut inside);
+            inside == [self.node.id]
+        };
+        self.w.focusable() && !self.node.env.disabled || self.w.focusable_alone() && alone()
     }
     pub(crate) fn reading_order(&self) -> impl Iterator<Item = &El<S>> {
         let (before, first) = self.children.split_at(self.w.first_read().min(self.children.len()));

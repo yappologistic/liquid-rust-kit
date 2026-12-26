@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use crate::{
     AccessCx, Animated, Constraints, Edge, El, Event, EventCx, Insets, LayoutCx, PaintCx, Point, PointerButton, Rect,
-    Size, Spring, View, WheelPhase, Widget, pt, rect, size,
+    ScrollStep, Size, Spring, View, WheelPhase, Widget, pt, rect, size,
 };
 
 /// Makes content scrollable. Create one with [`scroll`].
@@ -21,6 +21,11 @@ pub struct Scroll<S: 'static> {
 }
 
 /// Scrolls vertically.
+///
+/// The keyboard scrolls as well: the arrow and page keys, Space, Home and End do so while the
+/// focus is inside and nothing there needs them, or while nothing has the focus and this is in
+/// the middle of the window. If there is nothing inside that takes focus, the Tab key stops at
+/// the area itself.
 ///
 /// ```
 /// # use liquid_rust::*;
@@ -126,6 +131,8 @@ fn rest(to: f32, max: f32, view: f32) -> f32 {
 
 /// The share of its speed that content loses in a short time, per second.
 const FRICTION: f32 = 2.0;
+/// How far the arrow keys scroll, and how much of a page the page keys leave.
+const LINE: f32 = 40.0;
 /// Content that is slower than this stops, in pixels per second.
 const STOP: f32 = 12.0;
 /// Returns content from beyond an end.
@@ -258,6 +265,35 @@ impl ScrollState {
             a.set_target(to);
             self.glide = Some(a);
         }
+    }
+    /// Scrolls by keyboard. `covered` is the space that bars take up. Returns whether there
+    /// was anything to scroll; if not, it is up to an outer scrollable.
+    pub fn step(&mut self, s: ScrollStep, covered: Insets) -> bool {
+        let to = self.glide.as_ref().and_then(Animated::target).unwrap_or(self.offset);
+        let m = self.max_offset();
+        // Some of a page stays visible, so that one finds the place to read on.
+        let page = |view: f32| (view - LINE).max(view * 0.5).max(1.0);
+        let (w, h) = (page(self.viewport.w - covered.horizontal()), page(self.viewport.h - covered.vertical()));
+        let sideways = m.y <= 0.0;
+        let to = self.clamp(match s {
+            ScrollStep::Up => pt(to.x, to.y - LINE),
+            ScrollStep::Down => pt(to.x, to.y + LINE),
+            ScrollStep::Left => pt(to.x - LINE, to.y),
+            ScrollStep::Right => pt(to.x + LINE, to.y),
+            ScrollStep::PageUp if sideways => pt(to.x - w, to.y),
+            ScrollStep::PageDown if sideways => pt(to.x + w, to.y),
+            ScrollStep::PageUp => pt(to.x, to.y - h),
+            ScrollStep::PageDown => pt(to.x, to.y + h),
+            ScrollStep::Start if sideways => Point::ZERO,
+            ScrollStep::End if sideways => m,
+            ScrollStep::Start => pt(to.x, 0.0),
+            ScrollStep::End => pt(to.x, m.y),
+        });
+        if to == self.offset && !self.is_moving() {
+            return false;
+        }
+        self.scroll_to(to, false);
+        true
     }
     /// Scrolls just far enough to show `r`, given in content coordinates.
     pub fn reveal(&mut self, r: Rect, margin: f32) {
@@ -633,6 +669,8 @@ impl<S: 'static> Widget<S> for ScrollBox {
         if self.indicators {
             st.paint_bars(cx, r, self.inset);
         }
+        // Inside, because there may be no space around it.
+        cx.focus_ring(r.expand(-6.0), 8.0);
     }
     fn event(&mut self, st: &mut ScrollState, cx: &mut EventCx<S>, e: &Event) {
         let r = cx.bounds();
@@ -651,6 +689,13 @@ impl<S: 'static> Widget<S> for ScrollBox {
                 st.reveal(rect(t.x - i.left, t.y - i.top, t.w + i.horizontal(), t.h + i.vertical()), 8.0);
                 cx.request_frame();
             }
+            Event::Scroll(s) => {
+                if st.step(*s, self.inset) {
+                    st.active_until = cx.now() + 0.9;
+                    cx.request_frame();
+                    cx.stop();
+                }
+            }
             _ => {
                 if self.indicators {
                     st.bar_event(cx, e, r, self.inset);
@@ -668,6 +713,9 @@ impl<S: 'static> Widget<S> for ScrollBox {
     }
     fn hit_test(&self) -> bool {
         true
+    }
+    fn focusable_alone(&self, st: &ScrollState) -> bool {
+        st.max_offset() != Point::ZERO
     }
     fn clips(&self) -> bool {
         true

@@ -1100,6 +1100,7 @@ impl<S: 'static> Ui<S> {
         let alt = e.is(NamedKey::Alt);
         if pressed {
             self.alt_tap = alt;
+            self.core.key_taken = false;
             self.core.last_press = self.core.now;
             self.core.frame = true;
         }
@@ -1132,12 +1133,37 @@ impl<S: 'static> Ui<S> {
                 return;
             }
         }
-        if !alt {
-            self.run_shortcut(app, &e);
+        if !alt && !self.run_shortcut(app, &e) && !self.core.key_taken {
+            self.scroll_by_key(app, &e);
         }
     }
 
-    fn run_shortcut(&mut self, app: &mut S, e: &KeyEvent) {
+    /// Scrolls what is around the focus or, if there is no such thing, what is in the middle
+    /// of the window or of the panel in front.
+    fn scroll_by_key(&mut self, app: &mut S, e: &KeyEvent) {
+        let Some(step) = ScrollStep::of(e, cfg!(target_os = "macos")) else { return };
+        let e = Event::Scroll(step);
+        if let Some(at) = self.core.focus.and_then(|f| self.locate(f))
+            && self.dispatch(app, &at, &e, true)
+        {
+            return;
+        }
+        let touch = std::mem::replace(&mut self.pointer_is_touch, false);
+        let middles: Vec<_> = self
+            .reachable()
+            .into_iter()
+            .filter_map(|l| Some((l, self.tree(l)?.node.window_rect().center())))
+            .flat_map(|(l, p)| self.hits(p).into_iter().filter(move |h| h.0 == l))
+            .collect();
+        self.pointer_is_touch = touch;
+        for at in middles {
+            if self.dispatch(app, &at, &e, true) {
+                break;
+            }
+        }
+    }
+
+    fn run_shortcut(&mut self, app: &mut S, e: &KeyEvent) -> bool {
         let modal = self.modal();
         let allowed = |layer: &Option<Id>| match (modal, layer) {
             (None, _) => true,
@@ -1147,11 +1173,12 @@ impl<S: 'static> Ui<S> {
         // Rows that were scrolled away are gone, and so are their shortcuts.
         let hit = self.shortcuts.iter().find(|(l, id, s, _)| allowed(l) && s.matches(e) && self.find(*id).is_some());
         let hit = hit.map(|s| s.3.clone());
-        if let Some(a) = hit {
+        if let Some(a) = &hit {
             a(app, &mut Cx { core: &mut self.core });
             self.core.changed = true;
             self.core.rebuild = true;
         }
+        hit.is_some()
     }
 
     fn move_focus(&mut self, back: bool) {
@@ -1286,7 +1313,7 @@ fn access_nodes<S: 'static>(
         if !kids.is_empty() {
             n.set_children(kids);
         }
-        if el.w.focusable() && !el.node.env.disabled {
+        if el.is_tab_stop() {
             n.add_action(accesskit::Action::Focus);
         }
         let id = accesskit::NodeId(el.node.id.0 as _);

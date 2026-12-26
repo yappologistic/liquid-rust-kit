@@ -554,9 +554,10 @@ fn a_disabled_list_only_scrolls() {
     h.click(pt(50.0, 50.0));
     h.key(NamedKey::Tab);
     h.key(NamedKey::ArrowDown);
-    assert_eq!(h.state.one, None);
+    h.settle();
+    assert_eq!((h.state.one, top(&h, "item 3")), (None, 50.0));
     h.wheel(pt(50.0, 50.0), -90.0);
-    assert_eq!(top(&h, "item 3"), 0.0);
+    assert_eq!(top(&h, "item 3"), -40.0);
 }
 
 // ---- moving and swiping ------------------------------------------------------

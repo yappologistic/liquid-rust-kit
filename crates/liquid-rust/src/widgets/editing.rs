@@ -1300,6 +1300,8 @@ impl EditState {
                 // Lists of suggestions around a field are driven by the arrow keys.
                 if o.multiline || !m.is_vertical() {
                     cx.stop();
+                } else {
+                    cx.core.key_taken = matches!(m, Motion::Up | Motion::Down);
                 }
                 if extend {
                     self.offer_primary(&cx.core.clipboard, o);

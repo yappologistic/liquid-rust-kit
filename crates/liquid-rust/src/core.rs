@@ -151,6 +151,9 @@ pub(crate) struct Core {
     pub clipboard: Clipboard,
     /// What the classic control keys of macOS cut and insert instead of the clipboard.
     pub killed: String,
+    /// The key being handled belongs to the text it was pressed in, even if that has no use
+    /// for it, so it must not scroll.
+    pub key_taken: bool,
     pub proxy: Box<dyn Any>,
     pub settings: Settings,
     /// Height of a tab bar at the bottom of the window.
@@ -206,6 +209,7 @@ impl Core {
             timers: Vec::new(),
             clipboard,
             killed: String::new(),
+            key_taken: false,
             proxy,
             settings: Settings::default(),
             system: SystemSettings::default(),

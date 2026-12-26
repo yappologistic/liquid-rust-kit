@@ -85,7 +85,8 @@ impl<S: 'static> Widget<S> for Dot<S> {
 | `access` | Describe the element to screen readers and to tests. Return `None` for purely visual elements. `cx.child(..)` adds parts that are drawn but are not elements, such as the bars of a chart. |
 
 `hit_test` says whether the element receives pointer events, `focusable` whether Tab
-reaches it, `clips` whether children outside the bounds can be hit, `inert` whether the
+reaches it, `focusable_alone` whether it does so if there is nothing inside to stop at,
+`clips` whether children outside the bounds can be hit, `inert` whether the
 pointer passes through it with everything inside, and `cursor` which cursor to show.
 
 ## Rules that keep an interface fast and steady

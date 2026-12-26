@@ -112,6 +112,48 @@ pub enum ImeEvent {
     Commit(String),
 }
 
+/// How far a key scrolls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScrollStep {
+    Up,
+    Down,
+    Left,
+    Right,
+    PageUp,
+    PageDown,
+    Start,
+    End,
+}
+impl ScrollStep {
+    /// What a key does that nobody has a better use for.
+    pub(crate) fn of(k: &KeyEvent, mac: bool) -> Option<ScrollStep> {
+        use ScrollStep::*;
+        let Key::Named(n) = &k.key else { return None };
+        let Modifiers { shift, ctrl, alt, meta } = k.mods;
+        let m = (shift, ctrl, alt, meta);
+        Some(match (n, m) {
+            (NamedKey::Space, (false, false, false, false)) => PageDown,
+            (NamedKey::Space, (true, false, false, false)) => PageUp,
+            (NamedKey::ArrowUp, (false, false, false, true)) if mac => Start,
+            (NamedKey::ArrowDown, (false, false, false, true)) if mac => End,
+            (NamedKey::ArrowUp, (false, false, true, false)) if mac => PageUp,
+            (NamedKey::ArrowDown, (false, false, true, false)) if mac => PageDown,
+            (NamedKey::Home, (false, true, false, false)) if !mac => Start,
+            (NamedKey::End, (false, true, false, false)) if !mac => End,
+            _ if k.mods != Modifiers::NONE => return None,
+            (NamedKey::ArrowUp, _) => Up,
+            (NamedKey::ArrowDown, _) => Down,
+            (NamedKey::ArrowLeft, _) => Left,
+            (NamedKey::ArrowRight, _) => Right,
+            (NamedKey::PageUp, _) => PageUp,
+            (NamedKey::PageDown, _) => PageDown,
+            (NamedKey::Home, _) => Start,
+            (NamedKey::End, _) => End,
+            _ => return None,
+        })
+    }
+}
+
 /// Something a widget may react to.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
@@ -124,6 +166,9 @@ pub enum Event {
     PointerEnter,
     PointerLeave,
     Wheel(WheelEvent),
+    /// A key such as Page Down or Space that neither the focused widget, nor those around it,
+    /// nor any shortcut wanted. What scrolls calls [`ScrollState::step`](crate::ScrollState::step).
+    Scroll(ScrollStep),
     /// Relative zoom from a pinch, where 0.1 means 10 percent larger.
     Pinch(Point, f32),
     KeyDown(KeyEvent),
@@ -163,6 +208,8 @@ impl Event {
             Event::Wheel(w) => {
                 Event::Wheel(WheelEvent { pos: w.pos.mirrored(width), delta: w.delta.mirrored(0.0), ..*w })
             }
+            Event::Scroll(ScrollStep::Left) => Event::Scroll(ScrollStep::Right),
+            Event::Scroll(ScrollStep::Right) => Event::Scroll(ScrollStep::Left),
             Event::Pinch(p, k) => Event::Pinch(p.mirrored(width), *k),
             Event::KeyDown(k) => Event::KeyDown(k.mirrored()),
             Event::KeyUp(k) => Event::KeyUp(k.mirrored()),
