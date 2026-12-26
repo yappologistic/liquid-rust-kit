@@ -117,6 +117,10 @@ impl Theme {
         let k = &self.colors;
         c.legible_on(if self.is_dark() { k.raised } else { k.background }, self.text_contrast())
     }
+    /// Behind text that a search has found, and the like.
+    pub(crate) fn highlight(&self) -> Color {
+        self.colors.yellow.alpha(if self.is_dark() { 0.36 } else { 0.5 })
+    }
     /// `c` as the background of text, and the colour for that text. Many colours are too
     /// bright for white text and get a little darker, or dark text. What would be lost on the
     /// backgrounds of this theme, such as black in dark mode, gets lighter or darker.
@@ -401,6 +405,8 @@ pub struct Env {
     pub direction: LayoutDirection,
     /// Inside a row of a list.
     pub(crate) row: bool,
+    /// Inside of what can be selected as a whole.
+    pub(crate) area: Option<Rc<crate::widgets::selection_area::Area>>,
 }
 impl Env {
     pub fn new(theme: Rc<Theme>) -> Self {
@@ -415,6 +421,7 @@ impl Env {
             safe_area: Insets::ZERO,
             direction: LayoutDirection::LeftToRight,
             row: false,
+            area: None,
         }
     }
     pub(crate) fn set_appearance(&mut self, appearance: Appearance) {

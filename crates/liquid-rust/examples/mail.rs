@@ -112,17 +112,26 @@ impl Mail {
             self.edit(id, |m| m.unread = false);
         }
     }
+    /// Before an open message goes away, the next one takes its place, or else the one before.
+    fn leave(&mut self, id: u32) {
+        let all = self.visible();
+        if self.open == Some(id)
+            && let Some(i) = all.iter().position(|m| *m == id)
+        {
+            self.show(all.get(i + 1).or(all[..i].last()).copied());
+        }
+    }
     fn delete(&mut self, id: u32) {
+        self.leave(id);
         let Some(i) = self.messages.iter().position(|m| m.id == id) else { return };
         let gone = self.messages.remove(i);
-        self.open = self.open.filter(|o| *o != id);
         let undo = move |app: &mut Mail, _: &mut Cx| app.messages.insert(i.min(app.messages.len()), gone.clone());
         self.toasts.push(toast("Deleted").icon(icons::TRASH).action("Undo", undo));
     }
     fn archive(&mut self, id: u32) {
         let Some(from) = self.message(id).map(|m| m.place) else { return };
+        self.leave(id);
         self.edit(id, |m| m.place = Place::Archive);
-        self.open = self.open.filter(|o| *o != id);
         let undo = move |app: &mut Mail, _: &mut Cx| app.edit(id, |m| m.place = from);
         self.toasts.push(toast("Archived").icon(icons::ARCHIVE).action("Undo", undo));
     }
@@ -135,10 +144,11 @@ impl Mail {
         self.draft = Some(draft);
         cx.focus(if reply_to.is_some() { "body" } else { "to" });
     }
-    fn send(&mut self) {
+    fn send(&mut self, cx: &mut Cx) {
         let Some(draft) = &mut self.draft else { return };
         draft.tried = true;
         if draft.to_error().is_some() {
+            cx.focus("to");
             return;
         }
         let draft = self.draft.take().unwrap_or_default();
@@ -297,12 +307,12 @@ fn compose(app: &Mail) -> Sheet<Mail> {
         row((
             spacer(),
             button("Cancel").on_press(|app: &mut Mail, _| app.draft = None),
-            button("Send").prominent().icon(icons::SEND).on_press(|app: &mut Mail, _| app.send()),
+            button("Send").prominent().icon(icons::SEND).on_press(|app: &mut Mail, cx| app.send(cx)),
         )),
     ))
     .gap(12.0)
     .items(Align::Stretch)
-    .shortcut("cmd+enter", |app: &mut Mail, _| app.send());
+    .shortcut("cmd+enter", |app: &mut Mail, cx| app.send(cx));
     sheet(fields).title("New message").width(520.0)
 }
 
@@ -378,7 +388,7 @@ mod tests {
         h.settle();
         h.screenshot("mail-compose");
         assert!(h.exists("Enter an email address"));
-        h.click_label("To");
+        assert_eq!(h.focused().unwrap().label, "To");
         h.key(NamedKey::End);
         h.type_text("@example.com");
         h.shortcut("cmd+enter");
@@ -407,8 +417,35 @@ mod tests {
         let before = h.state.messages.len();
         h.click_label("Delete");
         h.settle();
-        assert!(h.exists("No message selected"));
+        // The next message is there, so that it can go on.
+        assert_eq!(h.state.open, Some(2));
         h.click_label("Undo");
         assert_eq!(h.state.messages.len(), before);
+        // With the keyboard, the focus stays on the button.
+        while h.focused().is_none_or(|n| n.label != "Delete") {
+            h.key(NamedKey::Tab);
+        }
+        h.key(NamedKey::Space);
+        h.settle();
+        assert_eq!(h.state.open, Some(3));
+        assert_eq!(h.focused().unwrap().label, "Delete");
+    }
+
+    #[test]
+    fn deleting_with_the_keyboard() {
+        let mut h = at(1160.0, 760.0);
+        h.click_label("Library");
+        assert_eq!(h.state.open, Some(3));
+        h.key(NamedKey::Delete);
+        assert_eq!(h.state.open, Some(4));
+        h.key(NamedKey::ArrowDown);
+        assert_eq!(h.state.open, Some(5));
+        // The last one leaves the one before it.
+        h.key(NamedKey::End);
+        let last = h.state.open;
+        h.key(NamedKey::Delete);
+        assert!(h.state.open.is_some() && h.state.open != last);
+        h.key(NamedKey::ArrowUp);
+        assert_eq!(h.focused().unwrap().label, "Messages");
     }
 }

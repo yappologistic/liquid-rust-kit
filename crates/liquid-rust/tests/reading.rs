@@ -131,3 +131,116 @@ fn a_question_is_one_dialog() {
     let dialogs = |n: &Found| matches!(n.role, accesskit::Role::Dialog | accesskit::Role::AlertDialog);
     assert_eq!(h.nodes().iter().filter(|n| dialogs(n)).count(), 1);
 }
+
+#[test]
+fn a_label_beside_a_control_of_the_same_name_is_read_once() {
+    let h = Harness::new(true, |on: &bool, _| {
+        let wifi = || toggle("Wi-Fi", Binding::new(*on, |s: &mut bool, v, _| *s = v)).hide_label();
+        column((row((text("Wi-Fi"), spacer(), wifi())), row((text("Network"), wifi())))).el()
+    });
+    let read: Vec<_> =
+        h.nodes().into_iter().filter(|n| n.role == accesskit::Role::Label && !n.node.is_hidden()).collect();
+    let read: Vec<_> = read.iter().filter_map(|n| n.value.as_deref()).collect();
+    assert_eq!(read, ["Network"], "only what says something new");
+}
+
+#[test]
+fn menus_are_called_what_opens_them() {
+    let mut h = Harness::with_size((), 400.0, 300.0, |_, _| {
+        let more = || menu([menu_item("One"), menu_item("More").submenu(menu([menu_item("Two")]))]);
+        column((menu_bar([("File", more())]), menu_button("Sort by", more()), text("Ground").context_menu(more()))).el()
+    });
+    let menus = |h: &Harness<()>| -> Vec<_> {
+        h.nodes().into_iter().filter(|n| n.role == accesskit::Role::Menu).map(|n| n.label).collect()
+    };
+    assert!(h.nodes().iter().any(|n| n.role == accesskit::Role::MenuBar && n.label == "Menu bar"));
+    for (opener, name) in [("File", "File"), ("Sort by", "Sort by")] {
+        h.click_label(opener);
+        h.settle();
+        assert_eq!(menus(&h), [name]);
+        h.key(NamedKey::End);
+        h.key(NamedKey::ArrowRight);
+        h.settle();
+        let mut all = menus(&h);
+        all.sort();
+        let mut want = [name, "More"];
+        want.sort();
+        assert_eq!(all, want);
+        h.key(NamedKey::Escape);
+        h.key(NamedKey::Escape);
+        h.settle();
+    }
+    let p = h.get("Ground").rect.center();
+    h.right_click(p);
+    h.settle();
+    assert_eq!(menus(&h), ["Context menu"]);
+}
+
+#[test]
+fn colours_have_names() {
+    let names = [0x000000, 0xFFFFFF, 0x808080, 0xFF0000, 0x00FF00, 0x0000FF, 0xFFFF00, 0x8B4513, 0x000080, 0x800080];
+    let said = names.map(|c| color_name(Color::hex(c)));
+    assert_eq!(said, ["Black", "White", "Grey", "Red", "Green", "Blue", "Yellow", "Brown", "Dark blue", "Purple"]);
+    // The colours of the theme are called what they are called there.
+    for k in [Theme::light().colors, Theme::dark().colors] {
+        let named = [(k.red, "Red"), (k.orange, "Orange"), (k.yellow, "Yellow"), (k.green, "Green"), (k.mint, "Mint")];
+        let more = [(k.teal, "Teal"), (k.cyan, "Cyan"), (k.blue, "Blue"), (k.indigo, "Indigo"), (k.purple, "Purple")];
+        for (c, name) in named.into_iter().chain(more).chain([(k.pink, "Pink"), (k.brown, "Brown")]) {
+            assert_eq!(color_name(c), name);
+        }
+    }
+}
+
+#[test]
+fn a_toast_is_announced_once() {
+    struct App(Toasts<App>);
+    let mut h = Harness::with_size(App(Toasts::default()), 400.0, 300.0, |s: &App, _| toasts(&s.0, |s| &mut s.0).el());
+    let undo = |_: &mut App, _: &mut Cx| {};
+    h.update(|s| s.0.push(toast("Deleted").message("It is gone.").action("Undo", undo)));
+    h.settle();
+    let spoken: Vec<_> = h.nodes().into_iter().filter(|n| n.role != accesskit::Role::Window).collect();
+    let spoken: Vec<_> = spoken.iter().map(|n| (n.role, n.label.as_str())).collect();
+    assert_eq!(spoken, [(accesskit::Role::Button, "Undo"), (accesskit::Role::Status, "Deleted. It is gone.")]);
+}
+
+#[test]
+fn announcements_are_new_each_time() {
+    let mut h = Harness::new((), |_, _| button("Search").on_press(|_: &mut (), cx| cx.announce("No results")).el());
+    let said = |h: &Harness<()>| h.nodes().into_iter().find(|n| n.label == "No results").map(|n| (n.id, n.node.live()));
+    assert!(said(&h).is_none());
+    h.click_label("Search");
+    let first = said(&h).unwrap();
+    assert_eq!(first.1, Some(accesskit::Live::Polite));
+    h.click_label("Search");
+    assert_ne!(said(&h).unwrap().0, first.0, "or the same words would not be read again");
+}
+
+#[test]
+fn a_label_names_a_control_in_either_order() {
+    assert_eq!(
+        read(|_, _| text("●").access_label("Light look").on_tap(|_, _| {})).last().unwrap(),
+        "Button Light look"
+    );
+    assert_eq!(read(|_, _| text("●").padding(4.0).on_tap(|_, _| {}).access_label("Light look")), ["Button Light look"]);
+    let wrapped = read(|_, _| {
+        let tap = text("●").on_tap(|_, _| {}).context_menu(menu([menu_item("Copy")]));
+        tap.opacity(0.5).padding(4.0).access_label("Light look")
+    });
+    assert_eq!(wrapped, ["Button Light look"]);
+    assert_eq!(read(|_, _| text("●").on_double_tap(|_, _| {}).access_label("Open")), ["Button Open"]);
+    assert_eq!(read(|_, _| button("OK").access_label("Confirm the order")), ["Button Confirm the order"]);
+    // What has room for several controls is a group of them.
+    assert_eq!(read(|_, _| row(button("OK")).access_label("Answers")), ["Button OK", "Group Answers"]);
+    // Words that are only there to be read are one unit, as before.
+    assert_eq!(read(|_, _| text("5").access_label("Five of ten")), ["Group Five of ten"]);
+    // Neither is the ground that a button is on.
+    let both = read(|_, _| row((text("a"), button("b"))).on_tap(|_, _| {}).access_label("Both"));
+    assert!(both.contains(&"Button b".to_owned()) && both.last().unwrap() == "Group Both", "{both:?}");
+}
+
+#[test]
+fn a_chip_tells_that_it_can_be_removed() {
+    let h = Harness::new((), |_, _| chip("Rust").on_remove("Remove tag", |_, _| {}).el());
+    let chip = h.get("Rust").node;
+    assert_eq!((chip.description(), chip.keyboard_shortcut()), (Some("Remove tag"), Some("Backspace")));
+}

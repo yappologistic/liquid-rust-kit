@@ -1566,6 +1566,33 @@ fn older_messages_do_not_move_what_is_visible() {
 }
 
 #[test]
+fn a_file_is_renamed_in_its_row() {
+    let mut h = Harness::with_size(Files::default(), 860.0, 560.0, example::view).scale(2.0);
+    h.click_label("Documents");
+    let name = h.state.files[1].name();
+    h.click_label(&name);
+    h.key(NamedKey::F2);
+    h.settle();
+    assert_eq!(h.focused().unwrap().label, "New name");
+    h.screenshot("files-rename");
+    // The ending is not selected.
+    h.type_text("Lighthouse at the end of a very long and stormy winter day");
+    h.key(NamedKey::Enter);
+    h.settle();
+    h.screenshot("files-renamed");
+    let ending = name.rsplit_once('.').unwrap().1;
+    let new = format!("Lighthouse at the end of a very long and stormy winter day.{ending}");
+    assert_eq!(h.state.files[1].name(), new);
+    assert_eq!(h.focused().unwrap().label, "Files", "the arrow keys go on in the table");
+    // Escape takes it back.
+    h.key(NamedKey::F2);
+    h.type_text("no");
+    h.key(NamedKey::Escape);
+    assert_eq!(h.state.files[1].name(), new);
+    assert_eq!(h.focused().unwrap().label, "Files");
+}
+
+#[test]
 fn fields_of_a_form_line_up() {
     #[derive(Clone, Default)]
     struct Form(String, u8, f32);
