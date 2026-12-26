@@ -425,3 +425,159 @@ fn the_parts_of_a_narrow_date_field_end_before_its_button() {
         assert!(ends.len() == 3 && ends.iter().all(|x| *x < f64::from(w - 32)), "{w}: {ends:?}");
     }
 }
+
+#[test]
+fn pickers_in_a_form_are_as_wide_as_the_widest() {
+    let h = harness(|s, _| {
+        let short = picker([(0, "On"), (1, "Off")], bind!(s.pick)).label("Short");
+        let long = picker([(0, "Never"), (1, "When it is connected to power")], bind!(s.pick)).label("Long");
+        let own = picker([(0, "Own")], bind!(s.pick)).label("Own").width(90.0);
+        section("", (form_row("Sound", short), form_row("Sleep", long), form_row("Width", own))).el()
+    });
+    let [short, long, own] = ["Short", "Long", "Own"].map(|n| h.get(n).rect);
+    assert_eq!((short.x, short.w), (long.x, long.w));
+    assert_eq!((own.w, own.right()), (90.0, long.right()));
+}
+
+#[test]
+fn a_long_placeholder_ends_with_an_ellipsis() {
+    let mut h = harness(|s, _| {
+        on_white(text_field(bind!(s.text)).placeholder("Benachrichtigungen").label("Field").width(100.0))
+    });
+    let p = h.render();
+    let r = h.get("Field").rect;
+    let ground = color(&p, pt(r.x + 5.0, r.center().y));
+    let ink = |x: f32, from: f32, to: f32| along(&p, pt(x, from), pt(x, to)).iter().any(|c| c.contrast(ground) > 1.5);
+    let last = (0..180).map(|x| r.right() - x as f32 / K).find(|x| ink(*x, r.y + 6.0, r.bottom() - 6.0)).unwrap();
+    // Nothing but dots at the end, which stand below the middle of the letters.
+    for i in 0..10 {
+        assert!(!ink(last - i as f32 / K, r.y + 6.0, r.center().y + 1.0), "a letter ends {i} pixels before {last}");
+    }
+}
+
+#[test]
+fn the_focus_ring_can_be_seen_on_every_colour() {
+    for dark in [false, true] {
+        let k = if dark { Theme::dark() } else { Theme::light() }.colors;
+        let blue_night = Color::hex(0x0A1E4A);
+        for behind in [k.background, k.surface, k.accent, k.pink, k.orange, blue_night, Color::hex(0x7FB2FF)] {
+            let mut h = harness(move |_, _| {
+                button("Go").position_in(Align::Center, Align::Center).background(behind, 0.0).el()
+            });
+            if dark {
+                h = h.dark();
+            }
+            h.key(NamedKey::Tab);
+            h.run(1.0);
+            let r = h.get("Go").rect;
+            let p = h.render();
+            // Across the ring, from well outside to the button.
+            let across = along(&p, pt(r.center().x, r.y - 12.0), pt(r.center().x, r.y - 1.0));
+            // The ring stands out from what it lies on, or else from the line along it.
+            let best = across.iter().flat_map(|a| across.iter().map(|b| a.contrast(*b))).fold(1.0, f32::max);
+            assert!(best > 3.0, "{best} on {behind:?}, dark: {dark}");
+        }
+    }
+}
+
+/// Where the red of a badge is.
+fn badge_of_a_tab(h: &mut Harness<S>) -> Rect {
+    let p = h.render();
+    let red = |c: &[u8; 4]| c[0] > 180 && c[1] < 90 && c[2] < 90;
+    let found = p.data.as_chunks::<4>().0.iter().enumerate().filter(|(_, c)| red(c));
+    let at = |i: usize| pt((i as u32 % p.width) as f32 / K, (i as u32 / p.width) as f32 / K);
+    let pixel = |i| Rect::from_origin_size(at(i), Size::square(1.0 / K));
+    found.map(|(i, _)| pixel(i)).reduce(|a, b| a.union(&b)).expect("there is a badge")
+}
+
+#[test]
+fn the_badge_of_a_tab_stays_whole_and_on_its_tab() {
+    for (w, text) in [(390.0, "3"), (390.0, "12"), (390.0, "99+"), (800.0, "3"), (800.0, "128")] {
+        let mut h = harness(move |s, _| {
+            let tabs = [tab(0, icons::INBOX, "Inbox").badge(text), tab(1, icons::SEND, "Sent")];
+            on_white(tab_bar(tabs, bind!(s.pick)))
+        });
+        h.resize(w, 200.0);
+        h.settle();
+        let badge = badge_of_a_tab(&mut h);
+        let tab = h.get("Inbox").rect;
+        // Its round end is within the round end of the tab.
+        let end = |r: Rect| (pt(r.right() - r.h / 2.0, r.center().y), r.h / 2.0);
+        let ((own, small), (around, large)) = (end(badge), end(tab));
+        let away = if own.x < around.x { (own.y - around.y).abs() } else { own.distance(around) };
+        assert!(away + small <= large, "{text} at {w}: {badge:?} on {tab:?}");
+        // The ring around the tab goes past it.
+        h.key(NamedKey::Tab);
+        h.settle();
+        assert_eq!(h.focused().unwrap().label, "Inbox");
+        assert_eq!(badge_of_a_tab(&mut h), badge, "{text} at {w}");
+    }
+}
+
+#[test]
+fn the_selected_part_of_a_time_leaves_the_colon_visible() {
+    let mut h = harness(|_, _| on_white(time_picker(Binding::new(Time::hm(9, 41), |_, _, _| {})).label("Time")));
+    h.key(NamedKey::Tab);
+    let r = h.get("Time").rect;
+    let p = h.render();
+    let row = |y: f32| along(&p, pt(r.x + 10.0, r.center().y + y), pt(r.right() - 34.0, r.center().y + y));
+    let accent = Theme::light().colors.accent;
+    let end = row(0.0).iter().rposition(|c| close(*c, accent)).expect("a part is selected");
+    // The dots of the colon are right behind it.
+    let dots = (-6..=6).any(|y| row(y as f32)[end + 1..end + 10].iter().any(|c| c.contrast(Color::WHITE) > 3.5));
+    assert!(dots);
+}
+
+#[test]
+fn the_percentage_in_a_ring_keeps_clear_of_it() {
+    let mut h = harness(|_, _| on_white(progress_ring(1.0).size(80.0).show_percent().label("Ring")));
+    let p = h.render();
+    let r = h.get("Ring").rect;
+    let inner = 80.0 / 2.0 - 80.0 / 8.0;
+    let c = r.center();
+    for side in [-1.0, 1.0] {
+        let gap = along(&p, c + pt(side * (inner - 5.0), 0.0), c + pt(side * (inner - 2.0), 0.0));
+        assert!(gap.iter().all(|c| close(*c, Color::WHITE)), "{gap:?}");
+    }
+}
+
+#[test]
+fn a_link_in_quiet_text_keeps_its_colour() {
+    let mut h = harness(|_, _| {
+        let read = |t: Text| t.title().secondary().link(0..5, |_: &mut S, _| {});
+        let texts = [read(text("HHHHH and more")).el(), read(text("HHHHH and more")).disabled(true)];
+        on_white(column(texts).gap(20.0))
+    });
+    let p = h.render();
+    let links: Vec<_> = h.nodes().into_iter().filter(|n| n.role == accesskit::Role::Link).map(|n| n.rect).collect();
+    // The darkest colour across the stems of the letters.
+    let darkest = |r: &Rect| {
+        let row = along(&p, pt(r.x, r.y + r.h * 0.4), pt(r.right(), r.y + r.h * 0.4));
+        row.iter().map(|c| c.contrast(Color::WHITE)).fold(1.0, f32::max)
+    };
+    let [link, disabled] = [&links[0], &links[1]].map(darkest);
+    assert!(link >= 4.5, "{link}");
+    assert!((1.5..3.0).contains(&disabled), "{disabled}");
+}
+
+#[test]
+fn a_disabled_chip_that_is_on_can_still_be_read() {
+    let mut h = harness(|_, _| on_white(chip("HHHHHH").selected(true).disabled(true)));
+    let r = h.get("HHHHHH").rect;
+    let p = h.render();
+    let row = along(&p, pt(r.x + 6.0, r.center().y - 2.0), pt(r.right() - 6.0, r.center().y - 2.0));
+    let seen = row.iter().map(|c| c.contrast(row[0])).fold(1.0, f32::max);
+    assert!(seen > 2.0, "{seen}");
+}
+
+#[test]
+fn the_first_and_the_last_star_stand_at_the_edges() {
+    let mut h = harness(|_, _| on_white(rating(5.0).label("Stars")));
+    let r = h.get("Stars").rect;
+    let p = h.render();
+    let row = along(&p, pt(r.x - 4.0, r.y + r.h * 0.42), pt(r.right() + 4.0, r.y + r.h * 0.42));
+    let ink = |c: &Color| c.contrast(Color::WHITE) > 1.5;
+    let (from, to) = (row.iter().position(ink).unwrap() as f32 / K, row.iter().rposition(ink).unwrap() as f32 / K);
+    let after = r.w + 8.0 - to;
+    assert!((from - after).abs() < 1.1 && from < 7.0, "{from} before and {after} after the stars");
+}

@@ -8,6 +8,14 @@ use crate::{Animated, Corners, Glass, GlassShape, GlassStyle, PaintCx, Point, Re
 /// How close two groups have to be to flow together, when that is strongest.
 const FLOW: f32 = 14.0;
 
+/// A title that comes in follows the one that goes at this distance. Neither goes further than
+/// this.
+const GAP: f32 = 12.0;
+const FURTHEST: f32 = 110.0;
+
+/// Controls have less space, and must not run into those that stay.
+const NUDGE: f32 = 14.0;
+
 /// What a page stack and the toolbars of its pages share.
 #[derive(Default)]
 pub(super) struct Stage {
@@ -76,20 +84,25 @@ pub(super) struct Layer<'a> {
     pub bar: &'a BarPicture,
     /// How much of it there is. All of them together are 1.
     pub share: f32,
-    /// How far its page is out of place.
-    pub shift: f32,
+    /// Where its page is: from 1 when it is about to come in, over 0, to -1 when another one
+    /// covers it. All of them are 0 while the page stays.
+    pub way: f32,
 }
 
 /// Draws the toolbars as one, which is somewhere between all of them. Where `calm`, nothing
 /// changes its place, and one fades into the other.
 pub(super) fn blend(scene: &mut Scene, layers: &[Layer], calm: bool) {
-    let mut each = |of: &dyn Fn(&BarPicture) -> &End, shift: f32| {
-        let ends: Vec<_> = layers.iter().map(|l| (of(l.bar), l.share, l.shift * shift)).collect();
-        blend_end(scene, &ends, calm);
+    let moves = !calm && layers.iter().any(|l| l.way != 0.0);
+    let mut each = |of: &dyn Fn(&BarPicture) -> &End, from: f32, distance: f32| {
+        let ends: Vec<_> = layers.iter().map(|l| (of(l.bar), l.share, l.way * distance)).collect();
+        blend_end(scene, &ends, calm, if moves { from } else { 0.4 });
     };
-    each(&|b| &b.title, 0.15);
-    each(&|b| &b.ends[0], 0.0);
-    each(&|b| &b.ends[1], 0.0);
+    // Both titles can be seen side by side.
+    let width = |l: &Layer| l.bar.title.items.iter().map(|i| i.at.w).fold(0.0, f32::max);
+    let distance = GAP + layers.iter().map(|l| width(l) * l.share).sum::<f32>();
+    each(&|b| &b.title, 0.2, distance.min(FURTHEST));
+    each(&|b| &b.ends[0], 0.28, NUDGE);
+    each(&|b| &b.ends[1], 0.28, NUDGE);
     // These are the same everywhere.
     if let Some(l) = layers.iter().rfind(|l| !l.bar.window.is_empty()) {
         l.bar.window.iter().for_each(|w| scene.picture(w, 1.0, Point::ZERO, Point::ZERO));
@@ -99,7 +112,8 @@ pub(super) fn blend(scene: &mut Scene, layers: &[Layer], calm: bool) {
 /// One end of a toolbar, how much of it there is and how far it is out of place.
 type Share<'a> = (&'a End, f32, f32);
 
-fn blend_end(scene: &mut Scene, ends: &[Share], calm: bool) {
+/// Something can be seen as soon as there is more of it than `from`.
+fn blend_end(scene: &mut Scene, ends: &[Share], calm: bool, from: f32) {
     let motion = if calm { 0.0 } else { 1.0 };
     let same = |e: &Share| e.0.glass.iter().map(|g| g.0.rect).eq(ends[0].0.glass.iter().map(|g| g.0.rect));
     let glass = if calm && !ends.iter().all(same) {
@@ -110,20 +124,24 @@ fn blend_end(scene: &mut Scene, ends: &[Share], calm: bool) {
     };
     for group in groups(ends, calm) {
         let share: f32 = group.iter().map(|(e, _)| ends[*e].1).sum();
-        let (mut center, mut clip) = (Point::ZERO, None);
+        let (mut center, mut clip, mut aside) = (Point::ZERO, None, 0.0);
         for (e, i) in &group {
             let (end, share_of_it, shift) = ends[*e];
             let item = &end.items[*i];
-            let own = item.at.center() + pt(shift, 0.0);
+            let own = item.at.center();
             // It moves along with the glass that it lies on.
             let at = item.on.filter(|_| !calm).map_or(own, |k| {
                 clip = Some(glass[k]);
                 carried(own, end.glass[k].0.rect, glass[k].rect)
             });
-            center += at * (share_of_it / share.max(1.0e-4));
+            let part = share_of_it / share.max(1.0e-4);
+            center += at * part;
+            aside += shift * part;
         }
+        // What is in all of them stays.
+        center.x += aside * (2.0 - 2.0 * share).clamp(0.0, 1.0);
         let (e, i) = group[0];
-        let (item, shown) = (&ends[e].0.items[i], shown(share));
+        let (item, shown) = (&ends[e].0.items[i], smooth((share - from) / 0.6));
         if let Some(c) = clip {
             scene.push_clip(c.rect, c.radii.tl.min(c.rect.h / 2.0));
         }
@@ -198,11 +216,6 @@ fn groups(ends: &[Share], calm: bool) -> Vec<Vec<(usize, usize)>> {
     groups
 }
 
-/// How visible something is of which there is this share. What goes is gone before what comes
-/// takes its place, or neither could be read.
-fn shown(share: f32) -> f32 {
-    smooth((share - 0.4) / 0.6)
-}
 /// Where a point of `from` is in `to`.
 fn carried(p: Point, from: Rect, to: Rect) -> Point {
     let part = |at: f32, start: f32, len: f32| (at - start) / len.max(1.0);
@@ -271,11 +284,11 @@ impl Morph {
         }
         let top = BarPicture::take(cx.scene, parts, cx.env().direction.is_rtl());
         let mut left = 1.0 - now;
-        let mut layers = vec![Layer { bar: &top, share: now, shift: 0.0 }];
+        let mut layers = vec![Layer { bar: &top, share: now, way: 0.0 }];
         for (i, (bar, a)) in self.under.iter().enumerate().rev() {
             let share = if i == 0 { 1.0 } else { a.value() } * left;
             left -= share;
-            layers.insert(0, Layer { bar, share, shift: 0.0 });
+            layers.insert(0, Layer { bar, share, way: 0.0 });
         }
         let mut mixed = Scene::new();
         blend(&mut mixed, &layers, calm);

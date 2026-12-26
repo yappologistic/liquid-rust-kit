@@ -109,6 +109,8 @@ impl Book {
     }
     fn changed(&mut self) {
         self.arrange();
+        // What they offer to undo is no longer the last change.
+        self.toasts.clear();
         let Some(file) = &self.file else { return };
         // So little is written that nobody will notice. For more, see `Cx::spawn`.
         if let Err(e) = std::fs::write(file, write(&self.expenses)) {
@@ -191,13 +193,17 @@ fn overview(book: &Book, cx: &ViewCx) -> El<Book> {
     };
     let by_month = bar_chart(bars).series(CATEGORIES).stacked().colors(colors).format(euros).label("By month");
     let by_category = donut_chart(parts).colors(colors).format(euros).label("By category");
+    let this = tile("This month", euros(total(months[5])));
+    let last = tile("Last month", euros(total(months[4])));
+    let average = tile("On average", euros(months.iter().map(|m| total(*m)).sum::<f32>() / 6.0));
+    // Three next to each other would cut the numbers in two on a small phone.
+    let totals = if cx.size.w < 420.0 {
+        column((row((this,)), row((last, average)).gap(12.0))).gap(12.0).items(Align::Stretch)
+    } else {
+        row((this, last, average)).gap(12.0)
+    };
     column((
-        row((
-            tile("This month", euros(total(months[5]))),
-            tile("Last month", euros(total(months[4]))),
-            tile("On average", euros(months.iter().map(|m| total(*m)).sum::<f32>() / 6.0)),
-        ))
-        .gap(12.0),
+        totals,
         card(column((text("By month").headline(), by_month)).gap(12.0).items(Align::Stretch)),
         card(column((text("By category").headline(), by_category)).gap(12.0).items(Align::Stretch)),
     ))
@@ -274,13 +280,11 @@ fn editor(book: &Book, d: &Draft) -> El<Book> {
         .label("Payee")
         .placeholder("Who was paid?")
         .suggestions(known)
-        .error((d.tried && d.payee.trim().is_empty()).then_some("Please enter a name."))
-        .on_submit(save_draft);
+        .error((d.tried && d.payee.trim().is_empty()).then_some("Please enter a name."));
     let amount = text_field(bind!(book.draft?.amount))
         .label("Amount")
         .placeholder("0.00")
-        .error((d.tried && cents(&d.amount).is_none()).then_some("Please enter an amount, such as 12.50."))
-        .on_submit(save_draft);
+        .error((d.tried && cents(&d.amount).is_none()).then_some("Please enter an amount, such as 12.50."));
     let categories = CATEGORIES.into_iter().enumerate();
     column((
         payee.key("payee"),
@@ -301,13 +305,13 @@ fn editor(book: &Book, d: &Draft) -> El<Book> {
 
 pub fn view(book: &Book, cx: &ViewCx) -> El<Book> {
     let bar = |title: &str| {
-        let undo = toolbar_button(icons::UNDO_2, "Undo").disabled(!book.history.can_undo());
-        let redo = toolbar_button(icons::REDO_2, "Redo").disabled(!book.history.can_redo());
-        let add = toolbar_button(icons::PLUS, "New expense").on_press(|book: &mut Book, _| book.add());
+        let undo = toolbar_button(icons::UNDO_2, "Undo").hotkey("cmd+z").disabled(!book.history.can_undo());
+        let redo = toolbar_button(icons::REDO_2, "Redo").hotkey("cmd+shift+z").disabled(!book.history.can_redo());
+        let add = toolbar_button(icons::PLUS, "New expense").hotkey("cmd+n");
         toolbar(title).trailing(toolbar_group([
             undo.on_press(|book: &mut Book, _| book.undo()),
             redo.on_press(|book: &mut Book, _| book.redo()),
-            add,
+            add.on_press(|book: &mut Book, _| book.add()),
         ]))
     };
     let search = search_field(bind!(book.query).and_then(|book, _| book.arrange())).placeholder("Search");
@@ -331,15 +335,11 @@ pub fn view(book: &Book, cx: &ViewCx) -> El<Book> {
         ];
         split_view(sidebar([sidebar_section("", items)], bind!(book.page)), page).shown(bind!(book.sidebar)).el()
     };
-    let window = window
-        .sheet_for(
-            book.draft.as_ref(),
-            |book: &mut Book, _| book.draft = None,
-            |d| sheet(editor(book, d)).title(if d.id.is_some() { "Edit expense" } else { "New expense" }).width(420.0),
-        )
-        .shortcut("cmd+n", |book: &mut Book, _| book.add())
-        .shortcut("cmd+z", |book: &mut Book, _| book.undo())
-        .shortcut("cmd+shift+z", |book: &mut Book, _| book.redo());
+    let window = window.sheet_for(
+        book.draft.as_ref(),
+        |book: &mut Book, _| book.draft = None,
+        |d| sheet(editor(book, d)).title(if d.id.is_some() { "Edit expense" } else { "New expense" }).width(420.0),
+    );
     layers((window, toasts(&book.toasts, |book: &mut Book| &mut book.toasts)))
 }
 

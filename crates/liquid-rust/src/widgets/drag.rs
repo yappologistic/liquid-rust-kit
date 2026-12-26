@@ -4,7 +4,7 @@ use std::any::{Any, type_name};
 use std::rc::Rc;
 
 use crate::view::wrap;
-use crate::{Animated, Corners, Cx, El, Env, OnChange, PaintCx, Rect, Spring, Widget};
+use crate::{Animated, Corners, Cx, El, Env, Id, OnChange, PaintCx, Rect, Spring, Widget, rect};
 
 /// What a view does when things are dragged about in the window.
 pub(crate) enum Part<S: 'static> {
@@ -20,10 +20,13 @@ pub(crate) struct Load<S: 'static> {
 }
 type PickUp<S> = Rc<dyn Fn(&S) -> Load<S>>;
 type Accepts<S> = Box<dyn Fn(&S, &dyn Any) -> bool>;
-type Take<S> = Box<dyn Fn(&mut S, &dyn Any, &mut Cx)>;
+/// The number is the place among the children, for targets that take things between them.
+type Take<S> = Box<dyn Fn(&mut S, &dyn Any, usize, &mut Cx)>;
 pub(crate) struct Target<S: 'static> {
     pub accepts: Accepts<S>,
     pub take: Take<S>,
+    /// It takes things between the children of the column in it.
+    pub between: bool,
     pub type_name: &'static str,
 }
 impl<S: 'static> Target<S> {
@@ -31,11 +34,24 @@ impl<S: 'static> Target<S> {
         Target {
             type_name: type_name::<T>(),
             accepts: Box::new(move |s, v| v.downcast_ref().is_some_and(|v| accepts(s, v))),
-            take: Box::new(move |s, v, cx| {
+            take: Box::new(move |s, v, _, cx| {
                 if let Some(v) = v.downcast_ref::<T>() {
                     take(s, v.clone(), cx);
                 }
             }),
+            between: false,
+        }
+    }
+    pub fn between<T: Clone + 'static>(f: impl Fn(&mut S, T, usize, &mut Cx) + 'static) -> Self {
+        Target {
+            type_name: type_name::<T>(),
+            accepts: Box::new(|_, v| v.is::<T>()),
+            take: Box::new(move |s, v, i, cx| {
+                if let Some(v) = v.downcast_ref::<T>() {
+                    f(s, v.clone(), i, cx);
+                }
+            }),
+            between: true,
         }
     }
 }
@@ -92,6 +108,69 @@ impl<S: 'static> Widget<S> for DropZone {
 }
 pub(crate) fn drop_zone<S: 'static>(v: El<S>, t: Target<S>) -> El<S> {
     El { part: Some(Part::Target(Rc::new(t))), ..wrap(v, DropZone) }
+}
+
+/// Where something would go in a column.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Place {
+    /// How many children come before it, without the one on its way.
+    pub index: usize,
+    /// Where to draw a line, unless it would stay where it is.
+    pub line: Option<f32>,
+}
+/// Finds the place for what has been picked up from `source`, with the pointer at height `y`.
+pub(crate) fn place_at<S: 'static>(mut column: &El<S>, source: Id, y: f32) -> Place {
+    while let ([inner], true) = (&column.children[..], column.wraps) {
+        column = inner;
+    }
+    let all: Vec<&El<S>> = column.children.iter().filter(|c| !c.absent).collect();
+    let own = all.iter().position(|c| c.find(source).is_some());
+    let rects = |(i, c): (usize, &&El<S>)| (Some(i) != own).then(|| (i, c.node.window_rect()));
+    let others: Vec<(usize, Rect)> = all.iter().enumerate().filter_map(rects).collect();
+    let index = others.iter().filter(|(_, r)| r.center().y < y).count();
+    let before = index.checked_sub(1).map(|i| others[i]);
+    let after = others.get(index).copied();
+    let near = |other: Option<(usize, Rect)>| other.zip(own).is_some_and(|(o, own)| o.0.abs_diff(own) == 1);
+    let line = match (before, after) {
+        _ if near(before) || near(after) => None,
+        (Some(a), Some(b)) => Some((a.1.bottom() + b.1.y) / 2.0),
+        (Some(a), None) => Some(a.1.bottom() + 4.0),
+        (None, Some(b)) => Some(b.1.y - 4.0),
+        (None, None) => None,
+    };
+    Place { index, line }
+}
+
+/// Around a column that takes what is dropped between its children.
+pub(crate) struct DropColumn;
+#[derive(Default)]
+pub(crate) struct DropLine {
+    shown: Animated<f32>,
+    y: Animated<f32>,
+}
+impl<S: 'static> Widget<S> for DropColumn {
+    type State = DropLine;
+    fn paint(&mut self, st: &mut DropLine, cx: &mut PaintCx<S>) {
+        cx.paint_children();
+        let r = cx.bounds();
+        let here = cx.core.drop_target == Some(cx.id());
+        let line = cx.core.drop_place.filter(|_| here).and_then(|p| p.line);
+        if let Some(y) = line {
+            // It appears in its place, and glides on from there.
+            if st.shown.value() < 0.05 {
+                st.y.snap(y - r.y);
+            }
+            cx.animate(&mut st.y, y - r.y, Spring::SNAPPY);
+        }
+        let t = cx.fade(&mut st.shown, line.is_some() as u8 as f32, Spring::QUICK);
+        if t > 0.0 {
+            let (y, ink) = (cx.to_pixels(r.y + st.y.value()), cx.env().tint_ink().fade(t));
+            cx.scene.fill(rect(r.x, y - 1.5, r.w, 3.0), 1.5, ink);
+        }
+    }
+    fn hit_test(&self) -> bool {
+        true
+    }
 }
 /// Shows that something would land in `r`.
 pub(crate) fn light<S: 'static>(cx: &mut PaintCx<S>, r: Rect, shape: Corners, t: f32) {

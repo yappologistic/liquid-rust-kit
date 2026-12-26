@@ -1,8 +1,8 @@
 //! Layout containers.
 
 use crate::{
-    Align, Animated, Children, Color, Constraints, El, Insets, LayoutCx, PaintCx, Point, Rect, Size, Spring, View,
-    Widget, pt, rect, size,
+    Align, Animated, Children, Color, Constraints, El, Env, Event, EventCx, Insets, Key, LayoutCx, Modifiers, NamedKey,
+    PaintCx, Point, Rect, Size, Spring, View, Widget, pt, rect, size,
 };
 
 /// How children are spread along a row or column.
@@ -446,6 +446,33 @@ impl<S: 'static> Widget<S> for Grid {
     }
     fn paint(&mut self, st: &mut Reflow, cx: &mut PaintCx<S>) {
         st.paint(cx);
+    }
+    fn env(&self, env: &mut Env) {
+        env.grid = true;
+    }
+    /// The arrow keys go from cell to cell, unless what is inside uses them itself.
+    fn event(&mut self, st: &mut Reflow, cx: &mut EventCx<S>, e: &Event) {
+        let Event::KeyDown(k) = e else { return };
+        if k.mods != Modifiers::NONE || cx.core.key_taken {
+            return;
+        }
+        let line = st.columns as isize;
+        let by = match k.key {
+            Key::Named(NamedKey::ArrowLeft) => -1,
+            Key::Named(NamedKey::ArrowRight) => 1,
+            Key::Named(NamedKey::ArrowUp) => -line,
+            Key::Named(NamedKey::ArrowDown) => line,
+            _ => return,
+        };
+        let Some(at) = cx.focused_child() else { return };
+        // Past cells without anything to focus.
+        let mut next = at.checked_add_signed(by).filter(|i| *i < cx.children.len());
+        while let Some(i) = next {
+            if cx.enter_child(i) {
+                return cx.stop();
+            }
+            next = i.checked_add_signed(by).filter(|i| *i < cx.children.len());
+        }
     }
 }
 

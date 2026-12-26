@@ -303,11 +303,14 @@ fn remove(app: &mut Board, card: usize) {
 
 fn undo_button(app: &Board) -> El<Board> {
     icon_button(icons::UNDO_2, "Undo")
+        .hotkey("cmd+z")
         .on_press(|app: &mut Board, _| app.history.undo(&mut app.cards))
         .disabled(!app.history.can_undo())
-        .shortcut("cmd+z", |app: &mut Board, _| app.history.undo(&mut app.cards))
+        .el()
 }
 ```
+
+Where a few things can be deleted, a message with `.undo(..)` is enough, as the next section shows.
 
 ## Menus, sheets and messages
 
@@ -317,6 +320,7 @@ Whether something is open is part of your state:
 use liquid_rust::*;
 #[derive(Default)]
 struct App {
+    photo: Option<String>,
     asking: bool,
     toasts: Toasts<App>,
 }
@@ -327,9 +331,10 @@ fn view(app: &App, _: &ViewCx) -> El<App> {
         |app: &mut App, _| app.asking = false,
         || {
             dialog("Delete this photo?")
-                .message("This cannot be undone.")
+                .message("It is removed from all albums.")
                 .destructive_action("Delete", |app: &mut App, _| {
-                    app.toasts.push(toast("Deleted").kind(ToastKind::Success));
+                    let photo = app.photo.take();
+                    app.toasts.push(toast("Deleted").undo(move |app: &mut App, _| app.photo = photo.clone()));
                 })
                 .cancel("Keep")
         },
@@ -340,7 +345,8 @@ fn view(app: &App, _: &ViewCx) -> El<App> {
 
 `.sheet`, `.popover` and `.action_sheet` work the same way. `.sheet_for(app.draft.as_ref(), ..)`
 is open while there is something to edit, and hands it to the sheet. `menu_button`, `.context_menu`
-and `.tooltip` need no state.
+and `.tooltip` need no state. In a sheet, Enter presses the prominent button. What a message
+offers to undo can also be undone with Ctrl+Z, or ⌘Z on a Mac, even after the message has gone.
 
 ### The menus of an app
 
@@ -625,9 +631,11 @@ Controls bring their keys and their names along. What is left to you:
   that name.
 - Move the focus with `cx.focus(key)` when an action needs it, such as to the field that is
   wrong. After something is deleted, open or select what comes next, so that the keys go on.
+  Lists with `.on_delete(..)` do so themselves.
 - Say with `cx.announce(..)` what others only see, such as how many results there are.
-- Give actions a `.shortcut(..)`. F6 goes from pane to pane, and Ctrl+Tab from tab to tab,
-  without your help.
+- Give buttons a `.hotkey(..)`, which is shown when the pointer rests on them, and other
+  actions a `.shortcut(..)`. Ctrl+F goes to a search field, the arrow keys go through lists and
+  grids, F6 goes from pane to pane, and Ctrl+Tab from tab to tab, without your help.
 
 Small controls react to fingers in an area of 44 points, whatever their size.
 

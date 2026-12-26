@@ -32,6 +32,8 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 log = "0.4"
 # Text and elements are looked up by their hashes in every frame. Comes with `wgpu` anyway.
 foldhash = "0.2"
+# Puts letters and their accents together, for searching. Comes with `parley` anyway.
+icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
 # For the shadow of windows on X11. The same version as in winit.
 x11rb = { version = "0.13", features = ["shape", "xfixes", "xinput"] }
 # For the shadow of windows on Wayland. The same versions as in winit.

@@ -251,6 +251,30 @@ fn the_innermost_context_menu_wins() {
 }
 
 #[test]
+fn things_without_controls_offer_their_menu_to_the_keyboard() {
+    let mut h = harness(|_, _| {
+        let more = || menu([item("Copy"), item("Delete")]);
+        let photo = |name: &str| text("art").access_label(name).context_menu(more());
+        let mail = card(button("Reply")).context_menu(more());
+        column((grid(100.0, 8.0, [photo("Dusk"), photo("Dawn")]), mail)).el()
+    });
+    h.key(NamedKey::Tab);
+    let dusk = h.focused().unwrap();
+    assert_eq!((dusk.label.as_str(), dusk.node.has_popup()), ("Dusk", Some(accesskit::HasPopup::Menu)));
+    h.key(NamedKey::ArrowRight);
+    assert_eq!(h.focused().unwrap().label, "Dawn");
+    h.key(NamedKey::Enter);
+    h.settle();
+    h.screenshot("menu-by-enter");
+    h.key(NamedKey::Enter);
+    h.settle();
+    assert_eq!((h.state.log.as_slice(), h.focused().unwrap().label.as_str()), (&["Copy"][..], "Dawn"));
+    h.key(NamedKey::Tab);
+    assert_eq!(h.focused().unwrap().label, "Reply", "the menu is in reach from there");
+    assert!(h.nodes().iter().filter(|n| n.node.has_popup().is_some()).count() == 2);
+}
+
+#[test]
 fn menus_that_do_not_fit_scroll() {
     let many = || menu((0..60).map(|i| menu_item(format!("Item {i}"))));
     let mut h = harness(move |_, _| menu_button("Many", many()).position_in(Align::Center, Align::Center));
@@ -803,6 +827,47 @@ fn tooltips_wait_once_and_never_get_in_the_way() {
     assert!(!h.exists("First"), "keys hide it, too");
 }
 
+#[test]
+fn buttons_without_words_say_what_they_do() {
+    let mut h = harness(|_, _| {
+        let b = |i, name: &'static str| icon_button(i, name).on_press(move |s: &mut S, _| s.add(name));
+        let look = segmented([(0, icons::LIST, "List"), (1, icons::GRID_2X2, "Grid")], 0).icons_only();
+        let words = button("Save").on_press(|s: &mut S, _| s.add("Save"));
+        row((
+            b(icons::PLUS, "Add"),
+            b(icons::REPLY, "Reply").hotkey("ctrl+r"),
+            b(icons::TRASH, "Delete").tooltip("Moves it to the bin"),
+            b(icons::X, "Off").hotkey("ctrl+o").disabled(true),
+            words.hotkey("ctrl+s"),
+            look,
+        ))
+        .el()
+    });
+    let tip = |h: &mut Harness<S>, at: &str| {
+        h.move_to(pt(490.0, 390.0));
+        h.run(1.0);
+        h.move_to(center(h, at));
+        h.run(0.8);
+        let all = h.nodes().into_iter().filter(|n| n.role == accesskit::Role::Tooltip);
+        let all: Vec<_> = all.map(|n| (n.label.clone(), n.node.keyboard_shortcut().unwrap_or("").to_owned())).collect();
+        assert!(all.len() < 2, "{all:?}");
+        all.into_iter().next().unwrap_or_default()
+    };
+    let is = |label: &str, keys: &str| (label.to_owned(), keys.to_owned());
+    assert_eq!(tip(&mut h, "Add"), is("Add", ""));
+    assert_eq!(tip(&mut h, "Reply").0, "Reply");
+    h.screenshot("tooltip-shortcut");
+    assert!(tip(&mut h, "Reply").1.contains('R'));
+    assert_eq!(tip(&mut h, "Delete"), is("Moves it to the bin", ""), "the app knows better");
+    assert!(tip(&mut h, "Save").1.contains('S'), "a visible label need not be repeated");
+    assert_eq!(tip(&mut h, "Grid"), is("Grid", ""));
+    for keys in ["ctrl+r", "ctrl+o", "ctrl+s"] {
+        h.shortcut(keys);
+    }
+    assert_eq!(h.state.log, ["Reply", "Save"]);
+    assert!(h.get("Reply").node.keyboard_shortcut().is_some());
+}
+
 // ---- toasts --------------------------------------------------------------------
 
 fn with_toasts(s: &S) -> El<S> {
@@ -905,6 +970,35 @@ fn toasts_can_be_answered_or_swiped_away() {
     h.settle();
     h.click_label("Dismiss");
     assert!(h.state.toasts.is_empty());
+}
+
+#[test]
+fn what_toasts_are_about_can_be_undone_when_they_are_gone() {
+    let mut h = harness(|s, _| {
+        let page = text_field(Binding::new(String::new(), |_: &mut S, _, _| {})).label("Name");
+        layers((page, toasts(&s.toasts, |s: &mut S| &mut s.toasts)))
+    });
+    for name in ["one", "two", "three"] {
+        h.update(|s| {
+            s.toasts.push(toast(name).undo(move |s: &mut S, _| s.add(name)));
+        });
+    }
+    h.settle();
+    h.shortcut("cmd+z");
+    assert_eq!((&h.state.log[..], h.state.toasts.len()), (&["three"][..], 2), "the last one, and its toast goes");
+    h.run(30.0);
+    assert!(h.state.toasts.is_empty());
+    h.click_label("Name");
+    h.shortcut("cmd+z");
+    assert_eq!(h.state.log, ["three", "two"], "from a field that has nothing to undo, too");
+    h.update(|s| {
+        s.toasts.push(toast("four").undo(|s: &mut S, _| s.add("four")));
+    });
+    h.settle();
+    h.click_label("Undo");
+    h.shortcut("cmd+z");
+    h.shortcut("cmd+z");
+    assert_eq!(h.state.log, ["three", "two", "four", "one"], "each of them once");
 }
 
 #[test]
@@ -1012,7 +1106,7 @@ fn pictures() {
         h.resize(860.0, 621.0);
         h.settle();
         h.screenshot(&name("toasts"));
-        h.move_to(h.get("New").rect.center());
+        h.move_to(h.get("New wallpaper").rect.center());
         h.run(0.9);
         h.settle();
         h.screenshot(&name("tooltip"));

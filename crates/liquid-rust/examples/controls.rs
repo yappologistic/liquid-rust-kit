@@ -144,7 +144,7 @@ fn sound(app: &Home, cx: &ViewCx) -> El<Home> {
         cx,
         column((
             slider(0.0..=1.0, bind!(app.volume)).label("Volume").icons(icons::VOLUME, icons::VOLUME_2),
-            row((speakers.flex(1.0), row(bands).gap(4.0))).items(Align::Center),
+            row((speakers.flex(1.0), row(bands).gap(if cx.is_compact() { 0.0 } else { 4.0 }))).items(Align::Center),
         ))
         .gap(12.0),
     )
