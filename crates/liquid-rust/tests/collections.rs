@@ -1669,6 +1669,27 @@ fn older_messages_do_not_move_what_is_visible() {
 }
 
 #[test]
+fn the_menu_of_a_file_is_about_that_file() {
+    let mut h = Harness::with_size(Files::default(), 860.0, 560.0, example::view);
+    h.click_label("Documents");
+    let names: Vec<_> = h.state.files[..4].iter().map(|f| f.name()).collect();
+    let delete = |h: &mut Harness<Files>, name: &str| {
+        h.right_click(h.get(name).rect.center());
+        h.settle();
+        h.click_label("Delete");
+        h.settle();
+    };
+    h.click_label(&names[0]);
+    delete(&mut h, &names[1]);
+    assert!(h.exists(&names[0]) && !h.exists(&names[1]), "whatever else is selected");
+    // Or about all that are selected, if it is one of them.
+    h.click_label(&names[0]);
+    h.key_with(NamedKey::ArrowDown, Modifiers::SHIFT);
+    delete(&mut h, &names[2]);
+    assert!(!h.exists(&names[0]) && !h.exists(&names[2]) && h.exists(&names[3]));
+}
+
+#[test]
 fn a_file_is_renamed_in_its_row() {
     let mut h = Harness::with_size(Files::default(), 860.0, 560.0, example::view).scale(2.0);
     h.click_label("Documents");

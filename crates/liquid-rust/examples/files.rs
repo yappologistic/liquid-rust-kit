@@ -241,7 +241,13 @@ fn file_table(app: &Files) -> El<Files> {
         let id = app.files[i].id;
         menu([
             menu_item("Rename").shortcut("f2").on_select(move |app: &mut Files, cx| app.start_rename(id, cx)),
-            menu_item("Delete").destructive().on_select(|app: &mut Files, _| app.delete_selected()),
+            menu_item("Delete").destructive().on_select(move |app: &mut Files, _| {
+                // The menu of a row that is not selected is about that row alone.
+                if !app.selected.contains(&id) {
+                    app.selected = HashSet::from([id]);
+                }
+                app.delete_selected();
+            }),
         ])
     })
     .rows(|l| l.on_delete(|app: &mut Files, _| app.delete_selected()));
