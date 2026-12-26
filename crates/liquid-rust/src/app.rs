@@ -1345,8 +1345,9 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
             WindowEvent::Moved(_) => return w.note_place(),
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
                 let px = w.window.inner_size();
-                // Windows gives minimised windows no size at all.
-                let none = px.width == 0 || px.height == 0;
+                // Windows gives minimised windows no size at all, or that of the title bar that they
+                // once were on the desktop.
+                let none = px.width == 0 || px.height == 0 || cfg!(windows) && w.window.is_minimized() == Some(true);
                 if cfg!(windows) {
                     w.set_hidden(w.covered, none);
                 }
