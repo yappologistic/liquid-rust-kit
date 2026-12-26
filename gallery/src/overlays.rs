@@ -53,6 +53,7 @@ pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
                 10.0,
                 (
                     menu_button("Arrange", arrange),
+                    button("Commands").on_press(|a: &mut Gallery, _| a.finding = true),
                     icon_button(icons::INFO, "Help").tooltip("Tooltips wait a moment, then follow you quickly"),
                     icon_button(icons::BELL, "Alerts").tooltip("Like this"),
                 ),

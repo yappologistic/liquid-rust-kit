@@ -18,7 +18,7 @@ use crate::{
 
 /// The contents of a menu. Create one with [`menu`]. Cloning is cheap.
 pub struct Menu<S: 'static> {
-    items: Rc<[MenuItem<S>]>,
+    pub(super) items: Rc<[MenuItem<S>]>,
 }
 impl<S: 'static> Clone for Menu<S> {
     fn clone(&self) -> Self {
@@ -46,13 +46,13 @@ pub fn menu<S: 'static>(items: impl IntoIterator<Item = MenuItem<S>>) -> Menu<S>
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub(super) enum Kind {
     Item,
     Separator,
     Header,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Mark {
+pub(super) enum Mark {
     Check(bool),
     Radio(bool),
 }
@@ -60,16 +60,16 @@ enum Mark {
 /// One line of a [`Menu`]. Create one with [`menu_item`], [`menu_header`] or
 /// [`menu_separator`].
 pub struct MenuItem<S: 'static> {
-    kind: Kind,
-    label: String,
-    icon: Option<Icon>,
-    shortcut: Option<Shortcut>,
-    mark: Option<Mark>,
-    destructive: bool,
-    disabled: bool,
-    keep_open: bool,
-    action: Option<Action<S>>,
-    submenu: Option<Menu<S>>,
+    pub(super) kind: Kind,
+    pub(super) label: String,
+    pub(super) icon: Option<Icon>,
+    pub(super) shortcut: Option<Shortcut>,
+    pub(super) mark: Option<Mark>,
+    pub(super) destructive: bool,
+    pub(super) disabled: bool,
+    pub(super) keep_open: bool,
+    pub(super) action: Option<Action<S>>,
+    pub(super) submenu: Option<Menu<S>>,
 }
 
 /// Something that can be chosen from a menu.
@@ -171,7 +171,7 @@ impl<S: 'static> MenuItem<S> {
         self
     }
 
-    fn enabled(&self) -> bool {
+    pub(super) fn enabled(&self) -> bool {
         self.kind == Kind::Item && !self.disabled && self.submenu.as_ref().is_none_or(|m| !m.items.is_empty())
     }
     fn height(&self, m: &Metrics) -> f32 {
@@ -195,7 +195,7 @@ impl<S: 'static> Menu<S> {
             }
         }
     }
-    fn register(&self, cx: &mut BuildCx<S>) {
+    pub(super) fn register(&self, cx: &mut BuildCx<S>) {
         self.shortcuts(&mut |s, a| cx.shortcut(s.clone(), a.clone()));
     }
 }

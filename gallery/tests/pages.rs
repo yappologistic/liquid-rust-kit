@@ -110,7 +110,7 @@ fn what_opens_is_mirrored_in_right_to_left() {
             });
             p.check(&format!("{kind} {size}"));
         }
-        for opens in ["Arrange", "Sheet", "Popover", "Alert", "Actions", "With action"] {
+        for opens in ["Arrange", "Commands", "Sheet", "Popover", "Alert", "Actions", "With action"] {
             let mut p = Pair::new(Page::Overlays, w, h);
             p.both(|h| {
                 h.click_label(opens);
@@ -179,6 +179,26 @@ fn the_direction_can_be_switched() {
     assert_eq!(h.get("Sidebar").rect.x, 1120.0 - left.right());
     turn(&mut h);
     assert_eq!(h.get("Sidebar").rect, left);
+}
+
+#[test]
+fn the_palette_leads_to_every_page() {
+    let mut h = open(Page::Glass, 1120.0, 760.0).scale(2.0);
+    h.shortcut("cmd+k");
+    h.settle();
+    h.screenshot("gallery-palette");
+    h.type_text("lists");
+    h.key(NamedKey::Enter);
+    h.settle();
+    assert!(h.state.page == Page::Lists);
+    h.shortcut("cmd+k");
+    h.type_text("dark");
+    h.settle();
+    h.screenshot("gallery-palette-typed");
+    h.key(NamedKey::Enter);
+    h.shortcut("cmd+k");
+    h.settle();
+    h.screenshot("gallery-palette-dark");
 }
 
 #[test]

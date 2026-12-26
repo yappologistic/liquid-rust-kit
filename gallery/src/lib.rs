@@ -72,6 +72,7 @@ impl Page {
 pub struct Gallery {
     pub page: Page,
     show_sidebar: bool,
+    finding: bool,
     sidebar_width: f32,
     glass: glass::State,
     controls: controls::State,
@@ -90,6 +91,7 @@ impl Default for Gallery {
         Gallery {
             page: Page::default(),
             show_sidebar: true,
+            finding: false,
             sidebar_width: 224.0,
             glass: Default::default(),
             controls: Default::default(),
@@ -137,7 +139,19 @@ pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
         .full_bleed()
         .window_bar();
     let with_toasts = layers((split, toasts(&app.toasts, |app: &mut Gallery| &mut app.toasts)));
-    window_frame(with_toasts).shortcut("cmd+b", |app: &mut Gallery, _| app.show_sidebar = !app.show_sidebar)
+    window_frame(with_toasts).command_palette(bind!(app.finding), command_palette(commands(app)))
+}
+
+/// Everything that Cmd+K, or Ctrl+K, finds.
+fn commands(app: &Gallery) -> [(&'static str, Menu<Gallery>); 2] {
+    let pages = Page::ALL.map(|p| {
+        let open = move |app: &mut Gallery, _: &mut Cx| app.page = p;
+        menu_item(p.title()).icon(p.icon()).on_select(open)
+    });
+    let sidebar = menu_item("Sidebar").checked(app.show_sidebar).shortcut("cmd+b");
+    let sidebar = sidebar.on_select(|app: &mut Gallery, _| app.show_sidebar = !app.show_sidebar);
+    let looks = menu_item("Theme").icon(icons::SUN_MOON).submenu(settings::commands(app));
+    [("Go to", menu(pages)), ("View", menu([sidebar, looks]))]
 }
 
 /// The bar at the top of every page. Without a sidebar it has a button to bring it back.

@@ -13,6 +13,7 @@ pub mod menu;
 pub mod modifiers;
 pub mod navigation;
 pub mod outline;
+pub mod palette;
 pub mod progress;
 pub mod scroll;
 pub mod segmented;

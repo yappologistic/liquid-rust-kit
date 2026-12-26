@@ -334,6 +334,35 @@ fn view(app: &App, _: &ViewCx) -> El<App> {
 `.sheet`, `.popover` and `.action_sheet` work the same way. `menu_button`, `.context_menu`
 and `.tooltip` need no state.
 
+### A command palette
+
+An app with a menu bar can offer all its commands in a second way. Cmd+K, or Ctrl+K on Windows
+and Linux, opens a panel that finds them by a few letters:
+
+```rust
+use liquid_rust::*;
+struct App { finding: bool, dark: bool, notes: Vec<String> }
+
+fn menus(app: &App) -> [(&'static str, Menu<App>); 2] {
+    let new = menu_item("New note").icon(icons::FILE).shortcut("cmd+n");
+    let dark = menu_item("Dark mode").checked(app.dark);
+    [
+        ("File", menu([new.on_select(|app: &mut App, _| app.notes.push(String::new()))])),
+        ("View", menu([dark.on_select(|app: &mut App, _| app.dark = !app.dark)])),
+    ]
+}
+
+fn view(app: &App, _: &ViewCx) -> El<App> {
+    column((menu_bar(menus(app)), spacer()))
+        .command_palette(bind!(app.finding), command_palette(menus(app)))
+}
+```
+
+An app without a menu bar passes menus that are only made for the palette. Set `finding` to open
+it from a button as well, since not everyone knows the shortcut. The commands that were used last
+come first. Give the palette `.recent(bind!(app.recent))` and save that list to keep it for the
+next start.
+
 ## Long lists
 
 `lazy_list` and `table` only build the rows that are on screen, so a million rows scroll as

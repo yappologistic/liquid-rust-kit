@@ -12,6 +12,7 @@ use crate::widgets::drag::{Draggable, Target, drop_zone, source};
 use crate::widgets::menu::{ContextMenu, Picker};
 use crate::widgets::modifiers::*;
 use crate::widgets::navigation::BottomBar;
+use crate::widgets::palette::{self, CommandPalette};
 use crate::*;
 
 /// Anything that can appear in an interface.
@@ -393,6 +394,22 @@ pub trait View<S: 'static>: Sized {
         content: impl FnOnce() -> C,
     ) -> El<S> {
         present(self, open.then(|| Modal::Popover(content().into())), dismissed)
+    }
+    /// Lets the user find everything the app can do by typing, after pressing Cmd+K, or
+    /// Ctrl+K on Windows and Linux. `open` says whether the panel for it is there, so that a
+    /// button can open it as well. See [`command_palette`](crate::command_palette()).
+    ///
+    /// ```
+    /// # use liquid_rust::*;
+    /// # struct App { finding: bool }
+    /// # fn menus(app: &App) -> [(&'static str, Menu<App>); 1] { [("File", menu([menu_item("New")]))] }
+    /// # fn view(app: &App) -> impl View<App> {
+    /// let find = icon_button(icons::SEARCH, "Find a command").on_press(|app: &mut App, _| app.finding = true);
+    /// find.command_palette(bind!(app.finding), command_palette(menus(app)))
+    /// # }
+    /// ```
+    fn command_palette(self, open: impl Into<Binding<S, bool>>, palette: CommandPalette<S>) -> El<S> {
+        palette::present(self, open.into(), palette)
     }
     /// Interrupts the user with a question or message while `open` is true.
     /// `dismissed` runs for every way of closing it, after the button's own action.

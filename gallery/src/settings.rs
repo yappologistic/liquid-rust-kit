@@ -10,6 +10,15 @@ fn change(set: impl Fn(&mut Settings) + 'static) -> impl Fn(&mut Gallery, &mut C
     }
 }
 
+/// What the command palette offers.
+pub fn commands(app: &Gallery) -> Menu<Gallery> {
+    let looks = [("System", None), ("Light", Some(Appearance::Light)), ("Dark", Some(Appearance::Dark))];
+    let looks = looks.map(|(name, a)| {
+        menu_item(name).selected(app.settings.appearance == a).on_select(change(move |s| s.appearance = a))
+    });
+    menu(looks)
+}
+
 pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
     let (s, k) = (&app.settings, &cx.theme.colors);
     let appearance = segmented(
