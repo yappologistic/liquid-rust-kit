@@ -633,6 +633,7 @@ pub(crate) fn on_new_surface(env: &mut Env) {
     env.foreground = None;
     env.font = None;
     env.on_glass = true;
+    env.safe_area = Insets::ZERO;
 }
 
 /// One line of an open menu. The panel around it handles input.
@@ -1395,6 +1396,9 @@ impl<S: 'static, T: Clone + PartialEq + 'static> Widget<S> for Picker<S, T> {
         let mid = r.center().y;
         cx.scene.push_opacity(if env.disabled { 0.42 } else { 1.0 });
         cx.scene.fill(r, radius, k.tertiary_fill.mix(k.fill, hover * 0.4 + press * 0.6));
+        if env.theme.increase_contrast {
+            cx.scene.stroke(r, radius, 1.0, k.separator);
+        }
         let current = self.current().map(|i| &self.choices[i]);
         let mut x = r.x + PICKER_PAD;
         if let Some(i) = current.and_then(|c| c.icon) {

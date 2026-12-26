@@ -8,8 +8,8 @@ use std::rc::Rc;
 
 use crate::{
     AccessCx, Action, Animated, Color, Constraints, Corners, Cx, El, Env, Event, EventCx, Icon, Id, Insets, KeyEvent,
-    LayoutCx, NamedKey, OnChange, PaintCx, Point, PointerButton, PointerEvent, Rect, ScrollState, Size, Spring,
-    TextOptions, View, WheelEvent, WheelPhase, Widget, key_of, pt, rect, size,
+    LayoutCx, Modifiers, NamedKey, OnChange, PaintCx, Point, PointerButton, PointerEvent, Rect, ScrollState, Size,
+    Spring, TextOptions, View, WheelEvent, WheelPhase, Widget, key_of, pt, rect, size,
 };
 
 mod heights;
@@ -912,6 +912,12 @@ impl<S: 'static> ListBox<S> {
                     return cx.stop();
                 }
             }
+        }
+        if let Some(row) = st.cursor.and_then(|i| i.checked_sub(st.start))
+            && (k.is(NamedKey::ContextMenu) || (k.is(NamedKey::F10) && k.mods == Modifiers::SHIFT))
+        {
+            // The row may have a menu of its own.
+            return cx.offer_key(row, k);
         }
         let multiple = self.list.picker.as_ref().is_some_and(|p| p.multiple);
         let plain = !(k.mods.ctrl || k.mods.alt || k.mods.meta);

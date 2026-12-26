@@ -770,6 +770,17 @@ impl<S: 'static> EventCx<'_, S> {
             self.core.set_focus(Some(c.node.id), self.core.focus_visible);
         }
     }
+    /// Offers a key press to child `i` and what it consists of, although the focus is
+    /// here. Branches are not entered, since the key could be for any of them.
+    pub(crate) fn offer_key(&mut self, i: usize, k: &crate::KeyEvent) {
+        let Some(child) = self.children.get_mut(i) else { return };
+        let (mut path, mut el) = (Vec::new(), &*child);
+        while let [only] = &el.children[..] {
+            path.push(0);
+            el = only;
+        }
+        child.dispatch(&path, &Event::KeyDown(k.clone()), true, self.app, self.core, self.stopped);
+    }
     pub fn blur(&mut self) {
         if self.core.focus == Some(self.node.id) {
             self.core.set_focus(None, false);
