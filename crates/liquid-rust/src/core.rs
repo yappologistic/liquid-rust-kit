@@ -187,6 +187,8 @@ pub(crate) struct Core {
     /// The key being handled belongs to the text it was pressed in, even if that has no use
     /// for it, so it must not scroll.
     pub key_taken: bool,
+    /// What was pressed last can be dragged away.
+    pub can_carry: bool,
     pub proxy: Box<dyn Any>,
     /// The type of the app's state, for error messages.
     pub state_name: &'static str,
@@ -258,6 +260,7 @@ impl Core {
             state_name: type_name::<S>(),
             killed: String::new(),
             key_taken: false,
+            can_carry: false,
             settings: Settings::default(),
             system: SystemSettings::default(),
         }

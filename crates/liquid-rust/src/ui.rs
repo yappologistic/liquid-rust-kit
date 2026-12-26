@@ -89,6 +89,15 @@ const WHEEL_RESTS: f64 = 0.4;
 /// Seconds until a resting finger counts as a long press.
 const LONG_PRESS: f64 = 0.5;
 
+/// The picture that was there before light became dark, or the other way round.
+struct OldLook {
+    scene: Arc<Scene>,
+    clear: Color,
+    /// Where the new one spreads from.
+    from: Point,
+    left: Animated<f32>,
+}
+
 pub(crate) struct Ui<S: 'static> {
     pub core: Core,
     view: ViewFn<S>,
@@ -122,7 +131,7 @@ pub(crate) struct Ui<S: 'static> {
     theme: Rc<Theme>,
     /// What the window looked like before a change between light and dark, on which colour,
     /// and how much of that is left.
-    old_look: Option<(Arc<Scene>, Color, Animated<f32>)>,
+    old_look: Option<OldLook>,
 }
 
 impl<S: 'static> Ui<S> {
@@ -280,7 +289,11 @@ impl<S: 'static> Ui<S> {
             if self.theme.is_dark() != theme.is_dark() && self.root.is_some() {
                 let see_through = self.core.framed && self.core.round_corners;
                 let clear = if see_through { Color::TRANSPARENT } else { self.background() };
-                self.old_look = Some((Arc::new(std::mem::take(&mut self.scene)), clear, Animated::new(1.0)));
+                // From where the user asked for it, or like a curtain when the system did.
+                let asked = self.core.now - self.core.last_press < 0.5;
+                let from = self.pointer.filter(|_| asked).unwrap_or(pt(self.core.window.w / 2.0, 0.0));
+                let scene = Arc::new(std::mem::take(&mut self.scene));
+                self.old_look = Some(OldLook { scene, clear, from, left: Animated::new(1.0) });
             }
             self.theme = Rc::new(theme);
         }
@@ -531,11 +544,11 @@ impl<S: 'static> Ui<S> {
             r.2 = false;
         }
         let win = Rect::from_origin_size(Point::ZERO, self.core.window);
-        // Light turns into dark softly: the new look appears in place of the old one.
-        if let Some((old, clear, t)) = &mut self.old_look {
-            if self.core.animate(t, 0.0, Spring::new(0.35, 1.0), false) {
+        // Light turns into dark softly: the new look spreads over the old one.
+        if let Some(old) = &mut self.old_look {
+            if self.core.animate(&mut old.left, 0.0, Spring::new(0.55, 1.0), false) {
                 self.core.frame = true;
-                self.scene.dissolve(old, *clear, t.value());
+                self.scene.spread(&old.scene, old.clear, old.from, old.left.value());
             } else {
                 self.old_look = None;
             }

@@ -66,7 +66,7 @@ impl<S: 'static> Ui<S> {
 
     /// Notes what a press could drag.
     pub(super) fn offer_drag(&mut self, at: Point) {
-        self.offer = None;
+        (self.offer, self.core.can_carry) = (None, false);
         let Some(hit) = self.hits(at).into_iter().next() else { return };
         let all = self.along(&hit);
         let Some(i) = all.iter().rposition(|e| matches!(e.part, Some(Part::Source(_)))) else { return };
@@ -74,6 +74,7 @@ impl<S: 'static> Ui<S> {
         let busy = self.core.capture.is_some_and(|c| all[i + 1..].iter().any(|e| e.node.id == c));
         if !all[i].node.env.disabled && (!busy || self.core.soft_press) {
             self.offer = Some(Offer { source: all[i].node.id, at });
+            self.core.can_carry = true;
         }
     }
     /// Picks a view up once the pointer has gone far enough.

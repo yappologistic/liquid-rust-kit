@@ -312,7 +312,7 @@ impl<S: 'static> Widget<S> for RowBox<S> {
             _ if self.has_leading => {}
             Some(Leading::Tile(i, c)) => paint_tile(cx.scene, i, c, slot),
             Some(Leading::Icon(i, c)) => {
-                let c = c.filter(|_| env.foreground.is_none()).unwrap_or(env.foreground.unwrap_or(env.tint));
+                let c = c.filter(|_| env.foreground.is_none()).unwrap_or(env.foreground.unwrap_or(env.tint_ink()));
                 cx.scene.icon(i, Rect::from_center_size(slot.center(), Size::square(m.tile * 0.72 + 1.0)), 2.0, c);
             }
             None => {}
@@ -337,7 +337,7 @@ impl<S: 'static> Widget<S> for RowBox<S> {
             cx.scene.icon(icons::CHEVRON_RIGHT, Rect::from_center_size(at, Size::square(15.0)), 2.8, c);
         }
         if self.row.checked == Some(true) {
-            let c = env.foreground.unwrap_or(env.tint);
+            let c = env.foreground.unwrap_or(env.tint_ink());
             cx.scene.icon(
                 icons::CHECK,
                 Rect::from_center_size(pt(end - 8.0, r.center().y), Size::square(16.0)),

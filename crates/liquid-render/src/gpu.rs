@@ -206,7 +206,7 @@ struct Pyramid {
 struct Past {
     of: Arc<Scene>,
     size: (u32, u32),
-    bind: wgpu::BindGroup,
+    view: wgpu::TextureView,
 }
 
 struct CachedImage {
@@ -451,6 +451,7 @@ struct Pipes {
     glass_layout: wgpu::BindGroupLayout,
     blur_layout: wgpu::BindGroupLayout,
     blit_layout: wgpu::BindGroupLayout,
+    dissolve_layout: wgpu::BindGroupLayout,
     blit_shader: wgpu::ShaderModule,
     quad_shader: wgpu::ShaderModule,
 }
@@ -508,6 +509,7 @@ impl Pipes {
         );
         let blur_layout = layout("blur", &[buf_entry(0, false), tex_entry(1), samp_entry(2)]);
         let blit_layout = layout("blit", &[tex_entry(0)]);
+        let dissolve_layout = layout("dissolve", &[tex_entry(0), tex_entry(1), buf_entry(2, false)]);
 
         let common = concat!(include_str!("shaders/round.wgsl"), include_str!("shaders/common.wgsl"));
         let shader = |label, src: String| {
@@ -546,6 +548,7 @@ impl Pipes {
             glass_layout,
             blur_layout,
             blit_layout,
+            dissolve_layout,
             blit_shader,
             quad_shader,
         }
@@ -557,7 +560,8 @@ impl Pipes {
         pipeline(device, "blit", &[&self.blit_layout], &self.blit_shader, None, format, None)
     }
     fn dissolve_pipeline(&self, device: &wgpu::Device, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
-        pipeline(device, "dissolve", &[&self.blit_layout], &self.blit_shader, None, format, SHARE)
+        let shader = device.create_shader_module(wgpu::include_wgsl!("shaders/dissolve.wgsl"));
+        pipeline(device, "dissolve", &[&self.dissolve_layout], &shader, None, format, None)
     }
 }
 
@@ -570,14 +574,6 @@ const ADD: Option<wgpu::BlendState> = {
         operation: wgpu::BlendOperation::Add,
     };
     Some(wgpu::BlendState { color: sum, alpha: sum })
-};
-const SHARE: Option<wgpu::BlendState> = {
-    let part = wgpu::BlendComponent {
-        src_factor: wgpu::BlendFactor::Constant,
-        dst_factor: wgpu::BlendFactor::OneMinusConstant,
-        operation: wgpu::BlendOperation::Add,
-    };
-    Some(wgpu::BlendState { color: part, alpha: part })
 };
 
 fn instances(stride: usize, attributes: &[wgpu::VertexAttribute]) -> wgpu::VertexBufferLayout<'_> {
@@ -796,7 +792,7 @@ impl Renderer {
             let format = format.unwrap_or(surface.config.format);
             surface.dissolve = Some(self.gpu.pipes().dissolve_pipeline(&self.gpu.device, format));
         }
-        self.present(&mut enc, &view, scene, &surface.blit, surface.dissolve.as_ref(), &surface.border);
+        self.present(&mut enc, &view, (scene, scale), &surface.blit, surface.dissolve.as_ref(), &surface.border);
         self.gpu.queue.submit([enc.finish()]);
         before_present();
         self.gpu.queue.present_with_damage(tex, &self.changes_in(surface));
@@ -817,7 +813,7 @@ impl Renderer {
         &self,
         enc: &mut wgpu::CommandEncoder,
         view: &wgpu::TextureView,
-        scene: &Scene,
+        (scene, scale): (&Scene, f32),
         blit: &wgpu::RenderPipeline,
         dissolve: Option<&wgpu::RenderPipeline>,
         border: &Border,
@@ -831,7 +827,7 @@ impl Renderer {
         pass.set_bind_group(0, &t.blit, &[]);
         pass.draw(0..3, 0..1);
         if let Some(p) = dissolve {
-            self.show_past(&mut pass, p, scene);
+            self.show_past(&mut pass, p, scene, scale);
         }
         if let Some(s) = border.shadow.as_ref().filter(|_| at > 0) {
             let (w, h) = (t.width + 2 * at, t.height + 2 * at);
@@ -882,20 +878,22 @@ impl Renderer {
         let mut enc = gpu.device.create_command_encoder(&Default::default());
         self.draw(&mut enc, &b.scene, w, h, scale, b.clear);
         // That may itself have been about to take the place of something.
-        let texture = self.composed(&mut enc, &b.scene, w, h);
+        let texture = self.composed(&mut enc, &b.scene, w, h, scale);
         gpu.queue.submit([enc.finish()]);
         self.past = texture.map(|texture| {
             let view = texture.create_view(&Default::default());
-            let bind = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("past"),
-                layout: &gpu.pipes().blit_layout,
-                entries: &[entry(0, wgpu::BindingResource::TextureView(&view))],
-            });
-            Past { of: b.scene.clone(), size: (w, h), bind }
+            Past { of: b.scene.clone(), size: (w, h), view }
         });
     }
     /// A copy of the last frame with what is left of the past on top.
-    fn composed(&self, enc: &mut wgpu::CommandEncoder, scene: &Scene, w: u32, h: u32) -> Option<wgpu::Texture> {
+    fn composed(
+        &self,
+        enc: &mut wgpu::CommandEncoder,
+        scene: &Scene,
+        w: u32,
+        h: u32,
+        scale: f32,
+    ) -> Option<wgpu::Texture> {
         use wgpu::TextureUsages as U;
         let t = self.targets.as_ref()?;
         let texture = self.texture("past", (w, h), 1, U::COPY_SRC | U::COPY_DST);
@@ -904,19 +902,35 @@ impl Renderer {
         if scene.before.is_some() && self.past.is_some() {
             let pipe = self.gpu.pipes().dissolve_pipeline(&self.gpu.device, FORMAT);
             let view = texture.create_view(&Default::default());
-            self.show_past(&mut begin(enc, "past", &view, wgpu::LoadOp::Load), &pipe, scene);
+            self.show_past(&mut begin(enc, "past", &view, wgpu::LoadOp::Load), &pipe, scene, scale);
         }
         Some(texture)
     }
-    fn show_past(&self, pass: &mut wgpu::RenderPass<'_>, pipe: &wgpu::RenderPipeline, scene: &Scene) {
-        let (Some(b), Some(p)) = (&scene.before, &self.past) else { return };
+    fn show_past(&self, pass: &mut wgpu::RenderPass<'_>, pipe: &wgpu::RenderPipeline, scene: &Scene, scale: f32) {
+        let (Some(b), Some(p), Some(t)) = (&scene.before, &self.past, &self.targets) else { return };
         if !Arc::ptr_eq(&p.of, &b.scene) {
             return;
         }
-        let left = b.left as f64;
+        let wipe = b.wipe(p.size.0 as f32, p.size.1 as f32, scale);
+        let device = &self.gpu.device;
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("wipe"),
+            size: size_of_val(&wipe) as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.gpu.queue.write_buffer(&buffer, 0, bytemuck::cast_slice(&wipe));
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("dissolve"),
+            layout: &self.gpu.pipes().dissolve_layout,
+            entries: &[
+                entry(0, wgpu::BindingResource::TextureView(&p.view)),
+                entry(1, wgpu::BindingResource::TextureView(&t.scene_view)),
+                entry(2, buffer.as_entire_binding()),
+            ],
+        });
         pass.set_pipeline(pipe);
-        pass.set_blend_constant(wgpu::Color { r: left, g: left, b: left, a: left });
-        pass.set_bind_group(0, &p.bind, &[]);
+        pass.set_bind_group(0, &bind, &[]);
         pass.draw(0..3, 0..1);
     }
     fn wait(&self) -> Result<(), GpuError> {
@@ -943,7 +957,7 @@ impl Renderer {
         self.keep_past(scene, width, height, scale);
         let mut enc = self.gpu.device.create_command_encoder(&Default::default());
         self.draw(&mut enc, scene, width, height, scale, clear);
-        let composed = scene.before.as_ref().and_then(|_| self.composed(&mut enc, scene, width, height));
+        let composed = scene.before.as_ref().and_then(|_| self.composed(&mut enc, scene, width, height, scale));
         self.gpu.queue.submit([enc.finish()]);
         self.read_back(composed.as_ref(), width, height, row as u32)
     }
@@ -2072,7 +2086,7 @@ mod tests {
                 b.set_shadow(&gpu, FORMAT, size, 14.0, k, strength);
                 let t = r.texture("window", size, 1, wgpu::TextureUsages::COPY_SRC);
                 let mut enc = gpu.device.create_command_encoder(&Default::default());
-                r.present(&mut enc, &t.create_view(&Default::default()), &s, &blit, None, &b);
+                r.present(&mut enc, &t.create_view(&Default::default()), (&s, k), &blit, None, &b);
                 gpu.queue.submit([enc.finish()]);
                 r.read_back(Some(&t), size.0, size.1, (size.0 * 4).next_multiple_of(256)).unwrap()
             };
@@ -2119,6 +2133,7 @@ mod tests {
             include_str!("shaders/glass.wgsl"),
             include_str!("shaders/blur.wgsl"),
             include_str!("shaders/blit.wgsl"),
+            include_str!("shaders/dissolve.wgsl"),
             include_str!("shaders/shadow.wgsl"),
         ] {
             let mut words = source.split(|c: char| !c.is_alphanumeric() && c != '_');
