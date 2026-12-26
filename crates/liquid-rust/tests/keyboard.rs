@@ -276,6 +276,17 @@ fn f6_goes_from_pane_to_pane() {
     assert_eq!(there, ["Inbox", "New", "One", "Inbox"]);
     let back: Vec<_> = (0..3).map(|_| path(Modifiers::SHIFT)).collect();
     assert_eq!(back, ["One", "New", "Inbox"]);
+    // Between the sidebar and the page, it goes on and not back to where it began.
+    h.key(NamedKey::Tab);
+    assert_eq!(h.focused().unwrap().role, accesskit::Role::Splitter);
+    h.key(NamedKey::F6);
+    assert_eq!(h.focused().unwrap().label, "New");
+    // Each keeps its place.
+    h.key(NamedKey::F6);
+    h.key(NamedKey::Tab);
+    h.key(NamedKey::F6);
+    h.key_with(NamedKey::F6, Modifiers::SHIFT);
+    assert_eq!(h.focused().unwrap().label, "Two");
 }
 
 #[test]
@@ -314,4 +325,86 @@ fn what_opens_with_a_double_click_opens_with_enter() {
     assert_eq!(h.state.log, ["open", "open"]);
     h.key(NamedKey::Tab);
     assert_eq!(h.focused().unwrap().label, "Inside");
+}
+
+#[test]
+fn enter_presses_the_main_button_of_a_sheet() {
+    let mut h = Harness::with_size(S::default(), 800.0, 600.0, |s: &S, _| {
+        let form = column((
+            text_field(bind!(s.text)).label("Name"),
+            text_editor(bind!(s.text)).label("About"),
+            button("Cancel").on_press(|s: &mut S, _| s.log.push("cancel")),
+            button("Save").prominent().disabled(s.text.is_empty()).on_press(|s: &mut S, _| s.log.push("save")),
+        ));
+        let open = button("Open").prominent().on_press(|s: &mut S, _| s.open = true);
+        open.sheet(s.open, |s: &mut S, _| s.open = false, move || sheet(form))
+    });
+    h.key(NamedKey::Enter);
+    assert!(!h.state.open, "outside of sheets it has to have the focus");
+    h.click_label("Open");
+    h.settle();
+    assert_eq!(h.focused().unwrap().label, "Name");
+    h.key(NamedKey::Enter);
+    assert!(h.state.log.is_empty(), "disabled");
+    h.type_text("Ada");
+    h.key(NamedKey::Enter);
+    assert_eq!(h.state.log, ["save"]);
+    h.key_with(NamedKey::Tab, Modifiers::SHIFT);
+    h.key_with(NamedKey::Tab, Modifiers::SHIFT);
+    assert_eq!(h.focused().unwrap().label, "Cancel");
+    h.key(NamedKey::Enter);
+    assert_eq!(h.state.log, ["save", "cancel"], "the focused button comes first");
+    h.click_label("About");
+    h.key(NamedKey::Enter);
+    assert!(h.state.log.len() == 2 && h.state.text.contains('\n'), "a new line");
+}
+
+#[test]
+fn searching_needs_no_mouse() {
+    let mut h = window(|s, _| {
+        let fruit = ["Apple", "Banana", "Cherry"].into_iter().filter(|f| f.to_lowercase().contains(&s.text));
+        let found: std::rc::Rc<[&str]> = fruit.collect();
+        let rows = found.clone();
+        let list = lazy_list(found.len(), move |_: &S, i| text(rows[i]));
+        let pick = Binding::new(None::<usize>, move |s: &mut S, i: Option<usize>, _| s.log.push(found[i.unwrap()]));
+        let kinds = segmented([(0, "All"), (1, "Ripe")], Binding::new(0, |s: &mut S, _, _| s.log.push("kind")));
+        column((search_field(bind!(s.text)), kinds, list.label("Fruit").selection(pick).height(100.0))).el()
+    });
+    h.shortcut("cmd+f");
+    h.type_text("an");
+    assert_eq!(h.state.text, "an");
+    h.key(NamedKey::ArrowDown);
+    assert_eq!((h.focused().unwrap().label.as_str(), &h.state.log[..]), ("Fruit", &["Banana"][..]));
+    h.shortcut("cmd+f");
+    h.type_text("c");
+    assert_eq!(h.state.text, "c", "what was there is selected");
+    h.key(NamedKey::ArrowUp);
+    assert_eq!(h.focused().unwrap().role, accesskit::Role::SearchInput);
+}
+
+#[test]
+fn arrow_keys_go_through_a_grid() {
+    let mut h = window(|_, _| {
+        let cell = |i: usize| match i {
+            4 => text("Only text").el(),
+            _ => button(format!("{i}")).on_press(|_: &mut S, _| {}).el(),
+        };
+        scroll(column((button("Before"), grid_columns(3, 8.0, (0..9).map(cell)), lines(50)))).el()
+    });
+    h.key(NamedKey::Tab);
+    h.key(NamedKey::Tab);
+    let mut go = |keys: &[NamedKey]| {
+        keys.iter().for_each(|k| h.key(*k));
+        h.focused().unwrap().label
+    };
+    use NamedKey::*;
+    assert_eq!(go(&[ArrowRight]), "1");
+    assert_eq!(go(&[ArrowDown]), "7", "past what cannot be focused");
+    assert_eq!(go(&[ArrowLeft, ArrowUp]), "3");
+    assert_eq!(go(&[ArrowLeft]), "2", "on to the line before");
+    assert_eq!(go(&[ArrowDown, ArrowDown]), "8");
+    assert_eq!(scrolled(&h), 0.0);
+    h.key(ArrowDown);
+    h.settle();
+    assert!(scrolled(&h) > 0.0, "nothing below, so it scrolls");
 }

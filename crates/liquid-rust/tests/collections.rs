@@ -483,21 +483,70 @@ fn typing_selects_a_row_that_begins_with_it() {
 
 #[test]
 fn the_keyboard_goes_on_where_rows_were_deleted() {
-    let mut h = harness(items(100), |s, _| by_key(s).on_delete(|s, _| s.items.retain(|i| !s.keys.contains(i))).el());
+    let gone = |s: &mut S| s.items.retain(|i| !s.keys.contains(i));
+    let mut h = harness(items(100), |s, _| by_key(s).el());
     click_with(&mut h, "item 5", Modifiers::NONE);
     click_with(&mut h, "item 7", Modifiers::SHIFT);
-    h.key(NamedKey::Delete);
+    h.update(gone);
     h.settle();
     assert!(!h.exists("item 5") && marked(&h).is_empty());
     h.key(NamedKey::ArrowDown);
     assert_eq!(keys(&h), [8], "the one that took their place");
-    h.key(NamedKey::Delete);
+    h.update(gone);
     h.key(NamedKey::ArrowUp);
     assert_eq!(keys(&h), [4]);
     h.key(NamedKey::End);
-    h.key(NamedKey::Delete);
+    h.update(gone);
     h.key(NamedKey::ArrowDown);
     assert_eq!(keys(&h), [98], "or the last one");
+}
+
+#[test]
+fn the_delete_key_leaves_the_next_row_selected() {
+    let mut h = harness(items(100), |s, _| by_key(s).on_delete(|s, _| s.items.retain(|i| !s.keys.contains(i))).el());
+    click_with(&mut h, "item 5", Modifiers::NONE);
+    click_with(&mut h, "item 7", Modifiers::SHIFT);
+    h.key(NamedKey::Delete);
+    h.step(1.0 / 60.0);
+    assert_eq!((keys(&h), marked(&h)), (vec![8], vec!["item 8".to_owned()]), "at once");
+    h.key(NamedKey::Delete);
+    h.key(NamedKey::Delete);
+    h.key(NamedKey::ArrowDown);
+    assert_eq!(keys(&h), [11]);
+    h.key(NamedKey::End);
+    h.key(NamedKey::Delete);
+    assert_eq!(keys(&h), [98], "or the last one");
+    // Only a deletion does this. A search leaves the selection alone.
+    h.update(|s| s.items.truncate(20));
+    h.settle();
+    assert_eq!(keys(&h), [98]);
+
+    // Without keys, and with an app that asks first.
+    let mut h = harness(items(5), |s, _| {
+        let delete = |s: &mut S, _: &mut Cx| {
+            s.items.remove(s.one.take().unwrap());
+            s.flag = false;
+        };
+        let list = lazy_list(s.items.len(), |app: &S, i| text(label(app, i)).height(30.0));
+        list.selection(bind!(s.one)).on_delete(|s, _| s.flag = true).alert(
+            s.flag,
+            |s: &mut S, _| s.flag = false,
+            || dialog("Delete it?").destructive_action("Delete", delete).cancel("Keep"),
+        )
+    });
+    click_with(&mut h, "item 4", Modifiers::NONE);
+    h.key(NamedKey::Delete);
+    h.settle();
+    h.click_label("Delete");
+    h.settle();
+    assert_eq!((h.state.items.len(), h.state.one), (4, Some(3)));
+    h.key(NamedKey::Delete);
+    h.settle();
+    h.click_label("Keep");
+    h.settle();
+    h.update(|s| s.items.truncate(1));
+    h.settle();
+    assert_eq!(h.state.one, Some(3), "nothing was deleted");
 }
 
 #[test]
@@ -885,14 +934,21 @@ fn tables_sort_from_their_header() {
     assert_eq!(h.state.sort, Some(TableSort { column: 1, descending: false }));
     h.click_label("Half");
     assert_eq!(h.state.sort.unwrap().column, 1, "not sortable");
-    // Titles are reachable by keyboard.
-    h.key_with(NamedKey::Tab, Modifiers::NONE);
-    h.key(NamedKey::Tab);
-    while h.focused().unwrap().label != "Name" {
+    // For the keyboard, the titles are one stop.
+    let mut stops = Vec::new();
+    for _ in 0..3 {
         h.key(NamedKey::Tab);
+        stops.push(h.focused().unwrap().label);
     }
+    assert_eq!(stops, ["Numbers", "Twice", "Numbers"], "at the column that the rows are sorted by");
+    h.key(NamedKey::Tab);
+    h.key(NamedKey::ArrowRight);
+    assert_eq!(h.focused().unwrap().label, "Twice", "the last one that can be sorted");
+    h.key(NamedKey::ArrowLeft);
     h.key(NamedKey::Space);
     assert_eq!(h.state.sort, Some(TableSort { column: 0, descending: false }));
+    h.key(NamedKey::ArrowDown);
+    assert_eq!(h.focused().unwrap().label, "Numbers", "and down to the rows");
 }
 
 #[test]
@@ -941,11 +997,24 @@ fn columns_are_resized_and_scroll_sideways_when_they_do_not_fit() {
     h.settle();
     assert_eq!((h.get("Name").rect.x, cell(&h)), (x - 50.0, 14.0 - 50.0));
     // The keyboard and assistive technology can resize as well.
-    while h.focused().is_none_or(|f| f.label != "Twice") {
-        h.key(NamedKey::Tab);
-    }
+    go_to_title(&mut h, "Twice");
     h.key_with(NamedKey::ArrowLeft, Modifiers::SHIFT);
     assert_eq!(h.get("Twice").rect.w, 264.0);
+}
+
+/// The Tab key goes to the titles, and the arrow keys from one to the next.
+fn go_to_title(h: &mut Harness<S>, title: &str) {
+    while h.focused().is_none_or(|f| f.role != Role::ColumnHeader) {
+        h.key(NamedKey::Tab);
+    }
+    h.key(NamedKey::ArrowLeft);
+    h.key(NamedKey::ArrowLeft);
+    for _ in 0..2 {
+        if h.focused().unwrap().label != title {
+            h.key(NamedKey::ArrowRight);
+        }
+    }
+    assert_eq!(h.focused().unwrap().label, title);
 }
 
 fn movable_table(app: &S) -> El<S> {
@@ -1001,9 +1070,7 @@ fn columns_are_moved_by_dragging_their_titles() {
     assert_eq!(h.get("Name").rect.w, w - 20.0, "it keeps its width");
 
     // With the keyboard, and the focus goes along.
-    while h.focused().is_none_or(|f| f.label != "Name") {
-        h.key(NamedKey::Tab);
-    }
+    go_to_title(&mut h, "Name");
     let alt = Modifiers { alt: true, ..Modifiers::NONE };
     h.key_with(NamedKey::ArrowLeft, alt);
     h.key_with(NamedKey::ArrowLeft, alt);
@@ -1311,7 +1378,7 @@ fn the_example_works() {
     assert!(h.exists("1,200 files"), "focus is still in the sidebar");
     h.click(pt(500.0, 200.0));
     h.key(NamedKey::Delete);
-    assert!(h.exists("1,199 files"));
+    assert!(h.exists("1 of 1,199 files selected"), "the next one, for what comes now");
     for page in ["List", "Options", "Table"] {
         h.click_label(page);
     }
@@ -1607,8 +1674,11 @@ fn a_file_is_renamed_in_its_row() {
     h.click_label("Documents");
     let name = h.state.files[1].name();
     h.click_label(&name);
+    let below = h.state.files[2].name();
+    let y = h.get(&below).rect.y;
     h.key(NamedKey::F2);
     h.settle();
+    assert_eq!(h.get(&below).rect.y, y, "the rows below stay where they are");
     assert_eq!(h.focused().unwrap().label, "New name");
     h.screenshot("files-rename");
     // The ending is not selected.

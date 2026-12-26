@@ -54,7 +54,7 @@ impl<S: 'static> Ui<S> {
         self.drag.as_ref().is_some_and(|d| d.way == Way::Held)
     }
     /// The element at the end of `path` and those around it, from the outside in.
-    fn along(&self, (layer, path): &(Layer, Vec<usize>)) -> Vec<&El<S>> {
+    pub(super) fn along(&self, (layer, path): &(Layer, Vec<usize>)) -> Vec<&El<S>> {
         let mut el = self.tree(*layer);
         let mut all: Vec<_> = el.into_iter().collect();
         for i in path {

@@ -161,6 +161,8 @@ pub(crate) struct Ui<S: 'static> {
     old_look: Option<OldLook>,
     /// Everything the last frame was painted for that no element is told about.
     painted_in: Option<Circumstances>,
+    /// Panes of the window that F6 has left, and what had the focus in them.
+    left_panes: Vec<(Id, Id)>,
 }
 
 impl<S: 'static> Ui<S> {
@@ -194,6 +196,7 @@ impl<S: 'static> Ui<S> {
             chosen_by: None,
             old_look: None,
             painted_in: None,
+            left_panes: Vec::new(),
         }
     }
     pub fn needs_frame(&self) -> bool {
@@ -282,6 +285,9 @@ impl<S: 'static> Ui<S> {
             self.after_layout(app);
             if rebuilt {
                 self.tell_lost(app);
+            }
+            if std::mem::take(&mut self.core.before_paint) {
+                self.run_timers(app);
             }
         }
         if let Some((id, r)) = self.core.reveal.take()
@@ -1578,7 +1584,7 @@ impl<S: 'static> Ui<S> {
         let alt = e.is(NamedKey::Alt);
         if pressed {
             self.alt_tap = alt;
-            self.core.key_taken = false;
+            (self.core.key_taken, self.core.leaves_search) = (false, false);
             self.core.last_press = self.core.now;
             self.core.frame = true;
         }
@@ -1617,38 +1623,60 @@ impl<S: 'static> Ui<S> {
         if e.is(NamedKey::F6) && !e.mods.ctrl && !e.mods.alt && !e.mods.meta {
             return self.next_pane(e.mods.shift);
         }
+        if self.core.leaves_search && self.enter_list(app, &e) {
+            return;
+        }
         // A sheet has to be answered first.
         let command = window_command(&e).filter(|c| *c != Command::CloseWindow || self.modal().is_none());
         if cfg!(target_os = "macos") && command.is_some() {
             self.core.commands.extend(command);
-        } else if !self.core.key_taken {
-            self.scroll_by_key(app, &e);
+        } else if !self.core.key_taken
+            && !self.scroll_by_key(app, &e)
+            && self.core.focus.is_none()
+            && (e.is(NamedKey::ArrowDown) || e.is(NamedKey::ArrowUp))
+        {
+            // Such as in a window that has just opened.
+            self.enter_list(app, &e);
         }
+    }
+
+    /// Uses a key in the first list after what has the focus, such as a search field.
+    fn enter_list(&mut self, app: &mut S, e: &KeyEvent) -> bool {
+        let order = self.tab_order();
+        let from = order.iter().position(|id| self.core.focus == Some(*id)).map_or(0, |i| i + 1);
+        // Without a place to go on from, the one in the middle is more likely meant than others.
+        let middles = if from == 0 { self.middles() } else { Vec::new() };
+        let is_list = |id: &Id| self.find(*id).is_some_and(|el| el.w.follows_search());
+        let mut all = order[from..].iter().copied().filter(is_list);
+        let is_middle = |id: &Id| middles.iter().any(|at| self.along(at).iter().any(|el| el.node.id == *id));
+        let Some(list) = all.clone().find(is_middle).or_else(|| all.next()) else { return false };
+        self.core.set_focus(Some(list), true);
+        self.send(app, list, &Event::KeyDown(e.clone()), false)
     }
 
     /// Scrolls what is around the focus or, if there is no such thing, what is in the middle
     /// of the window or of the panel in front.
-    fn scroll_by_key(&mut self, app: &mut S, e: &KeyEvent) {
-        let Some(step) = ScrollStep::of(e, cfg!(target_os = "macos")) else { return };
+    fn scroll_by_key(&mut self, app: &mut S, e: &KeyEvent) -> bool {
+        let Some(step) = ScrollStep::of(e, cfg!(target_os = "macos")) else { return false };
         let e = Event::Scroll(step);
         if let Some(at) = self.core.focus.and_then(|f| self.locate(f))
             && self.dispatch(app, &at, &e, true)
         {
-            return;
+            return true;
         }
+        self.middles().iter().any(|at| self.dispatch(app, at, &e, true))
+    }
+    /// What is in the middle of the window, or of the panel in front.
+    fn middles(&mut self) -> Vec<(Layer, Vec<usize>)> {
         let touch = std::mem::replace(&mut self.core.pointer_is_touch, false);
-        let middles: Vec<_> = self
+        let middles = self
             .reachable()
             .into_iter()
             .filter_map(|l| Some((l, self.tree(l)?.node.window_rect().center())))
             .flat_map(|(l, p)| self.hits(p).into_iter().filter(move |h| h.0 == l))
             .collect();
         self.core.pointer_is_touch = touch;
-        for at in middles {
-            if self.dispatch(app, &at, &e, true) {
-                break;
-            }
-        }
+        middles
     }
 
     /// How often a button was pressed in a row.
@@ -1712,25 +1740,38 @@ impl<S: 'static> Ui<S> {
 
     /// Moves the focus to the next sidebar, toolbar or page, past all that is in this one.
     fn next_pane(&mut self, back: bool) {
-        // Where each stop of the Tab key is, without the ones between panes.
-        let stops: Vec<_> = self.tab_order().into_iter().filter_map(|id| Some((self.pane_of(id)?, id))).collect();
+        let order = self.tab_order();
+        let from = self.core.focus.or(self.tab_from);
+        // The first stop of the Tab key in each, how many come before it, and where in between
+        // the focus is.
         let mut panes: Vec<(Id, Id)> = Vec::new();
-        for s in stops {
-            if panes.iter().all(|p| p.0 != s.0) {
-                panes.push(s);
+        let mut before = 0;
+        for id in &order {
+            if Some(*id) == from {
+                before = panes.len();
+            }
+            if let Some(pane) = self.pane_of(*id).filter(|pane| panes.iter().all(|p| p.0 != *pane)) {
+                panes.push((pane, *id));
             }
         }
         let n = panes.len();
-        let now = self.core.focus.or(self.tab_from).and_then(|f| self.pane_of(f));
-        let next = match now.and_then(|now| panes.iter().position(|p| p.0 == now)) {
+        let now = from.and_then(|f| Some((self.pane_of(f)?, f)));
+        let next = match now.and_then(|now| panes.iter().position(|p| p.0 == now.0)) {
+            _ if n == 0 => return,
             Some(i) if back => (i + n - 1) % n,
             Some(i) => (i + 1) % n,
-            None if back => n.saturating_sub(1),
-            None => 0,
+            // At what separates two of them, such as the handle of a sidebar.
+            None if back => (before + n - 1) % n,
+            None => before % n,
         };
-        if let Some((_, stop)) = panes.get(next) {
-            self.core.set_focus(Some(*stop), true);
+        if let Some(now) = now {
+            self.left_panes.retain(|p| p.0 != now.0);
+            self.left_panes.push(now);
         }
+        // It goes on where it was.
+        let (pane, first) = panes[next];
+        let last = self.left_panes.iter().find(|p| p.0 == pane && order.contains(&p.1));
+        self.core.set_focus(Some(last.map_or(first, |p| p.1)), true);
     }
     fn pane_of(&self, id: Id) -> Option<Id> {
         let (layer, path) = self.locate(id)?;
