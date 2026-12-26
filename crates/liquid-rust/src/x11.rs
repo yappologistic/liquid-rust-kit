@@ -1,0 +1,166 @@
+//! What winit does not cover on X11: whether there is a compositor, and a margin around a
+//! window that belongs to its shadow.
+
+use std::sync::Arc;
+
+use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use winit::window::Window;
+use x11rb::connection::Connection;
+use x11rb::protocol::Event;
+use x11rb::protocol::shape::{ConnectionExt as _, SK, SO};
+use x11rb::protocol::xfixes::{ConnectionExt as _, SelectionEventMask};
+use x11rb::protocol::xproto::{
+    Atom, AtomEnum, ChangeWindowAttributesAux, ClipOrdering, ConnectionExt as _, EventMask, PropMode, Rectangle,
+};
+use x11rb::rust_connection::RustConnection;
+use x11rb::wrapper::ConnectionExt as _;
+
+x11rb::atom_manager! {
+    Atoms: AtomsCookie {
+        _GTK_EDGE_CONSTRAINTS,
+        _GTK_FRAME_EXTENTS,
+        _NET_SUPPORTED,
+        _NET_SUPPORTING_WM_CHECK,
+        _NET_WM_STATE,
+        _NET_WM_STATE_MAXIMIZED_HORZ,
+        _NET_WM_STATE_MAXIMIZED_VERT,
+    }
+}
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+/// A connection of its own next to that of winit.
+pub(crate) struct X11 {
+    conn: Arc<RustConnection>,
+    root: u32,
+    /// The compositor owns this selection.
+    compositor: Atom,
+    atoms: Atoms,
+}
+
+impl X11 {
+    /// Calls `tell` from another thread whenever one of the answers below may have changed,
+    /// until it returns false.
+    pub fn open(tell: impl Fn() -> bool + Send + 'static) -> Option<X11> {
+        let open = || -> Result<X11> {
+            let (conn, screen) = x11rb::connect(None)?;
+            let root = conn.setup().roots[screen].root;
+            let atoms = Atoms::new(&conn)?.reply()?;
+            let compositor = conn.intern_atom(false, format!("_NET_WM_CM_S{screen}").as_bytes())?.reply()?.atom;
+            conn.shape_query_version()?.reply()?;
+            conn.xfixes_query_version(2, 0)?.reply()?;
+            use SelectionEventMask as M;
+            let any = M::SET_SELECTION_OWNER | M::SELECTION_WINDOW_DESTROY | M::SELECTION_CLIENT_CLOSE;
+            conn.xfixes_select_selection_input(root, compositor, any)?;
+            let conn = Arc::new(conn);
+            let x = X11 { conn: conn.clone(), root, compositor, atoms };
+            x.listen(root)?;
+            let of_interest = [
+                atoms._GTK_EDGE_CONSTRAINTS,
+                atoms._NET_SUPPORTED,
+                atoms._NET_SUPPORTING_WM_CHECK,
+                atoms._NET_WM_STATE,
+            ];
+            std::thread::Builder::new().name("window manager".into()).spawn(move || {
+                while let Ok(e) = conn.wait_for_event() {
+                    let matters = match e {
+                        Event::PropertyNotify(e) => of_interest.contains(&e.atom),
+                        Event::XfixesSelectionNotify(_) => true,
+                        _ => false,
+                    };
+                    if matters && !tell() {
+                        break;
+                    }
+                }
+            })?;
+            Ok(x)
+        };
+        open().inspect_err(|e| log::warn!("windows get no shadow: {e}")).ok()
+    }
+
+    fn listen(&self, window: u32) -> Result<()> {
+        let mask = ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE);
+        self.conn.change_window_attributes(window, &mask)?;
+        self.conn.flush()?;
+        Ok(())
+    }
+    fn atoms_in(&self, window: u32, property: Atom) -> Vec<Atom> {
+        let read = || -> Result<Vec<u32>> {
+            let r = self.conn.get_property(false, window, property, AtomEnum::ANY, 0, 4096)?.reply()?;
+            Ok(r.value32().map(|v| v.collect()).unwrap_or_default())
+        };
+        read().unwrap_or_default()
+    }
+
+    /// Whether what is behind a window can show through.
+    pub fn has_compositor(&self) -> bool {
+        let owner = || -> Result<u32> { Ok(self.conn.get_selection_owner(self.compositor)?.reply()?.owner) };
+        owner().is_ok_and(|o| o != x11rb::NONE)
+    }
+    /// Whether the window manager can be told that part of a window is only its shadow.
+    pub fn knows_margins(&self) -> bool {
+        self.atoms_in(self.root, self.atoms._NET_SUPPORTED).contains(&self.atoms._GTK_FRAME_EXTENTS)
+    }
+    /// Whether some edges of a window touch those of the screen or another window, without
+    /// it being maximised.
+    pub fn is_tiled(&self, w: &Window) -> bool {
+        let Some(id) = id(w) else { return false };
+        let a = &self.atoms;
+        let state = self.atoms_in(id, a._NET_WM_STATE);
+        let (h, v) = (a._NET_WM_STATE_MAXIMIZED_HORZ, a._NET_WM_STATE_MAXIMIZED_VERT);
+        // Every other bit is for an edge that is tiled, the rest for ones that can be moved.
+        let edges = self.atoms_in(id, a._GTK_EDGE_CONSTRAINTS).first().is_some_and(|bits| bits & 0b0101_0101 != 0);
+        edges || state.contains(&h) != state.contains(&v)
+    }
+    /// From now on, changes to this window count too.
+    pub fn watch(&self, w: &Window) {
+        if let Some(id) = id(w) {
+            log(self.listen(id));
+        }
+    }
+    /// Says how many pixels around the window are only its shadow. `None` if there is no
+    /// room for one, and the whole window counts.
+    pub fn set_margin(&self, w: &Window, margin: Option<u32>) {
+        let Some(id) = id(w) else { return };
+        let set = || -> Result<()> {
+            let property = self.atoms._GTK_FRAME_EXTENTS;
+            match margin {
+                // Waits for the answer, so that it is known before the window is shown.
+                Some(m) => self
+                    .conn
+                    .change_property32(PropMode::REPLACE, id, property, AtomEnum::CARDINAL, &[m; 4])?
+                    .check()?,
+                None => {
+                    self.conn.delete_property(id, property)?.check()?;
+                    self.conn.shape_mask(SO::SET, SK::INPUT, id, 0, 0, x11rb::NONE)?.check()?;
+                }
+            }
+            Ok(())
+        };
+        log(set());
+    }
+    /// Lets clicks and touches through to what is behind, except for this part of the window.
+    pub fn set_input_area(&self, w: &Window, [x, y, width, height]: [u32; 4]) {
+        let Some(id) = id(w) else { return };
+        let r = Rectangle { x: x as i16, y: y as i16, width: width as u16, height: height as u16 };
+        let set = || -> Result<()> {
+            self.conn.shape_rectangles(SO::SET, SK::INPUT, ClipOrdering::UNSORTED, id, 0, 0, &[r])?;
+            self.conn.flush()?;
+            Ok(())
+        };
+        log(set());
+    }
+}
+
+fn id(w: &Window) -> Option<u32> {
+    match w.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Xlib(h) => Some(h.window as u32),
+        RawWindowHandle::Xcb(h) => Some(h.window.get()),
+        _ => None,
+    }
+}
+fn log(r: Result<()>) {
+    if let Err(e) = r {
+        log::warn!("the X server refused a request: {e}");
+    }
+}

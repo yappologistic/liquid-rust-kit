@@ -134,6 +134,12 @@ impl<S: 'static> Ui<S> {
     pub fn finish_look(&mut self) {
         self.old_look = None;
     }
+    /// Whether the interface brings its own window frame, for finding out before there is a
+    /// window.
+    pub fn brings_frame(mut self, app: &S) -> bool {
+        self.rebuild(app);
+        self.core.framed
+    }
     /// The background behind everything the app draws.
     pub fn background(&self) -> Color {
         self.theme.colors.background
@@ -227,7 +233,7 @@ impl<S: 'static> Ui<S> {
             }
             self.theme = Rc::new(theme);
         }
-        self.core.framed = false;
+        (self.core.framed, self.core.grip) = (false, 0.0);
         if let Some(r) = &mut self.root {
             r.collect_states(&mut self.shared.states);
         }
@@ -1172,6 +1178,11 @@ impl<S: 'static> Ui<S> {
         let mut root = Node::new(Role::Window);
         root.set_label(title);
         root.set_children(top);
+        if self.core.margin > 0.0 {
+            // The system places it by the whole window.
+            let m = (self.core.margin * self.core.scale) as f64;
+            root.set_transform(accesskit::Affine::translate((m, m)));
+        }
         let known = |id: Id| nodes.iter().any(|(n, _): &(NodeId, Node)| n.0 == id.0);
         let focus = self.core.focus.filter(|f| known(*f)).unwrap_or(ROOT);
         nodes.push((NodeId(ROOT.0 as _), root));

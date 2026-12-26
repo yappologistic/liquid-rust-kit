@@ -9,6 +9,7 @@
 | Follows reduced motion and contrast | Yes | Yes | Yes, as above |
 | Follows reduced transparency | Yes | Yes | There is no such setting |
 | Rounded window corners | By the system | By the system on Windows 11 | By `window_frame` |
+| Shadow of such windows | By the system | By the system | By `window_frame` on X11, none on Wayland |
 | Screen readers | VoiceOver | Narrator, NVDA | Orca |
 | `cmd` in shortcuts | Command | Ctrl | Ctrl |
 | Middle click in text | | | Pastes what was selected last, in any window |
@@ -65,8 +66,13 @@ offer its source code along with it, and include the licence and the
 ## Known differences
 
 - GNOME has no blur behind windows, so `Backdrop::Blurred` shows a tinted background there.
-- On X11 without a compositor, rounded window corners are black.
-- Windows without system decorations have no shadow on Linux.
+- Windows without system decorations have no shadow on Wayland. It would have to lie in a
+  margin that the desktop is told about, which `winit` does not allow yet.
+- On X11 such a window is 40 pixels larger on each side than your app knows, to hold its
+  shadow and edges to grab. Clicks there go to what is behind. The window manager has to
+  know `_GTK_FRAME_EXTENTS`, as those of GNOME, KDE, Xfce and MATE do. With others the shadow
+  is left out.
+- On X11 without a compositor, windows have square corners and no shadow.
 - On Wayland, pasting with a middle click needs a desktop with the data-control protocol.
   Elsewhere it goes through XWayland, which may only know about X11 apps.
 - Screen readers get long texts in part: at least 128 lines before and after the caret, or

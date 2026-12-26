@@ -242,6 +242,32 @@ pub struct WindowSurface {
     /// Where the next frame goes, and whether the surface should be set up again after it.
     /// See [`Renderer::acquire`].
     next: Option<(wgpu::SurfaceTexture, bool)>,
+    border: Border,
+}
+/// What is around the content of a window.
+#[derive(Default)]
+struct Border {
+    /// How many pixels are left free on each side.
+    margin: u32,
+    shadow: Option<Shadow>,
+}
+/// Draws the shadow of a window into its margin.
+struct Shadow {
+    pipe: wgpu::RenderPipeline,
+    buffer: wgpu::Buffer,
+    bind: wgpu::BindGroup,
+    /// What is in the buffer.
+    data: ShadowData,
+}
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq, Pod, Zeroable)]
+struct ShadowData {
+    size: [f32; 2],
+    margin: f32,
+    radius: f32,
+    scale: f32,
+    strength: f32,
+    pad: [f32; 2],
 }
 
 impl WindowSurface {
@@ -281,7 +307,16 @@ impl WindowSurface {
         }
         surface.configure(&gpu.device, &config);
         let blit = renderer.gpu.pipes().blit_pipeline(&gpu.device, format);
-        Ok(WindowSurface { surface, config, blit, dissolve: None, max, dirty: false, next: None })
+        Ok(WindowSurface {
+            surface,
+            config,
+            blit,
+            dissolve: None,
+            max,
+            dirty: false,
+            next: None,
+            border: Border::default(),
+        })
     }
     pub fn resize(&mut self, width: u32, height: u32) {
         let (width, height) = (width.min(self.max), height.min(self.max));
@@ -290,13 +325,90 @@ impl WindowSurface {
             self.dirty = true;
         }
     }
+    /// The size of all of it, with the margin.
     pub fn size(&self) -> (u32, u32) {
         (self.config.width, self.config.height)
+    }
+    /// Leaves so many pixels free on each side of what is drawn, to hold the window's shadow.
+    pub fn set_margin(&mut self, margin: u32) {
+        self.border.margin = margin;
+    }
+    /// The size of what is drawn. A border that leaves no room for it is not there.
+    fn content(&mut self) -> (u32, u32) {
+        let (w, h) = self.size();
+        if w.min(h) <= 2 * self.border.margin {
+            self.border.margin = 0;
+        }
+        (w - 2 * self.border.margin, h - 2 * self.border.margin)
+    }
+    /// Sets the shadow in the margin. The window has corners with this `radius`, in logical
+    /// pixels, and a `strength` of 1 is that of an active window.
+    pub fn set_shadow(&mut self, gpu: &Gpu, radius: f32, scale: f32, strength: f32) {
+        let format = self.config.view_formats.first().copied().unwrap_or(self.config.format);
+        let size = self.size();
+        self.border.set_shadow(gpu, format, size, radius, scale, strength);
     }
     /// Whether what is behind the window can show through.
     pub fn is_transparent(&self) -> bool {
         use wgpu::CompositeAlphaMode as M;
         matches!(self.config.alpha_mode, M::PreMultiplied | M::PostMultiplied | M::Inherit)
+    }
+}
+
+impl Border {
+    fn set_shadow(
+        &mut self,
+        gpu: &Gpu,
+        format: wgpu::TextureFormat,
+        (w, h): (u32, u32),
+        radius: f32,
+        scale: f32,
+        strength: f32,
+    ) {
+        if self.margin == 0 {
+            self.shadow = None;
+            return;
+        }
+        let data = ShadowData {
+            size: [w as f32, h as f32],
+            margin: self.margin as f32,
+            radius: radius * scale,
+            scale,
+            strength,
+            pad: [0.0; 2],
+        };
+        let shadow = self.shadow.get_or_insert_with(|| Shadow::new(gpu, format));
+        if shadow.data != data {
+            shadow.data = data;
+            gpu.queue.write_buffer(&shadow.buffer, 0, bytemuck::bytes_of(&data));
+        }
+    }
+}
+impl Shadow {
+    fn new(gpu: &Gpu, format: wgpu::TextureFormat) -> Self {
+        let device = &gpu.device;
+        let entries = [buf_entry(0, false)];
+        let layout = device
+            .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("shadow"), entries: &entries });
+        let source = concat!(include_str!("shaders/round.wgsl"), include_str!("shaders/shadow.wgsl"));
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("shadow"),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("shadow"),
+            size: size_of::<ShadowData>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("shadow"),
+            layout: &layout,
+            entries: &[entry(0, buffer.as_entire_binding())],
+        });
+        // It is already thinned out where it meets the content, so the two are added up.
+        let pipe = pipeline(device, "shadow", &[&layout], &shader, None, format, ADD);
+        Shadow { pipe, buffer, bind, data: Zeroable::zeroed() }
     }
 }
 
@@ -423,6 +535,14 @@ impl Pipes {
 
 /// What is drawn covers what is there, by its own alpha or by the blend constant.
 const OVER: Option<wgpu::BlendState> = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
+const ADD: Option<wgpu::BlendState> = {
+    let sum = wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::One,
+        dst_factor: wgpu::BlendFactor::One,
+        operation: wgpu::BlendOperation::Add,
+    };
+    Some(wgpu::BlendState { color: sum, alpha: sum })
+};
 const SHARE: Option<wgpu::BlendState> = {
     let part = wgpu::BlendComponent {
         src_factor: wgpu::BlendFactor::Constant,
@@ -634,7 +754,7 @@ impl Renderer {
         }
         let Some((tex, again)) = surface.next.take() else { return Ok(false) };
         surface.dirty = again;
-        let (w, h) = (surface.config.width, surface.config.height);
+        let (w, h) = surface.content();
         self.keep_past(scene, w, h, scale);
         let mut enc = self.gpu.device.create_command_encoder(&Default::default());
         self.draw(&mut enc, scene, w, h, scale, clear);
@@ -644,19 +764,42 @@ impl Renderer {
             let format = format.unwrap_or(surface.config.format);
             surface.dissolve = Some(self.gpu.pipes().dissolve_pipeline(&self.gpu.device, format));
         }
-        if let Some(t) = &self.targets {
-            let mut pass = begin(&mut enc, "present", &view, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT));
-            pass.set_pipeline(&surface.blit);
-            pass.set_bind_group(0, &t.blit, &[]);
-            pass.draw(0..3, 0..1);
-            if let Some(p) = &surface.dissolve {
-                self.show_past(&mut pass, p, scene);
-            }
-        }
+        self.present(&mut enc, &view, scene, &surface.blit, surface.dissolve.as_ref(), &surface.border);
         self.gpu.queue.submit([enc.finish()]);
         before_present();
         self.gpu.queue.present(tex);
         Ok(true)
+    }
+
+    /// Shows the finished frame in `view`, within a border.
+    fn present(
+        &self,
+        enc: &mut wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+        scene: &Scene,
+        blit: &wgpu::RenderPipeline,
+        dissolve: Option<&wgpu::RenderPipeline>,
+        border: &Border,
+    ) {
+        let Some(t) = &self.targets else { return };
+        let mut pass = begin(enc, "present", view, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT));
+        let at = border.margin;
+        pass.set_viewport(at as f32, at as f32, t.width as f32, t.height as f32, 0.0, 1.0);
+        pass.set_scissor_rect(at, at, t.width, t.height);
+        pass.set_pipeline(blit);
+        pass.set_bind_group(0, &t.blit, &[]);
+        pass.draw(0..3, 0..1);
+        if let Some(p) = dissolve {
+            self.show_past(&mut pass, p, scene);
+        }
+        if let Some(s) = border.shadow.as_ref().filter(|_| at > 0) {
+            let (w, h) = (t.width + 2 * at, t.height + 2 * at);
+            pass.set_viewport(0.0, 0.0, w as f32, h as f32, 0.0, 1.0);
+            pass.set_scissor_rect(0, 0, w, h);
+            pass.set_pipeline(&s.pipe);
+            pass.set_bind_group(0, &s.bind, &[]);
+            pass.draw(0..6, 0..4);
+        }
     }
 
     /// Draws `scene` offscreen, the way a window would, and returns once that is done.
@@ -1810,6 +1953,53 @@ mod tests {
     }
 
     #[test]
+    fn a_window_casts_a_soft_shadow_into_its_margin() {
+        let gpu = Gpu::headless().unwrap();
+        let mut r = Renderer::new(&gpu);
+        let blit = gpu.pipes().blit_pipeline(&gpu.device, FORMAT);
+        for (k, name) in [(1.0, "window-shadow"), (2.0, "window-shadow-2x")] {
+            let px = |v: f32| (v * k) as u32;
+            let (w, h, m) = (px(300.0), px(200.0), px(40.0));
+            let mut s = Scene::new();
+            let own = rect(0.0, 0.0, 300.0, 200.0);
+            // Half see-through, so that a shadow beneath it would show.
+            s.fill(own, 14.0, Color::rgba(1.0, 1.0, 1.0, 0.5));
+            r.render_offscreen(&s, w, h, k, Color::TRANSPARENT).unwrap();
+            let size = (w + 2 * m, h + 2 * m);
+            let shot = |strength: f32| {
+                let mut b = Border { margin: m, shadow: None };
+                b.set_shadow(&gpu, FORMAT, size, 14.0, k, strength);
+                let t = r.texture("window", size, 1, wgpu::TextureUsages::COPY_SRC);
+                let mut enc = gpu.device.create_command_encoder(&Default::default());
+                r.present(&mut enc, &t.create_view(&Default::default()), &s, &blit, None, &b);
+                gpu.queue.submit([enc.finish()]);
+                r.read_back(Some(&t), size.0, size.1, (size.0 * 4).next_multiple_of(256)).unwrap()
+            };
+            let (none, idle, active) = (shot(0.0), shot(0.5), shot(1.0));
+            active.save_png(format!("../../out/{name}.png")).unwrap();
+            let (right, bottom, middle) = (size.0 - 1, size.1 - 1, size.0 / 2);
+            for i in 0..size.0 {
+                assert_eq!((active.get(i, 0), active.get(i, bottom)), ([0; 4], [0; 4]), "cut off at {i}");
+            }
+            for i in 0..size.1 {
+                assert_eq!((active.get(0, i), active.get(right, i)), ([0; 4], [0; 4]), "cut off at {i}");
+            }
+            // Down from the lower edge it only ever gets fainter.
+            let below = |p: &Pixels| (m + h..size.1).map(|y| p.get(middle, y)[3]).collect::<Vec<_>>();
+            assert!(below(&active)[0] > 80 && below(&active).windows(2).all(|p| p[1] <= p[0] + 1));
+            assert!(below(&idle)[px(5.0) as usize] < below(&active)[px(5.0) as usize] * 2 / 3);
+            assert!(below(&active)[px(8.0) as usize] > active.get(middle, m - px(8.0))[3], "it falls down");
+            for (x, y) in (m..m + w).flat_map(|x| (m..m + h).map(move |y| (x, y))) {
+                let (a, n) = (active.get(x, y), none.get(x, y));
+                assert!(n[3] < 128 || a == n, "nothing falls on the window itself: {a:?} at {x} {y}");
+                // It goes on behind round corners.
+                let beyond = active.get(x, if y < size.1 / 2 { m - 1 } else { m + h })[3];
+                assert!(a[3] >= n[3] && a[3] + 2 >= beyond, "{a:?} within {beyond} at {x} {y}");
+            }
+        }
+    }
+
+    #[test]
     fn images_that_are_too_large_are_an_error() {
         let gpu = Gpu::headless().unwrap();
         let mut r = Renderer::new(&gpu);
@@ -1828,6 +2018,7 @@ mod tests {
             include_str!("shaders/glass.wgsl"),
             include_str!("shaders/blur.wgsl"),
             include_str!("shaders/blit.wgsl"),
+            include_str!("shaders/shadow.wgsl"),
         ] {
             let mut words = source.split(|c: char| !c.is_alphanumeric() && c != '_');
             // A number is added to names that are used twice, which makes `gl` one of them.

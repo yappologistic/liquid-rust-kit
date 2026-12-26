@@ -93,8 +93,19 @@ pub(crate) struct Core {
     pub window: Size,
     pub window_active: bool,
     pub maximized: bool,
+    /// Some edges of the window touch something, or all of it fills the screen, without it
+    /// being maximised.
+    pub tiled: bool,
+    pub fullscreen: bool,
     /// The app may round the window's corners itself.
     pub round_corners: bool,
+    /// Room around what the app draws, for the shadow of the window. Nothing in here knows
+    /// about it otherwise: all positions and sizes are those of the content.
+    pub margin: f32,
+    /// How far into the margin the edges of the window can be grabbed.
+    pub grip: f32,
+    /// The radius of the window's corners and the strength of its shadow.
+    pub shadow: (f32, f32),
     /// How much a window frame covers of what is behind the window.
     pub frame_opacity: f32,
     /// The interface brings its own window frame, which also draws the background.
@@ -153,7 +164,12 @@ impl Core {
             window: Size::ZERO,
             window_active: true,
             maximized: false,
+            tiled: false,
+            fullscreen: false,
             round_corners: true,
+            margin: 0.0,
+            grip: 0.0,
+            shadow: (0.0, 0.0),
             frame_opacity: 1.0,
             framed: false,
             hover: Vec::new(),

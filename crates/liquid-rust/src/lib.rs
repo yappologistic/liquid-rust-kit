@@ -39,6 +39,8 @@ mod ui;
 mod view;
 pub mod widgets;
 mod words;
+#[cfg(not(any(windows, target_os = "macos")))]
+mod x11;
 
 pub use accesskit;
 pub use liquid_render::{

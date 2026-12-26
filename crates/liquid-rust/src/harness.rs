@@ -27,7 +27,7 @@ type Jobs<S> = Receiver<Box<dyn FnOnce(&mut S, &mut Cx) + Send>>;
 /// A simulated window. Time only advances when told to, so tests are repeatable.
 pub struct Harness<S: 'static> {
     pub state: S,
-    ui: Ui<S>,
+    pub(crate) ui: Ui<S>,
     jobs: Jobs<S>,
     now: f64,
     size: Size,
