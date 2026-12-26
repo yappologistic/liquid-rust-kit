@@ -192,3 +192,18 @@ fn components_have_room_for_every_language() {
         h.screenshot(&format!("language-{tag}"));
     }
 }
+
+#[test]
+fn shortcuts_name_the_keys_as_the_keyboard_does() {
+    let keys = |tag: &str| {
+        let h = harness(&["en", tag], tag, |_, _| column((kbd("ctrl+shift+delete"), kbd("space"))).el());
+        let all: Vec<_> = h.nodes().into_iter().filter(|n| n.role == accesskit::Role::Label).collect();
+        all.into_iter().filter_map(|n| n.value).collect::<Vec<_>>().join(", ")
+    };
+    // Those of Apple have symbols.
+    let [de, fr, en] = match cfg!(target_os = "macos") {
+        true => ["⌃+⇧+⌦, Leertaste", "⌃+⇧+⌦, Espace", "⌃+⇧+⌦, Space"],
+        false => ["Strg+Umschalt+Entf, Leertaste", "Ctrl+Maj+Suppr, Espace", "Ctrl+Shift+Del, Space"],
+    };
+    assert_eq!([keys("de-DE"), keys("fr-FR"), keys("en-GB")], [de, fr, en]);
+}
