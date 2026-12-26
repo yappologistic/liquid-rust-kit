@@ -86,6 +86,8 @@ struct Turning {
 }
 /// Seconds without a notch after which a wheel counts as resting.
 const WHEEL_RESTS: f64 = 0.4;
+/// How large anything is at least that a finger presses.
+const FINGER: f32 = 44.0;
 /// Seconds until a resting finger counts as a long press.
 const LONG_PRESS: f64 = 0.5;
 
@@ -117,6 +119,8 @@ pub(crate) struct Ui<S: 'static> {
     mods: Modifiers,
     last_click: Option<(f64, Point, PointerButton, u32)>,
     touch: Option<TouchState>,
+    /// From where the last finger came down to the small control that it was meant for.
+    nudge: Point,
     gesture: Option<Gesture>,
     turning: Option<Turning>,
     /// What an input method is composing.
@@ -151,6 +155,7 @@ impl<S: 'static> Ui<S> {
             mods: Modifiers::NONE,
             last_click: None,
             touch: None,
+            nudge: Point::ZERO,
             gesture: None,
             turning: None,
             composing: String::new(),
@@ -1227,13 +1232,51 @@ impl<S: 'static> Ui<S> {
         ids
     }
 
+    /// A place in the small control that a finger just missed. Everything that can be pressed
+    /// is as large as a fingertip that way, whatever it looks like.
+    fn meant(&self, p: Point) -> Option<Point> {
+        let at = self.hit(p);
+        let (layer, path) = match &at {
+            Some((layer, path)) => (*layer, &path[..]),
+            // Beside what is open, a tap closes it.
+            None if self.overlays.is_empty() => (Layer::Root, &[][..]),
+            None => return None,
+        };
+        let tree = self.tree(layer)?;
+        if at.is_some() && path.iter().try_fold(tree, |el, i| el.children.get(*i)).is_none_or(|el| el.w.focusable()) {
+            return None;
+        }
+        let mut controls = Vec::new();
+        tree.focus_order(None, &mut controls);
+        // A tap beside the text that is being edited ends that.
+        controls.retain(|id| self.core.ime_area.is_none() || self.core.focus != Some(*id));
+        let near = controls.into_iter().filter_map(|id| {
+            let mut to = Vec::new();
+            // What lies behind the finger must not get in the way.
+            let el = tree.path_to(id, &mut to).then(|| to.iter().fold(tree, |el, i| &el.children[*i]))?;
+            let r = el.node.window_rect();
+            let room = |size: f32| ((FINGER - size) / 2.0).max(0.0);
+            if r.w < 1.0 || r.h < 1.0 || !to.starts_with(path) || !r.expand_xy(room(r.w), room(r.h)).contains(p) {
+                return None;
+            }
+            let inner = pt(p.x.clamp(r.x + 0.5, r.right() - 0.5), p.y.clamp(r.y + 0.5, r.bottom() - 0.5));
+            let reached = self.hit(inner).is_some_and(|(l, hit)| l == layer && hit.starts_with(&to));
+            reached.then_some((inner, inner.distance(p)))
+        });
+        near.min_by(|a, b| a.1.total_cmp(&b.1)).map(|n| n.0)
+    }
+
     fn touch(&mut self, app: &mut S, id: u64, phase: TouchPhase, pos: Point) {
         if self.touch.as_ref().is_some_and(|t| t.id != id) {
             return;
         }
         let now = self.core.now;
-        self.pointer = Some(pos);
         self.core.pointer_is_touch = true;
+        if phase == TouchPhase::Down {
+            self.nudge = self.meant(pos).map_or(Point::ZERO, |to| to - pos);
+        }
+        let pos = pos + self.nudge;
+        self.pointer = Some(pos);
         if self.carries() {
             match phase {
                 TouchPhase::Down => {}
