@@ -934,3 +934,36 @@ fn pictures() {
         h.screenshot(&name("notes"));
     }
 }
+
+#[test]
+fn text_may_change_while_it_is_being_selected() {
+    type Change = fn(&mut Harness<S>);
+    let changes: [Change; 4] = [
+        |h| {
+            h.ime(ImeEvent::Preedit("かん".into(), None));
+            h.ime(ImeEvent::Commit("漢".into()));
+        },
+        |h| h.type_text("x"),
+        |h| h.shortcut("cmd+z"),
+        |h| {
+            h.state.text = "é".into();
+            h.input(Input::WindowActive(true));
+        },
+    ];
+    for (i, change) in changes.into_iter().enumerate() {
+        let mut h = field("");
+        focus(&mut h);
+        h.type_text("some words that are gone later");
+        let r = h.get("field").rect;
+        h.move_to(r.center());
+        h.press();
+        h.move_to(pt(r.right() - 4.0, r.center().y));
+        change(&mut h);
+        h.move_to(pt(r.x + 14.0, r.center().y));
+        h.move_to(pt(r.right() - 4.0, r.center().y));
+        h.release();
+        h.settle();
+        h.type_text("!");
+        assert!(h.state.text.contains('!'), "change {i}: {:?}", h.state.text);
+    }
+}

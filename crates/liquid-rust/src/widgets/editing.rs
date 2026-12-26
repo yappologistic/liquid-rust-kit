@@ -438,6 +438,9 @@ impl EditState {
             }
         };
         let (anchor, caret) = (map(self.anchor), Caret { at: map(self.caret.at), ..self.caret });
+        if let Some(d) = &mut self.drag {
+            d.from = map(d.from.start)..map(d.from.end).max(map(d.from.start));
+        }
         if own {
             let before = (self.anchor, self.caret.at);
             let (removed, inserted) = (old.clone(), new.clone());
@@ -532,6 +535,8 @@ impl EditState {
             return false;
         }
         let before = (self.anchor, self.caret.at);
+        // What a press in progress has selected is no longer there.
+        self.drag = None;
         self.doc.replace(r.clone(), new);
         let edit = Edit { at: r.start, removed, inserted: new.into(), before, kind, time: now, joined: false };
         self.history.record(edit);
@@ -701,6 +706,7 @@ impl EditState {
                 false
             }
             EditCommand::Undo | EditCommand::Redo => {
+                self.drag = None;
                 let doc = &mut self.doc;
                 let sel = match c {
                     EditCommand::Undo => self.history.undo(|r, s| doc.replace(r, s)),
