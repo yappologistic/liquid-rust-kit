@@ -191,7 +191,7 @@ fn pages() -> Vec<Frame> {
 }
 fn overlays() -> Vec<Frame> {
     let mut u = gallery(Page::Overlays);
-    for label in ["Arrange", "Sheet", "Popover", "Alert", "Actions", "Success"] {
+    for label in ["Arrange", "New album", "Details", "Move", "Delete"] {
         u.click(label);
         u.shortcut("escape");
     }
