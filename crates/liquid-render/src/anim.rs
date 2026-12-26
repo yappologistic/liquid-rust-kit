@@ -1,0 +1,233 @@
+//! Spring animation. Springs are integrated exactly, so motion does not depend on
+//! the frame rate and can be retargeted at any time without a jump in velocity.
+
+use crate::{Color, Point, Rect, Size};
+
+/// A damped spring described the way designers do: how long it takes to respond and
+/// how much it bounces.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spring {
+    /// Approximate duration in seconds.
+    pub response: f32,
+    /// `1.0` settles without overshoot, lower values bounce.
+    pub damping: f32,
+}
+
+impl Spring {
+    pub const fn new(response: f32, damping: f32) -> Self {
+        Spring { response, damping }
+    }
+    /// General purpose, no overshoot.
+    pub const SMOOTH: Spring = Spring::new(0.38, 1.0);
+    /// Slight overshoot, for things that move into place.
+    pub const SNAPPY: Spring = Spring::new(0.32, 0.82);
+    /// Visible overshoot, for playful or glass elements.
+    pub const BOUNCY: Spring = Spring::new(0.45, 0.62);
+    /// Hover and press feedback.
+    pub const QUICK: Spring = Spring::new(0.18, 1.0);
+    /// Tracks a moving finger or pointer.
+    pub const INTERACTIVE: Spring = Spring::new(0.14, 0.86);
+
+    /// Advances displacement from the target `x` and velocity `v` by `dt` seconds.
+    pub fn step(&self, x: f32, v: f32, dt: f32) -> (f32, f32) {
+        let w = std::f32::consts::TAU / self.response.max(1.0e-3);
+        let z = self.damping.max(0.05);
+        if (z - 1.0).abs() < 1.0e-3 {
+            let e = (-w * dt).exp();
+            let b = v + w * x;
+            ((x + b * dt) * e, (v - w * b * dt) * e)
+        } else if z < 1.0 {
+            let wd = w * (1.0 - z * z).sqrt();
+            let e = (-z * w * dt).exp();
+            let (s, c) = (wd * dt).sin_cos();
+            let b = (v + z * w * x) / wd;
+            let nx = e * (x * c + b * s);
+            (nx, e * ((b * wd - z * w * x) * c - (x * wd + z * w * b) * s))
+        } else {
+            let q = w * (z * z - 1.0).sqrt();
+            let (r1, r2) = (-z * w + q, -z * w - q);
+            let c2 = (v - r1 * x) / (r2 - r1);
+            let c1 = x - c2;
+            let (e1, e2) = ((r1 * dt).exp(), (r2 * dt).exp());
+            (c1 * e1 + c2 * e2, c1 * r1 * e1 + c2 * r2 * e2)
+        }
+    }
+}
+impl Default for Spring {
+    fn default() -> Self {
+        Spring::SMOOTH
+    }
+}
+
+/// A value that can be animated component by component.
+pub trait Animatable: Copy + PartialEq {
+    fn to_components(self) -> [f32; 4];
+    fn from_components(c: [f32; 4]) -> Self;
+    /// Differences below this are treated as settled.
+    const EPSILON: f32;
+}
+impl Animatable for f32 {
+    fn to_components(self) -> [f32; 4] {
+        [self, 0.0, 0.0, 0.0]
+    }
+    fn from_components(c: [f32; 4]) -> Self {
+        c[0]
+    }
+    const EPSILON: f32 = 0.001;
+}
+impl Animatable for Point {
+    fn to_components(self) -> [f32; 4] {
+        [self.x, self.y, 0.0, 0.0]
+    }
+    fn from_components(c: [f32; 4]) -> Self {
+        Point::new(c[0], c[1])
+    }
+    const EPSILON: f32 = 0.02;
+}
+impl Animatable for Size {
+    fn to_components(self) -> [f32; 4] {
+        [self.w, self.h, 0.0, 0.0]
+    }
+    fn from_components(c: [f32; 4]) -> Self {
+        Size::new(c[0], c[1])
+    }
+    const EPSILON: f32 = 0.02;
+}
+impl Animatable for Rect {
+    fn to_components(self) -> [f32; 4] {
+        [self.x, self.y, self.w, self.h]
+    }
+    fn from_components(c: [f32; 4]) -> Self {
+        Rect::new(c[0], c[1], c[2], c[3])
+    }
+    const EPSILON: f32 = 0.02;
+}
+impl Animatable for Color {
+    fn to_components(self) -> [f32; 4] {
+        self.to_array()
+    }
+    fn from_components(c: [f32; 4]) -> Self {
+        Color::rgba(c[0], c[1], c[2], c[3])
+    }
+    const EPSILON: f32 = 0.002;
+}
+
+/// A value that chases its target on a spring.
+///
+/// A default-constructed value has no position yet and jumps to the first target it
+/// is given, so widgets do not animate in from zero when they first appear.
+#[derive(Clone, Debug)]
+pub struct Animated<T> {
+    target: Option<T>,
+    pos: [f32; 4],
+    vel: [f32; 4],
+    last: Option<f64>,
+}
+impl<T> Default for Animated<T> {
+    fn default() -> Self {
+        Animated { target: None, pos: [0.0; 4], vel: [0.0; 4], last: None }
+    }
+}
+
+impl<T: Animatable> Animated<T> {
+    pub fn new(v: T) -> Self {
+        Animated { target: Some(v), pos: v.to_components(), vel: [0.0; 4], last: None }
+    }
+    /// Jumps to `v` and stops.
+    pub fn snap(&mut self, v: T) {
+        *self = Animated::new(v);
+    }
+    /// Sets the target without advancing time.
+    pub fn set_target(&mut self, v: T) {
+        if self.target.is_none() {
+            self.snap(v);
+        }
+        self.target = Some(v);
+    }
+    pub fn target(&self) -> Option<T> {
+        self.target
+    }
+    pub fn value(&self) -> T {
+        T::from_components(self.pos)
+    }
+    pub fn velocity(&self) -> T {
+        T::from_components(self.vel)
+    }
+    /// Gives the value a push, for example a fling velocity in units per second.
+    pub fn set_velocity(&mut self, v: T) {
+        self.vel = v.to_components();
+    }
+    /// Advances to the absolute time `now` in seconds. Returns `true` while moving.
+    pub fn tick(&mut self, now: f64, spring: Spring) -> bool {
+        let Some(target) = self.target else { return false };
+        let t = target.to_components();
+        if self.is_settled() {
+            self.pos = t;
+            self.vel = [0.0; 4];
+            self.last = None;
+            return false;
+        }
+        // The first tick after resting only records the time, so an animation that
+        // starts after an idle period does not skip ahead.
+        let dt = self.last.map_or(0.0, |l| (now - l).clamp(0.0, 0.064)) as f32;
+        self.last = Some(now);
+        for i in 0..4 {
+            let (x, v) = spring.step(self.pos[i] - t[i], self.vel[i], dt);
+            self.pos[i] = t[i] + x;
+            self.vel[i] = v;
+        }
+        if self.is_settled() {
+            self.pos = t;
+            self.vel = [0.0; 4];
+            self.last = None;
+            return false;
+        }
+        true
+    }
+    pub fn is_settled(&self) -> bool {
+        let Some(target) = self.target else { return true };
+        let t = target.to_components();
+        (0..4).all(|i| (self.pos[i] - t[i]).abs() < T::EPSILON && self.vel[i].abs() < T::EPSILON * 20.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn springs_settle_and_do_not_depend_on_frame_rate() {
+        for z in [0.5, 1.0, 1.6] {
+            let s = Spring::new(0.4, z);
+            let run = |hz: usize| {
+                let (mut x, mut v) = (100.0, 0.0);
+                for _ in 0..hz / 5 {
+                    (x, v) = s.step(x, v, 1.0 / hz as f32);
+                }
+                x
+            };
+            assert!((run(30) - run(240)).abs() < 0.05, "damping {z}");
+            let (x, _) = s.step(100.0, 0.0, 5.0);
+            assert!(x.abs() < 0.01);
+        }
+    }
+
+    #[test]
+    fn first_target_snaps_then_later_targets_animate() {
+        let mut a = Animated::<f32>::default();
+        a.set_target(10.0);
+        assert_eq!(a.value(), 10.0);
+        assert!(!a.tick(0.0, Spring::SMOOTH));
+        a.set_target(20.0);
+        assert!(a.tick(5.0, Spring::SMOOTH));
+        assert_eq!(a.value(), 10.0);
+        a.tick(5.05, Spring::SMOOTH);
+        assert!(a.value() > 10.0 && a.value() < 20.0);
+        let mut t = 5.05;
+        while a.tick(t, Spring::SMOOTH) {
+            t += 0.016;
+            assert!(t < 8.0);
+        }
+        assert_eq!(a.value(), 20.0);
+    }
+}

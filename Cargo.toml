@@ -1,0 +1,38 @@
+[workspace]
+resolver = "3"
+members = ["crates/liquid-render"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96"
+repository = "https://github.com/yappologistic/Liquid-Rust"
+
+[workspace.dependencies]
+liquid-render = { path = "crates/liquid-render", version = "0.1.0" }
+liquid-rust = { path = "crates/liquid-rust", version = "0.1.0" }
+wgpu = "31"
+winit = "0.30.13"
+parley = { version = "0.14", features = ["complex-scripts"] }
+swash = "0.2.11"
+zeno = "0.3.3"
+bytemuck = { version = "1", features = ["derive"] }
+pollster = "1"
+accesskit = "0.25"
+accesskit_winit = "0.34"
+arboard = "3.7"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+log = "0.4"
+
+# Text shaping and rasterisation are slow without optimisation, so keep the
+# dependencies optimised even in debug builds.
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4

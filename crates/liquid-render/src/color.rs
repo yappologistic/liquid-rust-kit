@@ -1,0 +1,132 @@
+//! Colours are non-premultiplied sRGB with components in `0..=1`.
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Color {
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+    pub a: f32,
+}
+
+impl Color {
+    pub const TRANSPARENT: Color = Color::rgba(0.0, 0.0, 0.0, 0.0);
+    pub const BLACK: Color = Color::rgb(0.0, 0.0, 0.0);
+    pub const WHITE: Color = Color::rgb(1.0, 1.0, 1.0);
+
+    pub const fn rgb(r: f32, g: f32, b: f32) -> Self {
+        Color { r, g, b, a: 1.0 }
+    }
+    pub const fn rgba(r: f32, g: f32, b: f32, a: f32) -> Self {
+        Color { r, g, b, a }
+    }
+    /// `0xRRGGBB`
+    pub const fn hex(v: u32) -> Self {
+        Color::rgb(
+            ((v >> 16) & 255) as f32 / 255.0,
+            ((v >> 8) & 255) as f32 / 255.0,
+            (v & 255) as f32 / 255.0,
+        )
+    }
+    pub const fn white(a: f32) -> Self {
+        Color::rgba(1.0, 1.0, 1.0, a)
+    }
+    pub const fn black(a: f32) -> Self {
+        Color::rgba(0.0, 0.0, 0.0, a)
+    }
+    pub const fn gray(v: f32) -> Self {
+        Color::rgb(v, v, v)
+    }
+    /// Replaces the alpha.
+    pub const fn alpha(self, a: f32) -> Self {
+        Color { a, ..self }
+    }
+    /// Multiplies the alpha.
+    pub fn fade(self, k: f32) -> Self {
+        Color { a: self.a * k, ..self }
+    }
+    pub fn mix(self, o: Color, t: f32) -> Self {
+        let l = |a: f32, b: f32| a + (b - a) * t;
+        Color::rgba(l(self.r, o.r), l(self.g, o.g), l(self.b, o.b), l(self.a, o.a))
+    }
+    pub fn lighten(self, t: f32) -> Self {
+        self.mix(Color::WHITE.alpha(self.a), t)
+    }
+    pub fn darken(self, t: f32) -> Self {
+        self.mix(Color::BLACK.alpha(self.a), t)
+    }
+    /// Composites `self` over an opaque `bg`.
+    pub fn over(self, bg: Color) -> Self {
+        bg.mix(self.alpha(1.0), self.a).alpha(self.a + bg.a * (1.0 - self.a))
+    }
+    /// Relative luminance as defined by WCAG.
+    pub fn luminance(self) -> f32 {
+        let f = |c: f32| if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
+        0.2126 * f(self.r) + 0.7152 * f(self.g) + 0.0722 * f(self.b)
+    }
+    /// WCAG contrast ratio, from 1 to 21.
+    pub fn contrast(self, o: Color) -> f32 {
+        let (a, b) = (self.luminance(), o.luminance());
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+    /// White or near-black, whichever suits text on this colour. Prefers white on
+    /// saturated accents, as platform controls do.
+    pub fn on_color(self) -> Color {
+        if self.luminance() > 0.55 { Color::rgb(0.07, 0.07, 0.08) } else { Color::WHITE }
+    }
+    /// Hue in degrees, saturation and value in `0..=1`.
+    pub fn from_hsv(h: f32, s: f32, v: f32) -> Self {
+        let h = h.rem_euclid(360.0) / 60.0;
+        let c = v * s;
+        let x = c * (1.0 - (h % 2.0 - 1.0).abs());
+        let (r, g, b) = match h as u32 {
+            0 => (c, x, 0.0),
+            1 => (x, c, 0.0),
+            2 => (0.0, c, x),
+            3 => (0.0, x, c),
+            4 => (x, 0.0, c),
+            _ => (c, 0.0, x),
+        };
+        let m = v - c;
+        Color::rgb(r + m, g + m, b + m)
+    }
+    pub fn to_hsv(self) -> (f32, f32, f32) {
+        let max = self.r.max(self.g).max(self.b);
+        let min = self.r.min(self.g).min(self.b);
+        let d = max - min;
+        let h = if d <= 0.0 {
+            0.0
+        } else if max == self.r {
+            60.0 * ((self.g - self.b) / d).rem_euclid(6.0)
+        } else if max == self.g {
+            60.0 * ((self.b - self.r) / d + 2.0)
+        } else {
+            60.0 * ((self.r - self.g) / d + 4.0)
+        };
+        (h, if max <= 0.0 { 0.0 } else { d / max }, max)
+    }
+    /// Parses `#RGB`, `#RRGGBB` or `#RRGGBBAA`; the `#` is optional.
+    pub fn parse_hex(s: &str) -> Option<Self> {
+        let s = s.trim().trim_start_matches('#');
+        if !s.is_ascii() {
+            return None;
+        }
+        let n = |i: usize| u8::from_str_radix(&s[i..i + 2], 16).ok().map(|v| v as f32 / 255.0);
+        match s.len() {
+            3 => {
+                let d = |i: usize| u8::from_str_radix(&s[i..i + 1], 16).ok().map(|v| v as f32 / 15.0);
+                Some(Color::rgb(d(0)?, d(1)?, d(2)?))
+            }
+            6 => Some(Color::rgb(n(0)?, n(2)?, n(4)?)),
+            8 => Some(Color::rgba(n(0)?, n(2)?, n(4)?, n(6)?)),
+            _ => None,
+        }
+    }
+    /// Formats as `#RRGGBB`, ignoring alpha.
+    pub fn to_hex(self) -> String {
+        let b = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        format!("#{:02X}{:02X}{:02X}", b(self.r), b(self.g), b(self.b))
+    }
+    pub fn to_array(self) -> [f32; 4] {
+        [self.r, self.g, self.b, self.a]
+    }
+}
