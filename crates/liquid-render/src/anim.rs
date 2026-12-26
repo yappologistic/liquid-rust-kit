@@ -217,6 +217,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn motion_can_begin_before_the_frame_that_shows_it() {
+        let run = |from: Option<f64>| {
+            let mut a = Animated::new(0.0f32);
+            a.set_target(1.0);
+            if let Some(t) = from {
+                a.begin_at(t);
+            }
+            a.tick(1.0, Spring::QUICK);
+            a.value()
+        };
+        assert_eq!(run(None), 0.0);
+        assert!(run(Some(1.0 - 1.0 / 60.0)) > 0.02);
+        // What already moves keeps its own time.
+        let mut a = Animated::new(0.0f32);
+        a.set_target(1.0);
+        a.tick(1.0, Spring::QUICK);
+        a.tick(1.1, Spring::QUICK);
+        let before = a.value();
+        a.begin_at(1.0);
+        a.tick(1.1, Spring::QUICK);
+        assert_eq!(a.value(), before);
+    }
+
+    #[test]
     fn springs_settle_and_do_not_depend_on_frame_rate() {
         for z in [0.5, 1.0, 1.6] {
             let s = Spring::new(0.4, z);

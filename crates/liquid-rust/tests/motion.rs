@@ -483,3 +483,76 @@ fn motion_is_mirrored_from_right_to_left() {
     }
     assert!(out.is_empty(), "{out}");
 }
+
+/// The widest glass and the brightest light of the frames that follow.
+fn swell(h: &mut H, frames: usize) -> f32 {
+    let glass = |h: &H| h.drawn().iter().filter(|d| d.kind == "glass").map(|d| d.rect.w).fold(0.0, f32::max);
+    (0..frames).fold(0.0, |w, _| {
+        h.step(1.0 / 60.0);
+        glass(h).max(w)
+    })
+}
+
+#[test]
+fn glass_answers_to_every_press_and_to_a_pull() {
+    let make = || harness(300.0, 200.0, |_, _| button("Go").on_press(|_: &mut S, _| {}).width(100.0).center());
+    // On the very next frame.
+    let mut h = make();
+    let p = mid(&h, "Go");
+    press(&mut h, p);
+    assert!(swell(&mut h, 1) > 100.1);
+    h.settle();
+    let held = swell(&mut h, 1);
+    // It stretches towards the pointer, but not far, and then goes back.
+    h.move_to(p + pt(48.0, 0.0));
+    let pulled = swell(&mut h, 30);
+    assert!(pulled > held + 1.0 && pulled < held + 6.0, "{held} {pulled}");
+    h.release();
+    h.settle();
+    assert_eq!(swell(&mut h, 1), 100.0);
+    // Also if the press is over before a frame shows it, or comes from the keyboard.
+    click(&mut h, "Go");
+    assert!(swell(&mut h, 20) > 101.0);
+    h.settle();
+    h.key(NamedKey::Tab);
+    h.key(NamedKey::Enter);
+    assert!(swell(&mut h, 20) > 101.0);
+    h.settle();
+    assert_eq!(swell(&mut h, 1), 100.0);
+}
+
+#[test]
+fn text_does_not_snap_into_place_when_scaling_ends() {
+    for scale in [1.0, 2.0] {
+        let items = || menu([menu_item::<S>("New document").icon(icons::PLUS), menu_item("Share"), menu_item("Close")]);
+        let view = move |_: &S, _: &ViewCx| menu_button("File", items()).position_in(Align::Start, Align::Start);
+        let mut h = Harness::with_size(S::default(), 300.0, 220.0, view).scale(scale);
+        h.settle();
+        click(&mut h, "File");
+        // By then it only creeps up to its size.
+        h.run(0.42);
+        let mut before = h.render();
+        while h.is_animating() {
+            h.step(1.0 / 120.0);
+            let now = h.render();
+            let most = now.data.iter().zip(&before.data).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+            assert!(most < 40, "a pixel changes by {most} at {scale}x");
+            before = now;
+        }
+    }
+}
+
+#[test]
+fn light_and_dark_fade_into_each_other() {
+    let mut h = harness(200.0, 100.0, |_, _| text("Hello").center()).scale(1.0);
+    let light = h.render().get(5, 5)[0];
+    h.input(Input::System(SystemSettings { appearance: Appearance::Dark, ..Default::default() }));
+    let mut seen = vec![light];
+    while h.is_animating() {
+        h.step(1.0 / 60.0);
+        seen.push(h.render().get(5, 5)[0]);
+    }
+    assert!(light > 200 && seen.last().is_some_and(|c| *c < 50));
+    assert!(seen.windows(2).all(|w| w[1] <= w[0] + 1 && w[0] - w[1].min(w[0]) < 50), "{seen:?}");
+    assert!((8..60).contains(&seen.len()));
+}

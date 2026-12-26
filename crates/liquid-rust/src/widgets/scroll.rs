@@ -649,6 +649,41 @@ impl<S: 'static> Widget<S> for ScrollBox {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn coasting_is_the_same_at_every_frame_rate() {
+        // In the middle, into an end, and back from beyond one.
+        for (off, v) in [(300.0, 900.0), (900.0, 2500.0), (-60.0, 0.0), (-10.0, 3000.0)] {
+            let run = |steps: &[f32]| {
+                let (mut x, mut speed, mut path) = (off, v, Vec::new());
+                for (i, dt) in steps.iter().cycle().take(steps.len() * 30).enumerate() {
+                    coast(&mut x, &mut speed, 1000.0, *dt);
+                    if (i + 1) % steps.len() == 0 {
+                        path.push(x);
+                    }
+                }
+                path
+            };
+            let fine = run(&[1.0 / 240.0; 8]);
+            for steps in [&[1.0 / 30.0][..], &[1.0 / 60.0; 2], &[1.0 / 120.0; 4], &[0.002, 0.013, 0.0183333]] {
+                let far = run(steps).iter().zip(&fine).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+                assert!(far < 0.2, "{off} {v}: {far} off with {steps:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn resistance_can_be_undone_and_followed_without_a_jump() {
+        for d in [-300.0, -5.0, 0.0, 12.0, 80.0] {
+            assert!((unrubber(rubber(d, 100.0), 100.0) - d).abs() < 0.01 * (1.0 + d.abs()));
+        }
+        for sign in [-1.0, 1.0] {
+            let at = |d: f32| catch_up(d * sign, 4.0 * sign) * sign;
+            assert_eq!((at(4.0), at(100.0)), (0.0, 100.0));
+            let steps = (-40..400).map(|i| at((i + 1) as f32 * 0.25) - at(i as f32 * 0.25));
+            assert!(steps.into_iter().all(|s| (0.2..0.3).contains(&s)));
+        }
+    }
     use crate::{Modifiers, WheelEvent};
 
     fn st() -> ScrollState {

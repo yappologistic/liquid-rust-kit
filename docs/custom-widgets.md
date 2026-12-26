@@ -93,7 +93,8 @@ pointer passes through it with everything inside, and `cursor` which cursor to s
 - **Nothing runs while nothing changes.** `cx.animate(..)` asks for the next frame by
   itself for as long as it moves. Never call `request_frame` unconditionally in `paint`.
 - **Animate with springs**, with `Animated<T>` in the state. Interrupting one keeps its
-  velocity. With *reduce motion* on, `cx.animate` jumps to the target.
+  velocity. With *reduce motion* on, `cx.animate` jumps to the target. Use `cx.fade` for
+  the opacity of something that comes or goes: it goes on fading then, but briefly.
 - **Moving something in `paint`** is much cheaper than running layout again: use
   `cx.place_child` or `cx.scene.push_transform`. If size changes over time, use
   `LayoutCx::animate`, which keeps layout running until it settles.
