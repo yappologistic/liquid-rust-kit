@@ -40,7 +40,7 @@ impl Drop for Report {
     }
 }
 
-const KEYS: [NamedKey; 16] = [
+const KEYS: [NamedKey; 17] = [
     NamedKey::Tab,
     NamedKey::Enter,
     NamedKey::Space,
@@ -55,11 +55,12 @@ const KEYS: [NamedKey; 16] = [
     NamedKey::PageDown,
     NamedKey::Backspace,
     NamedKey::Delete,
+    NamedKey::F6,
     NamedKey::F10,
     NamedKey::ContextMenu,
 ];
 const TEXTS: [&str; 10] = ["a", " ", "7", "é", "👩‍👩‍👧", "שלום", "\n", "/", "日本", "e\u{301}"];
-const SHORTCUTS: [&str; 13] = [
+const SHORTCUTS: [&str; 15] = [
     "cmd+a",
     "cmd+c",
     "cmd+x",
@@ -73,6 +74,8 @@ const SHORTCUTS: [&str; 13] = [
     "cmd+w",
     "cmd+,",
     "cmd+k",
+    "ctrl+tab",
+    "ctrl+shift+tab",
 ];
 
 /// Does `steps` things to `h` and checks it all along.
@@ -287,8 +290,11 @@ fn act<S: 'static>(r: &mut Rng, h: &mut Harness<S>, touches: &mut Vec<(u64, Poin
         }
         34 if r.below(3) == 0 => {
             let direction = r.pick(&[LayoutDirection::LeftToRight, LayoutDirection::RightToLeft]);
-            say(format!("{direction:?}"));
-            h.settings(Settings { direction: Some(direction), ..Default::default() });
+            let language = r.pick(&["en", "de", "ar", "ja", "th"]);
+            say(format!("{direction:?} {language}"));
+            let (direction, language) = ((r.below(2) == 0).then_some(direction), Some(language.to_string()));
+            let languages = vec!["en".into(), "de".into(), "ar".into(), "ja".into(), "th".into()];
+            h.settings(Settings { direction, language, languages, ..Default::default() });
         }
         30..=31 => {
             // A screen reader may act on anything, and on what has just gone.

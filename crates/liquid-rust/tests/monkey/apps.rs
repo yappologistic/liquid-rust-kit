@@ -561,3 +561,108 @@ pub fn shake_dashboard(r: &mut Rng, app: &mut Dashboard) {
         _ => app.hidden.clear(),
     }
 }
+
+// ---- a board with cards and an article ------------------------------------------
+
+#[derive(Clone, Debug)]
+pub struct Card {
+    pub id: u32,
+    pub title: String,
+    pub pile: usize,
+}
+#[derive(Clone, Debug)]
+pub struct Board {
+    pub cards: Vec<Card>,
+    pub query: String,
+    pub article: Vec<String>,
+    pub finding: bool,
+    pub about: bool,
+    pub taken: u32,
+    pub tab: usize,
+}
+impl Default for Board {
+    fn default() -> Self {
+        let title = |i: u32| if i.is_multiple_of(5) { String::new() } else { format!("Card {i} מגדלור") };
+        Board {
+            cards: (0..18).map(|id| Card { id, title: title(id), pile: id as usize % 3 }).collect(),
+            query: "l".into(),
+            article: (0..12).map(|i| "The lighthouse stands للمنارة since 1890. ".repeat(1 + i % 4)).collect(),
+            finding: false,
+            about: false,
+            taken: 0,
+            tab: 0,
+        }
+    }
+}
+/// What is dragged from one pile to another.
+#[derive(Clone)]
+struct CardId(u32);
+
+fn board_menus(app: &Board) -> [(&'static str, Menu<Board>); 2] {
+    let go = |tab| move |app: &mut Board, _: &mut Cx| app.tab = tab;
+    let last = |app: &mut Board, _: &mut Cx| drop(app.cards.pop());
+    [
+        (
+            "View",
+            menu([
+                menu_item("Cards").shortcut("cmd+1").on_select(go(0)),
+                menu_item("Article").shortcut("cmd+2").on_select(go(1)),
+                menu_item("About").on_select(|app: &mut Board, _| app.about = true),
+            ]),
+        ),
+        ("Edit", menu([menu_item("Delete last").on_select(last).disabled(app.cards.is_empty())])),
+    ]
+}
+pub fn board(app: &Board, _: &ViewCx) -> El<Board> {
+    let pile = |pile: usize| {
+        let cards = app.cards.iter().filter(|c| c.pile == pile).map(|c| {
+            let id = c.id;
+            let away = move |app: &mut Board, _: &mut Cx| app.cards.retain(|c| c.id != id);
+            card(row((text(&c.title).flex(1.0), icon_button(icons::X, "Delete").on_press(away))))
+                .draggable(CardId(id))
+                .context_menu(menu([menu_item("Delete").on_select(away)]))
+                .key(id)
+        });
+        let cards = column(cards.collect::<Vec<_>>()).gap(8.0).items(Align::Stretch);
+        let take = move |app: &mut Board, CardId(id): CardId, _: &mut Cx| {
+            app.taken += 1;
+            app.cards.iter_mut().filter(|c| c.id == id).for_each(|c| c.pile = pile);
+        };
+        // The last pile is full at some point.
+        scroll(cards).fill().on_drop_if(move |app: &Board, _: &CardId| pile < 2 || app.cards.len() < 15, take)
+    };
+    let lines = app.article.iter().enumerate().map(|(i, line)| {
+        let found = line.match_indices(&app.query).map(|(at, m)| at..at + m.len());
+        let line = text(line).highlights(found);
+        if i % 3 == 0 { line.link(4..14, |app: &mut Board, _| app.about = true).el() } else { line.el() }
+    });
+    let article = column((
+        search_field(bind!(app.query)).label("Find"),
+        selection_area(column((text("The lighthouse").title(), column(lines.collect::<Vec<_>>()))).gap(8.0)),
+    ));
+    let page = match app.tab {
+        0 => row((pile(0), pile(1), pile(2))).gap(12.0).padding(12.0),
+        _ => scroll(article.gap(12.0).padding(16.0)).el(),
+    };
+    let tabs = [tab(0, icons::COLUMNS_3, "Cards"), tab(1, icons::FILE, "Article")];
+    let tabs = tab_view(tabs, bind!(app.tab), page);
+    column((menu_bar(board_menus(app)), tabs.flex(1.0)))
+        .gap(0.0)
+        .command_palette(bind!(app.finding), command_palette(board_menus(app)))
+        .alert(app.about, |app: &mut Board, _| app.about = false, || dialog("About").cancel("Close"))
+}
+pub fn shake_board(r: &mut Rng, app: &mut Board) {
+    match r.below(8) {
+        0 => app.cards.clear(),
+        1 if !app.cards.is_empty() => drop(app.cards.remove(r.below(app.cards.len()))),
+        2 => app.cards.reverse(),
+        3 => app.article.truncate(r.below(12)),
+        4 => app.article.push(r.pick(&["", "é", "The light, الضوء", "a\n\nb"]).repeat(1 + r.below(30))),
+        5 => app.tab = r.below(2),
+        6 => app.finding = !app.finding,
+        _ => {
+            let id = app.cards.iter().map(|c| c.id + 1).max().unwrap_or(0);
+            app.cards.push(Card { id, title: "New".into(), pile: r.below(3) });
+        }
+    }
+}
