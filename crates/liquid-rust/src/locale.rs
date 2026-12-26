@@ -43,6 +43,8 @@ const ANYWHERE: &str = "001";
 #[derive(Clone, Debug, PartialEq)]
 pub struct Locale {
     language: String,
+    /// The language that fonts are chosen by.
+    pub(crate) fonts: String,
     region: String,
     dates: Rc<DateLocale>,
     numbers: Numbers,
@@ -114,7 +116,7 @@ impl Locale {
         // Arabic goes on from right to left after each number.
         let numeric = if t.language == "ar" { dates.numeric.replace('/', "\u{200f}/") } else { dates.numeric };
         let dates = Rc::new(DateLocale { numeric, ..dates });
-        Locale { language: tag.into(), region: region.into(), dates, numbers, words }
+        Locale { language: tag.into(), fonts: tag.into(), region: region.into(), dates, numbers, words }
     }
 
     /// The locale of the app, which follows its [`Settings`]. This is for places without a
@@ -143,6 +145,7 @@ impl Locale {
             (None, None) => Tag::parse(app.language.as_deref().unwrap_or(language)).region,
         };
         let mut l = Self::with_region(language, region.as_deref());
+        l.fonts = fonts(language, system);
         if app.region.is_none() {
             let d = Rc::make_mut(&mut l.dates);
             d.hour12 = system.hour12.unwrap_or(d.hour12);
@@ -241,16 +244,6 @@ impl Locale {
     pub(crate) fn plain(&self, v: impl std::fmt::Display) -> String {
         self.write(&v.to_string(), false)
     }
-    /// The language that fonts are chosen by. Chinese, Japanese and Korean share characters that
-    /// look different in each of them, so in an app in another language, the first of these
-    /// that the user reads counts.
-    pub(crate) fn of_fonts(&self, system: &SystemSettings) -> String {
-        let shares = |t: &Tag| matches!(&*t.language, "zh" | "ja" | "ko");
-        let own = Tag::parse(&self.language);
-        let others = system.languages.iter().map(|l| Tag::parse(l));
-        let t = std::iter::once(own.clone()).chain(others).find(shares).unwrap_or(own);
-        [Some(t.language), t.script, t.region].into_iter().flatten().collect::<Vec<_>>().join("-")
-    }
     /// The translation of a built-in word, or `None` in English.
     pub(crate) fn word(&self, word: &str) -> Option<&'static str> {
         self.words.get(BUILT_IN_WORDS.binary_search(&word).ok()?).copied()
@@ -337,6 +330,17 @@ impl From<&Tag> for Tag {
     fn from(t: &Tag) -> Self {
         t.clone()
     }
+}
+
+/// The language that fonts are chosen by. Chinese, Japanese and Korean share characters that
+/// look different in each of them, so in an app in another language, the first of these that
+/// the user reads counts.
+fn fonts(app: &str, system: &SystemSettings) -> String {
+    let own = Tag::parse(app);
+    let others = system.languages.iter().map(|l| Tag::parse(l));
+    let shares = |t: &Tag| matches!(&*t.language, "zh" | "ja" | "ko");
+    let t = std::iter::once(own.clone()).chain(others).find(shares).unwrap_or(own);
+    [Some(t.language), t.script, t.region].into_iter().flatten().collect::<Vec<_>>().join("-")
 }
 
 /// The region in the name of a locale, such as `en_DE.UTF-8` or macOS's `en_US@rg=dezzzz`, or
@@ -687,7 +691,7 @@ mod tests {
 
     #[test]
     fn chinese_characters_look_as_the_user_knows_them() {
-        let fonts = |tag: &str, user: &[&str]| Locale::new(tag).of_fonts(&system(user, ""));
+        let fonts = |tag: &str, user: &[&str]| fonts(tag, &system(user, ""));
         assert_eq!(fonts("ja", &["zh-Hans"]), "ja");
         assert_eq!(fonts("en", &["en-US", "ko_KR.UTF-8", "ja"]), "ko-KR");
         assert_eq!(fonts("en", &["zh_TW"]), "zh-Hant-TW");

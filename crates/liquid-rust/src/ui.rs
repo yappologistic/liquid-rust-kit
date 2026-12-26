@@ -249,8 +249,7 @@ impl<S: 'static> Ui<S> {
     /// Makes the locale of this interface the one in use, as tests have several interfaces.
     fn speak(&self) {
         Locale::share(&self.core.locale);
-        let mut text = self.core.text.borrow_mut();
-        text.set_language(&self.core.locale.of_fonts(&self.core.system));
+        self.core.text.borrow_mut().set_language(&self.core.locale.fonts);
     }
 
     fn run_timers(&mut self, app: &mut S) {

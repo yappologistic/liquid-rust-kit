@@ -595,6 +595,7 @@ impl<S: 'static> Field<S> {
     /// Completes a year typed with two digits, and forgets what was typed.
     fn finish(&mut self, st: &mut FieldState, cx: &mut EventCx<S>) {
         let typed = std::mem::take(&mut st.typed);
+        st.went_on = false;
         if self.unit(st.active) == Some(Unit::Year)
             && let Ok(v) = typed.parse::<i32>()
             && v > 0
@@ -640,7 +641,7 @@ impl<S: 'static> Field<S> {
     }
     /// Returns whether the key was used.
     fn key(&mut self, st: &mut FieldState, cx: &mut EventCx<S>, k: &KeyEvent) -> bool {
-        let last = self.parts().len() - 1;
+        let last = self.parts().len().saturating_sub(1);
         if k.mods.command() {
             match &k.key {
                 Key::Character(c) if c.eq_ignore_ascii_case("c") && !self.empty => {
