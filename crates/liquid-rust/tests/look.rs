@@ -166,3 +166,33 @@ fn the_bump_of_a_popover_is_part_of_its_glass() {
         }
     }
 }
+
+#[test]
+fn text_on_glass_is_seen_only_while_the_glass_hides_what_is_behind_it() {
+    let mut h = Harness::with_size((), 400.0, 300.0, |_, _| {
+        let m = menu([menu_item("One").on_select(|_: &mut (), _| {})]);
+        column((menu_button("More", m), text("Beneath the menu"))).gap(20.0).el()
+    });
+    // The glass of the menu comes last, after that of the button, and its text after it.
+    let check = |h: &Harness<()>| {
+        let drawn = h.drawn();
+        let glass: Vec<_> = drawn.iter().enumerate().filter(|(_, d)| d.kind == "glass").collect();
+        let [_, (i, menu)] = glass[..] else { return 0.0 };
+        let glass = menu.alpha;
+        let label = drawn[i..].iter().filter(|d| d.kind == "text").map(|d| d.alpha).fold(0.0, f32::max);
+        assert!(label < 0.02 || glass > 0.3, "text at {label} on glass at {glass}");
+        label
+    };
+    h.click_label("More");
+    let mut most = 0f32;
+    for _ in 0..40 {
+        h.step(1.0 / 60.0);
+        most = most.max(check(&h));
+    }
+    assert!(most > 0.9);
+    h.key(NamedKey::Escape);
+    for _ in 0..40 {
+        h.step(1.0 / 60.0);
+        check(&h);
+    }
+}

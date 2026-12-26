@@ -490,7 +490,7 @@ impl<S: 'static> Ui<S> {
             let r = o.spec.content.node.window_rect();
             let (scale, pivot, offset, alpha) = match transition {
                 Transition::Pop => (0.72 + 0.28 * t, o.pivot, Point::ZERO, (fade * 1.8).min(1.0)),
-                Transition::Zoom => (1.12 - 0.12 * t, r.center(), Point::ZERO, fade),
+                Transition::Zoom => (1.12 - 0.12 * t, r.center(), Point::ZERO, (fade * 1.4).min(1.0)),
                 Transition::Fade => (1.0, Point::ZERO, Point::ZERO, fade),
                 Transition::None => (1.0, Point::ZERO, Point::ZERO, if o.leaving { 0.0 } else { 1.0 }),
                 Transition::Slide(e) => {
@@ -508,7 +508,7 @@ impl<S: 'static> Ui<S> {
             if transformed {
                 scene.push_transform(scale, pivot, offset);
             }
-            scene.push_opacity(alpha);
+            scene.push_appearance(alpha);
             o.spec.content.do_paint(Point::ZERO, core, scene);
             scene.pop_opacity();
             if transformed {

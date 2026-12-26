@@ -397,7 +397,7 @@ impl<S: 'static> Widget<S> for Pile<S> {
             let pull = pt(cx.to_pixels(s.pull.value().x), cx.to_pixels(s.pull.value().y));
             cx.place_child(i, pt(((own.w - card.w) / 2.0).round(), top) + pull);
             cx.scene.push_transform(scale, cx.child_bounds(i).center(), pt(0.0, cx.to_pixels(shift)));
-            cx.scene.push_opacity(show.clamp(0.0, 1.0) * rise.clamp(0.0, 1.0));
+            cx.scene.push_appearance(show.clamp(0.0, 1.0) * rise.clamp(0.0, 1.0));
             cx.paint_child(i);
             cx.scene.pop_opacity();
             cx.scene.pop_transform();

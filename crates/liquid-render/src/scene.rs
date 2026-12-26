@@ -542,7 +542,8 @@ impl Transform {
 pub struct Scene {
     pub(crate) prims: Vec<Prim>,
     clips: Vec<Clip>,
-    opacities: Vec<f32>,
+    /// Of glass, and of everything else.
+    opacities: Vec<(f32, f32)>,
     transforms: Vec<Transform>,
     /// See [`Scene::set_mirror`].
     mirror: Option<f32>,
@@ -614,10 +615,14 @@ impl Scene {
     }
     /// The current opacity from [`Scene::push_opacity`].
     pub fn opacity(&self) -> f32 {
-        self.opacities.last().copied().unwrap_or(1.0)
+        self.both_opacities().1
+    }
+    fn both_opacities(&self) -> (f32, f32) {
+        self.opacities.last().copied().unwrap_or((1.0, 1.0))
     }
     fn push(&mut self, bounds: Rect, kind: PrimKind) {
-        let opacity = self.opacity();
+        let (of_glass, opacity) = self.both_opacities();
+        let opacity = if matches!(kind, PrimKind::Glass(_)) { of_glass } else { opacity };
         if opacity <= 0.001 {
             return;
         }
@@ -646,7 +651,15 @@ impl Scene {
     }
     /// Multiplies the opacity of everything drawn until [`Scene::pop_opacity`].
     pub fn push_opacity(&mut self, o: f32) {
-        self.opacities.push(self.opacity() * o.clamp(0.0, 1.0));
+        let ((glass, rest), o) = (self.both_opacities(), o.clamp(0.0, 1.0));
+        self.opacities.push((glass * o, rest * o));
+    }
+    /// Like [`push_opacity`](Self::push_opacity), for glass that appears or goes away with
+    /// something on it. That is seen only while the glass hides what is behind it, so text
+    /// never lies on top of other text.
+    pub fn push_appearance(&mut self, o: f32) {
+        let ((glass, rest), o) = (self.both_opacities(), o.clamp(0.0, 1.0));
+        self.opacities.push((glass * o, rest * ((o - 0.3) / 0.7).max(0.0)));
     }
     pub fn pop_opacity(&mut self) {
         self.opacities.pop();
