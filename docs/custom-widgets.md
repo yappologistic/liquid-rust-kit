@@ -102,7 +102,11 @@ pointer passes through it with everything inside, and `cursor` which cursor to s
   `paint` to hit the cache.
 - **Colours** come from `cx.theme().colors`, and `cx.env().label()` for the main text
   colour, so that light, dark and tinted places all work. Do not hard-code them.
+  `cx.theme().text_color(..)` and `fill_color(..)` keep text in any accent colour legible.
 - **Glass on glass looks muddy.** Check `cx.env().on_glass` and use a plain fill there.
+- **Glass that comes or goes** belongs between `cx.scene.push_appearance(..)` and
+  `pop_opacity`. Unlike `push_opacity`, it shows what is on the glass only while the glass
+  hides what is beneath, so that no text ever lies on other text.
 - Glass elements that can be drawn from the same captured backdrop are nearly free;
   each layer of glass *above other glass* costs another capture.
 - **Only what looks different is drawn again**, so something small may move all the time.

@@ -133,6 +133,10 @@ In views, take colours from `cx.theme.colors` rather than writing them out, and 
 appearances will work. Reduced motion, reduced transparency and increased contrast are
 followed as well. With `cx.update_settings(..)` an app can also turn them on by itself.
 
+Bright colours such as `colors.orange` are made for shapes and too pale for words.
+`cx.theme.text_color(c)` gives the shade of a colour that can be read, and
+`cx.theme.fill_color(c)` the one to put text on, together with the colour for that text.
+
 ## Navigation
 
 A sidebar on wide windows, tabs on narrow ones:
