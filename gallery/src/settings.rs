@@ -48,9 +48,9 @@ pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
             "Accessibility",
             cx,
             column((
-                switch("Reduce motion", s.reduce_motion, |s, v| s.reduce_motion = v),
-                switch("Reduce transparency", s.reduce_transparency, |s, v| s.reduce_transparency = v),
-                switch("Increase contrast", s.increase_contrast, |s, v| s.increase_contrast = v),
+                switch("Reduce motion", cx.theme.reduce_motion, |s, v| s.reduce_motion = v),
+                switch("Reduce transparency", cx.theme.reduce_transparency, |s, v| s.reduce_transparency = v),
+                switch("Increase contrast", cx.theme.increase_contrast, |s, v| s.increase_contrast = v),
             ))
             .gap(8.0)
             .items(Align::Stretch),

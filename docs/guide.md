@@ -124,8 +124,8 @@ fn theme_buttons() -> El<App> {
 ```
 
 In views, take colours from `cx.theme.colors` rather than writing them out, and both
-appearances will work. `Settings` also has reduced motion, reduced transparency and
-increased contrast. Offer them as switches: only light and dark are read from the system.
+appearances will work. Reduced motion, reduced transparency and increased contrast are
+followed as well. With `cx.update_settings(..)` an app can also turn them on by itself.
 
 ## Navigation
 

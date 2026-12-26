@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
@@ -18,7 +18,8 @@ use crate::core::{Clipboard, Command, Cx, Input, Proxy, TouchPhase};
 use crate::event::{ImeEvent, Key, KeyEvent, Modifiers, PointerButton, WheelPhase};
 use crate::ui::{Ui, ViewCx, ViewFn};
 use crate::{
-    Appearance, Color, Edge, El, Gpu, GpuError, Rect, Renderer, Settings, Size, TextSystem, WindowSurface, pt,
+    Appearance, Color, Edge, El, Gpu, GpuError, Rect, Renderer, Settings, Size, SystemSettings, TextSystem,
+    WindowSurface, pt,
 };
 use liquid_render::wgpu;
 
@@ -202,7 +203,11 @@ impl<S: 'static> App<S> {
                 log::warn!("a font passed to App::font could not be read");
             }
         }
+        let (news, system_news) = channel();
+        watch_system(news, wake.clone());
         let mut shell = Shell {
+            system: SystemSettings::default(),
+            system_news,
             state: self.state,
             main: self.main,
             others: self.others,
@@ -272,6 +277,9 @@ struct Shell<S: 'static> {
     gpu: Option<Gpu>,
     instance: Option<wgpu::Instance>,
     text: Rc<RefCell<TextSystem>>,
+    system: SystemSettings,
+    /// New system settings on Linux. Elsewhere they are read when needed.
+    system_news: Receiver<SystemSettings>,
     clipboard: Clipboard,
     proxy: Proxy<S>,
     jobs: Receiver<Job<S>>,
@@ -319,6 +327,10 @@ impl<S: 'static> Shell<S> {
         }
         attrs = material(attrs, options.backdrop);
         let window = Arc::new(el.create_window(attrs).map_err(|e| AppError::Window(e.to_string()))?);
+        #[cfg(target_os = "macos")]
+        if options.title_bar == TitleBar::Integrated {
+            tall_title_bar(&window);
+        }
         let access = accesskit_winit::Adapter::with_event_loop_proxy(el, &window, self.wake.clone());
 
         let graphics = self.graphics(el, &window, transparent)?;
@@ -326,7 +338,16 @@ impl<S: 'static> Shell<S> {
 
         let mut ui = Ui::new(view, self.text.clone(), self.proxy.clone(), self.clipboard.clone());
         ui.apply_settings(self.settings.clone());
-        ui.core.system_appearance = appearance(window.theme());
+        if self.windows.is_empty() {
+            // A window that starts light and then turns dark is worse than a short wait.
+            // By now the answer has normally arrived.
+            self.system = self.system_news.recv_timeout(Duration::from_millis(100)).unwrap_or(self.system);
+        }
+        #[cfg(any(windows, target_os = "macos"))]
+        {
+            self.system = crate::system::read(appearance(window.theme()));
+        }
+        ui.core.system = self.system;
         // Windows rounds the corners of all other windows by itself.
         let rounds = !cfg!(windows) || options.backdrop == Backdrop::Transparent;
         ui.core.round_corners = rounds && graphics.0.is_transparent();
@@ -522,6 +543,18 @@ impl<S: 'static> Shell<S> {
         }
     }
 
+    /// Passes changed system settings on to all windows.
+    fn set_system(&mut self, s: SystemSettings) {
+        if self.system == s {
+            return;
+        }
+        self.system = s;
+        let now = self.now();
+        for w in self.windows.values_mut() {
+            w.ui.input(&mut self.state, now, Input::System(s));
+            w.window.request_redraw();
+        }
+    }
     /// Runs updates sent from other threads.
     fn run_jobs(&mut self) {
         let mut any = false;
@@ -595,7 +628,12 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
 
     fn user_event(&mut self, el: &ActiveEventLoop, e: UserEvent) {
         match e {
-            UserEvent::Wake => self.run_jobs(),
+            UserEvent::Wake => {
+                if let Some(s) = self.system_news.try_iter().last() {
+                    self.set_system(s);
+                }
+                self.run_jobs();
+            }
             UserEvent::Access(e) => {
                 use accesskit_winit::WindowEvent as W;
                 let Some(w) = self.windows.get_mut(&e.window_id) else { return };
@@ -638,8 +676,17 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
                 self.input(el, id, Input::Maximized(maximized));
                 Input::Resized { size, scale: k }
             }
-            WindowEvent::ThemeChanged(t) => Input::SystemAppearance(appearance(Some(t))),
-            WindowEvent::Focused(a) => Input::WindowActive(a),
+            WindowEvent::ThemeChanged(t) => {
+                return self.set_system(SystemSettings { appearance: appearance(Some(t)), ..self.system });
+            }
+            WindowEvent::Focused(a) => {
+                // The user may just have been to the system's settings.
+                #[cfg(any(windows, target_os = "macos"))]
+                if a {
+                    self.set_system(crate::system::read(self.system.appearance));
+                }
+                Input::WindowActive(a)
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 if w.touches > 0 {
                     return;
@@ -760,6 +807,25 @@ fn integrated(a: winit::window::WindowAttributes, _: Backdrop) -> winit::window:
     use winit::platform::macos::WindowAttributesExtMacOS;
     a.with_titlebar_transparent(true).with_title_hidden(true).with_fullsize_content_view(true)
 }
+/// Makes the title bar as tall as a toolbar, which moves the window buttons to where they
+/// belong in a window with a sidebar.
+#[cfg(target_os = "macos")]
+fn tall_title_bar(window: &Window) {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSTitlebarSeparatorStyle, NSToolbar, NSView, NSWindowToolbarStyle};
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let (Ok(handle), Some(main)) = (window.window_handle(), MainThreadMarker::new()) else { return };
+    let RawWindowHandle::AppKit(h) = handle.as_raw() else { return };
+    // SAFETY: winit promises a valid `NSView`, which lives as long as `handle`, and this is
+    // the main thread.
+    let view = unsafe { h.ns_view.cast::<NSView>().as_ref() };
+    if let Some(w) = view.window() {
+        w.setToolbar(Some(&NSToolbar::new(main)));
+        w.setToolbarStyle(NSWindowToolbarStyle::Unified);
+        w.setTitlebarSeparatorStyle(NSTitlebarSeparatorStyle::None);
+    }
+}
 #[cfg(windows)]
 fn integrated(a: winit::window::WindowAttributes, b: Backdrop) -> winit::window::WindowAttributes {
     use winit::platform::windows::{CornerPreference, WindowAttributesExtWindows};
@@ -770,6 +836,14 @@ fn integrated(a: winit::window::WindowAttributes, b: Backdrop) -> winit::window:
 fn integrated(a: winit::window::WindowAttributes, _: Backdrop) -> winit::window::WindowAttributes {
     a.with_decorations(false)
 }
+
+/// Reports what the user has set for all apps, now and whenever it changes.
+#[cfg(not(any(windows, target_os = "macos")))]
+fn watch_system(news: Sender<SystemSettings>, wake: EventLoopProxy<UserEvent>) {
+    crate::system::portal::watch(move |s| news.send(s).is_ok() && wake.send_event(UserEvent::Wake).is_ok());
+}
+#[cfg(any(windows, target_os = "macos"))]
+fn watch_system(_: Sender<SystemSettings>, _: EventLoopProxy<UserEvent>) {}
 
 fn instance(el: &ActiveEventLoop, see_through: bool) -> wgpu::Instance {
     let mut d = wgpu::InstanceDescriptor::new_with_display_handle(Box::new(el.owned_display_handle()));

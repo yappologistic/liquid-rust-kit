@@ -75,7 +75,7 @@ impl<S: 'static> Harness<S> {
         self
     }
     pub fn set_appearance(&mut self, a: Appearance) {
-        self.input(Input::SystemAppearance(a));
+        self.input(Input::System(crate::SystemSettings { appearance: a, ..self.ui.core.system }));
     }
     pub fn settings(&mut self, s: Settings) {
         self.ui.apply_settings(s);

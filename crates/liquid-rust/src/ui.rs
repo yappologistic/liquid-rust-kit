@@ -183,7 +183,7 @@ impl<S: 'static> Ui<S> {
         self.core.relayout = true;
         self.core.framed = false;
         self.rebuilt = true;
-        let theme = self.core.settings.theme(self.core.system_appearance);
+        let theme = self.core.settings.theme(&self.core.system);
         if *self.theme != theme {
             self.theme = Rc::new(theme);
         }
@@ -592,8 +592,8 @@ impl<S: 'static> Ui<S> {
                     self.core.rebuild = true;
                 }
             }
-            Input::SystemAppearance(a) => {
-                self.core.system_appearance = a;
+            Input::System(s) => {
+                self.core.system = s;
                 self.core.rebuild = true;
             }
             Input::FilesHovered(f) => {

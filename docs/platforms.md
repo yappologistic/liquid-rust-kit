@@ -5,6 +5,9 @@
 | Graphics | Metal | DirectX 12, Vulkan | Vulkan, OpenGL |
 | Window system | | | Wayland and X11 |
 | `Backdrop::Blurred` | Blurs the desktop | Acrylic on Windows 11, tinted elsewhere | Blurs on KDE, tinted elsewhere |
+| Follows light and dark | Yes | Yes | Yes, on desktops with a settings portal, such as GNOME and KDE |
+| Follows reduced motion and contrast | Yes | Yes | Yes, as above |
+| Follows reduced transparency | Yes | Yes | There is no such setting |
 | Rounded window corners | By the system | By the system on Windows 11 | By `window_frame` |
 | Screen readers | VoiceOver | Narrator, NVDA | Orca |
 | `cmd` in shortcuts | Command | Ctrl | Ctrl |
