@@ -294,6 +294,18 @@ fn a_page_that_is_left_while_a_finger_drags_it_goes_away() {
     assert!(h.render().data == gone.data, "only the first page is left");
 }
 
+#[test]
+fn four_quick_clicks_are_two_double_clicks() {
+    let mut h = harness(|_, _| text("Open").access_label("Open").on_double_tap(|s: &mut S, _| s.n += 1));
+    let p = center(&h, "Open");
+    h.move_to(p);
+    for (i, n) in [0, 1, 1, 2].into_iter().enumerate() {
+        h.press();
+        h.release();
+        assert_eq!(h.state.n, n, "after click {}", i + 1);
+    }
+}
+
 /// Shows an overlay, and logs when it should close.
 struct Shows(fn() -> Overlay<S>, &'static str);
 impl_view!(Shows for S);

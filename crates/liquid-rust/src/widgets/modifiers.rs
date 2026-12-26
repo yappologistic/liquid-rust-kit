@@ -255,7 +255,7 @@ impl<S: 'static> Widget<S> for Tap<S> {
             return;
         }
         match e {
-            Event::PointerDown(p) if p.button == PointerButton::Primary && p.clicks >= self.clicks => {
+            Event::PointerDown(p) if p.button == PointerButton::Primary && p.clicks % self.clicks == 0 => {
                 st.0 = true;
                 cx.capture_pointer();
                 cx.stop();
