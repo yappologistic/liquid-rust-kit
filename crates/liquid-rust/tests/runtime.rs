@@ -187,6 +187,39 @@ fn wheel_passes_through_floating_controls() {
     assert_eq!(h.get("line 9").rect.y, before - 60.0);
 }
 
+/// Claims touches that move sideways, like a slider.
+struct Sideways;
+impl_view!(Sideways for S);
+impl Widget<S> for Sideways {
+    type State = Point;
+    fn layout(&mut self, _: &mut Point, _: &mut LayoutCx<S>, c: Constraints) -> Size {
+        c.clamp(size(400.0, 100.0))
+    }
+    fn event(&mut self, start: &mut Point, cx: &mut EventCx<S>, e: &Event) {
+        match e {
+            Event::PointerDown(p) => {
+                *start = p.pos;
+                cx.capture_pointer();
+            }
+            Event::PointerMove(p) if cx.has_pointer() && p.pos.x != start.x => cx.lock_pointer(),
+            Event::PointerUp(_) => cx.emit(&action(|s: &mut S, _| s.n += 1)),
+            _ => {}
+        }
+    }
+    fn hit_test(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn a_widget_can_claim_a_fast_swipe_before_it_scrolls() {
+    let mut h = harness(|_, _| scroll(column((Sideways, gap(900.0)))).el());
+    h.swipe(pt(20.0, 50.0), pt(320.0, 50.0), 0.05);
+    assert_eq!(h.state.n, 1);
+    h.swipe(pt(20.0, 50.0), pt(20.0, 10.0), 0.05);
+    assert_eq!(h.state.n, 1);
+}
+
 #[test]
 fn touches_tap_or_scroll_but_never_both() {
     let mut h = harness(|_, _| {
