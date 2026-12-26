@@ -303,3 +303,31 @@ fn controls_and_buttons_share_one_shade_of_the_accent() {
         }
     }
 }
+
+#[test]
+fn words_can_be_read_while_light_turns_into_dark() {
+    let mut h = Harness::with_size((), 800.0, 600.0, |_, _| {
+        let words = (0..48).map(|i| text(format!("Word {i}")).height(40.0).center());
+        grid_columns(6, 10.0, words).padding(20.0).el()
+    });
+    h.settle();
+    let names: Vec<_> = (0..48).map(|i| format!("Word {i}")).collect();
+    h.input(Input::System(SystemSettings { appearance: Appearance::Dark, ..Default::default() }));
+    let mut worst = 0;
+    for _ in 0..30 {
+        h.run(1.0 / 60.0);
+        let p = h.render();
+        let lost = names.iter().filter(|n| {
+            let r = h.get(n).rect;
+            let behind = color(&p, r.origin() * (1.0 / K));
+            let across = (0..r.w as u32).flat_map(|x| (0..r.h as u32).map(move |y| (x, y)));
+            let ink = across.map(|(x, y)| {
+                let [a, b, c, _] = p.get(r.x as u32 + x, r.y as u32 + y);
+                Color::hex(u32::from_be_bytes([0, a, b, c])).contrast(behind)
+            });
+            ink.fold(1.0, f32::max) < 2.5
+        });
+        worst = worst.max(lost.count());
+    }
+    assert!(worst < names.len() / 3, "{worst} of {} words are lost at once", names.len());
+}
