@@ -311,7 +311,7 @@ impl<S: 'static> Harness<S> {
         };
         self.send_key(KeyEvent { key: Key::Named(k), text, mods, repeat: false });
     }
-    /// Presses and releases a key.
+    /// Presses and releases a key. Animations go on afterwards: see [`settle`](Harness::settle).
     pub fn key(&mut self, k: NamedKey) {
         self.key_with(k, Modifiers::NONE);
     }
@@ -337,7 +337,8 @@ impl<S: 'static> Harness<S> {
         let s = Shortcut::parse(s).expect("valid shortcut");
         self.send_key(KeyEvent { key: s.key, text: None, mods: s.mods, repeat: false });
     }
-    /// Types text one character at a time.
+    /// Types text one character at a time. Animations go on afterwards: see
+    /// [`settle`](Harness::settle).
     pub fn type_text(&mut self, t: &str) {
         for c in t.chars() {
             let key = match c {

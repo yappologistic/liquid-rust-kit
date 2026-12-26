@@ -25,7 +25,7 @@ take a binding (`bind!(app.field)`), or a plain value together with `.on_change(
 | `icon(icons::HEART)`, `label(icon, text)` | `.size(..)`, `.weight(..)`, `.filled()`, `.color(..)` |
 | `text_field(value)`, `secure_field(..)`, `search_field(..)` | `.placeholder(..)`, `.on_submit(..)`, `.error(..)`, `.max_length(..)`, and `.suggestions(options)` for a combo box |
 | `text_editor(value)` | `.min_lines(..)`, `.max_lines(..)`, `.spans(..)` to style parts of it |
-| Both of them | `.selection(bind!(app.selected))` to know and change what is selected, which also scrolls there, and `.highlights(ranges)` |
+| `text_field` and `text_editor` | `.selection(bind!(app.selected))` to know and change what is selected, which also scrolls there, and `.highlights(ranges)` |
 
 ## Layout
 
