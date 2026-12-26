@@ -256,6 +256,8 @@ impl<S: 'static> Widget<S> for SelectionArea {
                 }
             }
             Event::PointerCancel => st.drag = None,
+            // It gets the focus where it was pressed, which is in view.
+            Event::ScrollIntoView(r) if cx.is_own_place(*r) => cx.stop(),
             Event::KeyDown(k) if cx.is_focused() => {
                 let k = &cx.real_key(k);
                 match () {

@@ -450,7 +450,7 @@ fn selectable_text_looks_the_same() {
                     column((row((t, text("|"))).align(Align::Baseline), text(long).max_lines(1))).padding(10.0)
                 })
                 .scale(scale);
-                h.settings(Settings { direction, ..Default::default() });
+                h.settings(Settings { direction: Some(direction), ..Default::default() });
                 h.frame();
                 let rects: Vec<_> = h.nodes().iter().map(|n| (n.label.clone(), n.value.clone(), n.rect)).collect();
                 (h.render(), rects)
@@ -511,10 +511,8 @@ fn selecting_inside_a_scroll_view() {
     // Dragging out of view scrolls.
     h.move_to(pt(30.0, 300.0));
     h.press();
-    for _ in 0..30 {
-        h.move_to(pt(60.0, 430.0));
-        h.run(0.05);
-    }
+    h.move_to(pt(60.0, 430.0));
+    h.run(1.5);
     h.release();
     h.settle();
     assert!(y(&h) < scrolled - 40.0, "{} {scrolled}", y(&h));
@@ -767,17 +765,62 @@ fn a_selection_goes_on_past_the_edge_of_the_window() {
     let from = h.get("Part 1").rect;
     h.move_to(from.origin() + pt(1.0, 8.0));
     h.press();
-    for i in 0..40 {
-        h.move_to(pt(150.0 + (i % 2) as f32, 310.0));
-        h.run(0.05);
-    }
+    // The pointer rests below the window, and the text goes on.
+    h.move_to(pt(150.0, 310.0));
+    h.run(2.0);
     h.screenshot("selection-area-long");
     h.release();
+    h.settle();
     h.shortcut("cmd+c");
     let t = h.clipboard().unwrap();
     assert!(t.starts_with("Part 1\nWords") && t.contains("them.\n\nPart 6\n"), "{t}");
+    // Neither the copy nor a press moved the page to its top, where the area starts.
+    assert!(h.get("Part 1").rect.y < -100.0);
+    h.click(pt(30.0, 150.0));
+    assert!(h.get("Part 1").rect.y < -100.0);
     // A link in it is still a link.
     let link = h.nodes().into_iter().filter(|n| n.role == Role::Link).find(|n| n.rect.y > 100.0).unwrap().rect;
     h.click(link.center());
     assert_eq!(h.state.taps, 1);
+}
+
+#[test]
+fn a_link_that_wraps_is_one_box_a_line() {
+    let hebrew = "בהמשך השימוש אתם מסכימים לתנאי השימוש המלאים שלנו ולמדיניות הפרטיות.";
+    let english = "By going on you accept the terms of the service and our privacy notice.";
+    let page = move |_: &S, _: &ViewCx| {
+        let bold = TextStyle { weight: 800.0, ..TextStyle::default() };
+        let t = |words: &str, link: &str, strong: &str| {
+            let place = |t: &str| words.find(t).unwrap()..words.find(t).unwrap() + t.len();
+            let span = TextSpan { range: place(strong), style: bold.clone(), color: None };
+            let t = text(words).spans(vec![span]).highlights([place(link)]);
+            t.link(place(link), |s: &mut S, _| s.taps += 1)
+        };
+        let start = t(english, "terms of the service", "of the");
+        let end = t(hebrew, "לתנאי השימוש המלאים", "השימוש המלאים");
+        column((start, end.direction(LayoutDirection::RightToLeft))).gap(20.0).padding(20.0).width(290.0)
+    };
+    let mut h = show(page);
+    h.settle();
+    let img = h.screenshot("links-bold");
+    let links: Vec<Rect> = h.nodes().into_iter().filter(|n| n.role == Role::Link).map(|n| n.rect).collect();
+    assert_eq!(links.len(), 2);
+    for r in links {
+        for y in [r.y, r.center().y].map(|y| y.round() as u32) {
+            let row =
+                |y: u32, is: fn([u8; 4]) -> bool| -> Vec<u32> { (0..400).filter(|x| is(img.get(*x, y))).collect() };
+            // Above the letters is the mark: one box, however many styles there are.
+            let mark = row(y + 1, |p| p[0] > 230 && p[2] < 200);
+            assert_eq!(mark.len() as u32, mark[mark.len() - 1] - mark[0] + 1, "{mark:?}");
+            // One straight line below the letters is as long as the mark.
+            let lines = (y + 12..y + 19).map(|y| row(y, |p| p[2] > 180 && p[0] < 100).len());
+            assert!(lines.max().unwrap().abs_diff(mark.len()) <= 2, "{} {y}", mark.len());
+        }
+    }
+    h.key(NamedKey::Tab);
+    h.settle();
+    h.screenshot("links-bold-ring");
+    h.key(NamedKey::Tab);
+    h.settle();
+    h.screenshot("links-bold-ring-rtl");
 }

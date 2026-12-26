@@ -11,8 +11,8 @@ use crate::el::Id;
 use crate::event::Cursor;
 use crate::overlay::key_of;
 use crate::{
-    Animatable, Animated, Appearance, Color, Edge, LayoutDirection, Rect, Size, Spring, SystemSettings, TextSystem,
-    Theme,
+    Animatable, Animated, Appearance, Color, Edge, LayoutDirection, Locale, Rect, Size, Spring, SystemSettings,
+    TextSystem, Theme,
 };
 
 /// Appearance choices that apply to the whole app. They come on top of what the user has
@@ -22,14 +22,31 @@ pub struct Settings {
     /// `None` follows the system.
     pub appearance: Option<Appearance>,
     pub accent: Option<Color>,
-    /// Which way the interface runs. It does not follow the system's language, because only
-    /// the app knows in which language its own text is.
-    pub direction: LayoutDirection,
+    /// The languages in which the app has its own text, the one for everybody else first.
+    /// Only English if there are none. See [`App::languages`](crate::App::languages).
+    pub languages: Vec<String>,
+    /// The language that the user has chosen in the app. `None` follows the system.
+    pub language: Option<String>,
+    /// The region whose customs count for dates and numbers, such as `CH`. `None` follows the
+    /// system.
+    pub region: Option<String>,
+    /// Which way the interface runs. `None` follows the language.
+    pub direction: Option<LayoutDirection>,
+    /// How much larger to draw everything, on top of the size that the user has set for text
+    /// in the system. `None` is the usual size, and `Some(1.25)` a quarter more. A
+    /// [`Harness`](crate::Harness) leaves it alone, since a larger zoom is the same as a
+    /// smaller window.
+    pub zoom: Option<f32>,
     pub reduce_motion: bool,
     pub reduce_transparency: bool,
     pub increase_contrast: bool,
 }
 impl Settings {
+    /// The factor between what the system calls a logical pixel and what the interface does.
+    pub(crate) fn zoom(&self, text_scale: f32) -> f64 {
+        let zoom = f64::from(self.zoom.unwrap_or(1.0)) * f64::from(text_scale);
+        if zoom.is_finite() { zoom.clamp(0.5, 4.0) } else { 1.0 }
+    }
     pub(crate) fn theme(&self, system: &SystemSettings) -> Theme {
         let mut t = Theme::new(self.appearance.unwrap_or(system.appearance));
         if let Some(c) = self.accent {
@@ -197,6 +214,8 @@ pub(crate) struct Core {
     /// The type of the app's state, for error messages.
     pub state_name: &'static str,
     pub settings: Settings,
+    /// What follows from the settings.
+    pub locale: Rc<Locale>,
     /// Height of a tab bar at the bottom of the window.
     pub tabs: f32,
     pub fold: TabFold,
@@ -268,6 +287,7 @@ impl Core {
             key_taken: false,
             can_carry: false,
             settings: Settings::default(),
+            locale: Rc::default(),
             system: SystemSettings::default(),
         }
     }
@@ -525,10 +545,32 @@ impl Cx<'_> {
     pub fn set_accent(&mut self, c: Option<Color>) {
         self.update_settings(|s| s.accent = c);
     }
-    /// Turns the interface round, for instance when the user picks another language in the
-    /// app. See [`View::direction`](crate::View::direction).
-    pub fn set_direction(&mut self, d: LayoutDirection) {
-        self.update_settings(|s| s.direction = d);
+    /// Draws everything larger or smaller, for commands such as "Zoom in". See
+    /// [`Settings::zoom`](field@Settings::zoom).
+    pub fn set_zoom(&mut self, zoom: impl Into<Option<f32>>) {
+        self.update_settings(|s| s.zoom = zoom.into());
+    }
+    /// Turns the interface round whatever its language is, or follows the language with
+    /// `None`. See [`View::direction`](crate::View::direction).
+    pub fn set_direction(&mut self, d: impl Into<Option<LayoutDirection>>) {
+        self.update_settings(|s| s.direction = d.into());
+    }
+    /// Changes the language of the interface, or follows the system with `None`. The
+    /// language should be one of [`App::languages`](crate::App::languages).
+    ///
+    /// ```
+    /// # use liquid_rust::*;
+    /// # struct App;
+    /// fn languages(cx: &ViewCx) -> El<App> {
+    ///     let known = [("en", "English"), ("de", "Deutsch")].map(|(tag, name)| (Some(tag.to_owned()), name));
+    ///     let all = [(None, "Like the system")].into_iter().chain(known);
+    ///     picker(all, cx.settings.language.clone())
+    ///         .on_change(|_: &mut App, tag, cx| cx.set_language(tag.as_deref()))
+    ///         .el()
+    /// }
+    /// ```
+    pub fn set_language(&mut self, tag: Option<&str>) {
+        self.update_settings(|s| s.language = tag.map(str::to_owned));
     }
     pub fn clipboard(&mut self) -> Option<String> {
         self.core.clipboard.get()
@@ -676,4 +718,16 @@ pub enum TouchPhase {
     Move,
     Up,
     Cancel,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_zoom_of_an_app_adds_to_that_of_the_system() {
+        let zoom = |own: Option<f32>, text_scale| Settings { zoom: own, ..Default::default() }.zoom(text_scale);
+        assert_eq!((zoom(None, 1.0), zoom(None, 1.5), zoom(Some(2.0), 1.25)), (1.0, 1.5, 2.5));
+        assert_eq!((zoom(Some(0.0), 1.0), zoom(Some(9.0), 2.0), zoom(Some(f32::NAN), 1.0)), (0.5, 4.0, 1.0));
+    }
 }

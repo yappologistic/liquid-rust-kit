@@ -11,8 +11,10 @@ Its glass bends, blurs and tints whatever is behind it, live.
 - **Fast.** Laying out and drawing a screen of 180 elements takes the processor about
   0.04 ms. The graphics card only draws what has changed, and an idle window uses no CPU
   at all.
-- **For everyone.** Keyboard, touch, screen readers, input methods, right-to-left layouts,
-  light and dark, reduced motion and transparency, high contrast.
+- **For everyone.** Keyboard, touch, screen readers, input methods, light and dark, large
+  text, reduced motion and transparency, high contrast.
+- **For everywhere.** Components speak 29 languages, also from right to left, and write dates
+  and numbers as people do where the user lives.
 
 ## Try it
 
@@ -111,5 +113,7 @@ These come with the toolkit, so their notices have to be part of what you ship:
 
 - [Inter](https://rsms.me/inter) typeface, SIL Open Font License: `crates/liquid-render/assets/Inter-OFL.txt`
 - [Lucide](https://lucide.dev) icons, ISC and MIT licences: `crates/liquid-rust/LICENSE-LUCIDE`
+- Names of months and weekdays and the customs of regions, from the [Unicode CLDR](https://cldr.unicode.org),
+  Unicode License: `crates/liquid-rust/LICENSE-UNICODE`
 
 This project is not affiliated with Apple.

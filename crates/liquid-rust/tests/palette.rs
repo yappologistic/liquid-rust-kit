@@ -225,7 +225,7 @@ fn it_fits_any_window() {
     type_in(&mut h, "o");
     h.screenshot("palette-narrow-typed");
     let mut h = open(900.0, 640.0);
-    h.settings(Settings { direction: LayoutDirection::RightToLeft, ..Default::default() });
+    h.settings(Settings { direction: Some(LayoutDirection::RightToLeft), ..Default::default() });
     type_in(&mut h, "op");
     h.screenshot("palette-rtl");
     let mut h = open(900.0, 640.0).dark();

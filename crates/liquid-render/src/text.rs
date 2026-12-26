@@ -201,6 +201,11 @@ impl std::fmt::Debug for TextLayout {
 pub struct TextSystem {
     pub fonts: FontContext,
     pub layouts: LayoutContext<TextBrush>,
+    language: Option<parley::Language>,
+    /// The fonts for Chinese characters in all other languages.
+    usual_chinese: Option<Vec<parley::fontique::FamilyId>>,
+    #[cfg(not(any(windows, target_os = "macos")))]
+    emoji: Option<Option<parley::fontique::FamilyId>>,
     /// Different each time an app runs, so that nobody can write a text that is taken for
     /// another one.
     hasher: foldhash::quality::RandomState,
@@ -220,10 +225,53 @@ impl TextSystem {
         TextSystem {
             fonts,
             layouts: LayoutContext::new(),
+            language: None,
+            usual_chinese: None,
+            #[cfg(not(any(windows, target_os = "macos")))]
+            emoji: None,
             hasher: Default::default(),
             cache: HashMap::default(),
             generation: 0,
         }
+    }
+    /// The language of the texts to come, such as `ja`. It decides between fonts for characters
+    /// that several languages share, such as those of Chinese and Japanese.
+    pub fn set_language(&mut self, tag: &str) {
+        let language = parley::Language::parse(tag).ok();
+        if self.language != language {
+            self.language = language;
+            self.prefer_fonts_of(language);
+        }
+    }
+    /// Puts a font for `language` before all others that have Chinese characters. Telling the
+    /// language of each text instead would be slow: what is found for most pairs of a script and
+    /// a language is not kept, so the system would be asked again for every new text.
+    fn prefer_fonts_of(&mut self, language: Option<parley::Language>) {
+        use parley::fontique::{FallbackKey, Script};
+        let all = &mut self.fonts.collection;
+        let chinese = |l: Option<&parley::Language>| FallbackKey::new(Script::from_bytes(*b"Hani"), l);
+        let usual = self.usual_chinese.get_or_insert_with(|| all.fallback_families(chinese(None)).collect());
+        let own = language.filter(|l| matches!(l.language(), "zh" | "ja" | "ko")).map(|l| {
+            // The simplified characters of China go by the same key as the usual fonts.
+            let same = chinese(Some(&l)).is_default();
+            if same { parley::Language::parse("zh-SG").unwrap_or(l) } else { l }
+        });
+        let own: Vec<_> =
+            own.iter().flat_map(|l| all.fallback_families(chinese(Some(l))).collect::<Vec<_>>()).collect();
+        let first = if own.is_empty() { &*usual } else { &own };
+        all.set_fallbacks(chinese(None), first.iter().copied());
+        // On Linux, the one name for emoji stands for a long list of all other fonts as well, in
+        // no good order. The fonts for interfaces come first now.
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            let emoji = *self.emoji.get_or_insert_with(|| all.generic_families(GenericFamily::Emoji).next());
+            let mut fonts: Vec<_> = emoji.into_iter().chain(own).collect();
+            fonts.extend(all.generic_families(GenericFamily::SystemUi));
+            all.set_generic_families(GenericFamily::Emoji, fonts.into_iter());
+        }
+    }
+    pub fn language(&self) -> Option<parley::Language> {
+        self.language
     }
     /// Makes a font file available by family name. Returns the names it contains.
     pub fn register_font(&mut self, data: Vec<u8>) -> Vec<String> {
@@ -296,6 +344,7 @@ impl TextSystem {
     ) -> Arc<TextLayout> {
         let mut h = self.hasher.build_hasher();
         text.hash(&mut h);
+        self.language.hash(&mut h);
         style.hash_into(&mut h);
         for s in spans {
             s.range.hash(&mut h);
@@ -477,6 +526,47 @@ mod tests {
         let cut = t.layout(text, &s, TextOptions::single_line(100.0));
         assert!(cut.is_truncated() && cut.line_count() == 1 && cut.size().w <= 101.0);
         assert!(Arc::ptr_eq(&one, &t.layout(text, &s, TextOptions::default())));
+    }
+
+    /// Desktops with fonts for only one of the languages have nothing to choose from.
+    #[test]
+    #[cfg(not(any(windows, target_os = "macos")))]
+    fn chinese_characters_are_drawn_by_a_font_for_the_language() {
+        use parley::fontique::Script;
+        let mut t = TextSystem::new();
+        // Some font, as if it were made for Japanese.
+        let Some(some) = t.fonts.collection.generic_families(GenericFamily::SystemUi).last() else { return };
+        let japanese = (Script::from_bytes(*b"Hani"), "ja");
+        t.fonts.collection.set_fallbacks(japanese, [some].into_iter());
+        let mut second = |tag: &str| {
+            t.set_language(tag);
+            t.fonts.collection.generic_families(GenericFamily::Emoji).nth(1)
+        };
+        let usual = second("en");
+        assert_eq!([second("ja"), second("de"), second("ja-JP")], [Some(some), usual, Some(some)]);
+        let mut fallback = |tag: &str| {
+            t.set_language(tag);
+            t.fonts.collection.fallback_families(Script::from_bytes(*b"Hani")).next()
+        };
+        let usual = fallback("en");
+        assert_eq!([fallback("ja"), fallback("de")], [Some(some), usual]);
+    }
+
+    /// Asking the system for fonts takes longer than anything else. The answer is only kept for
+    /// some pairs of a script and a language, and is asked for again in each new text with any
+    /// other pair.
+    #[test]
+    fn no_text_asks_for_fonts_again_in_any_language() {
+        use parley::fontique::{FallbackKey, Script};
+        let mut t = TextSystem::new();
+        let scripts = [*b"Latn", *b"Hani", *b"Hira", *b"Arab", *b"Cyrl"].map(Script::from_bytes);
+        for tag in ["en", "de-CH", "ja", "zh-Hans", "ko", "ar", "fa-IR", "ru"] {
+            t.set_language(tag);
+            let l = t.layout("Row 漢字 かな صف Ряд", &TextStyle::new(14.0, 400.0), TextOptions::default());
+            let pairs =
+                l.parley().styles().iter().flat_map(|s| scripts.map(|c| FallbackKey::new(c, s.locale.as_ref())));
+            assert_eq!(pairs.filter(|p| !p.is_tracked()).count(), 0, "{tag}");
+        }
     }
 
     #[test]

@@ -17,8 +17,8 @@ use std::rc::Rc;
 
 use crate::words::tr;
 use crate::{
-    AccessCx, Animated, Color, Constraints, Corners, Env, Gradient, GradientKind, LayoutCx, LayoutDirection, Paint,
-    PaintCx, Point, Rect, Size, Spring, TextOptions, TextStyle, Widget, impl_view, pt, rect, size,
+    AccessCx, Animated, Color, Constraints, Corners, Env, Gradient, GradientKind, LayoutCx, LayoutDirection, Locale,
+    Paint, PaintCx, Point, Rect, Size, Spring, TextOptions, TextStyle, Widget, impl_view, pt, rect, size,
 };
 
 /// Where a repeating animation is, `0..1`, while asking for the next frame if `r` can be
@@ -49,7 +49,7 @@ fn unit(f: f32) -> f32 {
     f.clamp(0.0, 1.0).max(0.0)
 }
 fn percent(f: f32) -> String {
-    format!("{:.0}%", f * 100.0)
+    Locale::shared().percent(f as f64)
 }
 /// Colours along an arc, spread over `sweep`. The gradient begins `pad` before the arc
 /// does, so that the round cap at its start gets the first colour and not the last.
@@ -628,8 +628,7 @@ impl Gauge {
     fn number(&self, v: f32) -> String {
         match &self.format {
             Some(f) => f(v),
-            None if self.hi - self.lo < 10.0 => format!("{v:.1}"),
-            None => format!("{v:.0}"),
+            None => Locale::shared().number(v as f64, (self.hi - self.lo < 10.0) as usize),
         }
     }
     /// Height of the arc in diameters. The gap at the bottom needs no space of its own.

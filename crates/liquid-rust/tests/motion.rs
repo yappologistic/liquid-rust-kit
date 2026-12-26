@@ -459,7 +459,7 @@ fn motion_is_mirrored_from_right_to_left() {
         let mut h = make();
         let plain = film(&mut h, 60.0, 3.0, |h, t| act(h, t, false));
         let mut h = make();
-        h.settings(Settings { direction: LayoutDirection::RightToLeft, ..Settings::default() });
+        h.settings(Settings { direction: Some(LayoutDirection::RightToLeft), ..Settings::default() });
         let turned = film(&mut h, 60.0, 3.0, |h, t| act(h, t, true));
         // Whole points are rounded towards the other side.
         let (d, what) = plain.differs(&turned.mirrored());

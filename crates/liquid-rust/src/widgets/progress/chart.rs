@@ -6,8 +6,8 @@ use std::sync::Arc;
 use super::{dim, unit};
 use crate::words::tr;
 use crate::{
-    AccessCx, Animated, Color, Constraints, Corners, Env, Event, EventCx, Gradient, LayoutCx, NamedKey, PaintCx, Point,
-    Rect, Size, Spring, TextLayout, TextOptions, TextStyle, Widget, impl_view, pt, rect, size,
+    AccessCx, Animated, Color, Constraints, Corners, Env, Event, EventCx, Gradient, LayoutCx, Locale, NamedKey,
+    PaintCx, Point, Rect, Size, Spring, TextLayout, TextOptions, TextStyle, Widget, impl_view, pt, rect, size,
 };
 
 /// The smallest and largest finite value, and zero if asked for.
@@ -303,7 +303,7 @@ pub(super) fn number(format: Option<&Format>, v: f32, step: f32) -> String {
             let decimals = (1.0 - step.log10().floor()).clamp(0.0, 12.0) as usize;
             let t = format!("{v:.decimals$}");
             let t = if decimals > 0 { t.trim_end_matches('0').trim_end_matches('.') } else { &t };
-            if t == "-0" { "0".into() } else { t.into() }
+            Locale::shared().write(t, true)
         }
     }
 }
