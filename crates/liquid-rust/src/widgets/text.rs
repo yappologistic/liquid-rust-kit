@@ -310,8 +310,11 @@ impl Text {
         }
     }
     fn ink(&self, env: &Env) -> Color {
-        let c = self.color.unwrap_or_else(|| self.emphasis.color(env));
-        if env.disabled { c.fade(0.45) } else { c }
+        self.color.unwrap_or_else(|| self.emphasis.color(env))
+    }
+    /// Faded as a whole, along with parts that have a colour of their own.
+    fn opacity(env: &Env) -> f32 {
+        if env.disabled { 0.45 } else { 1.0 }
     }
 }
 impl<S: 'static> View<S> for Text {
@@ -373,7 +376,9 @@ impl<S: 'static> Widget<S> for Text {
             mark(cx, &l, |f| range_rects(l.parley(), r, false, (w, w), |r| f(r, 2.0, c)));
         }
         let color = self.ink(cx.env());
+        cx.scene.push_opacity(Text::opacity(cx.env()));
         cx.scene.text(&l, at, color);
+        cx.scene.pop_opacity();
     }
     fn access(&self, _: &Wrapped, cx: &AccessCx) -> Option<accesskit::Node> {
         if self.text.is_empty() {
@@ -431,7 +436,6 @@ impl<S: 'static> Widget<S> for LinkedText<S> {
         let env = &cx.env().clone();
         // On a colour, only the line tells it apart.
         let color = env.foreground.is_none().then(|| env.theme.text_color(env.tint));
-        let color = color.map(|c| if env.disabled { c.fade(0.45) } else { c });
         for (range, action) in &self.links {
             // Bold words stay bold, so every style in it gets a line of its own.
             let inside = |at: &usize| range.start < *at && *at < range.end;
@@ -594,7 +598,9 @@ impl<S: 'static> Widget<S> for Selectable<S> {
     }
     fn paint(&mut self, st: &mut SelectableState, cx: &mut PaintCx<S>) {
         let color = self.text.ink(cx.env());
+        cx.scene.push_opacity(Text::opacity(cx.env()));
         st.edit.paint_display(cx, &self.ed, color);
+        cx.scene.pop_opacity();
     }
     fn event(&mut self, st: &mut SelectableState, cx: &mut EventCx<S>, e: &Event) {
         st.edit.event(cx, e, &self.ed);

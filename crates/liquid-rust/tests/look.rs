@@ -486,3 +486,22 @@ fn the_percentage_in_a_ring_keeps_clear_of_it() {
         assert!(gap.iter().all(|c| close(*c, Color::WHITE)), "{gap:?}");
     }
 }
+
+#[test]
+fn a_link_in_quiet_text_keeps_its_colour() {
+    let mut h = harness(|_, _| {
+        let read = |t: Text| t.title().secondary().link(0..5, |_: &mut S, _| {});
+        let texts = [read(text("HHHHH and more")).el(), read(text("HHHHH and more")).disabled(true)];
+        on_white(column(texts).gap(20.0))
+    });
+    let p = h.render();
+    let links: Vec<_> = h.nodes().into_iter().filter(|n| n.role == accesskit::Role::Link).map(|n| n.rect).collect();
+    // The darkest colour across the stems of the letters.
+    let darkest = |r: &Rect| {
+        let row = along(&p, pt(r.x, r.y + r.h * 0.4), pt(r.right(), r.y + r.h * 0.4));
+        row.iter().map(|c| c.contrast(Color::WHITE)).fold(1.0, f32::max)
+    };
+    let [link, disabled] = [&links[0], &links[1]].map(darkest);
+    assert!(link >= 4.5, "{link}");
+    assert!((1.5..3.0).contains(&disabled), "{disabled}");
+}

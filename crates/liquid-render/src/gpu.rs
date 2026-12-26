@@ -1586,7 +1586,7 @@ impl Renderer {
             for item in line.items() {
                 let PositionedLayoutItem::GlyphRun(run) = item else { continue };
                 let style = run.style();
-                let color = style.brush.0.map_or(color, |c| c.fade(color.a));
+                let color = style.brush.0.unwrap_or(color);
                 let r = run.run();
                 let font = r.font();
                 let size = r.font_size() * raster;
