@@ -57,6 +57,14 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSWorkspace",
 ] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSString", "NSUserDefaults"] }
+# Only for tests that operate a real window.
+objc2-core-foundation = { version = "0.3", default-features = false }
+objc2-core-graphics = { version = "0.3", default-features = false, features = [
+    "CGDirectDisplay",
+    "CGEvent",
+    "CGEventTypes",
+    "CGRemoteOperation",
+] }
 
 # Text shaping and rasterisation are slow without optimisation, so keep the
 # dependencies optimised even in debug builds.
