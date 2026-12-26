@@ -43,7 +43,7 @@ impl<S: 'static> Widget<S> for Dot<S> {
         let on = cx.animate(&mut st.fill, if self.on.value { 1.0 } else { 0.0 }, Spring::SNAPPY);
         let (r, tint) = (cx.bounds(), cx.env().tint);
         cx.scene.stroke(r, Corners::CAPSULE, 2.0, tint);
-        cx.scene.fill(r.shrink(r.w / 2.0 * (1.0 - on)), Corners::CAPSULE, tint);
+        cx.scene.fill(r.expand(r.w / 2.0 * (on - 1.0)), Corners::CAPSULE, tint);
         cx.focus_ring(r, r.h / 2.0);
     }
 
@@ -112,7 +112,7 @@ Anything that floats above the interface, such as a menu or a sheet, is an overl
 by a widget. It exists as long as the widget declares it in `build`, and animates in and
 out by itself.
 
-```rust
+```rust,ignore
 fn build(&mut self, open: &mut bool, cx: &mut BuildCx<S>) {
     if *open {
         cx.overlay(
@@ -136,7 +136,7 @@ fn event(&mut self, open: &mut bool, cx: &mut EventCx<S>, e: &Event) {
 `Harness` runs an interface without a window. Time only moves when told to, and elements
 are found by what a screen reader would say, which also proves that they are accessible.
 
-```rust
+```rust,ignore
 let mut h = Harness::with_size(false, 200.0, 100.0, |on: &bool, _| {
     dot("Power", *on).on_change(|s, v, _| *s = v).el()
 });

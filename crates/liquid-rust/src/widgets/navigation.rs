@@ -856,8 +856,8 @@ pub fn tab<T>(value: T, label: impl Into<String>, icon: Icon) -> Tab<T> {
 impl<T> Tab<T> {
     /// A short text in a red capsule, such as a number of new messages. An empty text
     /// shows a dot.
-    pub fn badge(mut self, b: impl Into<String>) -> Self {
-        self.face.badge = Some(b.into());
+    pub fn badge(mut self, b: impl ToString) -> Self {
+        self.face.badge = Some(b.to_string());
         self
     }
 }

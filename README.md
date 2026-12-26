@@ -1,1 +1,90 @@
 # Liquid-Rust
+
+A native UI toolkit for **macOS, Windows and Linux**, written in Rust and drawn on the GPU.
+Its glass bends, blurs and tints whatever is behind it, live.
+
+![The gallery app: two lenses of glass over a sunset, with a glass sidebar and controls](docs/images/glass.webp)
+
+- **Complete.** Around 80 components, from buttons to tables with a million rows, sheets,
+  date pickers and charts. 2,212 icons and a typeface are built in.
+- **Native.** One small binary. No browser, no JavaScript, no C++ toolkit to install.
+- **Fast.** Laying out and drawing a screen of 180 elements takes the processor about
+  0.04 ms. An idle window uses no CPU at all.
+- **For everyone.** Keyboard, touch, screen readers, input methods, light and dark,
+  reduced motion and transparency, high contrast.
+
+## Try it
+
+You need [Rust](https://rustup.rs) 1.96 or newer, nothing else.
+
+```sh
+cargo run --release -p gallery
+```
+
+## Your first app
+
+```toml
+[dependencies]
+liquid-rust = { git = "https://github.com/yappologistic/Liquid-Rust" }
+```
+
+```rust,no_run
+use liquid_rust::*;
+
+struct Counter {
+    count: i32,
+}
+
+fn view(app: &Counter, _: &ViewCx) -> El<Counter> {
+    column((
+        text(app.count.to_string()).large_title(),
+        button("Add one").prominent().on_press(|app: &mut Counter, _| app.count += 1),
+    ))
+    .items(Align::Center)
+    .center()
+}
+
+fn main() -> Result<(), AppError> {
+    App::new(Counter { count: 0 }, view).title("Counter").run()
+}
+```
+
+Your state is a plain struct. The view function describes the window for that state, and
+runs again after every change. There are no signals, observers or lifetimes to think about.
+
+## Documentation
+
+- [Guide](docs/guide.md): state, layout, glass, navigation, lists, background work, tests
+- [Components](docs/components.md): everything there is, on one page
+- [Platforms](docs/platforms.md): what differs between systems, and how to ship
+- [Custom widgets](docs/custom-widgets.md): your own drawing, layout and input
+- `cargo doc --open -p liquid-rust`: the full reference
+
+![Controls, menus and dialogs](docs/images/controls.webp)
+![Lists and indicators in dark mode](docs/images/dark.webp)
+
+## What it cannot do
+
+- Glass refracts the content of your own window. What is *behind* the window can only be
+  blurred, and only by the operating system.
+- Apple's fonts, symbols and logos are not included, because their licences do not allow
+  it on other systems. Inter and Lucide take their place.
+- Interfaces are not mirrored for right-to-left languages yet, though the text itself is
+  laid out correctly.
+
+## Project layout
+
+| Folder | Contents |
+| --- | --- |
+| `crates/liquid-rust` | The toolkit: components, layout, windows. Its `examples` are small complete apps |
+| `crates/liquid-render` | The renderer: shapes, text, images, glass |
+| `gallery` | An app that shows everything |
+
+## Third-party material
+
+These come with the toolkit, so their notices have to be part of what you ship:
+
+- [Inter](https://rsms.me/inter) typeface, SIL Open Font License: `crates/liquid-render/assets/Inter-OFL.txt`
+- [Lucide](https://lucide.dev) icons, ISC and MIT licences: `crates/liquid-rust/LICENSE-LUCIDE`
+
+This project is not affiliated with Apple.

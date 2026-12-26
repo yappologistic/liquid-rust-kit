@@ -83,3 +83,16 @@ pub use widgets::toast::*;
 pub use widgets::toggle::*;
 pub use widgets::wheel_picker::*;
 pub use widgets::window::*;
+
+/// Compiles the code in the documentation.
+#[cfg(doctest)]
+mod documentation {
+    #[doc = include_str!("../../../README.md")]
+    struct Readme;
+    #[doc = include_str!("../../../docs/guide.md")]
+    struct Guide;
+    #[doc = include_str!("../../../docs/platforms.md")]
+    struct Platforms;
+    #[doc = include_str!("../../../docs/custom-widgets.md")]
+    struct CustomWidgets;
+}

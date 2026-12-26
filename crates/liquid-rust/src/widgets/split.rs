@@ -601,8 +601,8 @@ impl<T> SidebarItem<T> {
         self
     }
     /// A short text at the trailing end, such as a count.
-    pub fn badge(mut self, b: impl Into<String>) -> Self {
-        self.face.badge = Some(b.into()).filter(|b: &String| !b.is_empty());
+    pub fn badge(mut self, b: impl ToString) -> Self {
+        self.face.badge = Some(b.to_string()).filter(|b: &String| !b.is_empty());
         self
     }
 }
