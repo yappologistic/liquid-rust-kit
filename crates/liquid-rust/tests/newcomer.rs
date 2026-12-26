@@ -297,7 +297,8 @@ fn an_app_that_is_waiting_for_something_can_be_tested() {
         answer: Option<u32>,
         cancelled: bool,
     }
-    let ask = |_: &mut App, cx: &mut Cx| cx.spawn(|| 6 * 7, |app: &mut App, n, _| app.answer = Some(n));
+    let (reply, server) = std::sync::mpsc::channel();
+    let ask = |_: &mut App, cx: &mut Cx| cx.spawn(move || server.recv(), |app: &mut App, n, _| app.answer = n.ok());
     let mut h = Harness::new(App::default(), |app: &App, _| match app.answer {
         Some(n) => format!("It is {n}").el(),
         None => column((spinner(), button("Cancel").on_press(|app: &mut App, _| app.cancelled = true))).el(),
@@ -306,6 +307,7 @@ fn an_app_that_is_waiting_for_something_can_be_tested() {
     h.click_label("Cancel");
     assert!(h.state.cancelled, "a spinner does not hold up the test");
     assert!(h.is_animating(), "but it does turn");
+    reply.send(42).unwrap();
     h.wait_until(|app| app.answer.is_some());
     assert!(h.exists("It is 42"));
     h.settle();
