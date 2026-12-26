@@ -738,6 +738,7 @@ impl<S: 'static> Shell<S> {
             s.fit(wayland, (size.width, size.height), radius, strength);
         }
         let Some((surface, renderer)) = &mut w.graphics else { return };
+        surface.set_kept(self.composited);
         surface.set_shadow(renderer.gpu(), radius, scale, strength);
         let mut drawn = false;
         if ready {
@@ -751,6 +752,7 @@ impl<S: 'static> Shell<S> {
             w.shown = true;
             w.window.set_visible(true);
             // Some systems discard what was drawn while hidden.
+            surface.forget_frame();
             w.window.request_redraw();
         }
         if w.access_active {

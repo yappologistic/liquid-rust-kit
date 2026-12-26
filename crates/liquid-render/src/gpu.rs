@@ -243,6 +243,10 @@ pub struct WindowSurface {
     /// See [`Renderer::acquire`].
     next: Option<(wgpu::SurfaceTexture, bool)>,
     border: Border,
+    /// Whether the system still has the whole of the last frame.
+    shown: bool,
+    /// See [`WindowSurface::set_kept`].
+    kept: bool,
 }
 /// What is around the content of a window.
 #[derive(Default)]
@@ -297,7 +301,9 @@ impl WindowSurface {
         } else {
             config.format = format;
         }
-        config.present_mode = wgpu::PresentMode::AutoVsync;
+        // `AutoVsync` prefers a mode that tears whenever the last frame has been shown for more
+        // than one refresh, which is so for the first one of every movement.
+        config.present_mode = wgpu::PresentMode::Fifo;
         // What is on the screen should follow the pointer closely, so frames never queue up.
         config.desired_maximum_frame_latency = 1;
         use wgpu::CompositeAlphaMode as M;
@@ -316,6 +322,8 @@ impl WindowSurface {
             dirty: false,
             next: None,
             border: Border::default(),
+            shown: false,
+            kept: false,
         })
     }
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -331,7 +339,18 @@ impl WindowSurface {
     }
     /// Leaves so many pixels free on each side of what is drawn, to hold the window's shadow.
     pub fn set_margin(&mut self, margin: u32) {
+        self.shown &= self.border.margin == margin;
         self.border.margin = margin;
+    }
+    /// Says whether the system keeps what it was last given, so that it only has to be told
+    /// about what has changed since. That spares it from putting the whole screen together
+    /// again for a blinking cursor. It is not so on X11 without a compositor.
+    pub fn set_kept(&mut self, kept: bool) {
+        self.kept = kept;
+    }
+    /// Has the system show all of the next frame, because it may have lost the last one.
+    pub fn forget_frame(&mut self) {
+        self.shown = false;
     }
     /// The size of what is drawn. A border that leaves no room for it is not there.
     fn content(&mut self) -> (u32, u32) {
@@ -346,7 +365,7 @@ impl WindowSurface {
     pub fn set_shadow(&mut self, gpu: &Gpu, radius: f32, scale: f32, strength: f32) {
         let format = self.config.view_formats.first().copied().unwrap_or(self.config.format);
         let size = self.size();
-        self.border.set_shadow(gpu, format, size, radius, scale, strength);
+        self.shown &= !self.border.set_shadow(gpu, format, size, radius, scale, strength);
     }
     /// Whether what is behind the window can show through.
     pub fn is_transparent(&self) -> bool {
@@ -356,6 +375,7 @@ impl WindowSurface {
 }
 
 impl Border {
+    /// Returns whether that changes anything.
     fn set_shadow(
         &mut self,
         gpu: &Gpu,
@@ -364,10 +384,9 @@ impl Border {
         radius: f32,
         scale: f32,
         strength: f32,
-    ) {
+    ) -> bool {
         if self.margin == 0 {
-            self.shadow = None;
-            return;
+            return self.shadow.take().is_some();
         }
         let data = ShadowData {
             size: [w as f32, h as f32],
@@ -378,10 +397,12 @@ impl Border {
             pad: [0.0; 2],
         };
         let shadow = self.shadow.get_or_insert_with(|| Shadow::new(gpu, format));
-        if shadow.data != data {
+        let changed = shadow.data != data;
+        if changed {
             shadow.data = data;
             gpu.queue.write_buffer(&shadow.buffer, 0, bytemuck::bytes_of(&data));
         }
+        changed
     }
 }
 impl Shadow {
@@ -714,7 +735,7 @@ impl Renderer {
         if surface.dirty {
             surface.next = None;
             surface.surface.configure(&self.gpu.device, &surface.config);
-            surface.dirty = false;
+            (surface.dirty, surface.shown) = (false, false);
         }
         if surface.next.is_some() {
             return Ok(true);
@@ -724,6 +745,7 @@ impl Renderer {
             C::Success(t) => Some((t, false)),
             C::Suboptimal(t) => Some((t, true)),
             C::Outdated | C::Lost => {
+                surface.shown = false;
                 surface.surface.configure(&self.gpu.device, &surface.config);
                 match surface.surface.get_current_texture() {
                     C::Success(t) | C::Suboptimal(t) => Some((t, false)),
@@ -767,8 +789,17 @@ impl Renderer {
         self.present(&mut enc, &view, scene, &surface.blit, surface.dissolve.as_ref(), &surface.border);
         self.gpu.queue.submit([enc.finish()]);
         before_present();
-        self.gpu.queue.present(tex);
+        let changed = self.changes_in(surface);
+        self.gpu.queue.present_with_damage(tex, changed.as_slice());
+        // While one look turns into another, all of the window changes, and also at the end.
+        surface.shown = scene.before.is_none();
         Ok(true)
+    }
+    /// The part of the window that looks different from the last frame, or `None` for all of it.
+    fn changes_in(&self, surface: &WindowSurface) -> Option<wgpu::wgt::Rect<u32>> {
+        let (d, m) = (self.frame.damage, surface.border.margin);
+        let known = surface.shown && surface.kept && !d.is_empty();
+        known.then(|| wgpu::wgt::Rect { x: d.x as u32 + m, y: d.y as u32 + m, w: d.w as u32, h: d.h as u32 })
     }
 
     /// Shows the finished frame in `view`, within a border.
