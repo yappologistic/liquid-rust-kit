@@ -9,7 +9,7 @@ Its glass bends, blurs and tints whatever is behind it, live.
   date pickers and charts. 2,212 icons and a typeface are built in.
 - **Native.** One file of about 20 MB. No browser, no JavaScript, no C++ toolkit to install.
 - **Fast.** Laying out and drawing a screen of 180 elements takes the processor about
-  0.04 ms. The graphics card only draws what has changed, and an idle window uses no CPU
+  0.05 ms. The graphics card only draws what has changed, and an idle window uses no CPU
   at all.
 - **For everyone.** Keyboard, touch, screen readers, input methods, light and dark, large
   text, reduced motion and transparency, high contrast.
