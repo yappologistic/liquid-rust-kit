@@ -453,3 +453,27 @@ fn text_that_was_pulled_beyond_its_end_springs_back() {
     h.run(60.0);
     assert!(h.render().data != before, "the wheel moves it");
 }
+
+#[test]
+fn a_gesture_ends_when_another_begins() {
+    let mut h = harness(|s, _| {
+        let part = |name: &'static str| {
+            scroll(column(s.rows.iter().map(|i| text(format!("{name} {i}")).height(60.0)))).el().height(150.0)
+        };
+        column((part("upper"), part("lower"))).el()
+    });
+    let (upper, lower) = (center(&h, "upper 1"), center(&h, "lower 1"));
+    let y = h.get("upper 0").rect.y;
+    touch(&mut h, TouchPhase::Down, upper);
+    for i in 1..=5 {
+        touch(&mut h, TouchPhase::Move, upper + pt(0.0, 20.0 * i as f32));
+    }
+    assert!(h.get("upper 0").rect.y > y);
+    h.move_to(lower);
+    wheel(&mut h, 0.0, 0.0, WheelPhase::Began);
+    wheel(&mut h, 0.0, -20.0, WheelPhase::Moved);
+    touch(&mut h, TouchPhase::Up, upper);
+    wheel(&mut h, 0.0, 0.0, WheelPhase::Ended);
+    h.settle();
+    assert_eq!(h.get("upper 0").rect.y, y);
+}

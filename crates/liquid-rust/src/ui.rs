@@ -911,6 +911,10 @@ impl<S: 'static> Ui<S> {
         if !e.precise {
             self.scroll(app, e);
         } else if e.phase == WheelPhase::Began {
+            if self.gesture.is_some() {
+                // With a finger on the screen and two on the trackpad.
+                self.scroll(app, WheelEvent { delta: Point::ZERO, phase: WheelPhase::Ended, ..e });
+            }
             let over = self.hits(e.pos).iter().map(|at| self.ids_along(at)).collect();
             self.gesture = Some(Gesture { over, aimed: e.delta != Point::ZERO });
             self.scroll(app, e);
