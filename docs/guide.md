@@ -535,7 +535,9 @@ assert!(h.state.text.contains("[package]"));
 ```
 
 `.folder(path)` says where to begin, and `.title(..)` what is on top. Read and write large files
-with `cx.spawn`, so that nothing waits for them.
+with `cx.spawn`, so that nothing waits for them. `cx.reveal_file(path)` shows a file in the
+Finder, the Explorer or the file manager of the desktop, and `cx.open_url("https://..")` opens a
+link in the browser.
 
 ## Pictures
 

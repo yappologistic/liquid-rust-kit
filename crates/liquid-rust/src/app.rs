@@ -1198,6 +1198,8 @@ impl<S: 'static> Shell<S> {
                         self.fail(el, e);
                     }
                 }
+                Command::OpenUrl(url) => crate::links::open(&url),
+                Command::RevealFile(path) => crate::links::reveal(&path),
                 Command::Settings(s) => {
                     self.settings = s.clone();
                     for w in self.windows.values_mut() {

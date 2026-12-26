@@ -1,4 +1,4 @@
-//! The portal of a desktop, as far as it asks for files. It answers at once, as if the
+//! The portal of a desktop, as far as it asks for files and opens links. It answers at once, as if the
 //! user knew what they want, and remembers what it was asked.
 
 use std::collections::HashMap;
@@ -31,6 +31,7 @@ impl Portal {
         let bus = Connection::session().ok()?;
         let shared = Asked::default();
         bus.object_server().at(PLACE, Chooser(shared.clone())).ok()?;
+        bus.object_server().at(PLACE, Links(shared.clone())).ok()?;
         let flags = RequestNameFlags::DoNotQueue.into();
         let mine = bus.request_name_with_flags("org.freedesktop.portal.Desktop", flags).ok()?;
         (mine == RequestNameReply::PrimaryOwner).then_some(Portal { shared, _bus: bus })
@@ -116,5 +117,22 @@ impl Chooser {
         options: Options,
     ) -> OwnedObjectPath {
         answer(bus, &h, &options, self.ask("save", parent, title, &options))
+    }
+}
+
+struct Links(Asked);
+#[zbus::interface(name = "org.freedesktop.portal.OpenURI")]
+impl Links {
+    #[zbus(name = "OpenURI")]
+    fn open_uri(
+        &self,
+        #[zbus(connection)] bus: &zbus::Connection,
+        #[zbus(header)] h: Header<'_>,
+        _parent: &str,
+        uri: &str,
+        options: Options,
+    ) -> OwnedObjectPath {
+        self.0.0.lock().unwrap().asked.push(format!("link {uri}"));
+        answer(bus, &h, &options, Vec::new())
     }
 }

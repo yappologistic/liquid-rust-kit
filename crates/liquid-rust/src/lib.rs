@@ -50,6 +50,7 @@ mod harness;
 mod history;
 #[allow(missing_docs)]
 pub mod icons;
+mod links;
 mod locale;
 #[cfg(target_os = "macos")]
 mod macos;

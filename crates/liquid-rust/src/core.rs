@@ -136,6 +136,10 @@ pub enum Command {
     SetTitle(String),
     /// Opens, or brings to the front, a window registered with the app.
     OpenWindow(String),
+    /// Shows an address in the browser, or in the app for its scheme.
+    OpenUrl(String),
+    /// Shows a file or a folder in the file manager.
+    RevealFile(PathBuf),
     /// Changes the settings of the app in all windows.
     Settings(Settings),
     /// Ends the app.
@@ -673,6 +677,33 @@ impl Cx<'_> {
     /// it to the front.
     pub fn open_window(&mut self, name: impl Into<String>) {
         self.command(Command::OpenWindow(name.into()));
+    }
+    /// Opens an address in the browser, or in the app that the user has chosen for its scheme, such
+    /// as `mailto:`.
+    ///
+    /// Addresses without a scheme are refused, as are those of files. If an address comes from
+    /// somebody else, look at its scheme first: some apps do more than they should for a link.
+    ///
+    /// ```
+    /// # use liquid_rust::*;
+    /// # struct App;
+    /// # fn view(app: &App) -> impl View<App> {
+    /// text("Read more on our website.").link(17..24, |_: &mut App, cx| cx.open_url("https://example.com"))
+    /// # }
+    /// ```
+    pub fn open_url(&mut self, url: impl Into<String>) {
+        let url = url.into();
+        if crate::links::is_link(&url) {
+            self.command(Command::OpenUrl(url));
+        } else {
+            self.core
+                .mistake(format!("{url:?} does not open, because it is not an address such as https://example.com"));
+        }
+    }
+    /// Shows a file or a folder in the Finder, the Explorer or the file manager of the desktop,
+    /// for example after it was saved.
+    pub fn reveal_file(&mut self, path: impl Into<PathBuf>) {
+        self.command(Command::RevealFile(path.into()));
     }
     /// Changes what the title bar and the taskbar show for this window.
     pub fn set_title(&mut self, t: impl Into<String>) {

@@ -42,6 +42,9 @@ pub fn run() -> bool {
         t.step("asks before it quits", Test::quits);
     }
     t.step("asks where to save a file", Test::saves);
+    if cfg!(target_os = "linux") {
+        t.step("opens a link", Test::link);
+    }
     t.step("forgets keys that are let go elsewhere", Test::leaves_with_a_key);
     t.step("moves the window", Test::moves_window);
     t.step("resizes the window", Test::resizes_window);
@@ -440,6 +443,17 @@ impl Test {
         // The system may write the folders before in another way.
         let end = |f: &str| f.rsplit(['/', '\\']).take(2).map(str::to_owned).collect::<Vec<_>>();
         self.app.wait_for("saves", &file, |v| (end(v) == end(&file)).then_some(()))
+    }
+
+    /// Only where nothing really opens.
+    fn link(&mut self) -> Result {
+        if let Some(why) = self.desk.without_dialogs() {
+            println!("        left out: {why}");
+            return Ok(());
+        }
+        self.app.tell("link https://example.com/a?b=c");
+        let asked = until("the link", || self.desk.dialogs().pop())?;
+        expect(asked == "link https://example.com/a?b=c", || format!("the portal was asked for {asked}"))
     }
 
     /// Brings the other window to the front, and opens it if there is none.

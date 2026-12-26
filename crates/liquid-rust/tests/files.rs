@@ -125,6 +125,20 @@ fn one_dialog_is_open_at_a_time() {
     assert_eq!(h.file_dialog(), None);
 }
 
+#[test]
+fn links_and_files_are_handed_to_other_apps() {
+    let mut h = Harness::new((), |_: &(), _: &ViewCx| text("Nothing"));
+    h.with_cx(|_, cx| {
+        cx.open_url("https://example.com");
+        cx.open_url("calc.exe");
+        cx.open_url("file:///etc/passwd");
+        cx.reveal_file("notes.txt");
+    });
+    h.frame();
+    let opened = Command::OpenUrl("https://example.com".into());
+    assert_eq!(h.commands, [opened, Command::RevealFile("notes.txt".into())]);
+}
+
 /// Titles are written by people, who do not think of files.
 #[test]
 fn a_suggested_name_is_one_that_files_can_have() {

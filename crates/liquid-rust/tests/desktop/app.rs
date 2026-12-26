@@ -232,6 +232,7 @@ fn obey(app: &mut State, cx: &mut Cx, line: &str) {
                 cx.save_file(dialog, |_: &mut State, path, _| tell("saves", path.display()));
             }
             Some(("text", t)) => app.text = t.into(),
+            Some(("link", t)) => cx.open_url(t),
             Some(("draw", t)) => app.drawn = t.into(),
             #[cfg(target_os = "macos")]
             Some(("choose", t)) => crate::system::choose(t),

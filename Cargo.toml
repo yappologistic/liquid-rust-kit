@@ -55,6 +55,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_Input",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",
 ] }
 libc = "0.2"
@@ -84,6 +85,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
     "NSGeometry",
     "NSLocale",
     "NSString",
+    "NSURL",
     "NSUserDefaults",
 ] }
 # Only for tests that operate a real window.
