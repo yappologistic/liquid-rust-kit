@@ -1,5 +1,5 @@
-# Temporary: finds out why a test program crashed on Windows.
-name: Crash
+# Temporary: how reliable the test on the desktop is, and whether crashes are caught.
+name: Repeat
 
 on: push
 
@@ -11,75 +11,47 @@ env:
   CARGO_INCREMENTAL: 0
 
 jobs:
-  crash:
-    runs-on: windows-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v4
-      - run: rustup toolchain install stable --profile minimal && rustup default stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: true
-      - name: Build with line tables
-        shell: bash
-        run: >
-          cargo test --locked -p liquid-rust --no-run --test newcomer --test look --test controls
-          --config 'profile.dev.package."*".debug="line-tables-only"'
-          2>&1 | tee build.log
-      - name: Run until it crashes
-        shell: pwsh
-        run: .github/crash.ps1
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: crash
-          path: |
-            stacks/*.txt
-            dumps/*.dmp
-          if-no-files-found: ignore
-          retention-days: 3
-
-  # Temporary as well: how reliable the test on the desktop is.
   repeat:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest, macos-latest]
+        # Minutes on macOS cost most.
+        include:
+          - { os: windows-latest, runs: 8, minutes: 20 }
+          - { os: macos-latest, runs: 6, minutes: 15 }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    timeout-minutes: ${{ matrix.minutes }}
     steps:
       - uses: actions/checkout@v4
-      - if: runner.os == 'Linux'
-        run: sudo apt-get update -q && sudo apt-get install -yq mesa-vulkan-drivers libxkbcommon-x11-0 fonts-noto-color-emoji xvfb xfwm4 labwc imagemagick
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
+      - if: runner.os == 'Windows'
+        run: .github/crashes.ps1 -Keep
+      - if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          echo 'fn main() { std::thread::spawn(|| unsafe { *(8 as *mut u8) = 1 }).join().unwrap() }' > crashes.rs
+          rustc -C debuginfo=0 crashes.rs
+          ./crashes.exe || echo "ended with $?"
+      - if: runner.os == 'Windows'
+        run: .github/crashes.ps1
       - shell: bash
         run: |
           export LIQUID_DESKTOP_TEST=1 RUST_BACKTRACE=1
           test="cargo test --locked -q -p liquid-rust --test desktop"
           $test --no-run
           mkdir -p failures
-          for i in $(seq 15); do
-            rm -f out/desktop*
+          for i in $(seq ${{ matrix.runs }}); do
             echo "######## run $i"
-            if [ "$RUNNER_OS" = Linux ]; then
-              xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session bash -c "xfwm4 2>/dev/null & $test" > log 2>&1 || true
-            else
-              $test > log 2>&1 || true
+            $test > log 2>&1 && ended=0 || ended=$?
+            grep -A1 "^FAILED\|steps failed\|panicked" log || cat log
+            if [ $ended != 0 ]; then
+              cat log
+              cp out/desktop* failures/ || true
+              break
             fi
-            grep -A1 "^FAILED\|steps failed\|panicked\|by .*, scaled" log || cat log
-            for f in out/desktop-failed*; do [ -e "$f" ] && mv "$f" "failures/$i-$(basename "$f")"; done
-          done
-      - if: always() && runner.os == 'Linux'
-        run: |
-          export LIQUID_DESKTOP_TEST=1 WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1
-          echo 'cargo test --locked -q -p liquid-rust --test wayland; echo $? > status; labwc --exit' > operate
-          for i in $(seq 8); do
-            export XDG_RUNTIME_DIR=$(mktemp -d)
-            labwc -s "bash operate" 2>&1 | grep -v "EGL\|MESA\|^$" | tail -4
-            echo "######## $i ended with $(cat status)"
           done
       - uses: actions/upload-artifact@v4
         if: always()
