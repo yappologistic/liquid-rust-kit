@@ -37,6 +37,8 @@ mod system;
 mod theme;
 mod ui;
 mod view;
+#[cfg(not(any(windows, target_os = "macos")))]
+mod wayland;
 pub mod widgets;
 mod words;
 #[cfg(not(any(windows, target_os = "macos")))]

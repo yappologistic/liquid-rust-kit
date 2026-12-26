@@ -278,6 +278,8 @@ impl<S: 'static> App<S> {
             frames: 0,
             #[cfg(not(any(windows, target_os = "macos")))]
             x11: None,
+            #[cfg(not(any(windows, target_os = "macos")))]
+            wayland: None,
             composited: true,
             margins: false,
             exit_after: std::env::var("LIQUID_EXIT_AFTER").ok().and_then(|s| s.parse().ok()),
@@ -304,6 +306,9 @@ struct Win<S: 'static> {
     /// `None` only while the graphics device is being replaced. Must be dropped before
     /// the window.
     graphics: Option<(WindowSurface, Renderer)>,
+    /// Around windows without decorations. Must be dropped before the window, too.
+    #[cfg(not(any(windows, target_os = "macos")))]
+    shadow: Option<crate::wayland::Shadow>,
     /// When to try again after a frame could not be shown.
     retry: Option<f64>,
     /// Since when the system owes a chance to draw. It may never come for a window that
@@ -388,6 +393,8 @@ struct Shell<S: 'static> {
     exit_after: Option<f64>,
     #[cfg(not(any(windows, target_os = "macos")))]
     x11: Option<crate::x11::X11>,
+    #[cfg(not(any(windows, target_os = "macos")))]
+    wayland: Option<crate::wayland::Wayland>,
     /// Whether what is behind a window can show through, as far as is known.
     composited: bool,
     /// Whether windows can have a margin for their shadow.
@@ -469,11 +476,20 @@ impl<S: 'static> Shell<S> {
             // there is no way to know.
             ui.core.frame_opacity = if cfg!(target_os = "linux") { 0.88 } else { 0.66 };
         }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let shadow = {
+            let wayland = self.wayland.as_ref().filter(|_| options.title_bar == TitleBar::Integrated);
+            let shadow = wayland.and_then(|w| w.shadow(&window));
+            ui.core.shadowed = shadow.is_some();
+            shadow
+        };
         let id = window.id();
         self.windows.insert(
             id,
             Win {
                 graphics: Some(graphics),
+                #[cfg(not(any(windows, target_os = "macos")))]
+                shadow,
                 retry: None,
                 asked: None,
                 access,
@@ -547,6 +563,9 @@ impl<S: 'static> Shell<S> {
         {
             use winit::platform::x11::ActiveEventLoopExtX11;
             if !el.is_x11() {
+                if self.windows.is_empty() {
+                    self.wayland = crate::wayland::Wayland::open(el);
+                }
                 return;
             }
             if self.x11.is_none() {
@@ -713,6 +732,11 @@ impl<S: 'static> Shell<S> {
         let scale = w.ui.core.scale;
         let window = w.window.clone();
         let (radius, strength) = w.ui.core.shadow;
+        #[cfg(not(any(windows, target_os = "macos")))]
+        if let (Some(s), Some(wayland), true) = (&mut w.shadow, &mut self.wayland, ready) {
+            let size = window.inner_size().to_logical(scale as f64);
+            s.fit(wayland, (size.width, size.height), radius, strength);
+        }
         let Some((surface, renderer)) = &mut w.graphics else { return };
         surface.set_shadow(renderer.gpu(), radius, scale, strength);
         let mut drawn = false;

@@ -365,7 +365,7 @@ impl<S: 'static> Widget<S> for FrameBox {
         let r = cx.bounds();
         let free = is_free(cx.core);
         let radius = if free && cx.core.round_corners { self.radius } else { 0.0 };
-        if free && cx.core.margin > 0.0 {
+        if free && (cx.core.shadowed || cx.core.margin > 0.0) {
             let strength = cx.fade(st, if cx.is_window_active() { 1.0 } else { IDLE_SHADOW }, Spring::SMOOTH);
             cx.core.shadow = (radius, strength);
         } else {
