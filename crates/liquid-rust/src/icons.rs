@@ -9487,3 +9487,655 @@ pub static ALL: &[Icon] = &[
     ZOOM_IN,
     ZOOM_OUT,
 ];
+
+// Names that icons had before, which many people still know.
+/// Now called [`PERSON_WHEELCHAIR_MOBILITY`].
+pub const ACCESSIBILITY: Icon = PERSON_WHEELCHAIR_MOBILITY;
+/// Now called [`SQUARE_ACTIVITY`].
+pub const ACTIVITY_SQUARE: Icon = SQUARE_ACTIVITY;
+/// Now called [`ALARM_CLOCK_CHECK`].
+pub const ALARM_CHECK: Icon = ALARM_CLOCK_CHECK;
+/// Now called [`ALARM_CLOCK_MINUS`].
+pub const ALARM_MINUS: Icon = ALARM_CLOCK_MINUS;
+/// Now called [`ALARM_CLOCK_PLUS`].
+pub const ALARM_PLUS: Icon = ALARM_CLOCK_PLUS;
+/// Now called [`SQUARE_BOOKMARK`].
+pub const ALBUM: Icon = SQUARE_BOOKMARK;
+/// Now called [`CIRCLE_EXCLAMATION_POINT`].
+pub const ALERT_CIRCLE: Icon = CIRCLE_EXCLAMATION_POINT;
+/// Now called [`OCTAGON_EXCLAMATION_POINT`].
+pub const ALERT_OCTAGON: Icon = OCTAGON_EXCLAMATION_POINT;
+/// Now called [`TRIANGLE_EXCLAMATION_POINT`].
+pub const ALERT_TRIANGLE: Icon = TRIANGLE_EXCLAMATION_POINT;
+/// Now called [`TEXT_ALIGN_CENTER`].
+pub const ALIGN_CENTER: Icon = TEXT_ALIGN_CENTER;
+/// Now called [`TEXT_ALIGN_JUSTIFY`].
+pub const ALIGN_JUSTIFY: Icon = TEXT_ALIGN_JUSTIFY;
+/// Now called [`TEXT_ALIGN_START`].
+pub const ALIGN_LEFT: Icon = TEXT_ALIGN_START;
+/// Now called [`TEXT_ALIGN_END`].
+pub const ALIGN_RIGHT: Icon = TEXT_ALIGN_END;
+/// Now called [`FACE_ANGRY`].
+pub const ANGRY: Icon = FACE_ANGRY;
+/// Now called [`FACE_EXPRESSIONLESS`].
+pub const ANNOYED: Icon = FACE_EXPRESSIONLESS;
+/// Now called [`ARCHIVE_ARROW_UP`].
+pub const ARCHIVE_RESTORE: Icon = ARCHIVE_ARROW_UP;
+/// Now called [`CHART_AREA`].
+pub const AREA_CHART: Icon = CHART_AREA;
+/// Now called [`ARROW_DOWN_0_1`].
+pub const ARROW_DOWN_01: Icon = ARROW_DOWN_0_1;
+/// Now called [`ARROW_DOWN_1_0`].
+pub const ARROW_DOWN_10: Icon = ARROW_DOWN_1_0;
+/// Now called [`ARROW_DOWN_A_Z`].
+pub const ARROW_DOWN_AZ: Icon = ARROW_DOWN_A_Z;
+/// Now called [`CIRCLE_ARROW_DOWN`].
+pub const ARROW_DOWN_CIRCLE: Icon = CIRCLE_ARROW_DOWN;
+/// Now called [`CIRCLE_ARROW_DOWN_LEFT_EXIT`].
+pub const ARROW_DOWN_LEFT_FROM_CIRCLE: Icon = CIRCLE_ARROW_DOWN_LEFT_EXIT;
+/// Now called [`SQUARE_ARROW_DOWN_LEFT_EXIT`].
+pub const ARROW_DOWN_LEFT_FROM_SQUARE: Icon = SQUARE_ARROW_DOWN_LEFT_EXIT;
+/// Now called [`SQUARE_ARROW_DOWN_LEFT`].
+pub const ARROW_DOWN_LEFT_SQUARE: Icon = SQUARE_ARROW_DOWN_LEFT;
+/// Now called [`CIRCLE_ARROW_DOWN_RIGHT_EXIT`].
+pub const ARROW_DOWN_RIGHT_FROM_CIRCLE: Icon = CIRCLE_ARROW_DOWN_RIGHT_EXIT;
+/// Now called [`SQUARE_ARROW_DOWN_RIGHT_EXIT`].
+pub const ARROW_DOWN_RIGHT_FROM_SQUARE: Icon = SQUARE_ARROW_DOWN_RIGHT_EXIT;
+/// Now called [`SQUARE_ARROW_DOWN_RIGHT`].
+pub const ARROW_DOWN_RIGHT_SQUARE: Icon = SQUARE_ARROW_DOWN_RIGHT;
+/// Now called [`SQUARE_ARROW_DOWN`].
+pub const ARROW_DOWN_SQUARE: Icon = SQUARE_ARROW_DOWN;
+/// Now called [`ARROW_DOWN_Z_A`].
+pub const ARROW_DOWN_ZA: Icon = ARROW_DOWN_Z_A;
+/// Now called [`CIRCLE_ARROW_LEFT`].
+pub const ARROW_LEFT_CIRCLE: Icon = CIRCLE_ARROW_LEFT;
+/// Now called [`SQUARE_ARROW_LEFT`].
+pub const ARROW_LEFT_SQUARE: Icon = SQUARE_ARROW_LEFT;
+/// Now called [`CIRCLE_ARROW_RIGHT`].
+pub const ARROW_RIGHT_CIRCLE: Icon = CIRCLE_ARROW_RIGHT;
+/// Now called [`SQUARE_ARROW_RIGHT`].
+pub const ARROW_RIGHT_SQUARE: Icon = SQUARE_ARROW_RIGHT;
+/// Now called [`ARROW_UP_0_1`].
+pub const ARROW_UP_01: Icon = ARROW_UP_0_1;
+/// Now called [`ARROW_UP_1_0`].
+pub const ARROW_UP_10: Icon = ARROW_UP_1_0;
+/// Now called [`ARROW_UP_A_Z`].
+pub const ARROW_UP_AZ: Icon = ARROW_UP_A_Z;
+/// Now called [`CIRCLE_ARROW_UP`].
+pub const ARROW_UP_CIRCLE: Icon = CIRCLE_ARROW_UP;
+/// Now called [`CIRCLE_ARROW_UP_LEFT_EXIT`].
+pub const ARROW_UP_LEFT_FROM_CIRCLE: Icon = CIRCLE_ARROW_UP_LEFT_EXIT;
+/// Now called [`SQUARE_ARROW_UP_LEFT_EXIT`].
+pub const ARROW_UP_LEFT_FROM_SQUARE: Icon = SQUARE_ARROW_UP_LEFT_EXIT;
+/// Now called [`SQUARE_ARROW_UP_LEFT`].
+pub const ARROW_UP_LEFT_SQUARE: Icon = SQUARE_ARROW_UP_LEFT;
+/// Now called [`CIRCLE_ARROW_UP_RIGHT_EXIT`].
+pub const ARROW_UP_RIGHT_FROM_CIRCLE: Icon = CIRCLE_ARROW_UP_RIGHT_EXIT;
+/// Now called [`SQUARE_ARROW_UP_RIGHT_EXIT`].
+pub const ARROW_UP_RIGHT_FROM_SQUARE: Icon = SQUARE_ARROW_UP_RIGHT_EXIT;
+/// Now called [`SQUARE_ARROW_UP_RIGHT`].
+pub const ARROW_UP_RIGHT_SQUARE: Icon = SQUARE_ARROW_UP_RIGHT;
+/// Now called [`SQUARE_ARROW_UP`].
+pub const ARROW_UP_SQUARE: Icon = SQUARE_ARROW_UP;
+/// Now called [`ARROW_UP_Z_A`].
+pub const ARROW_UP_ZA: Icon = ARROW_UP_Z_A;
+/// Now called [`SQUARE_ASTERISK`].
+pub const ASTERISK_SQUARE: Icon = SQUARE_ASTERISK;
+/// Now called [`AXIS_3D`].
+pub const AXIS_3_D: Icon = AXIS_3D;
+/// Now called [`BADGE_EXCLAMATION_POINT`].
+pub const BADGE_ALERT: Icon = BADGE_EXCLAMATION_POINT;
+/// Now called [`BADGE_QUESTION_MARK`].
+pub const BADGE_HELP: Icon = BADGE_QUESTION_MARK;
+/// Now called [`CHART_NO_AXES_COLUMN_INCREASING`].
+pub const BAR_CHART: Icon = CHART_NO_AXES_COLUMN_INCREASING;
+/// Now called [`CHART_NO_AXES_COLUMN`].
+pub const BAR_CHART_2: Icon = CHART_NO_AXES_COLUMN;
+/// Now called [`CHART_COLUMN`].
+pub const BAR_CHART_3: Icon = CHART_COLUMN;
+/// Now called [`CHART_COLUMN_INCREASING`].
+pub const BAR_CHART_4: Icon = CHART_COLUMN_INCREASING;
+/// Now called [`CHART_COLUMN_BIG`].
+pub const BAR_CHART_BIG: Icon = CHART_COLUMN_BIG;
+/// Now called [`CHART_BAR`].
+pub const BAR_CHART_HORIZONTAL: Icon = CHART_BAR;
+/// Now called [`CHART_BAR_BIG`].
+pub const BAR_CHART_HORIZONTAL_BIG: Icon = CHART_BAR_BIG;
+/// Now called [`BATTERY_EXCLAMATION_POINT`].
+pub const BATTERY_WARNING: Icon = BATTERY_EXCLAMATION_POINT;
+/// Now called [`BETWEEN_HORIZONTAL_END`].
+pub const BETWEEN_HORIZONAL_END: Icon = BETWEEN_HORIZONTAL_END;
+/// Now called [`BETWEEN_HORIZONTAL_START`].
+pub const BETWEEN_HORIZONAL_START: Icon = BETWEEN_HORIZONTAL_START;
+/// Now called [`PERSON_CYCLING`].
+pub const BIKE: Icon = PERSON_CYCLING;
+/// Now called [`LETTER_B`].
+pub const BOLD: Icon = LETTER_B;
+/// Now called [`BOOK_EXCLAMATION_POINT`].
+pub const BOOK_ALERT: Icon = BOOK_EXCLAMATION_POINT;
+/// Now called [`BOOK_BOOKMARK`].
+pub const BOOK_MARKED: Icon = BOOK_BOOKMARK;
+/// Now called [`BOOK_DASHED`].
+pub const BOOK_TEMPLATE: Icon = BOOK_DASHED;
+/// Now called [`SQUARE_DASHED`].
+pub const BOX_SELECT: Icon = SQUARE_DASHED;
+/// Now called [`BUILDING_COMPLEX`].
+pub const BUILDING_2: Icon = BUILDING_COMPLEX;
+/// Now called [`CHART_CANDLESTICK`].
+pub const CANDLESTICK_CHART: Icon = CHART_CANDLESTICK;
+/// Now called [`CIRCLE_CHECK_BIG`].
+pub const CHECK_CIRCLE: Icon = CIRCLE_CHECK_BIG;
+/// Now called [`CIRCLE_CHECK`].
+pub const CHECK_CIRCLE_2: Icon = CIRCLE_CHECK;
+/// Now called [`SQUARE_CHECK_BIG`].
+pub const CHECK_SQUARE: Icon = SQUARE_CHECK_BIG;
+/// Now called [`SQUARE_CHECK`].
+pub const CHECK_SQUARE_2: Icon = SQUARE_CHECK;
+/// Now called [`CIRCLE_CHEVRON_DOWN`].
+pub const CHEVRON_DOWN_CIRCLE: Icon = CIRCLE_CHEVRON_DOWN;
+/// Now called [`SQUARE_CHEVRON_DOWN`].
+pub const CHEVRON_DOWN_SQUARE: Icon = SQUARE_CHEVRON_DOWN;
+/// Now called [`CIRCLE_CHEVRON_LEFT`].
+pub const CHEVRON_LEFT_CIRCLE: Icon = CIRCLE_CHEVRON_LEFT;
+/// Now called [`SQUARE_CHEVRON_LEFT`].
+pub const CHEVRON_LEFT_SQUARE: Icon = SQUARE_CHEVRON_LEFT;
+/// Now called [`CIRCLE_CHEVRON_RIGHT`].
+pub const CHEVRON_RIGHT_CIRCLE: Icon = CIRCLE_CHEVRON_RIGHT;
+/// Now called [`SQUARE_CHEVRON_RIGHT`].
+pub const CHEVRON_RIGHT_SQUARE: Icon = SQUARE_CHEVRON_RIGHT;
+/// Now called [`CIRCLE_CHEVRON_UP`].
+pub const CHEVRON_UP_CIRCLE: Icon = CIRCLE_CHEVRON_UP;
+/// Now called [`SQUARE_CHEVRON_UP`].
+pub const CHEVRON_UP_SQUARE: Icon = SQUARE_CHEVRON_UP;
+/// Now called [`CIRCLE_EXCLAMATION_POINT`].
+pub const CIRCLE_ALERT: Icon = CIRCLE_EXCLAMATION_POINT;
+/// Now called [`CIRCLE_ARROW_DOWN_LEFT_EXIT`].
+pub const CIRCLE_ARROW_OUT_DOWN_LEFT: Icon = CIRCLE_ARROW_DOWN_LEFT_EXIT;
+/// Now called [`CIRCLE_ARROW_DOWN_RIGHT_EXIT`].
+pub const CIRCLE_ARROW_OUT_DOWN_RIGHT: Icon = CIRCLE_ARROW_DOWN_RIGHT_EXIT;
+/// Now called [`CIRCLE_ARROW_UP_LEFT_EXIT`].
+pub const CIRCLE_ARROW_OUT_UP_LEFT: Icon = CIRCLE_ARROW_UP_LEFT_EXIT;
+/// Now called [`CIRCLE_ARROW_UP_RIGHT_EXIT`].
+pub const CIRCLE_ARROW_OUT_UP_RIGHT: Icon = CIRCLE_ARROW_UP_RIGHT_EXIT;
+/// Now called [`CIRCLE_QUESTION_MARK`].
+pub const CIRCLE_HELP: Icon = CIRCLE_QUESTION_MARK;
+/// Now called [`CIRCLE_LETTER_P`].
+pub const CIRCLE_PARKING: Icon = CIRCLE_LETTER_P;
+/// Now called [`CIRCLE_LETTER_P_OFF`].
+pub const CIRCLE_PARKING_OFF: Icon = CIRCLE_LETTER_P_OFF;
+/// Now called [`CIRCLE_SLASH_2`].
+pub const CIRCLE_SLASHED: Icon = CIRCLE_SLASH_2;
+/// Now called [`CLIPBOARD_PEN`].
+pub const CLIPBOARD_EDIT: Icon = CLIPBOARD_PEN;
+/// Now called [`CLIPBOARD_PEN_LINE`].
+pub const CLIPBOARD_SIGNATURE: Icon = CLIPBOARD_PEN_LINE;
+/// Now called [`CLOCK_EXCLAMATION_POINT`].
+pub const CLOCK_ALERT: Icon = CLOCK_EXCLAMATION_POINT;
+/// Now called [`CLOUD_EXCLAMATION_POINT`].
+pub const CLOUD_ALERT: Icon = CLOUD_EXCLAMATION_POINT;
+/// Now called [`CODE_XML`].
+pub const CODE_2: Icon = CODE_XML;
+/// Now called [`SQUARE_CODE`].
+pub const CODE_SQUARE: Icon = SQUARE_CODE;
+/// Now called [`COLUMNS_2`].
+pub const COLUMNS: Icon = COLUMNS_2;
+/// Now called [`COLUMNS_3_COG`].
+pub const COLUMNS_SETTINGS: Icon = COLUMNS_3_COG;
+/// Now called [`CONTACT_ROUND`].
+pub const CONTACT_2: Icon = CONTACT_ROUND;
+/// Now called [`CIRCLE_LETTER_C`].
+pub const COPYRIGHT: Icon = CIRCLE_LETTER_C;
+/// Now called [`BRACES`].
+pub const CURLY_BRACES: Icon = BRACES;
+/// Now called [`CIRCLE_DIVIDE`].
+pub const DIVIDE_CIRCLE: Icon = CIRCLE_DIVIDE;
+/// Now called [`SQUARE_DIVIDE`].
+pub const DIVIDE_SQUARE: Icon = SQUARE_DIVIDE;
+/// Now called [`SQUARE_DOT`].
+pub const DOT_SQUARE: Icon = SQUARE_DOT;
+/// Now called [`CLOUD_DOWNLOAD`].
+pub const DOWNLOAD_CLOUD: Icon = CLOUD_DOWNLOAD;
+/// Now called [`SQUARE_PEN`].
+pub const EDIT: Icon = SQUARE_PEN;
+/// Now called [`PEN`].
+pub const EDIT_2: Icon = PEN;
+/// Now called [`PEN_LINE`].
+pub const EDIT_3: Icon = PEN_LINE;
+/// Now called [`SQUARE_EQUAL`].
+pub const EQUAL_SQUARE: Icon = SQUARE_EQUAL;
+/// Now called [`FILE_HEADPHONE`].
+pub const FILE_AUDIO: Icon = FILE_HEADPHONE;
+/// Now called [`FILE_HEADPHONE`].
+pub const FILE_AUDIO_2: Icon = FILE_HEADPHONE;
+/// Now called [`FILE_AXIS_3D`].
+pub const FILE_AXIS_3_D: Icon = FILE_AXIS_3D;
+/// Now called [`FILE_BADGE`].
+pub const FILE_BADGE_2: Icon = FILE_BADGE;
+/// Now called [`FILE_CHART_COLUMN_INCREASING`].
+pub const FILE_BAR_CHART: Icon = FILE_CHART_COLUMN_INCREASING;
+/// Now called [`FILE_CHART_COLUMN`].
+pub const FILE_BAR_CHART_2: Icon = FILE_CHART_COLUMN;
+/// Now called [`FILE_CHECK_CORNER`].
+pub const FILE_CHECK_2: Icon = FILE_CHECK_CORNER;
+/// Now called [`FILE_CODE_CORNER`].
+pub const FILE_CODE_2: Icon = FILE_CODE_CORNER;
+/// Now called [`FILE_COG`].
+pub const FILE_COG_2: Icon = FILE_COG;
+/// Now called [`FILE_PEN`].
+pub const FILE_EDIT: Icon = FILE_PEN;
+/// Now called [`FILE_BRACES`].
+pub const FILE_JSON: Icon = FILE_BRACES;
+/// Now called [`FILE_BRACES_CORNER`].
+pub const FILE_JSON_2: Icon = FILE_BRACES_CORNER;
+/// Now called [`FILE_KEY`].
+pub const FILE_KEY_2: Icon = FILE_KEY;
+/// Now called [`FILE_CHART_LINE`].
+pub const FILE_LINE_CHART: Icon = FILE_CHART_LINE;
+/// Now called [`FILE_LOCK`].
+pub const FILE_LOCK_2: Icon = FILE_LOCK;
+/// Now called [`FILE_MINUS_CORNER`].
+pub const FILE_MINUS_2: Icon = FILE_MINUS_CORNER;
+/// Now called [`FILE_CHART_PIE`].
+pub const FILE_PIE_CHART: Icon = FILE_CHART_PIE;
+/// Now called [`FILE_PLUS_CORNER`].
+pub const FILE_PLUS_2: Icon = FILE_PLUS_CORNER;
+/// Now called [`FILE_QUESTION_MARK`].
+pub const FILE_QUESTION: Icon = FILE_QUESTION_MARK;
+/// Now called [`FILE_SEARCH_CORNER`].
+pub const FILE_SEARCH_2: Icon = FILE_SEARCH_CORNER;
+/// Now called [`FILE_PEN_LINE`].
+pub const FILE_SIGNATURE: Icon = FILE_PEN_LINE;
+/// Now called [`FILE_TYPE_CORNER`].
+pub const FILE_TYPE_2: Icon = FILE_TYPE_CORNER;
+/// Now called [`FILE_PLAY`].
+pub const FILE_VIDEO: Icon = FILE_PLAY;
+/// Now called [`FILE_VIDEO_CAMERA`].
+pub const FILE_VIDEO_2: Icon = FILE_VIDEO_CAMERA;
+/// Now called [`FILE_SIGNAL`].
+pub const FILE_VOLUME_2: Icon = FILE_SIGNAL;
+/// Now called [`FILE_EXCLAMATION_POINT`].
+pub const FILE_WARNING: Icon = FILE_EXCLAMATION_POINT;
+/// Now called [`FILE_X_CORNER`].
+pub const FILE_X_2: Icon = FILE_X_CORNER;
+/// Now called [`FUNNEL`].
+pub const FILTER: Icon = FUNNEL;
+/// Now called [`FUNNEL_X`].
+pub const FILTER_X: Icon = FUNNEL_X;
+/// Now called [`FINGERPRINT_PATTERN`].
+pub const FINGERPRINT: Icon = FINGERPRINT_PATTERN;
+/// Now called [`SQUARE_AXIS_DASHED_VERTICAL`].
+pub const FLIP_HORIZONTAL: Icon = SQUARE_AXIS_DASHED_VERTICAL;
+/// Now called [`CARETS_TO_AXIS_DASHED_HORIZONTAL`].
+pub const FLIP_HORIZONTAL_2: Icon = CARETS_TO_AXIS_DASHED_HORIZONTAL;
+/// Now called [`SQUARE_AXIS_DASHED_HORIZONTAL`].
+pub const FLIP_VERTICAL: Icon = SQUARE_AXIS_DASHED_HORIZONTAL;
+/// Now called [`CARETS_TO_AXIS_DASHED_VERTICAL`].
+pub const FLIP_VERTICAL_2: Icon = CARETS_TO_AXIS_DASHED_VERTICAL;
+/// Now called [`ARROWS_TO_AXIS_DASHED_VERTICAL`].
+pub const FOLD_HORIZONTAL: Icon = ARROWS_TO_AXIS_DASHED_VERTICAL;
+/// Now called [`ARROWS_TO_AXIS_DASHED_HORIZONTAL`].
+pub const FOLD_VERTICAL: Icon = ARROWS_TO_AXIS_DASHED_HORIZONTAL;
+/// Now called [`FOLDER_COG`].
+pub const FOLDER_COG_2: Icon = FOLDER_COG;
+/// Now called [`FOLDER_PEN`].
+pub const FOLDER_EDIT: Icon = FOLDER_PEN;
+/// Now called [`UTENSILS`].
+pub const FORK_KNIFE: Icon = UTENSILS;
+/// Now called [`UTENSILS_CROSSED`].
+pub const FORK_KNIFE_CROSSED: Icon = UTENSILS_CROSSED;
+/// Now called [`RECTANGLE_ELLIPSIS`].
+pub const FORM_INPUT: Icon = RECTANGLE_ELLIPSIS;
+/// Now called [`FACE_SLIGHTLY_FROWNING`].
+pub const FROWN: Icon = FACE_SLIGHTLY_FROWNING;
+/// Now called [`SQUARE_FUNCTION`].
+pub const FUNCTION_SQUARE: Icon = SQUARE_FUNCTION;
+/// Now called [`CHART_NO_AXES_GANTT`].
+pub const GANTT_CHART: Icon = CHART_NO_AXES_GANTT;
+/// Now called [`SQUARE_CHART_GANTT`].
+pub const GANTT_CHART_SQUARE: Icon = SQUARE_CHART_GANTT;
+/// Now called [`CIRCLE_GAUGE`].
+pub const GAUGE_CIRCLE: Icon = CIRCLE_GAUGE;
+/// Now called [`GIT_COMMIT_HORIZONTAL`].
+pub const GIT_COMMIT: Icon = GIT_COMMIT_HORIZONTAL;
+/// Now called [`EARTH`].
+pub const GLOBE_2: Icon = EARTH;
+/// Now called [`HAND_GRAB`].
+pub const GRAB: Icon = HAND_GRAB;
+/// Now called [`GRID_3X3`].
+pub const GRID: Icon = GRID_3X3;
+/// Now called [`GRID_2X2`].
+pub const GRID_2_X_2: Icon = GRID_2X2;
+/// Now called [`GRID_2X2_CHECK`].
+pub const GRID_2_X_2_CHECK: Icon = GRID_2X2_CHECK;
+/// Now called [`GRID_2X2_PLUS`].
+pub const GRID_2_X_2_PLUS: Icon = GRID_2X2_PLUS;
+/// Now called [`GRID_2X2_X`].
+pub const GRID_2_X_2_X: Icon = GRID_2X2_X;
+/// Now called [`GRID_3X2`].
+pub const GRID_3_X_2: Icon = GRID_3X2;
+/// Now called [`GRID_3X3`].
+pub const GRID_3_X_3: Icon = GRID_3X3;
+/// Now called [`GRID_3X3_OFF`].
+pub const GRID_3_X_3_OFF: Icon = GRID_3X3_OFF;
+/// Now called [`LETTER_H`].
+pub const HEADING: Icon = LETTER_H;
+/// Now called [`CIRCLE_QUESTION_MARK`].
+pub const HELP_CIRCLE: Icon = CIRCLE_QUESTION_MARK;
+/// Now called [`HAND_HELPING`].
+pub const HELPING_HAND: Icon = HAND_HELPING;
+/// Now called [`ROTATE_CCW_CLOCK`].
+pub const HISTORY: Icon = ROTATE_CCW_CLOCK;
+/// Now called [`HOUSE`].
+pub const HOME: Icon = HOUSE;
+/// Now called [`ICE_CREAM_CONE`].
+pub const ICE_CREAM: Icon = ICE_CREAM_CONE;
+/// Now called [`ICE_CREAM_BOWL`].
+pub const ICE_CREAM_2: Icon = ICE_CREAM_BOWL;
+/// Now called [`HOCKEY_STICK`].
+pub const ICE_HOCKEY: Icon = HOCKEY_STICK;
+/// Now called [`LIST_INDENT_INCREASE`].
+pub const INDENT: Icon = LIST_INDENT_INCREASE;
+/// Now called [`LIST_INDENT_DECREASE`].
+pub const INDENT_DECREASE: Icon = LIST_INDENT_DECREASE;
+/// Now called [`LIST_INDENT_INCREASE`].
+pub const INDENT_INCREASE: Icon = LIST_INDENT_INCREASE;
+/// Now called [`SQUARE_MOUSE_POINTER`].
+pub const INSPECT: Icon = SQUARE_MOUSE_POINTER;
+/// Now called [`SQUARE_KANBAN`].
+pub const KANBAN_SQUARE: Icon = SQUARE_KANBAN;
+/// Now called [`SQUARE_DASHED_KANBAN`].
+pub const KANBAN_SQUARE_DASHED: Icon = SQUARE_DASHED_KANBAN;
+/// Now called [`LAPTOP_MINIMAL`].
+pub const LAPTOP_2: Icon = LAPTOP_MINIMAL;
+/// Now called [`FACE_GRINNING`].
+pub const LAUGH: Icon = FACE_GRINNING;
+/// Now called [`LAYERS`].
+pub const LAYERS_3: Icon = LAYERS;
+/// Now called [`PANELS_TOP_LEFT`].
+pub const LAYOUT: Icon = PANELS_TOP_LEFT;
+/// Now called [`TEXT_INITIAL`].
+pub const LETTER_TEXT: Icon = TEXT_INITIAL;
+/// Now called [`SQUARE_LIBRARY`].
+pub const LIBRARY_SQUARE: Icon = SQUARE_LIBRARY;
+/// Now called [`CHART_LINE`].
+pub const LINE_CHART: Icon = CHART_LINE;
+/// Now called [`LINK_HORIZONTAL`].
+pub const LINK_2: Icon = LINK_HORIZONTAL;
+/// Now called [`LINK_HORIZONTAL_OFF`].
+pub const LINK_2_OFF: Icon = LINK_HORIZONTAL_OFF;
+/// Now called [`LOADER_CIRCLE`].
+pub const LOADER_2: Icon = LOADER_CIRCLE;
+/// Now called [`MAP_PIN_PEN`].
+pub const LOCATION_EDIT: Icon = MAP_PIN_PEN;
+/// Now called [`SQUARE_LETTER_M`].
+pub const M_SQUARE: Icon = SQUARE_LETTER_M;
+/// Now called [`MAIL_EXCLAMATION_POINT`].
+pub const MAIL_ALERT: Icon = MAIL_EXCLAMATION_POINT;
+/// Now called [`MAIL_QUESTION_MARK`].
+pub const MAIL_QUESTION: Icon = MAIL_QUESTION_MARK;
+/// Now called [`MAIL_EXCLAMATION_POINT`].
+pub const MAIL_WARNING: Icon = MAIL_EXCLAMATION_POINT;
+/// Now called [`FACE_NEUTRAL`].
+pub const MEH: Icon = FACE_NEUTRAL;
+/// Now called [`SQUARE_MENU`].
+pub const MENU_SQUARE: Icon = SQUARE_MENU;
+/// Now called [`MESSAGE_CIRCLE_EXCLAMATION_POINT`].
+pub const MESSAGE_CIRCLE_ALERT: Icon = MESSAGE_CIRCLE_EXCLAMATION_POINT;
+/// Now called [`MESSAGE_CIRCLE_QUESTION_MARK`].
+pub const MESSAGE_CIRCLE_QUESTION: Icon = MESSAGE_CIRCLE_QUESTION_MARK;
+/// Now called [`MESSAGE_CIRCLE_EXCLAMATION_POINT`].
+pub const MESSAGE_CIRCLE_WARNING: Icon = MESSAGE_CIRCLE_EXCLAMATION_POINT;
+/// Now called [`MESSAGE_SQUARE_EXCLAMATION_POINT`].
+pub const MESSAGE_SQUARE_ALERT: Icon = MESSAGE_SQUARE_EXCLAMATION_POINT;
+/// Now called [`MESSAGE_SQUARE_EXCLAMATION_POINT`].
+pub const MESSAGE_SQUARE_WARNING: Icon = MESSAGE_SQUARE_EXCLAMATION_POINT;
+/// Now called [`MIC_VOCAL`].
+pub const MIC_2: Icon = MIC_VOCAL;
+/// Now called [`CIRCLE_MINUS`].
+pub const MINUS_CIRCLE: Icon = CIRCLE_MINUS;
+/// Now called [`SQUARE_MINUS`].
+pub const MINUS_SQUARE: Icon = SQUARE_MINUS;
+/// Now called [`ELLIPSIS`].
+pub const MORE_HORIZONTAL: Icon = ELLIPSIS;
+/// Now called [`ELLIPSIS_VERTICAL`].
+pub const MORE_VERTICAL: Icon = ELLIPSIS_VERTICAL;
+/// Now called [`SQUARE_DASHED_MOUSE_POINTER`].
+pub const MOUSE_POINTER_SQUARE_DASHED: Icon = SQUARE_DASHED_MOUSE_POINTER;
+/// Now called [`MOVE_3D`].
+pub const MOVE_3_D: Icon = MOVE_3D;
+/// Now called [`EIGHTH_NOTES`].
+pub const MUSIC: Icon = EIGHTH_NOTES;
+/// Now called [`EIGHTH_NOTE`].
+pub const MUSIC_2: Icon = EIGHTH_NOTE;
+/// Now called [`HALF_NOTE`].
+pub const MUSIC_3: Icon = HALF_NOTE;
+/// Now called [`SIXTEENTH_NOTES`].
+pub const MUSIC_4: Icon = SIXTEENTH_NOTES;
+/// Now called [`NAVIGATION_VERTICAL`].
+pub const NAVIGATION_2: Icon = NAVIGATION_VERTICAL;
+/// Now called [`NAVIGATION_VERTICAL_OFF`].
+pub const NAVIGATION_2_OFF: Icon = NAVIGATION_VERTICAL_OFF;
+/// Now called [`OCTAGON_EXCLAMATION_POINT`].
+pub const OCTAGON_ALERT: Icon = OCTAGON_EXCLAMATION_POINT;
+/// Now called [`LIST_INDENT_DECREASE`].
+pub const OUTDENT: Icon = LIST_INDENT_DECREASE;
+/// Now called [`PAINTBRUSH_VERTICAL`].
+pub const PAINTBRUSH_2: Icon = PAINTBRUSH_VERTICAL;
+/// Now called [`TREE_PALM`].
+pub const PALMTREE: Icon = TREE_PALM;
+/// Now called [`PANEL_BOTTOM_DASHED`].
+pub const PANEL_BOTTOM_INACTIVE: Icon = PANEL_BOTTOM_DASHED;
+/// Now called [`PANEL_LEFT_DASHED`].
+pub const PANEL_LEFT_INACTIVE: Icon = PANEL_LEFT_DASHED;
+/// Now called [`PANEL_RIGHT_DASHED`].
+pub const PANEL_RIGHT_INACTIVE: Icon = PANEL_RIGHT_DASHED;
+/// Now called [`PANEL_TOP_DASHED`].
+pub const PANEL_TOP_INACTIVE: Icon = PANEL_TOP_DASHED;
+/// Now called [`COLUMNS_3`].
+pub const PANELS_LEFT_RIGHT: Icon = COLUMNS_3;
+/// Now called [`ROWS_3`].
+pub const PANELS_TOP_BOTTOM: Icon = ROWS_3;
+/// Now called [`CIRCLE_LETTER_P`].
+pub const PARKING_CIRCLE: Icon = CIRCLE_LETTER_P;
+/// Now called [`CIRCLE_LETTER_P_OFF`].
+pub const PARKING_CIRCLE_OFF: Icon = CIRCLE_LETTER_P_OFF;
+/// Now called [`SQUARE_LETTER_P`].
+pub const PARKING_SQUARE: Icon = SQUARE_LETTER_P;
+/// Now called [`SQUARE_LETTER_P_OFF`].
+pub const PARKING_SQUARE_OFF: Icon = SQUARE_LETTER_P_OFF;
+/// Now called [`CIRCLE_PAUSE`].
+pub const PAUSE_CIRCLE: Icon = CIRCLE_PAUSE;
+/// Now called [`OCTAGON_PAUSE`].
+pub const PAUSE_OCTAGON: Icon = OCTAGON_PAUSE;
+/// Now called [`SQUARE_PEN`].
+pub const PEN_BOX: Icon = SQUARE_PEN;
+/// Now called [`SQUARE_PEN`].
+pub const PEN_SQUARE: Icon = SQUARE_PEN;
+/// Now called [`CIRCLE_PERCENT`].
+pub const PERCENT_CIRCLE: Icon = CIRCLE_PERCENT;
+/// Now called [`DIAMOND_PERCENT`].
+pub const PERCENT_DIAMOND: Icon = DIAMOND_PERCENT;
+/// Now called [`SQUARE_PERCENT`].
+pub const PERCENT_SQUARE: Icon = SQUARE_PERCENT;
+/// Now called [`PERSON_ARMS_SPREAD`].
+pub const PERSON_STANDING: Icon = PERSON_ARMS_SPREAD;
+/// Now called [`SQUARE_PI`].
+pub const PI_SQUARE: Icon = SQUARE_PI;
+/// Now called [`CHART_PIE`].
+pub const PIE_CHART: Icon = CHART_PIE;
+/// Now called [`SQUARE_PILCROW`].
+pub const PILCROW_SQUARE: Icon = SQUARE_PILCROW;
+/// Now called [`CIRCLE_PLAY`].
+pub const PLAY_CIRCLE: Icon = CIRCLE_PLAY;
+/// Now called [`SQUARE_PLAY`].
+pub const PLAY_SQUARE: Icon = SQUARE_PLAY;
+/// Now called [`PLUG_ZAP`].
+pub const PLUG_ZAP_2: Icon = PLUG_ZAP;
+/// Now called [`CIRCLE_PLUS`].
+pub const PLUS_CIRCLE: Icon = CIRCLE_PLUS;
+/// Now called [`SQUARE_PLUS`].
+pub const PLUS_SQUARE: Icon = SQUARE_PLUS;
+/// Now called [`MIC_SIGNAL`].
+pub const PODCAST: Icon = MIC_SIGNAL;
+/// Now called [`CIRCLE_POWER`].
+pub const POWER_CIRCLE: Icon = CIRCLE_POWER;
+/// Now called [`SQUARE_POWER`].
+pub const POWER_SQUARE: Icon = SQUARE_POWER;
+/// Now called [`PRINTER_3D`].
+pub const PRINTER_3_D: Icon = PRINTER_3D;
+/// Now called [`RECTANGLE_HORIZONTAL_PLAY`].
+pub const RECTANGLE_LANDSCAPE_PLAY: Icon = RECTANGLE_HORIZONTAL_PLAY;
+/// Now called [`ROTATE_3D`].
+pub const ROTATE_3_D: Icon = ROTATE_3D;
+/// Now called [`ROWS_2`].
+pub const ROWS: Icon = ROWS_2;
+/// Now called [`SCALE_3D`].
+pub const SCALE_3_D: Icon = SCALE_3D;
+/// Now called [`CHART_SCATTER`].
+pub const SCATTER_CHART: Icon = CHART_SCATTER;
+/// Now called [`UNIVERSITY`].
+pub const SCHOOL_2: Icon = UNIVERSITY;
+/// Now called [`SQUARE_SCISSORS`].
+pub const SCISSORS_SQUARE: Icon = SQUARE_SCISSORS;
+/// Now called [`SQUARE_BOTTOM_DASHED_SCISSORS`].
+pub const SCISSORS_SQUARE_DASHED_BOTTOM: Icon = SQUARE_BOTTOM_DASHED_SCISSORS;
+/// Now called [`SEARCH_EXCLAMATION_POINT`].
+pub const SEARCH_ALERT: Icon = SEARCH_EXCLAMATION_POINT;
+/// Now called [`SEND_HORIZONTAL`].
+pub const SEND_HORIZONAL: Icon = SEND_HORIZONTAL;
+/// Now called [`SHIELD_EXCLAMATION_POINT`].
+pub const SHIELD_ALERT: Icon = SHIELD_EXCLAMATION_POINT;
+/// Now called [`SHIELD_X`].
+pub const SHIELD_CLOSE: Icon = SHIELD_X;
+/// Now called [`SHIELD_QUESTION_MARK`].
+pub const SHIELD_QUESTION: Icon = SHIELD_QUESTION_MARK;
+/// Now called [`PANEL_LEFT`].
+pub const SIDEBAR: Icon = PANEL_LEFT;
+/// Now called [`PANEL_LEFT_CLOSE`].
+pub const SIDEBAR_CLOSE: Icon = PANEL_LEFT_CLOSE;
+/// Now called [`PANEL_LEFT_OPEN`].
+pub const SIDEBAR_OPEN: Icon = PANEL_LEFT_OPEN;
+/// Now called [`SQUARE_SIGMA`].
+pub const SIGMA_SQUARE: Icon = SQUARE_SIGMA;
+/// Now called [`SQUARE_SLASH`].
+pub const SLASH_SQUARE: Icon = SQUARE_SLASH;
+/// Now called [`SLIDERS_VERTICAL`].
+pub const SLIDERS: Icon = SLIDERS_VERTICAL;
+/// Now called [`FACE_SLIGHTLY_SMILING`].
+pub const SMILE: Icon = FACE_SLIGHTLY_SMILING;
+/// Now called [`FACE_SLIGHTLY_SMILING_PLUS`].
+pub const SMILE_PLUS: Icon = FACE_SLIGHTLY_SMILING_PLUS;
+/// Now called [`ARROW_UP_NARROW_WIDE`].
+pub const SORT_ASC: Icon = ARROW_UP_NARROW_WIDE;
+/// Now called [`ARROW_DOWN_WIDE_NARROW`].
+pub const SORT_DESC: Icon = ARROW_DOWN_WIDE_NARROW;
+/// Now called [`SQUARE_AXIS_VERTICAL`].
+pub const SPLIT_SQUARE_HORIZONTAL: Icon = SQUARE_AXIS_VERTICAL;
+/// Now called [`SQUARE_AXIS_HORIZONTAL`].
+pub const SPLIT_SQUARE_VERTICAL: Icon = SQUARE_AXIS_HORIZONTAL;
+/// Now called [`SQUARE_ARROW_DOWN_LEFT_EXIT`].
+pub const SQUARE_ARROW_OUT_DOWN_LEFT: Icon = SQUARE_ARROW_DOWN_LEFT_EXIT;
+/// Now called [`SQUARE_ARROW_DOWN_RIGHT_EXIT`].
+pub const SQUARE_ARROW_OUT_DOWN_RIGHT: Icon = SQUARE_ARROW_DOWN_RIGHT_EXIT;
+/// Now called [`SQUARE_ARROW_UP_LEFT_EXIT`].
+pub const SQUARE_ARROW_OUT_UP_LEFT: Icon = SQUARE_ARROW_UP_LEFT_EXIT;
+/// Now called [`SQUARE_ARROW_UP_RIGHT_EXIT`].
+pub const SQUARE_ARROW_OUT_UP_RIGHT: Icon = SQUARE_ARROW_UP_RIGHT_EXIT;
+/// Now called [`SQUARE_AXIS_DASHED_VERTICAL`].
+pub const SQUARE_CENTERLINE_DASHED_HORIZONTAL: Icon = SQUARE_AXIS_DASHED_VERTICAL;
+/// Now called [`SQUARE_AXIS_DASHED_HORIZONTAL`].
+pub const SQUARE_CENTERLINE_DASHED_VERTICAL: Icon = SQUARE_AXIS_DASHED_HORIZONTAL;
+/// Now called [`SQUARE_CHART_GANTT`].
+pub const SQUARE_GANTT_CHART: Icon = SQUARE_CHART_GANTT;
+/// Now called [`SQUARE_LETTER_M`].
+pub const SQUARE_M: Icon = SQUARE_LETTER_M;
+/// Now called [`SQUARE_LETTER_P`].
+pub const SQUARE_PARKING: Icon = SQUARE_LETTER_P;
+/// Now called [`SQUARE_LETTER_P_OFF`].
+pub const SQUARE_PARKING_OFF: Icon = SQUARE_LETTER_P_OFF;
+/// Now called [`SQUARE_AXIS_VERTICAL`].
+pub const SQUARE_SPLIT_HORIZONTAL: Icon = SQUARE_AXIS_VERTICAL;
+/// Now called [`SQUARE_AXIS_HORIZONTAL`].
+pub const SQUARE_SPLIT_VERTICAL: Icon = SQUARE_AXIS_HORIZONTAL;
+/// Now called [`SPARKLES`].
+pub const STARS: Icon = SPARKLES;
+/// Now called [`CIRCLE_STOP`].
+pub const STOP_CIRCLE: Icon = CIRCLE_STOP;
+/// Now called [`CAPTIONS`].
+pub const SUBTITLES: Icon = CAPTIONS;
+/// Now called [`COLUMNS_3_COG`].
+pub const TABLE_CONFIG: Icon = COLUMNS_3_COG;
+/// Now called [`SQUARE_TERMINAL`].
+pub const TERMINAL_SQUARE: Icon = SQUARE_TERMINAL;
+/// Now called [`TEST_TUBE_DIAGONAL`].
+pub const TEST_TUBE_2: Icon = TEST_TUBE_DIAGONAL;
+/// Now called [`TEXT_ALIGN_START`].
+pub const TEXT: Icon = TEXT_ALIGN_START;
+/// Now called [`SQUARE_DASHED_TEXT`].
+pub const TEXT_SELECT: Icon = SQUARE_DASHED_TEXT;
+/// Now called [`SQUARE_DASHED_TEXT`].
+pub const TEXT_SELECTION: Icon = SQUARE_DASHED_TEXT;
+/// Now called [`TRAM_FRONT`].
+pub const TRAIN: Icon = TRAM_FRONT;
+/// Now called [`TRASH`].
+pub const TRASH_2: Icon = TRASH;
+/// Now called [`TRIANGLE_EXCLAMATION_POINT`].
+pub const TRIANGLE_ALERT: Icon = TRIANGLE_EXCLAMATION_POINT;
+/// Now called [`CARETS_TO_AXIS_DASHED_HORIZONTAL`].
+pub const TRIANGLES_CENTERLINE_DASHED_HORIZONTAL: Icon = CARETS_TO_AXIS_DASHED_HORIZONTAL;
+/// Now called [`CARETS_TO_AXIS_DASHED_VERTICAL`].
+pub const TRIANGLES_CENTERLINE_DASHED_VERTICAL: Icon = CARETS_TO_AXIS_DASHED_VERTICAL;
+/// Now called [`TV_MINIMAL`].
+pub const TV_2: Icon = TV_MINIMAL;
+/// Now called [`ARROWS_FROM_AXIS_DASHED_VERTICAL`].
+pub const UNFOLD_HORIZONTAL: Icon = ARROWS_FROM_AXIS_DASHED_VERTICAL;
+/// Now called [`ARROWS_FROM_AXIS_DASHED_HORIZONTAL`].
+pub const UNFOLD_VERTICAL: Icon = ARROWS_FROM_AXIS_DASHED_HORIZONTAL;
+/// Now called [`LINK_BROKEN`].
+pub const UNLINK: Icon = LINK_BROKEN;
+/// Now called [`LINK_HORIZONTAL_BROKEN`].
+pub const UNLINK_2: Icon = LINK_HORIZONTAL_BROKEN;
+/// Now called [`LOCK_OPEN`].
+pub const UNLOCK: Icon = LOCK_OPEN;
+/// Now called [`LOCK_KEYHOLE_OPEN`].
+pub const UNLOCK_KEYHOLE: Icon = LOCK_KEYHOLE_OPEN;
+/// Now called [`CLOUD_UPLOAD`].
+pub const UPLOAD_CLOUD: Icon = CLOUD_UPLOAD;
+/// Now called [`USER_ROUND`].
+pub const USER_2: Icon = USER_ROUND;
+/// Now called [`USER_ROUND_CHECK`].
+pub const USER_CHECK_2: Icon = USER_ROUND_CHECK;
+/// Now called [`CIRCLE_USER`].
+pub const USER_CIRCLE: Icon = CIRCLE_USER;
+/// Now called [`CIRCLE_USER_ROUND`].
+pub const USER_CIRCLE_2: Icon = CIRCLE_USER_ROUND;
+/// Now called [`USER_ROUND_COG`].
+pub const USER_COG_2: Icon = USER_ROUND_COG;
+/// Now called [`USER_ROUND_MINUS`].
+pub const USER_MINUS_2: Icon = USER_ROUND_MINUS;
+/// Now called [`USER_ROUND_PLUS`].
+pub const USER_PLUS_2: Icon = USER_ROUND_PLUS;
+/// Now called [`SQUARE_USER`].
+pub const USER_SQUARE: Icon = SQUARE_USER;
+/// Now called [`SQUARE_USER_ROUND`].
+pub const USER_SQUARE_2: Icon = SQUARE_USER_ROUND;
+/// Now called [`USER_ROUND_X`].
+pub const USER_X_2: Icon = USER_ROUND_X;
+/// Now called [`USERS_ROUND`].
+pub const USERS_2: Icon = USERS_ROUND;
+/// Now called [`BADGE_CHECK`].
+pub const VERIFIED: Icon = BADGE_CHECK;
+/// Now called [`WALLET_MINIMAL`].
+pub const WALLET_2: Icon = WALLET_MINIMAL;
+/// Now called [`WAND_SPARKLES`].
+pub const WAND_2: Icon = WAND_SPARKLES;
+/// Now called [`WAVES_HORIZONTAL`].
+pub const WAVES: Icon = WAVES_HORIZONTAL;
+/// Now called [`TEXT_WRAP`].
+pub const WRAP_TEXT: Icon = TEXT_WRAP;
+/// Now called [`CIRCLE_X`].
+pub const X_CIRCLE: Icon = CIRCLE_X;
+/// Now called [`OCTAGON_X`].
+pub const X_OCTAGON: Icon = OCTAGON_X;
+/// Now called [`SQUARE_X`].
+pub const X_SQUARE: Icon = SQUARE_X;
