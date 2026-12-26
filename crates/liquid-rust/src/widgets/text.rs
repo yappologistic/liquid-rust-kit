@@ -230,7 +230,8 @@ impl<S: 'static> Widget<S> for Text {
     fn layout(&mut self, st: &mut Wrapped, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         let style = self.resolve(cx.env());
         let max_width = c.max.w.is_finite().then_some(c.max.w);
-        let mut opts = TextOptions { max_width, align: TextAlign::Start, max_lines: self.max_lines };
+        let direction = Some(cx.env().direction);
+        let mut opts = TextOptions { max_width, max_lines: self.max_lines, direction, ..Default::default() };
         let sys = cx.text_system();
         let mut l = sys.borrow_mut().layout_rich(&self.text, &style, &self.spans, opts);
         let mut w = l.size().w.ceil();
@@ -247,7 +248,8 @@ impl<S: 'static> Widget<S> for Text {
     }
     fn paint(&mut self, st: &mut Wrapped, cx: &mut PaintCx<S>) {
         let style = self.resolve(cx.env());
-        let opts = TextOptions { max_width: st.0, align: self.align, max_lines: self.max_lines };
+        let (max_lines, direction) = (self.max_lines, Some(cx.env().direction));
+        let opts = TextOptions { max_width: st.0, align: self.align, max_lines, direction, ..Default::default() };
         let l = cx.text_system().borrow_mut().layout_rich(&self.text, &style, &self.spans, opts);
         let mut color = self.color.unwrap_or_else(|| self.emphasis.color(cx.env()));
         if cx.is_disabled() {

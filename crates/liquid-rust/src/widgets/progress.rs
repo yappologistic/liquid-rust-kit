@@ -17,8 +17,8 @@ use std::rc::Rc;
 
 use crate::words::tr;
 use crate::{
-    AccessCx, Animated, Color, Constraints, Corners, Env, Gradient, GradientKind, LayoutCx, Paint, PaintCx, Point,
-    Rect, Size, Spring, TextOptions, TextStyle, Widget, impl_view, pt, rect, size,
+    AccessCx, Animated, Color, Constraints, Corners, Env, Gradient, GradientKind, LayoutCx, LayoutDirection, Paint,
+    PaintCx, Point, Rect, Size, Spring, TextOptions, TextStyle, Widget, impl_view, pt, rect, size,
 };
 
 /// Where a repeating animation is, `0..1`, while asking for the next frame if `r` can be
@@ -257,6 +257,10 @@ impl Spinner {
 impl_view!(Spinner);
 impl<S: 'static> Widget<S> for Spinner {
     type State = ();
+    fn env(&self, env: &mut Env) {
+        // Clockwise everywhere, like a clock.
+        env.direction = LayoutDirection::LeftToRight;
+    }
     fn layout(&mut self, _: &mut (), cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         let d = self.diameter.unwrap_or(cx.env().size.icon_size() * 1.15);
         cx.set_baseline(Some(d * 0.82));
@@ -350,6 +354,10 @@ impl ProgressRing {
 impl_view!(ProgressRing);
 impl<S: 'static> Widget<S> for ProgressRing {
     type State = Animated<f32>;
+    fn env(&self, env: &mut Env) {
+        // Clockwise everywhere, like a clock.
+        env.direction = LayoutDirection::LeftToRight;
+    }
     fn layout(&mut self, _: &mut Animated<f32>, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         let d = self.diameter.unwrap_or(cx.env().size.height() * 0.8);
         c.clamp(Size::square(d))
@@ -439,6 +447,10 @@ impl GoalRings {
 impl_view!(GoalRings);
 impl<S: 'static> Widget<S> for GoalRings {
     type State = Vec<Animated<f32>>;
+    fn env(&self, env: &mut Env) {
+        // Clockwise everywhere, like a clock.
+        env.direction = LayoutDirection::LeftToRight;
+    }
     fn layout(&mut self, st: &mut Vec<Animated<f32>>, _: &mut LayoutCx<S>, c: Constraints) -> Size {
         st.resize_with(self.goals.len(), Animated::default);
         c.clamp(Size::square(self.diameter))

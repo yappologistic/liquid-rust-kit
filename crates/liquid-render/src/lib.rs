@@ -15,7 +15,7 @@ pub mod text;
 
 pub use anim::{Animatable, Animated, Spring};
 pub use color::Color;
-pub use geom::{Corners, Insets, Point, Rect, Size, Vec2, pt, rect, size};
+pub use geom::{Corners, Insets, LayoutDirection, Point, Rect, Size, Vec2, pt, rect, size};
 pub use gpu::{FrameStats, Gpu, GpuError, Pixels, Renderer, WindowSurface};
 pub use scene::{ContentMode, Edge, Glass, GlassShape, GlassStyle, Gradient, GradientKind, Icon, Image, Paint, Scene};
 pub use text::{FontFace, TextAlign, TextBrush, TextLayout, TextOptions, TextSpan, TextStyle, TextSystem};

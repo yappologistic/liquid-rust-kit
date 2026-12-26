@@ -10,7 +10,10 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use crate::el::Id;
 use crate::event::Cursor;
 use crate::overlay::key_of;
-use crate::{Animatable, Animated, Appearance, Color, Edge, Rect, Size, Spring, SystemSettings, TextSystem, Theme};
+use crate::{
+    Animatable, Animated, Appearance, Color, Edge, LayoutDirection, Rect, Size, Spring, SystemSettings, TextSystem,
+    Theme,
+};
 
 /// Appearance choices that apply to the whole app. They come on top of what the user has
 /// set for all apps, which is always respected.
@@ -19,6 +22,9 @@ pub struct Settings {
     /// `None` follows the system.
     pub appearance: Option<Appearance>,
     pub accent: Option<Color>,
+    /// Which way the interface runs. It does not follow the system's language, because only
+    /// the app knows in which language its own text is.
+    pub direction: LayoutDirection,
     pub reduce_motion: bool,
     pub reduce_transparency: bool,
     pub increase_contrast: bool,
@@ -255,6 +261,11 @@ impl Cx<'_> {
     }
     pub fn set_accent(&mut self, c: Option<Color>) {
         self.update_settings(|s| s.accent = c);
+    }
+    /// Turns the interface round, for instance when the user picks another language in the
+    /// app. See [`View::direction`](crate::View::direction).
+    pub fn set_direction(&mut self, d: LayoutDirection) {
+        self.update_settings(|s| s.direction = d);
     }
     pub fn clipboard(&mut self) -> Option<String> {
         self.core.clipboard.get()

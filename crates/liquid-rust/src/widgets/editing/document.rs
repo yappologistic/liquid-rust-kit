@@ -10,7 +10,10 @@ use std::sync::Arc;
 
 use crate::parley::editing::{Cursor, Selection};
 use crate::parley::layout::{Affinity, Cluster};
-use crate::{Point, Rect, TextAlign, TextBrush, TextLayout, TextOptions, TextSpan, TextStyle, TextSystem, pt, rect};
+use crate::{
+    LayoutDirection, Point, Rect, TextAlign, TextBrush, TextLayout, TextOptions, TextSpan, TextStyle, TextSystem, pt,
+    rect,
+};
 
 type Parley = crate::parley::Layout<TextBrush>;
 
@@ -40,6 +43,8 @@ pub(crate) struct Look {
     /// Wraps at this width.
     pub wrap: Option<f32>,
     pub align: TextAlign,
+    /// Where empty paragraphs and those without letters start.
+    pub direction: LayoutDirection,
     /// Shows bullets instead of the text.
     pub masked: bool,
     /// Shows everything on one line, including line breaks.
@@ -248,7 +253,13 @@ impl Document {
     fn shape(&mut self, sys: &mut TextSystem, i: usize) -> Arc<TextLayout> {
         let r = self.para_range(i);
         let style = &self.look.style;
-        let opts = TextOptions { max_width: self.look.wrap, align: self.look.align, max_lines: None };
+        let opts = TextOptions {
+            max_width: self.look.wrap,
+            align: self.look.align,
+            max_lines: None,
+            direction: self.look.wrap.map(|_| self.look.direction),
+            natural: true,
+        };
         if self.look.masked {
             if self.mask.is_empty() {
                 self.mask = characters(sys, &self.text);

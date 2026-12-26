@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use crate::{Color, GlassStyle, Insets, TextStyle};
+use crate::{Color, GlassStyle, Insets, LayoutDirection, TextStyle};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Appearance {
@@ -305,6 +305,9 @@ pub struct Env {
     /// Space at the edges that floating bars cover. Content may extend beneath them but
     /// should not come to rest there. See [`safe_area`](crate::safe_area()).
     pub safe_area: Insets,
+    /// Which way the interface runs. Widgets rarely need it, because everything they say
+    /// about left and right is mirrored for them. See [`View::direction`](crate::View::direction).
+    pub direction: LayoutDirection,
     /// Inside a row of a list.
     pub(crate) row: bool,
 }
@@ -319,6 +322,7 @@ impl Env {
             disabled: false,
             on_glass: false,
             safe_area: Insets::ZERO,
+            direction: LayoutDirection::LeftToRight,
             row: false,
         }
     }

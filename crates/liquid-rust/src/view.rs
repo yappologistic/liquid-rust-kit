@@ -158,6 +158,31 @@ pub trait View<S: 'static>: Sized {
     fn appearance(self, a: crate::Appearance) -> El<S> {
         wrap(self, EnvMod(Rc::new(move |e| e.set_appearance(a))))
     }
+    /// Which way everything inside the view runs. Set it for the whole app with
+    /// [`App::direction`](crate::App::direction) or [`Cx::set_direction`], and for single
+    /// views where they differ, such as playback controls, which look the same everywhere.
+    ///
+    /// Right to left means that rows start at the right, and that whatever is said to be at
+    /// the left is at the right and the other way round: insets, offsets, edges, corners and
+    /// also the arrow keys. Icons that point somewhere are turned round. Text in any language
+    /// reads as it always does.
+    ///
+    /// ```
+    /// # use liquid_rust::*;
+    /// # struct App;
+    /// # impl App { fn seek(&mut self, _: f32) {} fn play(&mut self) {} }
+    /// # fn view(app: &App) -> impl View<App> {
+    /// row((
+    ///     icon_button(icons::REWIND, "Back").on_press(|app: &mut App, _| app.seek(-10.0)),
+    ///     icon_button(icons::PLAY, "Play").on_press(|app: &mut App, _| app.play()),
+    ///     icon_button(icons::FAST_FORWARD, "Forward").on_press(|app: &mut App, _| app.seek(10.0)),
+    /// ))
+    /// .direction(LayoutDirection::LeftToRight)
+    /// # }
+    /// ```
+    fn direction(self, d: crate::LayoutDirection) -> El<S> {
+        wrap(self, EnvMod(Rc::new(move |e| e.direction = d)))
+    }
     /// Colour of prominent controls inside the view.
     fn tint(self, c: Color) -> El<S> {
         wrap(self, EnvMod(Rc::new(move |e| e.tint = c)))

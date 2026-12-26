@@ -75,6 +75,21 @@ impl Gradient {
     pub fn conic(colors: &[Color]) -> Self {
         Self::new(GradientKind::Conic { center: pt(0.5, 0.5), start: -std::f32::consts::FRAC_PI_2 }, colors)
     }
+    /// With left and right swapped.
+    pub fn mirrored(mut self) -> Self {
+        self.kind = match self.kind {
+            GradientKind::Linear { start, end } => {
+                GradientKind::Linear { start: start.mirrored(1.0), end: end.mirrored(1.0) }
+            }
+            GradientKind::Radial { center, radius } => GradientKind::Radial { center: center.mirrored(1.0), radius },
+            GradientKind::Conic { center, start } => {
+                // It would have to run anticlockwise, so the colours change places instead.
+                self.stops = self.stops.iter().rev().map(|(o, c)| (1.0 - o, *c)).collect();
+                GradientKind::Conic { center: center.mirrored(1.0), start: std::f32::consts::PI - start }
+            }
+        };
+        self
+    }
 }
 
 /// The optical recipe for a piece of glass. Lengths are logical pixels.
@@ -197,13 +212,23 @@ impl Glass {
     }
 }
 
-/// The side of a rectangle.
+/// The side of a rectangle. Left and right are swapped in a right-to-left interface.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Edge {
     Top,
     Bottom,
     Left,
     Right,
+}
+impl Edge {
+    /// With left and right swapped.
+    pub fn mirrored(self) -> Self {
+        match self {
+            Edge::Left => Edge::Right,
+            Edge::Right => Edge::Left,
+            other => other,
+        }
+    }
 }
 
 /// Decoded pixels ready for drawing. Cloning is cheap.
@@ -270,6 +295,42 @@ pub struct Icon {
     /// Side length of the view box.
     pub view_box: u16,
 }
+impl Icon {
+    /// Whether the icon points along the reading direction, such as an arrow back or a
+    /// list, and so has to be turned round in a right-to-left interface. Goes by the
+    /// [`name`](Icon::name). Signs for media playback, clocks, ticks and pictures of things
+    /// look the same everywhere.
+    pub fn is_directional(&self) -> bool {
+        DIRECTIONAL.binary_search(&self.name).is_ok()
+    }
+}
+/// In alphabetical order. Leaves out what holds a tick, a digit, a clock or a magnifying
+/// glass, which must not be turned round.
+#[rustfmt::skip]
+const DIRECTIONAL: &[&str] = &[
+    "arrow-big-left", "arrow-big-left-dash", "arrow-big-right", "arrow-big-right-dash", "arrow-left",
+    "arrow-left-from-line", "arrow-left-to-line", "arrow-right", "arrow-right-from-line", "arrow-right-to-line",
+    "calendar-arrow-left", "calendar-arrow-right", "calendar-chevrons-left", "calendar-chevrons-right",
+    "chevron-first", "chevron-last", "chevron-left", "chevron-right", "chevrons-left", "chevrons-right",
+    "circle-arrow-left", "circle-arrow-right", "circle-chevron-left", "circle-chevron-right",
+    "circle-chevrons-left", "circle-chevrons-right", "circle-list", "columns-2-plus-left", "columns-2-plus-right",
+    "corner-down-left", "corner-down-right", "corner-left-down", "corner-left-up", "corner-right-down",
+    "corner-right-up", "corner-up-left", "corner-up-right", "external-link", "forward", "house-arrow-left",
+    "house-arrow-right", "layout-arrow-right", "layout-list", "layout-panel-left", "list", "list-chevrons-down-up",
+    "list-chevrons-up-down", "list-collapse", "list-end", "list-indent-decrease", "list-indent-increase",
+    "list-minus", "list-plus", "list-sort-ascending", "list-sort-descending", "list-start", "list-tree", "list-x",
+    "list-x-corner", "log-in", "log-out", "mail-send", "message-circle-reply", "message-square-reply",
+    "message-square-share", "move-left", "move-right", "package-arrow-bend-up-left", "panel-left",
+    "panel-left-close", "panel-left-dashed", "panel-left-open", "panel-right", "panel-right-close",
+    "panel-right-dashed", "panel-right-open", "panels-left-bottom", "panels-right-bottom", "panels-top-left",
+    "pilcrow-left", "pilcrow-right", "redo", "redo-2", "redo-dot", "reply", "reply-all", "route-arrow-right",
+    "send", "send-horizontal", "shield-arrow-right-enter", "square-arrow-left", "square-arrow-left-enter",
+    "square-arrow-left-exit", "square-arrow-right", "square-arrow-right-enter", "square-arrow-right-exit",
+    "square-chevron-left", "square-chevron-right", "square-chevrons-left", "square-chevrons-right", "square-list",
+    "text-align-end", "text-align-justify-end", "text-align-justify-start", "text-align-start", "text-quote",
+    "text-wrap", "toggle-left", "toggle-right", "trending-down", "trending-up", "undo", "undo-2", "undo-dot",
+    "user-round-arrow-left", "volume", "volume-1", "volume-2", "volume-off", "volume-x",
+];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Clip {
@@ -298,11 +359,18 @@ pub(crate) struct IconData {
     pub view_box: f32,
     /// Stroke width in view-box units; zero fills the path instead.
     pub stroke: f32,
+    /// Drawn with left and right swapped.
+    pub mirrored: bool,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum PathData {
     Static(&'static str),
     Shared(Arc<str>),
+}
+impl From<Icon> for PathData {
+    fn from(i: Icon) -> Self {
+        PathData::Static(i.path)
+    }
 }
 impl PathData {
     pub fn as_str(&self) -> &str {
@@ -345,6 +413,8 @@ pub struct Scene {
     clips: Vec<Clip>,
     opacities: Vec<f32>,
     transforms: Vec<Transform>,
+    /// See [`Scene::set_mirror`].
+    mirror: Option<f32>,
 }
 
 impl Scene {
@@ -356,6 +426,7 @@ impl Scene {
         self.clips.clear();
         self.opacities.clear();
         self.transforms.clear();
+        self.mirror = None;
     }
     pub fn len(&self) -> usize {
         self.prims.len()
@@ -364,8 +435,34 @@ impl Scene {
         self.prims.is_empty()
     }
 
+    /// Swaps left and right in everything that follows, as in an area that is this wide:
+    /// what is said to be at the left edge appears at the right one. Text, images and SVG
+    /// paths move but are not turned round themselves, and neither are icons, except for
+    /// [directional](Icon::is_directional) ones. Returns what was set before.
+    ///
+    /// Widgets need not call this. It is done for them in right-to-left interfaces.
+    pub fn set_mirror(&mut self, width: Option<f32>) -> Option<f32> {
+        std::mem::replace(&mut self.mirror, width)
+    }
+
     fn t(&self) -> Transform {
         self.transforms.last().copied().unwrap_or(Transform::IDENTITY)
+    }
+    // Mirroring comes before the transform, which is already in terms of the window.
+    fn mp(&self, p: Point) -> Point {
+        self.mirror.map_or(p, |w| p.mirrored(w))
+    }
+    fn mr(&self, r: Rect) -> Rect {
+        self.mirror.map_or(r, |w| r.mirrored(w))
+    }
+    fn mc(&self, c: Corners) -> Corners {
+        if self.mirror.is_some() { c.mirrored() } else { c }
+    }
+    fn paint(&self, p: Paint) -> Paint {
+        match p {
+            Paint::Gradient(g) if self.mirror.is_some() => Paint::Gradient(g.mirrored()),
+            p => p,
+        }
     }
     /// The current opacity from [`Scene::push_opacity`].
     pub fn opacity(&self) -> f32 {
@@ -387,7 +484,7 @@ impl Scene {
     /// Nested clips intersect; only the innermost keeps its rounding.
     pub fn push_clip(&mut self, r: Rect, radius: f32) {
         let t = self.t();
-        let r = t.r(r);
+        let r = t.r(self.mr(r));
         let c = match self.clips.last() {
             // An area that fills its rounded container keeps the container's corners.
             Some(p) if p.rect.contains_rect(&r) && r.contains_rect(&p.rect) => {
@@ -407,7 +504,7 @@ impl Scene {
     }
     /// The visible area in window coordinates, if clipped.
     pub fn clip_bounds(&self) -> Option<Rect> {
-        self.clips.last().map(|c| c.rect)
+        self.clips.last().map(|c| self.mr(c.rect))
     }
     /// Multiplies the opacity of everything drawn until [`Scene::pop_opacity`].
     pub fn push_opacity(&mut self, o: f32) {
@@ -419,6 +516,10 @@ impl Scene {
     /// Scales around `anchor`, then moves by `offset`, until [`Scene::pop_transform`].
     pub fn push_transform(&mut self, scale: f32, anchor: Point, offset: Vec2) {
         let t = self.t();
+        let (anchor, offset) = match self.mirror {
+            Some(w) => (anchor.mirrored(w), offset.mirrored(0.0)),
+            None => (anchor, offset),
+        };
         let local = anchor * (1.0 - scale) + offset;
         self.transforms.push(Transform { scale: t.scale * scale, offset: t.p(local) });
     }
@@ -428,20 +529,20 @@ impl Scene {
 
     pub fn fill(&mut self, r: Rect, radii: impl Into<Corners>, paint: impl Into<Paint>) {
         let t = self.t();
-        let (r, paint) = (t.r(r), paint.into());
+        let (r, paint) = (t.r(self.mr(r)), self.paint(paint.into()));
         if r.is_empty() || matches!(&paint, Paint::Solid(c) if c.a <= 0.0) {
             return;
         }
-        self.push(r, PrimKind::Fill { rect: r, radii: t.c(radii.into()), paint });
+        self.push(r, PrimKind::Fill { rect: r, radii: t.c(self.mc(radii.into())), paint });
     }
     /// Draws a border of `width` just inside the edge of `r`.
     pub fn stroke(&mut self, r: Rect, radii: impl Into<Corners>, width: f32, paint: impl Into<Paint>) {
         let t = self.t();
-        let (r, paint) = (t.r(r), paint.into());
+        let (r, paint) = (t.r(self.mr(r)), self.paint(paint.into()));
         if r.is_empty() || width <= 0.0 || matches!(&paint, Paint::Solid(c) if c.a <= 0.0) {
             return;
         }
-        self.push(r, PrimKind::Stroke { rect: r, radii: t.c(radii.into()), width: width * t.scale, paint });
+        self.push(r, PrimKind::Stroke { rect: r, radii: t.c(self.mc(radii.into())), width: width * t.scale, paint });
     }
     /// Draws a soft shadow. With `knockout` nothing is drawn beneath the shape itself,
     /// which is what translucent surfaces need.
@@ -455,69 +556,71 @@ impl Scene {
         knockout: bool,
     ) {
         let t = self.t();
-        let r = t.r(r);
+        let r = t.r(self.mr(r));
         if color.a <= 0.0 || r.is_empty() {
             return;
         }
         let (sigma, offset) = ((blur * t.scale).max(0.3), offset * t.scale);
         let b = r.translate(offset).expand(sigma * 3.0);
-        self.push(b, PrimKind::Shadow { rect: r, radii: t.c(radii.into()), sigma, offset, color, knockout });
+        self.push(b, PrimKind::Shadow { rect: r, radii: t.c(self.mc(radii.into())), sigma, offset, color, knockout });
     }
     /// Draws a round-capped arc. Angles are radians, clockwise, with 0 pointing right.
     pub fn arc(&mut self, center: Point, radius: f32, width: f32, start: f32, sweep: f32, paint: impl Into<Paint>) {
         let t = self.t();
-        let (center, radius, width) = (t.p(center), radius * t.scale, width * t.scale);
+        let start = if self.mirror.is_some() { std::f32::consts::PI - start - sweep } else { start };
+        let (center, radius, width) = (t.p(self.mp(center)), radius * t.scale, width * t.scale);
         let b = Rect::from_center_size(center, Size::square((radius + width) * 2.0));
-        self.push(b, PrimKind::Arc { center, radius, width, start, sweep, paint: paint.into() });
+        self.push(b, PrimKind::Arc { center, radius, width, start, sweep, paint: self.paint(paint.into()) });
     }
     /// Draws a round-capped line.
     pub fn line(&mut self, a: Point, b: Point, width: f32, color: Color) {
         let t = self.t();
-        let (a, b, width) = (t.p(a), t.p(b), width * t.scale);
+        let (a, b, width) = (t.p(self.mp(a)), t.p(self.mp(b)), width * t.scale);
         self.push(Rect::from_points(a, b).expand(width), PrimKind::Line { a, b, width, color });
     }
     /// Draws a soft, slowly flowing blend of up to eight colours. `time` is in seconds.
     pub fn mesh_gradient(&mut self, r: Rect, radii: impl Into<Corners>, colors: &[Color], time: f32) {
         let t = self.t();
-        let r = t.r(r);
+        let r = t.r(self.mr(r));
         let paint = Gradient::horizontal(colors).into();
-        self.push(r, PrimKind::Mesh { rect: r, radii: t.c(radii.into()), paint, time });
+        self.push(r, PrimKind::Mesh { rect: r, radii: t.c(self.mc(radii.into())), paint, time });
     }
     /// Draws a laid-out text with its top left corner at `origin`. `color` applies to
     /// all spans that do not have a colour of their own.
     pub fn text(&mut self, layout: &Arc<TextLayout>, origin: Point, color: Color) {
         let t = self.t();
-        let origin = t.p(origin);
         let s = layout.size();
+        let origin = t.p(self.mr(Rect::from_origin_size(origin, s)).origin());
         let b = rect(origin.x, origin.y, s.w * t.scale, s.h * t.scale).expand(8.0 * t.scale);
         self.push(b, PrimKind::Text { layout: layout.clone(), origin, scale: t.scale, color });
     }
     /// Draws an icon centred in `r`. `weight` is the stroke width on the icon's
     /// 24-unit grid, where 2.0 is regular.
     pub fn icon(&mut self, icon: Icon, r: Rect, weight: f32, color: Color) {
-        self.path(PathData::Static(icon.path), icon.view_box as f32, r, weight, color);
+        self.path(icon.into(), icon.view_box as f32, r, weight, color, icon.is_directional());
     }
     /// Draws an icon with its outline filled in.
     pub fn icon_filled(&mut self, icon: Icon, r: Rect, weight: f32, color: Color) {
-        self.path(PathData::Static(icon.path), icon.view_box as f32, r, 0.0, color);
-        self.path(PathData::Static(icon.path), icon.view_box as f32, r, weight, color);
+        self.path(icon.into(), icon.view_box as f32, r, 0.0, color, icon.is_directional());
+        self.path(icon.into(), icon.view_box as f32, r, weight, color, icon.is_directional());
     }
     /// Draws SVG path data scaled from a square `view_box` into `r`. A `stroke` of zero
     /// fills the path. The result is cached, so avoid changing the data every frame.
     pub fn svg_path(&mut self, data: &Arc<str>, view_box: f32, r: Rect, stroke: f32, color: Color) {
-        self.path(PathData::Shared(data.clone()), view_box, r, stroke, color);
+        self.path(PathData::Shared(data.clone()), view_box, r, stroke, color, false);
     }
-    fn path(&mut self, path: PathData, view_box: f32, r: Rect, stroke: f32, color: Color) {
+    fn path(&mut self, path: PathData, view_box: f32, r: Rect, stroke: f32, color: Color, directional: bool) {
         let side = r.w.min(r.h);
-        let r = self.t().r(Rect::from_center_size(r.center(), Size::square(side)));
+        let r = self.t().r(self.mr(Rect::from_center_size(r.center(), Size::square(side))));
         if color.a > 0.0 && !r.is_empty() && view_box > 0.0 && stroke.is_finite() {
-            let data = IconData { path, view_box, stroke };
+            let mirrored = directional && self.mirror.is_some();
+            let data = IconData { path, view_box, stroke, mirrored };
             self.push(r.expand(2.0), PrimKind::Icon { data, rect: r, color });
         }
     }
     pub fn image(&mut self, image: &Image, r: Rect, radii: impl Into<Corners>, mode: ContentMode) {
         let t = self.t();
-        let mut r = t.r(r);
+        let mut r = t.r(self.mr(r));
         if r.is_empty() {
             return;
         }
@@ -535,11 +638,17 @@ impl Scene {
                 r = Rect::from_center_size(r.center(), Size::new(s.w * k, s.h * k));
             }
         }
-        self.push(r, PrimKind::Image { image: image.clone(), rect: r, radii: t.c(radii.into()), uv });
+        self.push(r, PrimKind::Image { image: image.clone(), rect: r, radii: t.c(self.mc(radii.into())), uv });
     }
     /// Draws glass over everything added so far.
     pub fn glass(&mut self, mut g: Glass) {
         let t = self.t();
+        if self.mirror.is_some() {
+            for s in &mut g.shapes {
+                (s.rect, s.radii) = (self.mr(s.rect), s.radii.mirrored());
+            }
+            g.glow = g.glow.map(|(p, r, i)| (self.mp(p), r, i));
+        }
         if t != Transform::IDENTITY {
             for s in &mut g.shapes {
                 s.rect = t.r(s.rect);
@@ -560,7 +669,8 @@ impl Scene {
     /// opposite side. `tint` fades in the same way.
     pub fn edge_blur(&mut self, r: Rect, edge: Edge, blur: f32, tint: Color) {
         let t = self.t();
-        let r = t.r(r);
+        let r = t.r(self.mr(r));
+        let edge = if self.mirror.is_some() { edge.mirrored() } else { edge };
         if !r.is_empty() {
             self.push(r, PrimKind::EdgeBlur { rect: r, edge, sigma: blur * t.scale, tint });
         }
@@ -590,6 +700,43 @@ mod tests {
         s.fill(rect(10.0, 10.0, 10.0, 10.0), 0.0, Color::BLACK);
         let PrimKind::Fill { rect: r, .. } = &s.prims[0].kind else { panic!() };
         assert_eq!(*r, rect(18.0, 10.0, 10.0, 10.0));
+    }
+
+    #[test]
+    fn a_mirrored_scene_swaps_left_and_right_but_not_text_and_pictures() {
+        let mut s = Scene::new();
+        assert_eq!(s.set_mirror(Some(100.0)), None);
+        let r = rect(10.0, 0.0, 20.0, 10.0);
+        s.fill(r, Corners::new(1.0, 2.0, 3.0, 4.0), Gradient::horizontal(&[Color::BLACK, Color::WHITE]));
+        let PrimKind::Fill { rect: at, radii, paint: Paint::Gradient(g) } = &s.prims[0].kind else { panic!() };
+        assert_eq!((*at, *radii), (rect(70.0, 0.0, 20.0, 10.0), Corners::new(2.0, 1.0, 4.0, 3.0)));
+        assert_eq!(g.kind, GradientKind::Linear { start: pt(1.0, 0.0), end: pt(0.0, 0.0) });
+
+        // Transforms and clips are given in the same mirrored terms.
+        s.push_transform(2.0, pt(10.0, 0.0), pt(5.0, 0.0));
+        s.fill(r, 0.0, Color::BLACK);
+        let PrimKind::Fill { rect: at, .. } = &s.prims[1].kind else { panic!() };
+        assert_eq!(*at, rect(45.0, 0.0, 40.0, 20.0));
+        s.pop_transform();
+        s.push_clip(r, 0.0);
+        assert_eq!(s.clip_bounds(), Some(r));
+
+        let square = Rect::from_center_size(r.center(), Size::square(10.0));
+        let icon = |name| Icon { name, path: "M0 0h9", view_box: 24 };
+        for (name, turned) in [("chevron-left", true), ("check", false)] {
+            s.icon(icon(name), r, 2.0, Color::BLACK);
+            let PrimKind::Icon { data, rect: at, .. } = &s.prims.last().unwrap().kind else { panic!() };
+            assert_eq!((data.mirrored, *at), (turned, square.mirrored(100.0)));
+        }
+        s.set_mirror(None);
+        s.icon(icon("chevron-left"), Rect::from_center_size(pt(80.0, 5.0), Size::square(10.0)), 2.0, Color::BLACK);
+        let PrimKind::Icon { data, .. } = &s.prims.last().unwrap().kind else { panic!() };
+        assert!(!data.mirrored);
+    }
+
+    #[test]
+    fn directional_icons_can_be_looked_up() {
+        assert!(DIRECTIONAL.is_sorted());
     }
 
     #[test]

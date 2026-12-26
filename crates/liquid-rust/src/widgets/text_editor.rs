@@ -102,10 +102,10 @@ impl<S: 'static> Widget<S> for Editor<S> {
     fn layout(&mut self, st: &mut EditorState, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         let i = self.0.insets();
         let w = if c.max.w.is_finite() { c.max.w } else { c.min.w.max(320.0) };
-        let style = self.0.ed.font(cx.env(), cx.scale_factor());
+        let (style, direction) = (self.0.ed.font(cx.env(), cx.scale_factor()), cx.env().direction);
         let (lh, sys) = (style.size * style.line_height, cx.text_system());
         let sys = &mut *sys.borrow_mut();
-        st.edit.wrap_at((w - i.horizontal()).max(0.0), style, self.0.ed.align);
+        st.edit.wrap_at((w - i.horizontal()).max(0.0), style, self.0.ed.align, direction);
         let doc = st.edit.doc_mut();
         let lines = |n: usize| lh * n as f32 + i.vertical();
         let max = c.max.h.min(lines(self.0.max_lines).max(lines(1)));

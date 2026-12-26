@@ -10,8 +10,8 @@ use super::editing::{EditState, Editable, control_height, editable_builders, pai
 use crate::words::tr;
 use crate::{
     AccessCx, Animated, Binding, BuildCx, Constraints, Corners, Cursor, Cx, El, Env, Event, EventCx, Icon, Id, Insets,
-    LayoutCx, NamedKey, PaintCx, PressState, Rect, Size, Spring, TextAlign, TextStyle, View, Widget, icons, pt, rect,
-    size, text,
+    LayoutCx, NamedKey, PaintCx, PressState, Rect, Size, Spring, TextAlign, TextStyle, View, WheelEvent, Widget, icons,
+    pt, rect, size, text,
 };
 
 /// Edits one line of text. Create one with [`text_field`], [`secure_field`] or
@@ -301,7 +301,8 @@ impl<S: 'static> Widget<S> for Field<S> {
         if let Event::Wheel(w) = e {
             // Only sideways, so that a page can be scrolled with the pointer over a field.
             let sideways = w.delta.x.abs() > w.delta.y.abs() && cx.is_focused();
-            if sideways && st.edit.scroll.wheel(w, true, false, cx.now()) {
+            let real = if cx.env().direction.is_rtl() { w.delta.mirrored(0.0) } else { w.delta };
+            if sideways && st.edit.scroll.wheel(&WheelEvent { delta: real, ..*w }, true, false, cx.now()) {
                 cx.stop();
                 cx.request_frame();
             }

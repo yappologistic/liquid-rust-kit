@@ -215,6 +215,18 @@ impl<S: 'static> App<S> {
         self.settings.accent = Some(c);
         self
     }
+    /// Which way the interface runs, for apps in Arabic, Hebrew and the like.
+    /// [`Cx::set_direction`] changes it later.
+    ///
+    /// ```
+    /// # use liquid_rust::*;
+    /// # let app =
+    /// App::new((), |_: &(), _| text("مرحبا").el()).direction(LayoutDirection::RightToLeft);
+    /// ```
+    pub fn direction(mut self, d: crate::LayoutDirection) -> Self {
+        self.settings.direction = d;
+        self
+    }
     /// Makes a font file available through [`FontFace::Named`](crate::FontFace).
     pub fn font(mut self, data: Vec<u8>) -> Self {
         self.fonts.push(data);

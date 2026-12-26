@@ -282,6 +282,53 @@ translate(|word| match word {
 DateLocale { week_start: Weekday::Monday, hour12: false, ..DateLocale::default() }.set_default();
 ```
 
+### Right to left
+
+Interfaces in Arabic, Hebrew, Persian and so on are mirrored. The app decides, because only
+it knows which language it is in: with `App::direction` at the start, and `cx.set_direction`
+at any time.
+
+```rust
+use liquid_rust::*;
+struct App {
+    volume: f32,
+}
+
+fn view(app: &App, _: &ViewCx) -> El<App> {
+    let playback = row((
+        icon_button(icons::REWIND, "رجوع").on_press(|_: &mut App, _| {}),
+        icon_button(icons::FAST_FORWARD, "تقديم").on_press(|_: &mut App, _| {}),
+    ));
+    column((
+        slider(0.0..=1.0, bind!(app.volume)).label("الصوت"),
+        playback.direction(LayoutDirection::LeftToRight),
+        button("English").on_press(|_: &mut App, cx| cx.set_direction(LayoutDirection::LeftToRight)),
+    ))
+    .el()
+}
+
+fn app() -> liquid_rust::App<App> {
+    liquid_rust::App::new(App { volume: 0.5 }, view).direction(LayoutDirection::RightToLeft)
+}
+```
+
+Go on writing views as if they ran from left to right. Rows start at the right, and what you
+say about left and right means the other side: `Insets { left: .. }`, offsets, corners,
+`Edge::Left` and the arrow keys. Sliders, progress bars, charts, calendars and menus run from
+right to left, pages slide in from the left, and arrows and chevrons are turned round.
+
+Some things stay as they are:
+
+- Text reads as its language does. Its default alignment follows the interface, except that
+  the lines of a `text_editor` start where their own language does.
+- The buttons of the window are where the system has them, and toolbars make room for them.
+- Clocks, times, progress rings, spinners, key caps and shortcuts such as `alt+left`.
+- Pictures, and icons that do not point anywhere. `Icon::is_directional` tells which do.
+
+Media controls should not be mirrored either, but only you know which ones they are. Put
+`.direction(LayoutDirection::LeftToRight)` on them, as above. It works on any view, also the
+other way round.
+
 ## Slow work
 
 Callbacks run on the interface thread, so anything slow belongs on another one:

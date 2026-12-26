@@ -11,9 +11,10 @@ use std::rc::Rc;
 use super::menu::ContextMenuState;
 use crate::words::tr;
 use crate::{
-    Action, Animated, BuildCx, Corners, Env, Event, EventCx, Glass, Icon, ImeEvent, Insets, Key, KeyEvent, Menu,
-    Modifiers, NamedKey, OnChange, PaintCx, Point, PointerButton, PointerEvent, Rect, ScrollState, Spring, TextAlign,
-    TextOptions, TextStyle, TextSystem, WheelEvent, icons, menu, menu_item, menu_separator, pt, rect, size,
+    Action, Animated, BuildCx, Corners, Env, Event, EventCx, Glass, Icon, ImeEvent, Insets, Key, KeyEvent,
+    LayoutDirection, Menu, Modifiers, NamedKey, OnChange, PaintCx, Point, PointerButton, PointerEvent, Rect,
+    ScrollState, Spring, TextAlign, TextOptions, TextStyle, TextSystem, WheelEvent, icons, menu, menu_item,
+    menu_separator, pt, rect, size,
 };
 use document::{Caret, Document, Look, Preedit, diff};
 use history::{Edit, History, Kind};
@@ -355,18 +356,18 @@ impl EditState {
         self.doc.end() == 0 && self.doc.preedit().is_none()
     }
     /// Wraps at a new width, with the text at the top of the view staying there.
-    pub fn wrap_at(&mut self, w: f32, style: TextStyle, align: TextAlign) {
+    pub fn wrap_at(&mut self, w: f32, style: TextStyle, align: TextAlign, direction: LayoutDirection) {
         let y = self.scroll.offset.y;
         let i = self.doc.para_at_y(y);
         let before = (self.doc.para_y(i), self.doc.height());
-        self.doc.set_look(Look { style, wrap: Some(w), align, masked: false, single_line: false });
+        self.doc.set_look(Look { style, wrap: Some(w), align, direction, masked: false, single_line: false });
         if y > 0.0 && before != (self.doc.para_y(i), self.doc.height()) {
             self.scroll.shift(self.doc.para_y(i) - before.0);
         }
     }
     /// Lays out on one line.
     pub fn one_line(&mut self, style: TextStyle, masked: bool) {
-        self.doc.set_look(Look { style, wrap: None, align: TextAlign::Start, masked, single_line: true });
+        self.doc.set_look(Look { style, masked, single_line: true, ..Default::default() });
     }
     fn selection(&self) -> Range<usize> {
         self.anchor.min(self.caret.at)..self.anchor.max(self.caret.at)
@@ -680,7 +681,8 @@ impl EditState {
             // The view itself is going to scroll to the caret.
             at.y = at.y.min(self.view.bottom() - at.h).max(self.view.y);
         }
-        cx.scroll_into_view(rect(at.x, at.y, 1.0, at.h).translate(-cx.bounds().origin()));
+        let at = cx.node.to_window(rect(at.x, at.y, 1.0, at.h));
+        cx.scroll_into_view(at.translate(-cx.bounds().origin()));
     }
     fn caret_rect(&mut self, sys: &mut TextSystem) -> Rect {
         self.doc.caret_rect(sys, self.caret)
@@ -693,13 +695,18 @@ impl EditState {
             return;
         }
         let now = cx.now();
+        // Text is the same whichever way the interface runs, so all of this works in real
+        // window coordinates and with the real arrow keys.
+        let (given, turned) = (e, cx.node.mirror.map(|w| e.mirrored(w)));
+        let e = turned.as_ref().unwrap_or(given);
         if let Event::PointerDown(p) = e
             && p.button == PointerButton::Secondary
         {
             self.secondary_press(cx, p.pos);
         }
         let caret = self.caret_rect(&mut cx.text_system().borrow_mut()).translate(self.origin);
-        if self.menu.event(cx, e, |_| caret) {
+        let caret = cx.node.to_window(caret);
+        if self.menu.event(cx, given, |_| caret) {
             if matches!(e, Event::OverlayDismissed(_)) {
                 cx.focus();
                 if let Some(c) = self.chosen.take() {
@@ -708,7 +715,7 @@ impl EditState {
             }
             return;
         }
-        if o.menu.as_ref().is_some_and(|m| m.run_shortcut(cx, e)) {
+        if o.menu.as_ref().is_some_and(|m| m.run_shortcut(cx, given)) {
             return;
         }
         match e {
@@ -979,9 +986,13 @@ impl EditState {
         let now = cx.now();
         let sys = cx.text_system();
         let sys = &mut *sys.borrow_mut();
+        // Like events, drawing is done in real window coordinates.
+        let rtl = cx.env().direction.is_rtl();
+        let (view, inset) = (cx.node.to_window(view), if rtl { inset.mirrored() } else { inset });
+        let mirror = cx.scene.set_mirror(None);
         self.view = view;
         self.autoscroll(cx, sys, view, o.multiline);
-        let shift = if o.multiline { inset.left } else { self.scroll_line(sys, view, o.align) };
+        let shift = if o.multiline { inset.left } else { self.scroll_line(sys, view, o.align, rtl) };
         let visible = if o.multiline { self.scroll_lines(cx, sys, view, inset) } else { 0..1 };
         let origin = pt(view.x + shift - self.scroll.offset.x, view.y + inset.top - self.scroll.offset.y);
         self.origin = pt(origin.x, snap(origin.y));
@@ -995,16 +1006,17 @@ impl EditState {
             let opts = TextOptions {
                 max_width: wrap,
                 align: if o.multiline { o.align } else { TextAlign::Start },
-                max_lines: None,
+                direction: wrap.map(|_| env.direction),
+                ..Default::default()
             };
             let l = sys.layout(&o.placeholder, &o.font(&env, k), opts);
-            let free = if o.multiline { 0.0 } else { (view.w - l.size().w).max(0.0) };
+            let free = if o.multiline && !rtl { 0.0 } else { (wrap.unwrap_or(view.w) - l.size().w).max(0.0) };
             let x = match o.align {
                 TextAlign::Center => free / 2.0,
-                TextAlign::End => free,
+                a if (a == TextAlign::End) != rtl => free,
                 _ => 0.0,
             };
-            let x = if o.multiline { origin.x } else { view.x + x };
+            let x = if o.multiline { origin.x } else { view.x } + x;
             let c = env.foreground.map_or(env.theme.colors.tertiary_label, |c| c.fade(0.45));
             cx.scene.text(&l, pt(x, origin.y), c);
         }
@@ -1044,12 +1056,14 @@ impl EditState {
             self.paint_caret(cx, sys, o, now);
         }
         cx.scene.pop_clip();
+        cx.scene.set_mirror(mirror);
     }
 
     fn paint_caret<S: 'static>(&mut self, cx: &mut PaintCx<S>, sys: &mut TextSystem, o: &Editable<S>, now: f64) {
         let r = self.caret_rect(sys);
         let input = o.is_editable() && !o.secure && cx.is_window_active();
-        cx.set_ime_area(input.then(|| rect(r.x, r.y, CARET_WIDTH, r.h).translate(self.origin)));
+        let area = cx.node.to_window(rect(r.x, r.y, CARET_WIDTH, r.h).translate(self.origin));
+        cx.set_ime_area(input.then_some(area));
         let to = r.origin();
         // The caret glides along a line, but jumps between lines and over long distances.
         if self.caret_at.target().is_none_or(|t| t.y != to.y || (t.x - to.x).abs() > r.h * 2.0) {
@@ -1078,7 +1092,7 @@ impl EditState {
     }
 
     /// Places a single line and returns how far it is moved by its alignment.
-    fn scroll_line(&mut self, sys: &mut TextSystem, view: Rect, align: TextAlign) -> f32 {
+    fn scroll_line(&mut self, sys: &mut TextSystem, view: Rect, align: TextAlign, rtl_interface: bool) -> f32 {
         let l = self.doc.layout(sys, 0);
         let (w, rtl) = (l.parley().full_width(), l.parley().is_rtl());
         let free = view.w - w;
@@ -1095,7 +1109,10 @@ impl EditState {
             let to = off.min(x - margin).max(x + margin - view.w);
             self.scroll.scroll_to(pt(to, 0.0), true);
         }
-        let end = align == TextAlign::End || (rtl && matches!(align, TextAlign::Start | TextAlign::Justify));
+        let mut end = align == TextAlign::End || (rtl && matches!(align, TextAlign::Start | TextAlign::Justify));
+        if rtl_interface {
+            end = align != TextAlign::End;
+        }
         match align {
             _ if free <= 0.0 => 0.0,
             TextAlign::Center => free / 2.0,

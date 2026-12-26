@@ -106,6 +106,8 @@ impl<S: 'static> View<S> for WheelPicker<S> {
 pub struct WheelGroup<S: 'static> {
     wheels: Vec<WheelPicker<S>>,
     rows: usize,
+    /// So many of the first drums are the digits of a clock, which always run left to right.
+    clock: usize,
 }
 /// Puts drums next to each other under one lens, for values made of several parts.
 ///
@@ -120,7 +122,7 @@ pub struct WheelGroup<S: 'static> {
 /// # }
 /// ```
 pub fn wheel_group<S: 'static>(wheels: impl IntoIterator<Item = WheelPicker<S>>) -> WheelGroup<S> {
-    WheelGroup { wheels: wheels.into_iter().collect(), rows: 5 }
+    WheelGroup { wheels: wheels.into_iter().collect(), rows: 5, clock: 0 }
 }
 impl<S: 'static> WheelGroup<S> {
     /// How many rows the height is made for. The default is 5.
@@ -134,13 +136,14 @@ impl<S: 'static> View<S> for WheelGroup<S> {
         let in_lens = Rc::new(Cell::new(false));
         let single = self.wheels.len() == 1;
         let wheels = self.wheels.into_iter().map(|w| El::new(Wheel { w, in_lens: in_lens.clone(), single })).collect();
-        El::with_children(Drums { rows: self.rows, in_lens }, wheels)
+        El::with_children(Drums { rows: self.rows, clock: self.clock, in_lens }, wheels)
     }
 }
 
 /// The frame around the drums: shares out the width and draws the lens.
 struct Drums {
     rows: usize,
+    clock: usize,
     /// Tells the drums which half of their drawing is due.
     in_lens: Rc<Cell<bool>>,
 }
@@ -158,7 +161,9 @@ impl<S: 'static> Widget<S> for Drums {
         let sum: f32 = natural.iter().sum();
         let w = c.clamp(size(sum, h)).w;
         let mut x = 0.0;
-        for (i, nw) in natural.iter().enumerate() {
+        let clock = if cx.env().direction.is_rtl() { self.clock } else { 0 };
+        for i in (0..clock).rev().chain(clock..n) {
+            let nw = &natural[i];
             // Extra space is shared evenly, missing space in proportion.
             let cw = if w >= sum { nw + (w - sum) / n as f32 } else { nw * w / sum };
             cx.layout_child(i, Constraints::tight(size(cw, h)));
@@ -702,13 +707,14 @@ impl<S: 'static> View<S> for TimeWheel<S> {
             let second = part(&whole, &set, t.second() as usize, move |t, i| make(t.hour(), t.minute(), i as u8));
             wheels.push(wheel_picker_with(60, |i| format!("{i:02}"), second).label(&locale.second).looping());
         }
+        let clock = wheels.len();
         if twelve {
             let half = part(&whole, &set, t.is_pm() as usize, move |t, i| {
                 make(t.hour() % 12 + 12 * i as u8, t.minute(), t.second())
             });
             wheels.push(wheel_picker([&locale.am, &locale.pm], half).label(&locale.period));
         }
-        wheel_group(wheels).el()
+        WheelGroup { clock, ..wheel_group(wheels) }.el()
     }
 }
 

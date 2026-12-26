@@ -64,6 +64,7 @@ struct IconKey {
     size: u32,
     stroke: u32,
     view_box: u32,
+    mirrored: bool,
 }
 
 /// A page of the atlas ran out of room. After [`Atlas::make_room`] the frame has to be
@@ -247,6 +248,7 @@ impl Atlas {
             size: size.to_bits(),
             stroke: d.stroke.to_bits(),
             view_box: d.view_box.to_bits(),
+            mirrored: d.mirrored,
         };
         if let Some(e) = self.icons.get(&key) {
             return Ok(*e);
@@ -256,7 +258,11 @@ impl Atlas {
         let mut stroke = zeno::Stroke::new(d.stroke);
         stroke.join(zeno::Join::Round).cap(zeno::Cap::Round);
         let style: zeno::Style = if d.stroke > 0.0 { stroke.into() } else { zeno::Fill::NonZero.into() };
-        let transform = Some(zeno::Transform::scale(k, k));
+        let mut transform = zeno::Transform::scale(k, k);
+        if d.mirrored {
+            transform = zeno::Transform::scale(-k, k).then_translate(size, 0.0);
+        }
+        let transform = Some(transform);
         // Checked before drawing, which would need memory for all of it.
         let b = zeno::bounds(&path, style, transform);
         let fits = |v: f32| v > 0.0 && v < self.max as f32 - 2.0;

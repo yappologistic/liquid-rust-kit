@@ -8,9 +8,9 @@ use super::progress::phase;
 use crate::words::tr;
 use crate::{
     AccessCx, Action, Align, Animated, Binding, Color, Constraints, ContentMode, Corners, Cx, El, Emphasis, Env, Event,
-    EventCx, Gradient, GradientKind, Icon, Image, Insets, LayoutCx, NamedKey, PaintCx, Point, PointerButton,
-    PressState, Rect, Shortcut, Size, Spring, TextAlign, TextLayout, TextOptions, TextRole, TextStyle, View, Widget,
-    column, icon, icons, impl_view, pt, rect, row, size, text,
+    EventCx, Gradient, GradientKind, Icon, Image, Insets, LayoutCx, LayoutDirection, NamedKey, PaintCx, Point,
+    PointerButton, PressState, Rect, Shortcut, Size, Spring, TextAlign, TextLayout, TextOptions, TextRole, TextStyle,
+    View, Widget, column, icon, icons, impl_view, pt, rect, row, size, text,
 };
 
 /// Adds a callback to a binding, after the one it may already have.
@@ -1215,6 +1215,10 @@ impl Kbd {
 }
 impl<S: 'static> Widget<S> for Kbd {
     type State = ();
+    fn env(&self, env: &mut Env) {
+        // Shortcuts are read from left to right everywhere.
+        env.direction = LayoutDirection::LeftToRight;
+    }
     fn layout(&mut self, _: &mut (), cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         let env = cx.env().clone();
         let h = (env.size.height() * 0.66).round();

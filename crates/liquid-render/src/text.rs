@@ -11,7 +11,7 @@ use parley::{
     LayoutContext, LineHeight, OverflowWrap, StyleProperty,
 };
 
-use crate::{Color, Size, size};
+use crate::{Color, LayoutDirection, Size, size};
 
 /// The bundled variable font used when the platform has no suitable system font.
 pub const INTER: &[u8] = include_bytes!("../assets/InterVariable.ttf");
@@ -107,9 +107,11 @@ impl TextStyle {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum TextAlign {
+    /// Left, or right in a right-to-left interface.
     #[default]
     Start,
     Center,
+    /// Right, or left in a right-to-left interface.
     End,
     Justify,
 }
@@ -122,6 +124,13 @@ pub struct TextOptions {
     pub align: TextAlign,
     /// Cuts the text with an ellipsis after this many lines.
     pub max_lines: Option<usize>,
+    /// Where `Start` is. The `text` method of the contexts passed to widgets fills this in
+    /// from the surroundings. Letters always run the way their script does.
+    pub direction: Option<LayoutDirection>,
+    /// For text that can be edited in a right-to-left interface: it occupies the whole of
+    /// `max_width`, and starts where its own language does. `direction` only counts for
+    /// text without letters.
+    pub natural: bool,
 }
 impl TextOptions {
     pub fn width(w: f32) -> Self {
@@ -278,7 +287,7 @@ impl TextSystem {
             s.style.hash_into(&mut h);
             s.color.map(|c| c.to_array().map(f32::to_bits)).hash(&mut h);
         }
-        (opts.max_width.map(f32::to_bits), opts.align, opts.max_lines).hash(&mut h);
+        (opts.max_width.map(f32::to_bits), opts.align, opts.max_lines, opts.direction, opts.natural).hash(&mut h);
         let key = h.finish();
         if let Some((l, used)) = self.cache.get_mut(&key) {
             *used = self.generation;
@@ -330,6 +339,9 @@ impl TextSystem {
                 end -= 1;
             }
         }
+        if opts.direction.is_some_and(LayoutDirection::is_rtl) {
+            return Self::align_from_right(l, truncated, text, opts);
+        }
         let align = match opts.align {
             TextAlign::Start => Alignment::Start,
             TextAlign::Center => Alignment::Center,
@@ -342,6 +354,33 @@ impl TextSystem {
             (TextAlign::Start, _) | (_, None) => l.width(),
             (_, Some(w)) => w,
         };
+        let size = size(w, l.height());
+        TextLayout { layout: l, size, truncated }
+    }
+
+    fn align_from_right(mut l: Layout<TextBrush>, truncated: bool, text: &str, opts: TextOptions) -> TextLayout {
+        let left = opts.natural && !l.is_rtl() && text.contains(char::is_alphabetic);
+        let (start, end) = if left { (Alignment::Left, Alignment::Right) } else { (Alignment::Right, Alignment::Left) };
+        let align = match opts.align {
+            TextAlign::Start => start,
+            TextAlign::Center => Alignment::Center,
+            TextAlign::End => end,
+            TextAlign::Justify => Alignment::Justify,
+        };
+        // Text that merely starts at the right is as wide as its longest line, and lines up
+        // at that line's edge. Everything else occupies the whole width.
+        let w = match opts.max_width {
+            Some(w) if opts.natural || opts.align != TextAlign::Start => w,
+            _ => l.width(),
+        };
+        let last = (opts.align == TextAlign::Justify).then_some(start);
+        l.set_alignment(align, AlignmentOptions { last_line_alignment: last, ..Default::default() });
+        // Alignment takes effect when lines are broken. The width leaves them as they are.
+        let lines = l.len();
+        l.break_all_lines(Some(w + 0.01));
+        if l.len() != lines {
+            l.break_all_lines(opts.max_width.map(|w| w.max(0.0) + 0.5));
+        }
         let size = size(w, l.height());
         TextLayout { layout: l, size, truncated }
     }
@@ -364,6 +403,45 @@ mod tests {
         let cut = t.layout(text, &s, TextOptions::single_line(100.0));
         assert!(cut.is_truncated() && cut.line_count() == 1 && cut.size().w <= 101.0);
         assert!(Arc::ptr_eq(&one, &t.layout(text, &s, TextOptions::default())));
+    }
+
+    #[test]
+    fn right_to_left_text_starts_at_the_right() {
+        use LayoutDirection::*;
+        let mut t = TextSystem::new();
+        let s = TextStyle::new(14.0, 400.0);
+        // Where the lines of a text begin and end.
+        let lines = |l: &TextLayout| -> Vec<(f32, f32)> {
+            // Spaces at the end of a line stick out.
+            let (a, b) = if l.parley().is_rtl() { (1.0, 0.0) } else { (0.0, 1.0) };
+            let edges = |m: &parley::LineMetrics| {
+                (m.offset + a * m.hanging_advance, m.offset + m.advance - b * m.hanging_advance)
+            };
+            l.parley().lines().map(|l| edges(l.metrics())).collect()
+        };
+        let near = |a: f32, b: f32| (a - b).abs() < 1.0;
+        for text in ["The quick brown fox jumps over the lazy dog", "שלום עולם, זה טקסט ארוך יותר משורה אחת"]
+        {
+            let opts = TextOptions { direction: Some(RightToLeft), ..TextOptions::width(120.0) };
+            let l = t.layout(text, &s, opts);
+            assert!(l.line_count() > 1 && l.size().w <= 120.5);
+            for (_, end) in lines(&l) {
+                assert!(near(end, l.size().w), "{text}: {end} {:?}", l.size());
+            }
+            let ends = lines(&t.layout(text, &s, TextOptions { align: TextAlign::End, ..opts }));
+            assert!(ends.iter().all(|(start, _)| near(*start, 0.0)), "{ends:?}");
+            // With more room than it needs.
+            let l = t.layout("שלום", &s, TextOptions { max_width: Some(300.0), ..opts });
+            let (start, end) = lines(&l)[0];
+            assert!(near(start, 0.0) && near(end, l.size().w) && l.size().w < 100.0);
+        }
+        // What is being edited follows its own language, if it has one.
+        let mut start = |text: &str| {
+            let opts = TextOptions { direction: Some(RightToLeft), natural: true, ..TextOptions::width(300.0) };
+            lines(&t.layout(text, &s, opts))[0].0
+        };
+        assert!(start("abc") < 1.0 && start("שלום") > 200.0);
+        assert!(start("12") > 200.0 && start("") > 299.0);
     }
 
     #[test]
