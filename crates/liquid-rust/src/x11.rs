@@ -2,6 +2,7 @@
 //! window that belongs to its shadow.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;
@@ -58,11 +59,13 @@ pub(crate) struct X11 {
     atoms: Atoms,
     /// What was used last, and when that was asked for.
     scroller: Option<(Scroller, f64)>,
+    /// Whether there is news that [`X11::catch_up`] has not acknowledged.
+    news: Arc<AtomicBool>,
 }
 
 impl X11 {
     /// Calls `tell` from another thread whenever one of the answers below may have changed,
-    /// until it returns false.
+    /// until it returns false. After that it waits for [`X11::catch_up`].
     pub fn open(tell: impl Fn() -> bool + Send + 'static) -> Option<X11> {
         let open = || -> Result<X11> {
             let (conn, screen) = x11rb::connect(None)?;
@@ -75,7 +78,8 @@ impl X11 {
             let any = M::SET_SELECTION_OWNER | M::SELECTION_WINDOW_DESTROY | M::SELECTION_CLIENT_CLOSE;
             conn.xfixes_select_selection_input(root, compositor, any)?;
             let conn = Arc::new(conn);
-            let x = X11 { conn: conn.clone(), root, compositor, atoms, scroller: None };
+            let news = Arc::new(AtomicBool::new(false));
+            let x = X11 { conn: conn.clone(), root, compositor, atoms, scroller: None, news: news.clone() };
             x.listen(root)?;
             let of_interest = [
                 atoms._GTK_EDGE_CONSTRAINTS,
@@ -92,7 +96,8 @@ impl X11 {
                         Event::XfixesSelectionNotify(_) => true,
                         _ => false,
                     };
-                    if matters && !tell() {
+                    // A window manager changes many things at once.
+                    if matters && !news.swap(true, Ordering::Relaxed) && !tell() {
                         break;
                     }
                 }
@@ -102,6 +107,10 @@ impl X11 {
         open().inspect_err(|e| log::warn!("windows get no shadow: {e}")).ok()
     }
 
+    /// Whoever was told about news is about to look.
+    pub fn catch_up(&self) {
+        self.news.store(false, Ordering::Relaxed);
+    }
     fn listen(&self, window: u32) -> Result<()> {
         let mask = ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE);
         self.conn.change_window_attributes(window, &mask)?;

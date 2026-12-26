@@ -778,6 +778,9 @@ impl<S: 'static> Shell<S> {
     /// Adapts all windows to a change in what is around them.
     #[cfg(not(any(windows, target_os = "macos")))]
     fn surroundings_changed(&mut self, el: &ActiveEventLoop) {
+        if let Some(x) = &self.x11 {
+            x.catch_up();
+        }
         self.look_around(el);
         let ids: Vec<_> = self.windows.keys().copied().collect();
         for id in ids {
