@@ -296,6 +296,19 @@ fn pages_can_be_read_without_transparency() {
     assert!((40..300).contains(&heart), "{heart} white pixels");
 }
 
+#[test]
+fn names_of_buttons_are_not_cut_off_on_a_phone() {
+    let widths = |w: f32| {
+        let mut h = open(Page::Overlays, w, 700.0);
+        h.settle();
+        ["Arrange", "Commands"].map(|name| h.get(name).rect.w)
+    };
+    let wide = widths(1120.0);
+    for w in [320.0, 360.0, 390.0, 430.0, 479.0, 480.0, 600.0] {
+        assert_eq!(widths(w), wide, "at {w}");
+    }
+}
+
 /// Words next to a control keep to one line in the narrowest window.
 #[test]
 fn names_of_settings_are_not_cut_in_two() {

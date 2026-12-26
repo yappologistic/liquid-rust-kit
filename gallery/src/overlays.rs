@@ -144,8 +144,8 @@ fn tools(s: &State, cx: &ViewCx) -> El<Gallery> {
         tool(icons::FOLDER_INPUT, "Move", |s| s.moving = true),
         tool(icons::TRASH, "Delete", |s| s.deleting = true).disabled(s.photos.is_empty()),
     ));
-    // On a small phone the names would be cut off in one row.
-    let narrow = cx.size.w < 380.0;
+    // On a phone the names would be cut off in one row.
+    let narrow = cx.size.w < 480.0;
     let bar =
         if narrow { column((all.gap(10.0), one.gap(10.0))) } else { row((all.gap(10.0), spacer(), one.gap(10.0))) };
     bar.gap(10.0).el()
