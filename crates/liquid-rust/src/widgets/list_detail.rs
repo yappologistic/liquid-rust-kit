@@ -14,6 +14,7 @@ use crate::{
 const NARROW: f32 = 620.0;
 
 /// A list and its detail page. Create one with [`list_detail`].
+#[must_use]
 pub struct ListDetail<S: 'static> {
     list: Option<PageView<S>>,
     detail: Option<PageView<S>>,
@@ -56,6 +57,7 @@ impl<S: 'static> ListDetail<S> {
         self.empty = Some(v.el());
         self
     }
+    /// Width of the list where both fit. The default is 320.
     pub fn list_width(mut self, w: f32) -> Self {
         self.list_width = w;
         self

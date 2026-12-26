@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::hash::Hash;
 use std::rc::Rc;
 
+use crate::el::Keep;
 use crate::view::wrap;
 use crate::widgets::badge::also;
 use crate::widgets::bars::{self, BarPicture, Morph, Stage};
@@ -81,6 +82,7 @@ impl<S: 'static> Widget<S> for BottomBar {
 // ---- toolbar -----------------------------------------------------------------
 
 /// A bar with a title and floating controls. Create one with [`toolbar`].
+#[must_use]
 pub struct Toolbar<S: 'static> {
     title: String,
     leading: Vec<El<S>>,
@@ -381,7 +383,7 @@ impl<S: 'static> BackButton<S> {
     const PAD: (f32, f32) = (30.0, 15.0);
 
     fn font(env: &Env) -> TextStyle {
-        env.theme.type_.body.clone().weight(550.0)
+        env.theme.typography.body.clone().weight(550.0)
     }
 }
 impl<S: 'static> Widget<S> for BackButton<S> {
@@ -526,7 +528,7 @@ impl<S: 'static> Widget<S> for Bar {
         let room = free.1 - free.0;
         if show > 0.0 && room > 20.0 {
             let r = cx.bounds();
-            let style = cx.theme().type_.title3.clone().size(15.0);
+            let style = cx.theme().typography.title3.clone().size(15.0);
             let l = cx.text(&self.title, &style, TextOptions::single_line(room));
             // Centred in the bar if possible, otherwise as close as the controls allow.
             let x = ((r.w - l.size().w) / 2.0).clamp(free.0, (free.1 - l.size().w).max(free.0));
@@ -565,6 +567,7 @@ impl<S: 'static> Widget<S> for Bar {
 
 /// A page with a toolbar. Create one with [`scroll_page`], [`list_page`] or
 /// [`fixed_page`].
+#[must_use]
 pub struct PageView<S: 'static> {
     pub(super) toolbar: Toolbar<S>,
     body: Body<S>,
@@ -885,7 +888,7 @@ impl LargeTitle {
     fn text(&self, sys: &Rc<RefCell<crate::TextSystem>>, env: &Env, w: f32) -> std::sync::Arc<crate::TextLayout> {
         let direction = Some(env.direction);
         let opts = TextOptions { max_width: Some(w), max_lines: Some(2), direction, ..Default::default() };
-        sys.borrow_mut().layout(&self.title, &env.theme.type_.large_title, opts)
+        sys.borrow_mut().layout(&self.title, &env.theme.typography.large_title, opts)
     }
     fn draw<S: 'static>(&self, cx: &mut PaintCx<S>, r: Rect) {
         let l = self.text(&cx.text_system(), cx.env(), r.w);
@@ -918,6 +921,7 @@ impl<S: 'static> Widget<S> for LargeTitle {
 // ---- navigation stack --------------------------------------------------------
 
 /// Pages on top of each other. Create one with [`navigation_stack`].
+#[must_use]
 pub struct NavigationStack<S: 'static, P> {
     path: Binding<S, Vec<P>>,
     pages: Vec<(u64, PageView<S>)>,
@@ -975,7 +979,7 @@ impl<S: 'static, P: Clone + 'static> View<S> for NavigationStack<S, P> {
         let back = set.filter(|_| self.pages.len() > 1);
         let back = back.map(|set| -> Action<S> { Rc::new(move |s, cx| set(s, value.clone(), cx)) });
         let mut e = El::new(NavBox { pages: self.pages, back });
-        e.keep = true;
+        e.keep = Keep::Children;
         e
     }
 }
@@ -1443,6 +1447,7 @@ impl<S: 'static> Widget<S> for SwipeBack<S> {
 // ---- tab bar -----------------------------------------------------------------
 
 /// One entry of a [`tab_bar`]. Create one with [`tab`].
+#[must_use]
 pub struct Tab<T> {
     value: T,
     face: TabFace,
@@ -1477,6 +1482,7 @@ impl<T> Tab<T> {
 }
 
 /// Switches between the main parts of an app. Create one with [`tab_bar`].
+#[must_use]
 pub struct TabBar<S: 'static, T> {
     tabs: Vec<Tab<T>>,
     selection: Binding<S, T>,
@@ -1580,9 +1586,9 @@ fn between(a: f32, b: f32, t: f32) -> f32 {
 impl<S: 'static> TabBox<S> {
     fn font(env: &Env, compact: bool) -> TextStyle {
         if compact {
-            env.theme.type_.caption.clone().size(10.5).weight(560.0)
+            env.theme.typography.caption.clone().size(10.5).weight(560.0)
         } else {
-            env.theme.type_.body.clone().size(13.5).weight(550.0)
+            env.theme.typography.body.clone().size(13.5).weight(550.0)
         }
     }
     fn key(id: Id, i: usize) -> u64 {
@@ -1891,7 +1897,7 @@ fn paint_tab<S: 'static>(
             cx.scene.fill(Rect::from_center_size(at, Size::square(8.0)), Corners::CAPSULE, red);
             return;
         }
-        let style = cx.theme().type_.caption.clone().size(10.0).weight(650.0);
+        let style = cx.theme().typography.caption.clone().size(10.0).weight(650.0);
         let l = cx.text(b, &style, TextOptions::single_line(width * 0.5));
         let s = size((l.size().w + 8.0).max(15.0), 15.0);
         let pill = rect(at.x - 5.0, at.y - s.h / 2.0, s.w, s.h);
@@ -1973,6 +1979,7 @@ impl<S: 'static> Widget<S> for TabAction<S> {
 }
 
 /// The parts of an app behind a [`tab_bar`]. Create one with [`tab_view`].
+#[must_use]
 pub struct TabView<S: 'static, T> {
     bar: TabBar<S, T>,
     content: El<S>,
@@ -2040,7 +2047,7 @@ impl<S: 'static, T: Clone + PartialEq + 'static> View<S> for TabView<S, T> {
         let key = key_of(self.bar.selected());
         let pages = TabPages { first_read: 0, key, window_bar: self.window_bar, folds: self.folds };
         let mut e = El::with_children(pages, vec![self.content, self.bar.el()]);
-        e.keep = true;
+        e.keep = Keep::Children;
         e
     }
 }

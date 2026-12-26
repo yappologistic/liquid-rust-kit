@@ -141,3 +141,83 @@ fn a_hairline_around_the_window_does_not_touch_the_middle() {
     let stats = renderer.render_offscreen(&s, 1000, 700, 1.0, Color::WHITE).unwrap();
     assert!(share(stats) < 0.15, "{stats:?}");
 }
+
+/// A plain column that is much longer than the window.
+fn long(rows: usize) -> Harness<()> {
+    let view = move |_: &(), _: &ViewCx| {
+        let row = |i| row((text(format!("Row {i}")), spacer(), icon(icons::STAR))).padding(8.0).el();
+        scroll(column((0..rows).map(row).collect::<Vec<_>>())).el()
+    };
+    let mut h = Harness::with_size((), 400.0, 400.0, view);
+    h.settle();
+    h.work();
+    h
+}
+
+#[test]
+fn scrolling_costs_the_same_however_much_is_out_of_sight() {
+    let painted = |rows| {
+        let mut h = long(rows);
+        h.wheel(pt(200.0, 200.0), -500.0);
+        h.settle();
+        let frames = 20;
+        h.work();
+        for _ in 0..frames {
+            h.wheel(pt(200.0, 200.0), -8.0);
+        }
+        let work = h.work();
+        assert_eq!((work.built, work.laid_out, work.shaped), (0, 0, 0), "{work:?}");
+        work.painted / frames
+    };
+    let (some, many) = (painted(100), painted(1000));
+    // Rows that are out of sight are looked at, but not what is in them.
+    assert!(many < some + 1000 && many < 1300, "{some} and {many}");
+}
+
+#[test]
+fn another_width_shapes_no_text_again() {
+    let long = "Words that go on for more than a single line of the window. ".repeat(20);
+    let mut h = Harness::with_size((), 600.0, 400.0, move |_: &(), _: &ViewCx| scroll(text(long.clone())).el());
+    h.settle();
+    h.work();
+    for w in 0..10 {
+        h.resize(590.0 - w as f32 * 10.0, 400.0);
+    }
+    let work = h.work();
+    assert!(work.laid_out > 0 && work.shaped == 0, "{work:?}");
+}
+
+#[test]
+fn a_photo_only_sends_the_size_in_which_it_is_shown() {
+    let (w, h) = (2000u32, 1500u32);
+    let photo = Image::from_rgba(w, h, vec![200; (w * h * 4) as usize]).unwrap();
+    let view = move |_: &(), _: &ViewCx| image(photo.clone()).width(200.0).height(150.0).el();
+    let mut h = Harness::with_size((), 400.0, 300.0, view);
+    h.settle();
+    h.render();
+    let sent = h.stats().uploaded;
+    assert!(sent > 0 && sent < 1_100_000, "{sent} of 12,000,000 bytes");
+}
+
+#[test]
+fn a_memo_costs_nothing_until_its_data_changes() {
+    #[derive(Default)]
+    struct App {
+        name: String,
+        items: Vec<u32>,
+    }
+    let view = |app: &App, _: &ViewCx| {
+        let items =
+            memo(&app.items, |app: &App| column(app.items.iter().map(|i| text(i.to_string())).collect::<Vec<_>>()));
+        column((text_field(bind!(app.name)).label("Name"), scroll(items))).el()
+    };
+    let mut h = Harness::with_size(App { items: (0..500).collect(), ..App::default() }, 400.0, 400.0, view);
+    h.click_label("Name");
+    h.settle();
+    h.work();
+    h.type_text("a");
+    let typing = h.work();
+    assert!(typing.built < 20 && typing.laid_out < 30, "{typing:?}");
+    h.update(|a| a.items.push(7));
+    assert!(h.work().built > 500);
+}

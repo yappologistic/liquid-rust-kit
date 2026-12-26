@@ -5,8 +5,6 @@ use std::collections::HashSet;
 use std::hash::Hash;
 use std::rc::Rc;
 
-#[doc(hidden)]
-pub use super::list::KeySelection as OutlineSelection;
 use super::list::{KeyReply, KeySelection, PerRow, Picker, RowSpec};
 use crate::widgets::badge::also;
 use crate::words::tr;
@@ -28,6 +26,7 @@ type PerItem<S, T, R> = Rc<dyn Fn(&S, &T) -> R>;
 type Customize<S> = Box<dyn FnOnce(LazyList<S>) -> LazyList<S>>;
 
 /// A tree with branches that open and close. Create one with [`outline`].
+#[must_use]
 pub struct Outline<S: 'static, T: 'static> {
     roots: Vec<T>,
     children: PerItem<S, T, Vec<T>>,
@@ -355,6 +354,7 @@ pub fn disclosure<S: 'static>(
     Disclosure { title: title.into(), open: open.into(), content: Some(content.el()) }
 }
 /// Create one with [`disclosure`].
+#[must_use]
 pub struct Disclosure<S: 'static> {
     title: String,
     open: Binding<S, bool>,
@@ -446,7 +446,11 @@ struct DisclosureHead<S: 'static> {
 }
 impl<S: 'static> DisclosureHead<S> {
     fn style(&self, env: &Env) -> TextStyle {
-        env.font.clone().unwrap_or_else(|| env.theme.type_.body.clone()).size(env.size.font_size() + 0.5).weight(550.0)
+        env.font
+            .clone()
+            .unwrap_or_else(|| env.theme.typography.body.clone())
+            .size(env.size.font_size() + 0.5)
+            .weight(550.0)
     }
 }
 impl<S: 'static> Widget<S> for DisclosureHead<S> {

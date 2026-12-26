@@ -24,24 +24,32 @@ pub enum FontFace {
     System,
     /// Inter on every platform, for pixel-identical output.
     Inter,
+    /// Letters of equal width, as for code: the usual one of the system.
     Mono,
+    /// Letters with serifs, as in books: the usual one of the system.
     Serif,
+    /// A font that is installed or was added by the app, by the name of its family.
     Named(Arc<str>),
 }
 
 /// Character style. Sizes are logical pixels.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextStyle {
+    /// The typeface.
     pub face: FontFace,
+    /// Height of the letters in logical pixels.
     pub size: f32,
     /// 100 to 900, any value in between works with variable fonts.
     pub weight: f32,
+    /// Slanted letters.
     pub italic: bool,
     /// Multiple of the font size.
     pub line_height: f32,
     /// Extra space between letters in logical pixels.
     pub tracking: f32,
+    /// A line below the text.
     pub underline: bool,
+    /// A line through the text.
     pub strikethrough: bool,
     /// Gives all digits the same width, for values that change in place.
     pub tabular: bool,
@@ -52,6 +60,7 @@ impl Default for TextStyle {
     }
 }
 impl TextStyle {
+    /// A style with this size and weight. 400 is regular and 700 is bold.
     pub const fn new(size: f32, weight: f32) -> Self {
         TextStyle {
             face: FontFace::System,
@@ -65,33 +74,41 @@ impl TextStyle {
             tabular: false,
         }
     }
+    /// The same style in another size.
     pub fn size(mut self, v: f32) -> Self {
         self.size = v;
         self
     }
+    /// The same style in another weight, from 100 to 900.
     pub fn weight(mut self, v: f32) -> Self {
         self.weight = v;
         self
     }
+    /// The same style with other distances between lines, as a multiple of the size.
     pub fn line_height(mut self, v: f32) -> Self {
         self.line_height = v;
         self
     }
+    /// The same style with more space between letters, or less if negative.
     pub fn tracking(mut self, v: f32) -> Self {
         self.tracking = v;
         self
     }
+    /// The same style in another typeface.
     pub fn face(mut self, v: FontFace) -> Self {
         self.face = v;
         self
     }
+    /// The same style in letters of equal width, as for code.
     pub fn mono(self) -> Self {
         self.face(FontFace::Mono)
     }
+    /// The same style with slanted letters.
     pub fn italic(mut self) -> Self {
         self.italic = true;
         self
     }
+    /// The same style with digits of equal width.
     pub fn tabular(mut self) -> Self {
         self.tabular = true;
         self
@@ -105,14 +122,17 @@ impl TextStyle {
     }
 }
 
+/// Where lines go when there is space left.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum TextAlign {
     /// Left, or right in a right-to-left interface.
     #[default]
     Start,
+    /// In the middle.
     Center,
     /// Right, or left in a right-to-left interface.
     End,
+    /// Lines reach both sides, except for the last one.
     Justify,
 }
 
@@ -121,6 +141,7 @@ pub enum TextAlign {
 pub struct TextOptions {
     /// Wraps at this width.
     pub max_width: Option<f32>,
+    /// Where lines go when there is space left.
     pub align: TextAlign,
     /// Cuts the text with an ellipsis after this many lines.
     pub max_lines: Option<usize>,
@@ -139,6 +160,7 @@ pub struct TextOptions {
     pub natural: bool,
 }
 impl TextOptions {
+    /// Text that wraps at this width.
     pub fn width(w: f32) -> Self {
         TextOptions { max_width: Some(w), ..Default::default() }
     }
@@ -157,7 +179,9 @@ pub struct TextBrush(pub Option<Color>);
 pub struct TextSpan {
     /// Byte range within the text.
     pub range: Range<usize>,
+    /// The style of this part, in place of that of the text.
     pub style: TextStyle,
+    /// The colour of this part, or `None` for that of the text.
     pub color: Option<Color>,
 }
 
@@ -173,12 +197,15 @@ impl TextLayout {
         let size = size(layout.width(), layout.height());
         TextLayout { layout, size, truncated: false }
     }
+    /// What `parley` made of the text, with every line and letter.
     pub fn parley(&self) -> &Layout<TextBrush> {
         &self.layout
     }
+    /// How much space the text takes.
     pub fn size(&self) -> Size {
         self.size
     }
+    /// How many lines there are after wrapping.
     pub fn line_count(&self) -> usize {
         self.layout.len()
     }
@@ -213,8 +240,12 @@ impl std::fmt::Debug for TextLayout {
 
 /// Fonts, shaping scratch space and the layout cache.
 pub struct TextSystem {
+    /// The fonts that `parley` knows.
     pub fonts: FontContext,
+    /// What `parley` keeps from one text to the next.
     pub layouts: LayoutContext<TextBrush>,
+    /// How often glyphs had to be found for a text so far, which is what takes long.
+    pub shaped: usize,
     language: Option<parley::Language>,
     /// The fonts for Chinese characters in all other languages.
     usual_chinese: Option<Vec<parley::fontique::FamilyId>>,
@@ -224,6 +255,10 @@ pub struct TextSystem {
     /// another one.
     hasher: foldhash::quality::RandomState,
     cache: HashMap<u64, (Arc<TextLayout>, u64)>,
+    /// The last layout in the cache for each text, whatever its options were.
+    latest: HashMap<u64, u64>,
+    /// How many layouts there were after old ones had been forgotten.
+    kept: usize,
     generation: u64,
 }
 impl Default for TextSystem {
@@ -233,9 +268,13 @@ impl Default for TextSystem {
 }
 
 impl TextSystem {
+    /// Finds the fonts of the system and adds the bundled ones.
     pub fn new() -> Self {
         let mut fonts = FontContext::new();
         fonts.collection.register_fonts(parley::fontique::Blob::new(Arc::new(INTER)), None);
+        TextSystem::with(fonts)
+    }
+    fn with(fonts: FontContext) -> Self {
         TextSystem {
             fonts,
             layouts: LayoutContext::new(),
@@ -245,7 +284,10 @@ impl TextSystem {
             emoji: None,
             hasher: Default::default(),
             cache: HashMap::default(),
+            latest: HashMap::default(),
+            kept: 0,
             generation: 0,
+            shaped: 0,
         }
     }
     /// The language of the texts to come, such as `ja`. It decides between fonts for characters
@@ -284,6 +326,7 @@ impl TextSystem {
             all.set_generic_families(GenericFamily::Emoji, fonts.into_iter());
         }
     }
+    /// The language set last, or `None` if there is none.
     pub fn language(&self) -> Option<parley::Language> {
         self.language
     }
@@ -291,14 +334,33 @@ impl TextSystem {
     pub fn register_font(&mut self, data: Vec<u8>) -> Vec<String> {
         let ids = self.fonts.collection.register_fonts(parley::fontique::Blob::new(Arc::new(data)), None);
         self.cache.clear();
+        self.latest.clear();
         ids.iter().filter_map(|(id, _)| self.fonts.collection.family_name(*id).map(str::to_owned)).collect()
     }
-    /// Forgets layouts that were not requested since the last few calls. Call once per frame.
+    /// Finds the fonts for code, emoji and other scripts, on another thread. The first text that
+    /// needs one of them would otherwise wait for the system to look through all of its fonts.
+    pub fn look_ahead(&self) {
+        let mut text = TextSystem::with(self.fonts.clone());
+        let find = move || {
+            for (face, sample) in [(FontFace::Mono, "a"), (FontFace::System, "\u{1F600}字"), (FontFace::Serif, "a")] {
+                text.layout(sample, &TextStyle::new(14.0, 400.0).face(face), TextOptions::default());
+            }
+        };
+        if let Err(e) = std::thread::Builder::new().name("fonts".into()).spawn(find) {
+            log::warn!("no thread for finding fonts: {e}");
+        }
+    }
+    /// Forgets layouts that nobody holds and that were not requested since the last few calls.
+    /// Call once per frame.
     pub fn end_frame(&mut self) {
         self.generation += 1;
-        if self.generation.is_multiple_of(64) {
-            let g = self.generation;
-            self.cache.retain(|_, (_, used)| g - *used < 128);
+        // While a window is resized, every frame may bring as many new ones as there are texts.
+        let many = self.cache.len() > 2 * self.kept + 1000;
+        if many || self.generation.is_multiple_of(64) {
+            let (g, frames) = (self.generation, if many { 3 } else { 128 });
+            self.cache.retain(|_, (l, used)| g - *used < frames || Arc::strong_count(l) > 1);
+            self.latest.retain(|_, key| self.cache.contains_key(key));
+            self.kept = self.cache.len();
         }
     }
     /// The font stack for a face.
@@ -344,6 +406,7 @@ impl TextSystem {
         v
     }
 
+    /// Lays out a text in one style. The same text with the same options comes from the cache.
     pub fn layout(&mut self, text: &str, style: &TextStyle, opts: TextOptions) -> Arc<TextLayout> {
         self.layout_rich(text, style, &[], opts)
     }
@@ -365,6 +428,7 @@ impl TextSystem {
             s.style.hash_into(&mut h);
             s.color.map(|c| c.to_array().map(f32::to_bits)).hash(&mut h);
         }
+        let content = h.finish();
         (opts.max_width.map(f32::to_bits), opts.align, opts.max_lines, opts.direction, opts.natural).hash(&mut h);
         (opts.cut_middle, opts.balance).hash(&mut h);
         let key = h.finish();
@@ -372,12 +436,19 @@ impl TextSystem {
             *used = self.generation;
             return l.clone();
         }
-        let l = Arc::new(self.build(text, style, spans, opts));
+        // Only the lines break elsewhere if the text was there with another width.
+        let known = self.latest.get(&content).and_then(|key| self.cache.get(key));
+        let whole = known.map(|(l, _)| l.layout.clone());
+        let l = Arc::new(self.build(text, style, spans, opts, whole));
+        if !l.truncated {
+            self.latest.insert(content, key);
+        }
         self.cache.insert(key, (l.clone(), self.generation));
         l
     }
 
     fn shape(&mut self, text: &str, style: &TextStyle, spans: &[TextSpan]) -> Layout<TextBrush> {
+        self.shaped += 1;
         let mut b = self.layouts.ranged_builder(&mut self.fonts, text, 1.0, false);
         for p in Self::properties(style) {
             b.push_default(p);
@@ -395,7 +466,15 @@ impl TextSystem {
         b.build(text)
     }
 
-    fn build(&mut self, text: &str, style: &TextStyle, spans: &[TextSpan], opts: TextOptions) -> TextLayout {
+    /// `whole` is the text without anything cut off, however it was wrapped.
+    fn build(
+        &mut self,
+        text: &str,
+        style: &TextStyle,
+        spans: &[TextSpan],
+        opts: TextOptions,
+        whole: Option<Layout<TextBrush>>,
+    ) -> TextLayout {
         let rtl = opts.direction.is_some_and(LayoutDirection::is_rtl);
         // Text that is being edited starts where its own language does, if it has one.
         let (start, end) = match opts.natural && (!rtl || text.contains(char::is_alphabetic)) {
@@ -418,7 +497,7 @@ impl TextSystem {
         let again = full.is_none() && opts.max_width.is_some() && align == Alignment::Right;
         let place = if again { (Alignment::Left, Alignment::Left) } else { (align, last) };
 
-        let mut l = self.shape(text, style, spans);
+        let mut l = whole.unwrap_or_else(|| self.shape(text, style, spans));
         break_lines(&mut l, opts.max_width, place, full);
         let mut wrap = opts.max_width;
         if let Some(w) = opts.max_width.filter(|_| opts.balance && !text.contains('\n')) {
@@ -581,6 +660,63 @@ mod tests {
                 l.parley().styles().iter().flat_map(|s| scripts.map(|c| FallbackKey::new(c, s.locale.as_ref())));
             assert_eq!(pairs.filter(|p| !p.is_tracked()).count(), 0, "{tag}");
         }
+    }
+
+    #[test]
+    fn another_width_only_breaks_lines_elsewhere() {
+        let lines = |l: &TextLayout| -> Vec<_> {
+            let line = |l: parley::Line<TextBrush>| {
+                let runs = l.items().filter_map(|i| match i {
+                    parley::PositionedLayoutItem::GlyphRun(r) => {
+                        let glyphs = r.positioned_glyphs().map(|g| (g.id, g.x.to_bits(), g.y.to_bits()));
+                        Some(glyphs.collect::<Vec<_>>())
+                    }
+                    _ => None,
+                });
+                (l.text_range(), runs.collect::<Vec<_>>())
+            };
+            l.parley().lines().map(line).collect()
+        };
+        let mut t = TextSystem::new();
+        let s = TextStyle::new(14.0, 400.0);
+        for (text, align, direction) in [LATIN, HEBREW, "one\ntwo words\n\nthree"].iter().flat_map(|t| {
+            let aligns = [TextAlign::Start, TextAlign::Center, TextAlign::End, TextAlign::Justify];
+            let directions = [None, Some(LayoutDirection::RightToLeft)];
+            aligns.into_iter().flat_map(move |a| directions.map(|d| (*t, a, d)))
+        }) {
+            let opts = TextOptions { align, direction, ..Default::default() };
+            t.layout(text, &s, opts);
+            for max_width in [Some(90.0), Some(300.0), Some(40.0), None, Some(1000.0), Some(91.0)] {
+                let opts = TextOptions { max_width, ..opts };
+                let before = t.shaped;
+                let l = t.layout(text, &s, opts);
+                assert_eq!(t.shaped, before);
+                let fresh = t.build(text, &s, &[], opts, None);
+                assert_eq!(l.size(), fresh.size(), "{text} {opts:?}");
+                assert_eq!(lines(&l), lines(&fresh), "{text} {opts:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn layouts_that_nobody_needs_do_not_pile_up() {
+        let mut t = TextSystem::new();
+        let s = TextStyle::new(14.0, 400.0);
+        let held = t.layout("held", &s, TextOptions::default());
+        // A window with many texts is resized for a while.
+        for w in 0..60 {
+            for i in 0..100 {
+                t.layout(&format!("text {i}"), &s, TextOptions::width(100.0 + w as f32));
+            }
+            t.end_frame();
+        }
+        assert!(t.cache.len() < 1500, "{}", t.cache.len());
+        for _ in 0..200 {
+            t.end_frame();
+        }
+        assert_eq!(t.cache.len(), 1);
+        // What is still shown somewhere has not to be found again.
+        assert!(Arc::ptr_eq(&held, &t.layout("held", &s, TextOptions::default())));
     }
 
     #[test]

@@ -1,11 +1,12 @@
 //! State shared by all widgets in a window, and [`Cx`], the app-facing view of it.
 
 use std::any::{Any, type_name};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::Duration;
 
 use crate::el::Id;
 use crate::event::Cursor;
@@ -21,6 +22,7 @@ use crate::{
 pub struct Settings {
     /// `None` follows the system.
     pub appearance: Option<Appearance>,
+    /// The colour of prominent controls and of what is selected. `None` is blue.
     pub accent: Option<Color>,
     /// The languages in which the app has its own text, the one for everybody else first.
     /// Only English if there are none. See [`App::languages`](crate::App::languages).
@@ -37,8 +39,11 @@ pub struct Settings {
     /// [`Harness`](crate::Harness) leaves it alone, since a larger zoom is the same as a
     /// smaller window.
     pub zoom: Option<f32>,
+    /// Replaces movement with changes that are instant or fade.
     pub reduce_motion: bool,
+    /// Replaces glass with solid surfaces.
     pub reduce_transparency: bool,
+    /// Makes text and lines stand out more.
     pub increase_contrast: bool,
 }
 impl Settings {
@@ -52,20 +57,72 @@ impl Settings {
         if let Some(c) = self.accent {
             t = t.accent(c);
         }
-        t.accessibility(
-            self.reduce_motion || system.reduce_motion,
-            self.reduce_transparency || system.reduce_transparency,
-            self.increase_contrast || system.increase_contrast,
-        )
+        t.reduce_motion = self.reduce_motion || system.reduce_motion;
+        if self.reduce_transparency || system.reduce_transparency {
+            t = t.reduce_transparency();
+        }
+        if self.increase_contrast || system.increase_contrast {
+            t = t.increase_contrast();
+        }
+        t
     }
+}
+
+/// What the interface did to get up to date. See [`Harness::work`](crate::Harness::work).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Work {
+    /// Elements that were created, by the view function, by widgets and by lists for rows that
+    /// came into view.
+    pub built: usize,
+    /// How many times an element was laid out.
+    pub laid_out: usize,
+    /// How many times an element was painted.
+    pub painted: usize,
+    /// Texts that had to be shaped and broken into lines, because they are not in the cache.
+    pub shaped: usize,
+    /// How long the view function ran, and everything that belongs to it.
+    pub building: Duration,
+    /// How long finding out sizes and places took.
+    pub laying_out: Duration,
+    /// How long painting took, up to a finished [`Scene`](crate::Scene).
+    pub painting: Duration,
+}
+
+/// What elements may look different in, apart from their environment.
+#[derive(Clone, PartialEq)]
+pub(crate) struct Circumstances {
+    window: (Size, f32, bool),
+    filled: (bool, bool, bool),
+    files_over: bool,
+    settings: crate::Settings,
+    system: crate::SystemSettings,
+    /// How often [`Local`](crate::Local) state has changed.
+    local: u64,
+}
+
+/// What an element asks for while it is painted, other than to be drawn. If that is nothing, it
+/// will look the same the next time.
+#[derive(Default, PartialEq)]
+pub(crate) struct Wishes {
+    frame: bool,
+    endless: bool,
+    relayout: bool,
+    layout_moves: bool,
+    rebuild: bool,
+    involved: bool,
+    wake_at: Option<f64>,
 }
 
 /// Requests to whatever hosts the interface: the window shell or a test harness.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
+    /// Closes the window. See [`Cx::close_window`].
     CloseWindow,
+    /// Hides the window in the taskbar or Dock.
     Minimize,
+    /// Fills the screen, or goes back to the size before.
     ToggleMaximize,
+    /// Hides everything but the window, or goes back.
     ToggleFullscreen,
     /// Lets the user move the window; valid while the primary button is pressed.
     DragWindow,
@@ -73,10 +130,13 @@ pub enum Command {
     ShowWindowMenu,
     /// Lets the user resize the window from an edge or corner.
     ResizeWindow(Option<Edge>, Option<Edge>),
+    /// Changes what the title bar says.
     SetTitle(String),
     /// Opens, or brings to the front, a window registered with the app.
     OpenWindow(String),
+    /// Changes the settings of the app in all windows.
     Settings(Settings),
+    /// Ends the app.
     Quit,
 }
 
@@ -180,9 +240,20 @@ pub(crate) struct Core {
     /// Something animates in layout, which has to run again in the next frame.
     pub layout_moves: bool,
     pub rebuild: bool,
+    /// The elements that asked for a rebuild or a new layout.
+    pub stirred: Vec<Id>,
+    /// The elements that overlays belong to.
+    pub overlay_owners: Vec<Id>,
+    /// The app's state was used for a layout.
+    pub uses_app: Cell<bool>,
     /// The app's state may have changed, which other windows need to know.
     pub changed: bool,
     pub wake_at: Option<f64>,
+    /// What the user is doing concerns the element that is being painted, or one inside.
+    pub involved: bool,
+    /// Everything has to be painted, also what cannot be seen, because something happened that
+    /// any element may react to.
+    pub repaint: bool,
     pub dismiss: Option<(Id, bool)>,
     /// The pointer was a finger on the screen when it was seen last.
     pub pointer_is_touch: bool,
@@ -203,6 +274,8 @@ pub(crate) struct Core {
     pub last_press: f64,
     /// How long the event that is being handled may have waited for its turn.
     pub waited: f64,
+    /// Seconds within which a second click makes a double click.
+    pub double_click: f64,
     pub cursor: Cursor,
     pub commands: Vec<Command>,
     pub timers: Vec<Timer>,
@@ -224,6 +297,7 @@ pub(crate) struct Core {
     pub tabs: f32,
     pub fold: TabFold,
     pub system: SystemSettings,
+    pub work: Work,
 }
 impl Core {
     pub fn new<S: 'static>(text: Rc<RefCell<TextSystem>>, proxy: Proxy<S>, clipboard: Clipboard) -> Self {
@@ -270,8 +344,13 @@ impl Core {
             relayout: true,
             layout_moves: false,
             rebuild: true,
+            stirred: Vec::new(),
+            overlay_owners: Vec::new(),
+            uses_app: Cell::new(false),
             changed: false,
             wake_at: None,
+            involved: false,
+            repaint: true,
             dismiss: None,
             pointer_is_touch: false,
             stopped_by: None,
@@ -283,6 +362,7 @@ impl Core {
             point_again: None,
             last_press: f64::NEG_INFINITY,
             waited: 0.0,
+            double_click: 0.4,
             cursor: Cursor::Default,
             commands: Vec::new(),
             timers: Vec::new(),
@@ -295,7 +375,43 @@ impl Core {
             settings: Settings::default(),
             locale: Rc::default(),
             system: SystemSettings::default(),
+            work: Work::default(),
         }
+    }
+    pub fn circumstances(&self) -> Circumstances {
+        Circumstances {
+            window: (self.window, self.scale, self.window_active),
+            filled: (self.maximized, self.tiled, self.fullscreen),
+            files_over: self.files_over,
+            settings: self.settings.clone(),
+            system: self.system.clone(),
+            local: crate::widgets::state::CHANGES.get(),
+        }
+    }
+    pub fn take_wishes(&mut self) -> Wishes {
+        use std::mem::take;
+        Wishes {
+            frame: take(&mut self.frame),
+            endless: take(&mut self.endless),
+            relayout: take(&mut self.relayout),
+            layout_moves: take(&mut self.layout_moves),
+            rebuild: take(&mut self.rebuild),
+            involved: take(&mut self.involved),
+            wake_at: take(&mut self.wake_at),
+        }
+    }
+    pub fn add_wishes(&mut self, w: Wishes) {
+        self.frame |= w.frame;
+        self.endless |= w.endless;
+        self.relayout |= w.relayout;
+        self.layout_moves |= w.layout_moves;
+        self.rebuild |= w.rebuild;
+        self.involved |= w.involved;
+        self.wake_at = self.wake_at.into_iter().chain(w.wake_at).reduce(f64::min);
+    }
+    /// Whether an element is under the pointer or has the focus.
+    pub fn involves(&self, id: Id) -> bool {
+        self.focus == Some(id) || self.capture == Some(id) || self.hover.contains(&id)
     }
     /// Says that something in the app [cannot work](mistake).
     pub fn mistake(&mut self, m: String) {
@@ -530,9 +646,11 @@ impl Cx<'_> {
     pub fn open_window(&mut self, name: impl Into<String>) {
         self.command(Command::OpenWindow(name.into()));
     }
+    /// Changes what the title bar and the taskbar show for this window.
     pub fn set_title(&mut self, t: impl Into<String>) {
         self.command(Command::SetTitle(t.into()));
     }
+    /// What the app has chosen, on top of what the system says.
     pub fn settings(&self) -> &Settings {
         &self.core.settings
     }
@@ -548,11 +666,13 @@ impl Cx<'_> {
         }
     }
     /// Forces light or dark, or follows the system with `None`.
-    pub fn set_appearance(&mut self, a: Option<Appearance>) {
-        self.update_settings(|s| s.appearance = a);
+    pub fn set_appearance(&mut self, a: impl Into<Option<Appearance>>) {
+        self.update_settings(|s| s.appearance = a.into());
     }
-    pub fn set_accent(&mut self, c: Option<Color>) {
-        self.update_settings(|s| s.accent = c);
+    /// Changes the colour of prominent controls and of what is selected, or goes back to blue
+    /// with `None`.
+    pub fn set_accent(&mut self, c: impl Into<Option<Color>>) {
+        self.update_settings(|s| s.accent = c.into());
     }
     /// Draws everything larger or smaller, for commands such as "Zoom in". See
     /// [`Settings::zoom`](field@Settings::zoom).
@@ -578,12 +698,14 @@ impl Cx<'_> {
     ///         .el()
     /// }
     /// ```
-    pub fn set_language(&mut self, tag: Option<&str>) {
-        self.update_settings(|s| s.language = tag.map(str::to_owned));
+    pub fn set_language<'a>(&mut self, tag: impl Into<Option<&'a str>>) {
+        self.update_settings(|s| s.language = tag.into().map(str::to_owned));
     }
+    /// The text in the clipboard, if there is any.
     pub fn clipboard(&mut self) -> Option<String> {
         self.core.clipboard.get()
     }
+    /// Puts a text into the clipboard.
     pub fn set_clipboard(&mut self, t: impl Into<String>) {
         self.core.clipboard.set(t.into());
     }
@@ -688,6 +810,11 @@ impl<S> Clone for Proxy<S> {
         Proxy { tx: self.tx.clone(), wake: self.wake.clone() }
     }
 }
+impl<S> std::fmt::Debug for Proxy<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.debug_struct("Proxy").finish_non_exhaustive()
+    }
+}
 impl<S> Proxy<S> {
     pub(crate) fn new(wake: Arc<dyn Fn() + Send + Sync>) -> (Self, Receiver<Job<S>>) {
         let (tx, rx) = channel();
@@ -701,7 +828,9 @@ impl<S> Proxy<S> {
     }
 }
 
-/// Raw input from the host.
+/// Raw input from the host, for [`Harness::input`](crate::Harness::input). Positions are in
+/// window coordinates.
+#[allow(missing_docs)]
 #[derive(Clone, Debug)]
 pub enum Input {
     PointerMoved(crate::Point),
@@ -721,6 +850,8 @@ pub enum Input {
     FilesDropped(Vec<PathBuf>),
     Access(accesskit::ActionRequest),
 }
+/// What a finger does. `Cancel` means that the system has taken it over.
+#[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TouchPhase {
     Down,

@@ -216,8 +216,8 @@ fn increased_contrast_outlines_what_is_empty() {
     let bars: [(f32, View); 6] = [
         (0.9, |_| progress_bar(0.0).label("It").width(200.0)),
         (0.5, |_| progress_ring(0.0).label("It").size(60.0).el()),
-        (0.5, |_| gauge(0.0, 0.0..=1.0).label("It").size(80.0).el()),
-        (0.9, |_| gauge(0.0, 0.0..=1.0).label("It").linear().width(200.0)),
+        (0.5, |_| gauge(0.0..=1.0, 0.0).label("It").size(80.0).el()),
+        (0.9, |_| gauge(0.0..=1.0, 0.0).label("It").linear().width(200.0)),
         (0.5, |s| slider(0.0..=1.0, bind!(s.v)).label("It").width(200.0)),
         (0.5, |s| text_field(bind!(s.text)).label("It").width(200.0)),
     ];

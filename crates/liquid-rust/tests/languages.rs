@@ -177,7 +177,7 @@ fn components_have_room_for_every_language() {
             ));
             let right = column((
                 duration_wheel(std::time::Duration::from_secs(5400)).on_change(|_: &mut S, _, _| {}),
-                gauge(1234.5, 0.0..=5000.0).label("Gauge").show_limits(),
+                gauge(0.0..=5000.0, 1234.5).label("Gauge").show_limits(),
                 line_chart([("a", 1000.0), ("b", 12500.0), ("c", 7000.0)]).label("Chart").height(160.0),
                 secure_field(bind!(s.text)).label("Password"),
                 rating(s.v as f32).label("Rating"),

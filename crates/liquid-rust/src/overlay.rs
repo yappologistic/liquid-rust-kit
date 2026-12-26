@@ -11,31 +11,27 @@ use crate::{Animated, Edge, Env, Point, Rect, Size, Spring, pt, rect};
 /// Position along the edge an overlay is attached to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AnchorAlign {
+    /// At its left or top.
     Start,
+    /// In the middle.
     #[default]
     Center,
+    /// At its right or bottom.
     End,
 }
 
 /// Where an overlay goes. All placements are kept inside the window.
+#[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Placement {
     /// Next to the element that declared it. Flips to the other side if there is
     /// more room there.
-    Anchored {
-        side: Edge,
-        align: AnchorAlign,
-        gap: f32,
-    },
+    Anchored { side: Edge, align: AnchorAlign, gap: f32 },
     /// Next to a rectangle in window coordinates.
-    AnchoredTo {
-        rect: Rect,
-        side: Edge,
-        align: AnchorAlign,
-        gap: f32,
-    },
+    AnchoredTo { rect: Rect, side: Edge, align: AnchorAlign, gap: f32 },
     /// Top left corner at a point, as for context menus.
     At(Point),
+    /// In the middle of the window.
     Center,
     /// Attached to an edge of the window at a distance, centred along it.
     Edge(Edge, f32),
@@ -53,9 +49,11 @@ pub enum Transition {
     /// Grows out of the control that was just clicked, wherever that is, and back into it.
     /// Settles from slightly larger if there was none. For alerts and sheets.
     Zoom,
+    /// Becomes visible where it is.
     Fade,
     /// Moves in from an edge of the window.
     Slide(Edge),
+    /// Is there at once.
     None,
 }
 impl Transition {
@@ -74,6 +72,7 @@ impl Transition {
 /// The widget that declares an overlay owns it. When the user presses Escape or clicks
 /// elsewhere, the owner receives [`Event::OverlayDismissed`](crate::Event) and decides
 /// what to do, normally by not declaring the overlay in the next build.
+#[must_use]
 pub struct Overlay<S: 'static> {
     pub(crate) content: El<S>,
     pub(crate) key: u64,
@@ -112,10 +111,12 @@ impl<S: 'static> Overlay<S> {
         self.key = k;
         self
     }
+    /// Where it goes. The default is below its owner.
     pub fn placement(mut self, p: Placement) -> Self {
         self.placement = p;
         self
     }
+    /// How it appears and disappears. The default is [`Transition::Pop`].
     pub fn transition(mut self, t: Transition) -> Self {
         self.transition = t;
         self

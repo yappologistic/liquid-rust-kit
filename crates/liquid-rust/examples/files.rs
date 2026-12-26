@@ -283,16 +283,15 @@ fn options(app: &Files, theme: &Theme) -> El<Files> {
                 choice("Plain rows", !app.zebra).on_press(|app: &mut Files, _| app.zebra = false),
                 choice("Alternating rows", app.zebra).on_press(|app: &mut Files, _| app.zebra = true),
             ),
-            "Alternating rows are easier to follow when the window is wide.",
-        ),
+        )
+        .footer("Alternating rows are easier to follow when the window is wide."),
         section(
             "List",
-            (list_row("Size and date")
+            list_row("Size and date")
                 .icon_tile(icons::INFO, c.blue)
                 .subtitle("Shown next to the name of each file")
                 .checked(app.details)
-                .on_press(|app: &mut Files, _| app.details ^= true),),
-            (),
+                .on_press(|app: &mut Files, _| app.details ^= true),
         ),
         section(
             (),
@@ -311,7 +310,6 @@ fn options(app: &Files, theme: &Theme) -> El<Files> {
                     .padding((2.0, 0.0, 6.0, 22.0)),
                 ),
             ),
-            (),
         ),
     ))
     .el()

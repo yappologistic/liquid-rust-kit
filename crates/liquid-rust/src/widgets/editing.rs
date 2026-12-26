@@ -112,7 +112,7 @@ impl<S: 'static> Editable<S> {
     pub fn font(&self, env: &Env, scale: f32) -> TextStyle {
         let mut s = match (&self.text_style, &env.font) {
             (Some(s), _) | (None, Some(s)) => s.clone(),
-            _ => env.theme.type_.body.clone().size(env.size.font_size()),
+            _ => env.theme.typography.body.clone().size(env.size.font_size()),
         };
         s.line_height = (s.size * s.line_height * scale).round() / scale / s.size.max(0.1);
         s
@@ -1756,14 +1756,14 @@ impl EditState {
         if !self.focused && !self.lead {
             // Shows the beginning again once editing is over.
             let x = if rtl { self.scroll.max_offset().x } else { 0.0 };
-            self.scroll.scroll_to(pt(x, 0.0), true);
+            self.scroll.jump_to(pt(x, 0.0));
         } else if std::mem::take(&mut self.follow) | std::mem::take(&mut self.lead) {
             let x = self.caret_rect(sys).x;
             let off = self.scroll.offset.x;
             // Leaves some of the text beyond the caret visible.
             let margin = (view.w * 0.2).min(24.0);
             let to = off.min(x - margin).max(x + margin - view.w);
-            self.scroll.scroll_to(pt(to, 0.0), true);
+            self.scroll.jump_to(pt(to, 0.0));
         }
         let mut end = align == TextAlign::End || (rtl && matches!(align, TextAlign::Start | TextAlign::Justify));
         if rtl_interface {
@@ -1796,7 +1796,7 @@ impl EditState {
             let y = r.y - self.scroll.offset.y;
             if self.lead && (self.scroll.is_moving() || y < 0.0 || y + r.h > view.h) {
                 // What the app leads to comes with some of what is around it.
-                self.scroll.scroll_to(pt(0.0, r.y - view.h * 0.35), false);
+                self.scroll.scroll_to(pt(0.0, r.y - view.h * 0.35));
             } else {
                 self.scroll.reveal(rect(0.0, r.y, 0.0, r.h), inset.top.max(4.0));
             }
@@ -1847,7 +1847,7 @@ impl EditState {
         // Faster the further away the pointer is.
         let to = self.scroll.offset + axis * ((past * 10.0).clamp(-1500.0, 1500.0) * dt);
         let from = self.scroll.offset;
-        self.scroll.scroll_to(to, true);
+        self.scroll.jump_to(to);
         let moved = self.scroll.offset - from;
         self.origin -= moved;
         self.follow = false;
@@ -2006,6 +2006,12 @@ fn cut(sys: &mut TextSystem, t: &str, max: usize) -> usize {
 /// Prepares text from outside for insertion.
 fn clean(t: &str, multiline: bool) -> String {
     if multiline {
+        // Long documents are pasted often, and nearly all of them are fine. The control characters
+        // from U+0080 on begin with 0xc2.
+        let odd = |b: u8| b < b' ' && !matches!(b, b'\n' | b'\t') || matches!(b, 0x7f | 0xc2);
+        if !t.bytes().any(odd) {
+            return t.to_owned();
+        }
         let t = t.replace("\r\n", "\n").replace('\r', "\n");
         t.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect()
     } else {
@@ -2201,5 +2207,14 @@ mod tests {
         }
         assert!(types("CA", false) && !types("A", false), "Control and Alt are AltGr");
         assert!(types("A", true) && !types("CA", true));
+    }
+    #[test]
+    fn no_control_character_can_be_pasted() {
+        for c in (0..0x300).filter_map(char::from_u32) {
+            let kept = clean(&format!("a{c}b"), true);
+            let stays = !c.is_control() || matches!(c, '\n' | '\t' | '\r');
+            let c = if c == '\r' { '\n' } else { c };
+            assert_eq!(kept, if stays { format!("a{c}b") } else { "ab".into() }, "{c:?}");
+        }
     }
 }

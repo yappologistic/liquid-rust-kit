@@ -870,7 +870,8 @@ fn a_swipe_ends_when_a_click_stops_something_else() {
         wheel(&mut h, 0.0, -30.0, WheelPhase::Moved);
         h.run(0.016);
     }
-    wheel(&mut h, 0.0, 0.0, WheelPhase::Ended);
+    // With a speed, as from a finger, it coasts by itself on every system.
+    wheel(&mut h, 0.0, -2000.0, WheelPhase::Ended);
     h.run(0.1);
     h.move_to(place.center());
     wheel(&mut h, 40.0, 0.0, WheelPhase::Began);
