@@ -302,3 +302,62 @@ fn a_press_is_not_for_a_toolbar_that_cannot_be_seen_yet() {
         assert_eq!(h.state.log, [there]);
     }
 }
+
+#[derive(Default)]
+struct Rooms {
+    path: Vec<u32>,
+    sidebar: bool,
+    log: Vec<String>,
+}
+fn tap_soon(h: &mut Harness<Rooms>, p: Point) {
+    h.step(1.0 / 60.0);
+    h.move_to(p);
+    h.press();
+    h.release();
+}
+
+#[test]
+fn what_a_page_on_its_way_out_still_hides_is_not_pressed() {
+    for reduce_motion in [false, true] {
+        let mut h = Harness::with_size(Rooms { path: vec![1], ..Rooms::default() }, 420.0, 600.0, |app, _| {
+            let row = |_: &Rooms, i: usize| {
+                button(format!("Row {i}"))
+                    .on_press(move |app: &mut Rooms, _| app.log.push(format!("Row {i}")))
+                    .height(40.0)
+            };
+            let rows = fixed_page("Rows", lazy_list(100, row));
+            navigation_stack(bind!(app.path), rows, |_| fixed_page("Room", text("Quiet"))).el()
+        });
+        h.settings(Settings { reduce_motion, ..Settings::default() });
+        h.settle();
+        h.update(|app| app.path.clear());
+        let p = pt(210.0, 300.0);
+        tap_soon(&mut h, p);
+        assert!(h.state.log.is_empty(), "{:?}", h.state.log);
+        h.settle();
+        h.press();
+        h.release();
+        assert_eq!(h.state.log.len(), 1);
+    }
+}
+
+#[test]
+fn what_a_sidebar_on_its_way_out_still_hides_is_not_pressed() {
+    let mut h = Harness::with_size(Rooms::default(), 420.0, 600.0, |app, _| {
+        let press = button("Beneath").on_press(|app: &mut Rooms, _| app.log.push("Beneath".into()));
+        split_view(text("Rooms"), press.width(400.0).height(580.0)).shown(bind!(app.sidebar)).el()
+    });
+    // It is closed at first where it would cover everything.
+    for open in [false, true] {
+        h.settle();
+        h.update(|app| app.sidebar = open);
+    }
+    h.settle();
+    h.update(|app| app.sidebar = false);
+    tap_soon(&mut h, pt(60.0, 300.0));
+    assert!(h.state.log.is_empty(), "{:?}", h.state.log);
+    h.settle();
+    h.press();
+    h.release();
+    assert_eq!(h.state.log, ["Beneath"]);
+}

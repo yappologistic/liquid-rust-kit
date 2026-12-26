@@ -317,6 +317,9 @@ pub(crate) struct Node {
     pub still: Option<Rect>,
     /// It only begins to appear. Nobody means it with a press, but what is seen beneath it.
     pub faint: bool,
+    /// Where something is still drawn over it that is on its way out, in the coordinates of its
+    /// parent. It can be scrolled there, but not pressed.
+    pub covered: Option<Rect>,
 }
 /// How much of something new there has to be before it can be pressed.
 pub(crate) const FAINT: f32 = 0.1;
@@ -446,6 +449,7 @@ impl<S: 'static> El<S> {
                 turn: None,
                 still: None,
                 faint: false,
+                covered: None,
             },
         }
     }
@@ -635,6 +639,14 @@ impl<S: 'static> El<S> {
             }
         }
         inside && self.w.hit_test(touch) && found(path)
+    }
+    /// Whether something that is on its way out is still drawn over the element at `path`.
+    pub(crate) fn is_covered(&self, path: &[usize], p: Point) -> bool {
+        if self.node.covered.is_some_and(|r| r.contains(p)) {
+            return true;
+        }
+        let p = self.node.turn.map_or(p, |w| p.mirrored(w));
+        path.split_first().is_some_and(|(i, rest)| self.children.get(*i).is_some_and(|c| c.is_covered(rest, p)))
     }
     /// Sends an event to the element at `path`, then to its ancestors until stopped.
     pub(crate) fn dispatch(

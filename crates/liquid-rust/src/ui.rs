@@ -955,8 +955,11 @@ impl<S: 'static> Ui<S> {
             let own = o.from.contains(p);
             o.leaving && !own && at.is_some_and(|p| o.spec.content.hits(p, touch, &mut Vec::new(), &mut |_| true))
         };
-        let open = matches!(self.hit(p), Some((Layer::Overlay(_), _)));
-        !open && self.overlays.iter().any(|o| comes(o) || goes(o))
+        match self.hit(p) {
+            Some((Layer::Overlay(_), _)) => false,
+            Some((Layer::Root, path)) if self.root.as_ref().is_some_and(|r| r.is_covered(&path, p)) => true,
+            _ => self.overlays.iter().any(|o| comes(o) || goes(o)),
+        }
     }
 
     // ---- for tests -----------------------------------------------------------

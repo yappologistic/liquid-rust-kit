@@ -26,6 +26,8 @@ pub(super) struct Stage {
     pub shift: Cell<Option<f32>>,
     /// How much of that toolbar there is, up to 1.
     pub share: Cell<f32>,
+    /// What a page that is on its way out still hides of the one that is being drawn.
+    pub hidden: Cell<Option<Rect>>,
     /// The toolbar of the page that has just been drawn.
     pub bar: RefCell<Option<BarPicture>>,
 }

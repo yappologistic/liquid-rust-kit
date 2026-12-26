@@ -851,6 +851,8 @@ impl<S: 'static> Widget<S> for PageBox<S> {
         let shift = self.stage.as_ref().and_then(|s| s.shift.get()).unwrap_or(0.0);
         cx.place_child(1, pt(area.left - shift, area.top));
         cx.paint_child(1);
+        let hidden = self.stage.as_ref().and_then(|s| s.hidden.get());
+        cx.children.iter_mut().enumerate().filter(|c| c.0 != 1).for_each(|(_, c)| c.node.covered = hidden);
         // A page that is covered in the end is not drawn again, but moves back to its place.
         cx.place_child(1, pt(area.left, area.top));
     }
@@ -1201,6 +1203,7 @@ impl<S: 'static> Widget<S> for NavBox<S> {
                     }
                 }
             }
+            st.stage.hidden.set(None);
             paint_page(cx, &mut st.gone, only.page, 0.0);
             return;
         }
@@ -1212,9 +1215,19 @@ impl<S: 'static> Widget<S> for NavBox<S> {
         let k = if cx.theme().is_dark() { 2.6 } else { 1.0 };
         cx.scene.push_clip(r, 0.0);
         let mut bars = Vec::new();
+        // How much of a page is covered by those on top of it.
+        let covered = |i: usize| 1.0 - layers[i + 1..].iter().map(|l| l.out.value()).product::<f32>();
+        // How far a page is out of place, or whether it has faded out.
+        let place = |i: usize, l: &Layer| match l.out.value() {
+            out if cx.reduces_motion() => (out > 0.5) as u8 as f32,
+            out => out - covered(i) * if see_through { 1.0 } else { 0.3 },
+        };
+        let places: Vec<_> = layers.iter().enumerate().map(|(i, l)| cx.to_pixels(place(i, l) * r.w)).collect();
         for (i, l) in layers.iter().enumerate() {
-            let out = l.out.value();
-            let covered = 1.0 - layers[i + 1..].iter().map(|l| l.out.value()).product::<f32>();
+            let (out, covered) = (l.out.value(), covered(i));
+            let edge = places[i + 1..].iter().copied().fold(r.w, f32::min).max(0.0);
+            let hides = !see_through && edge < r.w;
+            st.stage.hidden.set(hides.then(|| rect(r.x + edge, r.y, r.w - edge, r.h)));
             if cx.reduces_motion() {
                 let shown = if i == 0 { 1.0 } else { 1.0 - out };
                 cx.scene.push_opacity(if see_through { shown * (1.0 - covered) } else { shown });
@@ -1225,7 +1238,7 @@ impl<S: 'static> Widget<S> for NavBox<S> {
                 cx.scene.pop_opacity();
                 continue;
             }
-            let at = cx.to_pixels((out - covered * if see_through { 1.0 } else { 0.3 }) * r.w);
+            let at = places[i];
             if i > 0 && !see_through {
                 let over = r.translate(pt(at, 0.0));
                 let shown = 1.0 - out;
