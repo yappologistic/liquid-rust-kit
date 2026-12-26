@@ -16,6 +16,7 @@ pub enum Key {
     AltGr,
     Meta,
     Escape,
+    Enter,
     F4,
 }
 

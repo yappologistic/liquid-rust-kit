@@ -136,6 +136,7 @@ impl Desktop {
             Key::AltGr => 61,
             Key::Meta => 55,
             Key::Escape => 53,
+            Key::Enter => 36,
             Key::F4 => 118,
         };
         self.held.retain(|h| *h != k);
@@ -223,6 +224,16 @@ impl Desktop {
         let n: Vec<f64> = said.split(',').filter_map(|n| n.trim().parse().ok()).collect();
         let [x, y, w, h] = n[..] else { return None };
         Some((x + w / 2.0, y + h / 2.0))
+    }
+    /// What the user will do with a dialog for files. Here, they do it with the keyboard.
+    pub fn will_choose(&mut self, _file: Option<&str>) {}
+    /// Why dialogs for files cannot be tried.
+    pub fn without_dialogs(&self) -> Option<&str> {
+        None
+    }
+    /// What a dialog has been asked for, where the system says so.
+    pub fn dialogs(&self) -> Vec<String> {
+        Vec::new()
     }
     /// Chooses the first item of the menu that is open.
     pub fn choose_first(&mut self) {

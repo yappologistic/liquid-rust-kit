@@ -41,6 +41,7 @@ pub fn run() -> bool {
         t.step("chooses from the menu bar with the mouse", Test::menu_click);
         t.step("asks before it quits", Test::quits);
     }
+    t.step("asks where to save a file", Test::saves);
     t.step("forgets keys that are let go elsewhere", Test::leaves_with_a_key);
     t.step("moves the window", Test::moves_window);
     t.step("resizes the window", Test::resizes_window);
@@ -395,6 +396,50 @@ impl Test {
         self.stays_at("asked", "1")?;
         self.app.tell("go");
         self.click_works()
+    }
+
+    /// Opens the dialog of the system, first to cancel it and then to use the name that it suggests.
+    fn saves(&mut self) -> Result {
+        if let Some(why) = self.desk.without_dialogs() {
+            println!("        left out: {why}");
+            return Ok(());
+        }
+        let folder = std::env::temp_dir().join(format!("liquid-saves-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+        let r = self.saves_in(&folder);
+        let _ = std::fs::remove_dir_all(folder);
+        r
+    }
+    fn saves_in(&mut self, folder: &std::path::Path) -> Result {
+        let file = folder.join("wish.txt").display().to_string();
+        self.click_works()?;
+        for chosen in [None, Some(file.as_str())] {
+            self.desk.will_choose(chosen);
+            self.app.tell(&format!("save {}", folder.display()));
+            if cfg!(target_os = "linux") {
+                let asked = until("the dialog", || self.desk.dialogs().pop())?;
+                let expected = format!(
+                    "save title=\"A wish\" parent=x11 several=false folders=false filters=Text *.txt *.TXT in={} \
+                     name=wish.txt",
+                    folder.display()
+                );
+                expect(asked == expected, || format!("the portal was asked to {asked}"))?;
+                // It takes a moment until the app has the answer and lets another dialog open.
+                std::thread::sleep(Duration::from_millis(400));
+            } else {
+                self.app.wait("active", "false")?;
+                std::thread::sleep(Duration::from_millis(1500));
+                self.desk.photo("desktop-save");
+                self.press(&[if chosen.is_some() { Key::Enter } else { Key::Escape }]);
+                self.app.wait("active", "true")?;
+            }
+            // The app goes on meanwhile and afterwards.
+            self.click_works()?;
+            expect(chosen.is_some() || self.app.get("saves").is_none(), || "canceling saves something".into())?;
+        }
+        // The system may write the folders before in another way.
+        let end = |f: &str| f.rsplit(['/', '\\']).take(2).map(str::to_owned).collect::<Vec<_>>();
+        self.app.wait_for("saves", &file, |v| (end(v) == end(&file)).then_some(()))
     }
 
     /// Brings the other window to the front, and opens it if there is none.
