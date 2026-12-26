@@ -436,9 +436,10 @@ DateLocale { week_start: Weekday::Monday, ..DateLocale::default() }.set_default(
 
 How these are written depends on where the user lives, not on the language of the app. So
 dates, times and numbers in components follow the region of the user even in an app that is
-only in English: the order of day and month, twelve or 24 hours, the first day of the week,
-the decimal sign, and Arabic or Persian digits. In fields, people type and paste dates in
-their own order and with their own digits. Write what is in your own text in the same way:
+only in English: the order of day and month, twelve or 24 hours, the first day of the week
+and the decimal sign. Names of months and the digits of Arabic and Persian come with the
+language. In fields, people type and paste dates in their own order and with any digits.
+Write what is in your own text in the same way:
 
 ```rust
 use liquid_rust::*;
