@@ -7,9 +7,9 @@ use crate::view::wrap;
 use crate::widgets::modifiers::EnvMod;
 use crate::widgets::navigation::{BAR_HEIGHT, EDGE, Swipe, SwipeStep};
 use crate::{
-    AccessCx, Action, Align, Animated, Binding, BuildCx, Color, Constraints, Corners, Cursor, Cx, Decor, El, Event,
-    EventCx, GlassKind, Icon, Id, LayoutCx, NamedKey, PaintCx, Point, PointerButton, PressState, Rect, Shortcut, Size,
-    Spring, TextOptions, View, Widget, column, key_of, pt, rect, scroll, size, window_drag_area,
+    AccessCx, Action, Align, Animated, BadgeContent, Binding, BuildCx, Color, Constraints, Corners, Cursor, Cx, Decor,
+    El, Event, EventCx, GlassKind, Icon, Id, LayoutCx, NamedKey, PaintCx, Point, PointerButton, PressState, Rect,
+    Shortcut, Size, Spring, TextOptions, View, Widget, column, key_of, pt, rect, scroll, size, window_drag_area,
 };
 
 /// Space between a panel and the edges of the window.
@@ -240,7 +240,9 @@ impl<S: 'static> Widget<S> for SplitBox<S> {
                 let used = drawer && open == scrim && p.shown.set.is_some();
                 El::new(Grip { shared: shared.clone(), side, scrim, used, shown: p.shown.clone() })
             };
-            let glass = content.decor(Decor::new(RADIUS).glass(GlassKind::Panel).clip());
+            let mut decor = Decor::new(RADIUS).glass(GlassKind::Panel).clip();
+            decor.resting = !drawer;
+            let glass = content.decor(decor);
             let mut body = El::with_children(Cover(Rc::new(Cell::new(!open))), vec![glass]);
             body.key = Some(key);
             let handle = El::new(Handle {
@@ -600,9 +602,9 @@ impl<T> SidebarItem<T> {
         self.face.icon = Some(i);
         self
     }
-    /// A short text at the trailing end, such as a count.
-    pub fn badge(mut self, b: impl Into<String>) -> Self {
-        self.face.badge = Some(b.into()).filter(|b: &String| !b.is_empty());
+    /// A short text at the trailing end, such as a count. Zero and `None` show nothing.
+    pub fn badge(mut self, b: impl Into<BadgeContent>) -> Self {
+        self.face.badge = b.into().short().map(|b| if b.is_empty() { "•".into() } else { b });
         self
     }
 }

@@ -192,14 +192,14 @@ impl<S: 'static> Widget<S> for ToastHost<S> {
     fn build(&mut self, _: &mut (), cx: &mut BuildCx<S>) {
         // Declared even when empty, so that the last toast can animate out.
         let pile = Pile { items: std::mem::take(&mut self.items), access: self.access.clone(), edge: self.edge };
-        cx.overlay(
-            Overlay::new(El::new(pile))
-                .placement(Placement::Edge(self.edge, MARGIN))
-                .transition(Transition::None)
-                .modal(false)
-                .dismissable(false)
-                .take_focus(false),
-        );
+        let mut o = Overlay::new(El::new(pile))
+            .placement(Placement::Edge(self.edge, MARGIN))
+            .transition(Transition::None)
+            .modal(false)
+            .dismissable(false)
+            .take_focus(false);
+        o.above_tabs = true;
+        cx.overlay(o);
     }
 }
 

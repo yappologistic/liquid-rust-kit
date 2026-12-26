@@ -4,11 +4,11 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
-use winit::dpi::{LogicalPosition, LogicalSize};
+use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition};
 use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::PhysicalKey;
@@ -18,7 +18,8 @@ use crate::core::{Clipboard, Command, Cx, Input, Proxy, TouchPhase};
 use crate::event::{ImeEvent, Key, KeyEvent, Modifiers, PointerButton, WheelPhase};
 use crate::ui::{Ui, ViewCx, ViewFn};
 use crate::{
-    Appearance, Color, Edge, El, Gpu, GpuError, Rect, Renderer, Settings, Size, TextSystem, WindowSurface, pt,
+    Appearance, Color, Edge, El, Gpu, GpuError, Image, Rect, Renderer, Settings, Size, SystemSettings, TextSystem,
+    WindowSurface, pt,
 };
 use liquid_render::wgpu;
 
@@ -69,6 +70,39 @@ impl Default for WindowOptions {
     }
 }
 
+impl WindowOptions {
+    /// Whether anything behind the window may show through.
+    fn see_through(&self) -> bool {
+        // On Linux nobody else rounds the corners of a window without decorations.
+        let rounds = !cfg!(any(windows, target_os = "macos")) && self.title_bar == TitleBar::Integrated;
+        self.backdrop != Backdrop::Solid || rounds
+    }
+}
+
+/// What the system knows the app by.
+#[derive(Default)]
+struct Identity {
+    id: Option<String>,
+    icon: Option<Image>,
+}
+impl Identity {
+    fn apply(&self, a: winit::window::WindowAttributes) -> winit::window::WindowAttributes {
+        let icon = self.icon.as_ref().and_then(|i| {
+            let s = i.size();
+            winit::window::Icon::from_rgba(i.rgba().to_vec(), s.w as u32, s.h as u32).ok()
+        });
+        #[cfg(windows)]
+        let a = winit::platform::windows::WindowAttributesExtWindows::with_taskbar_icon(a, icon.clone());
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let a = match &self.id {
+            // Wayland uses the same value.
+            Some(id) => winit::platform::x11::WindowAttributesExtX11::with_name(a, id, id),
+            None => a,
+        };
+        a.with_window_icon(icon)
+    }
+}
+
 type Job<S> = Box<dyn FnOnce(&mut S, &mut Cx) + Send>;
 type Start<S> = Box<dyn FnOnce(&mut S, &mut Cx)>;
 
@@ -89,6 +123,7 @@ pub struct App<S: 'static> {
     main: (ViewFn<S>, WindowOptions),
     others: HashMap<String, (ViewFn<S>, WindowOptions)>,
     settings: Settings,
+    identity: Identity,
     fonts: Vec<Vec<u8>>,
     start: Option<Start<S>>,
 }
@@ -118,12 +153,25 @@ impl<S: 'static> App<S> {
             main: (Rc::new(view), WindowOptions::default()),
             others: HashMap::new(),
             settings: Settings::default(),
+            identity: Identity::default(),
             fonts: Vec::new(),
             start: None,
         }
     }
     pub fn title(mut self, t: impl Into<String>) -> Self {
         self.main.1.title = t.into();
+        self
+    }
+    /// Shown in title bars and the taskbar on Windows and X11. Square, ideally 256 pixels.
+    /// macOS and Wayland take the icon from the app's bundle or desktop file instead.
+    pub fn icon(mut self, i: Image) -> Self {
+        self.identity.icon = Some(i);
+        self
+    }
+    /// A name like `org.example.Notes`. On Linux it has to be the name of the app's
+    /// `.desktop` file, for the desktop to know which windows belong to it.
+    pub fn id(mut self, id: impl Into<String>) -> Self {
+        self.identity.id = Some(id.into());
         self
     }
     pub fn size(mut self, w: f32, h: f32) -> Self {
@@ -193,11 +241,16 @@ impl<S: 'static> App<S> {
                 log::warn!("a font passed to App::font could not be read");
             }
         }
+        let (news, system_news) = channel();
+        watch_system(news, wake.clone());
         let mut shell = Shell {
+            system: SystemSettings::default(),
+            system_news,
             state: self.state,
             main: self.main,
             others: self.others,
             settings: self.settings,
+            identity: self.identity,
             start: self.start,
             windows: HashMap::new(),
             gpu: None,
@@ -266,11 +319,15 @@ struct Shell<S: 'static> {
     main: (ViewFn<S>, WindowOptions),
     others: HashMap<String, (ViewFn<S>, WindowOptions)>,
     settings: Settings,
+    identity: Identity,
     start: Option<Start<S>>,
     windows: HashMap<WindowId, Win<S>>,
     gpu: Option<Gpu>,
     instance: Option<wgpu::Instance>,
     text: Rc<RefCell<TextSystem>>,
+    system: SystemSettings,
+    /// New system settings on Linux. Elsewhere they are read when needed.
+    system_news: Receiver<SystemSettings>,
     clipboard: Clipboard,
     proxy: Proxy<S>,
     jobs: Receiver<Job<S>>,
@@ -303,21 +360,25 @@ impl<S: 'static> Shell<S> {
                 }
             },
         };
-        let transparent = options.backdrop != Backdrop::Solid;
+        let transparent = options.see_through();
         let mut attrs = Window::default_attributes()
             .with_title(options.title.clone())
-            .with_inner_size(LogicalSize::new(options.size.w, options.size.h))
             .with_min_inner_size(LogicalSize::new(options.min_size.w, options.min_size.h))
             .with_resizable(options.resizable)
             .with_transparent(transparent)
             .with_blur(options.backdrop == Backdrop::Blurred)
             // Shown after the first frame, so that it never flashes empty.
             .with_visible(false);
+        attrs = place(attrs, el, &options);
         if options.title_bar == TitleBar::Integrated {
-            attrs = integrated(attrs);
+            attrs = integrated(attrs, options.backdrop);
         }
-        attrs = material(attrs, options.backdrop);
+        attrs = self.identity.apply(material(attrs, options.backdrop));
         let window = Arc::new(el.create_window(attrs).map_err(|e| AppError::Window(e.to_string()))?);
+        #[cfg(target_os = "macos")]
+        if options.title_bar == TitleBar::Integrated {
+            tall_title_bar(&window);
+        }
         let access = accesskit_winit::Adapter::with_event_loop_proxy(el, &window, self.wake.clone());
 
         let graphics = self.graphics(el, &window, transparent)?;
@@ -325,7 +386,24 @@ impl<S: 'static> Shell<S> {
 
         let mut ui = Ui::new(view, self.text.clone(), self.proxy.clone(), self.clipboard.clone());
         ui.apply_settings(self.settings.clone());
-        ui.core.system_appearance = appearance(window.theme());
+        if self.windows.is_empty() {
+            // A window that starts light and then turns dark is worse than a short wait.
+            // By now the answer has normally arrived.
+            self.system = self.system_news.recv_timeout(Duration::from_millis(100)).unwrap_or(self.system);
+        }
+        #[cfg(any(windows, target_os = "macos"))]
+        {
+            self.system = crate::system::read(appearance(window.theme()));
+        }
+        ui.core.system = self.system;
+        // Windows rounds the corners of all other windows by itself.
+        let rounds = !cfg!(windows) || options.backdrop == Backdrop::Transparent;
+        ui.core.round_corners = rounds && graphics.0.is_transparent();
+        if options.backdrop == Backdrop::Blurred {
+            // Without blur, a clearly visible desktop makes text hard to read, and on Linux
+            // there is no way to know.
+            ui.core.frame_opacity = if cfg!(target_os = "linux") { 0.88 } else { 0.66 };
+        }
         let scale = window.scale_factor() as f32;
         let size = Size::new(px.width as f32 / scale, px.height as f32 / scale);
         ui.input(&mut self.state, self.epoch.elapsed().as_secs_f64(), Input::Resized { size, scale });
@@ -370,8 +448,7 @@ impl<S: 'static> Shell<S> {
         let instance = match &self.instance {
             Some(i) => i.clone(),
             None => {
-                let see_through =
-                    std::iter::once(&self.main).chain(self.others.values()).any(|(_, o)| o.backdrop != Backdrop::Solid);
+                let see_through = std::iter::once(&self.main).chain(self.others.values()).any(|(_, o)| o.see_through());
                 self.instance.insert(instance(el, see_through)).clone()
             }
         };
@@ -398,7 +475,7 @@ impl<S: 'static> Shell<S> {
         let ids: Vec<_> = self.windows.keys().copied().collect();
         for id in ids {
             let w = &self.windows[&id];
-            let (window, transparent) = (w.window.clone(), w.options.backdrop != Backdrop::Solid);
+            let (window, transparent) = (w.window.clone(), w.options.see_through());
             let g = self.graphics(el, &window, transparent)?;
             if let Some(w) = self.windows.get_mut(&id) {
                 w.graphics = Some(g);
@@ -425,12 +502,11 @@ impl<S: 'static> Shell<S> {
         self.update(id, now);
         let Some(w) = self.windows.get_mut(&id) else { return };
         w.asked = None;
-        let clear = match w.options.backdrop {
-            Backdrop::Solid => w.ui.background(),
-            // Without blur, a clearly visible desktop makes text hard to read, and on
-            // Linux there is no way to know.
-            Backdrop::Blurred => w.ui.background().alpha(if cfg!(target_os = "linux") { 0.88 } else { 0.66 }),
-            Backdrop::Transparent => Color::TRANSPARENT,
+        let clear = if w.ui.core.framed && w.ui.core.round_corners {
+            Color::TRANSPARENT
+        } else {
+            let k = w.ui.background();
+            k.fade(if w.options.backdrop == Backdrop::Transparent { 0.0 } else { w.ui.core.frame_opacity })
         };
         let scale = w.ui.core.scale;
         let window = w.window.clone();
@@ -533,6 +609,18 @@ impl<S: 'static> Shell<S> {
         }
     }
 
+    /// Passes changed system settings on to all windows.
+    fn set_system(&mut self, s: SystemSettings) {
+        if self.system == s {
+            return;
+        }
+        self.system = s;
+        let now = self.now();
+        for w in self.windows.values_mut() {
+            w.ui.input(&mut self.state, now, Input::System(s));
+            w.window.request_redraw();
+        }
+    }
     /// Runs updates sent from other threads.
     fn run_jobs(&mut self, el: &ActiveEventLoop) {
         // The main window if it is open, so that its title and the like can be changed.
@@ -562,10 +650,8 @@ impl<S: 'static> Shell<S> {
     fn input(&mut self, el: &ActiveEventLoop, id: WindowId, i: Input) {
         let now = self.now();
         let Some(w) = self.windows.get_mut(&id) else { return };
-        let was_dirty = std::mem::take(&mut w.ui.core.rebuild);
         w.ui.input(&mut self.state, now, i);
-        let changed = std::mem::take(&mut w.ui.core.changed) || w.ui.core.rebuild;
-        w.ui.core.rebuild |= was_dirty;
+        let changed = std::mem::take(&mut w.ui.core.changed);
         if w.ui.needs_frame() {
             w.window.request_redraw();
         }
@@ -621,7 +707,12 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
 
     fn user_event(&mut self, el: &ActiveEventLoop, e: UserEvent) {
         match e {
-            UserEvent::Wake => self.run_jobs(el),
+            UserEvent::Wake => {
+                if let Some(s) = self.system_news.try_iter().last() {
+                    self.set_system(s);
+                }
+                self.run_jobs(el);
+            }
             UserEvent::Access(e) => {
                 use accesskit_winit::WindowEvent as W;
                 let Some(w) = self.windows.get_mut(&e.window_id) else { return };
@@ -664,8 +755,17 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
                 self.input(el, id, Input::Maximized(maximized));
                 Input::Resized { size, scale: k }
             }
-            WindowEvent::ThemeChanged(t) => Input::SystemAppearance(appearance(Some(t))),
-            WindowEvent::Focused(a) => Input::WindowActive(a),
+            WindowEvent::ThemeChanged(t) => {
+                return self.set_system(SystemSettings { appearance: appearance(Some(t)), ..self.system });
+            }
+            WindowEvent::Focused(a) => {
+                // The user may just have been to the system's settings.
+                #[cfg(any(windows, target_os = "macos"))]
+                if a {
+                    self.set_system(crate::system::read(self.system.appearance));
+                }
+                Input::WindowActive(a)
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 if w.touches > 0 {
                     return;
@@ -789,20 +889,75 @@ fn direction(h: Option<Edge>, v: Option<Edge>) -> Option<ResizeDirection> {
         _ => return None,
     })
 }
+/// Opens a window in the middle of the screen, and no larger than fits there.
+fn place(
+    a: winit::window::WindowAttributes,
+    el: &ActiveEventLoop,
+    o: &WindowOptions,
+) -> winit::window::WindowAttributes {
+    let Some(m) = el.primary_monitor().or_else(|| el.available_monitors().next()) else {
+        return a.with_inner_size(LogicalSize::new(o.size.w, o.size.h));
+    };
+    let (scale, at) = (m.scale_factor(), m.position());
+    let screen = m.size().to_logical::<f32>(scale);
+    let size = fitting(o.size, o.min_size, Size::new(screen.width, screen.height));
+    let a = a.with_inner_size(LogicalSize::new(size.w, size.h));
+    // macOS does this by itself, and Wayland does not let apps choose.
+    if cfg!(target_os = "macos") {
+        return a;
+    }
+    let middle = |start: i32, all: f32, own: f32| start + ((all - own).max(0.0) as f64 / 2.0 * scale) as i32;
+    a.with_position(PhysicalPosition::new(middle(at.x, screen.width, size.w), middle(at.y, screen.height, size.h)))
+}
+/// Leaves room for a title bar and a taskbar.
+fn fitting(want: Size, min: Size, screen: Size) -> Size {
+    if screen.w < 200.0 || screen.h < 200.0 {
+        return want;
+    }
+    Size::new(want.w.min(screen.w - 32.0).max(min.w), want.h.min(screen.h - 112.0).max(min.h))
+}
 #[cfg(target_os = "macos")]
-fn integrated(a: winit::window::WindowAttributes) -> winit::window::WindowAttributes {
+fn integrated(a: winit::window::WindowAttributes, _: Backdrop) -> winit::window::WindowAttributes {
     use winit::platform::macos::WindowAttributesExtMacOS;
     a.with_titlebar_transparent(true).with_title_hidden(true).with_fullsize_content_view(true)
 }
+/// Makes the title bar as tall as a toolbar, which moves the window buttons to where they
+/// belong in a window with a sidebar.
+#[cfg(target_os = "macos")]
+fn tall_title_bar(window: &Window) {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSTitlebarSeparatorStyle, NSToolbar, NSView, NSWindowToolbarStyle};
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let (Ok(handle), Some(main)) = (window.window_handle(), MainThreadMarker::new()) else { return };
+    let RawWindowHandle::AppKit(h) = handle.as_raw() else { return };
+    // SAFETY: winit promises a valid `NSView`, which lives as long as `handle`, and this is
+    // the main thread.
+    let view = unsafe { h.ns_view.cast::<NSView>().as_ref() };
+    if let Some(w) = view.window() {
+        w.setToolbar(Some(&NSToolbar::new(main)));
+        w.setToolbarStyle(NSWindowToolbarStyle::Unified);
+        w.setTitlebarSeparatorStyle(NSTitlebarSeparatorStyle::None);
+    }
+}
 #[cfg(windows)]
-fn integrated(a: winit::window::WindowAttributes) -> winit::window::WindowAttributes {
-    use winit::platform::windows::WindowAttributesExtWindows;
-    a.with_decorations(false).with_undecorated_shadow(true)
+fn integrated(a: winit::window::WindowAttributes, b: Backdrop) -> winit::window::WindowAttributes {
+    use winit::platform::windows::{CornerPreference, WindowAttributesExtWindows};
+    let corners = if b == Backdrop::Transparent { CornerPreference::DoNotRound } else { CornerPreference::Round };
+    a.with_decorations(false).with_undecorated_shadow(true).with_corner_preference(corners)
 }
 #[cfg(not(any(target_os = "macos", windows)))]
-fn integrated(a: winit::window::WindowAttributes) -> winit::window::WindowAttributes {
+fn integrated(a: winit::window::WindowAttributes, _: Backdrop) -> winit::window::WindowAttributes {
     a.with_decorations(false)
 }
+
+/// Reports what the user has set for all apps, now and whenever it changes.
+#[cfg(not(any(windows, target_os = "macos")))]
+fn watch_system(news: Sender<SystemSettings>, wake: EventLoopProxy<UserEvent>) {
+    crate::system::portal::watch(move |s| news.send(s).is_ok() && wake.send_event(UserEvent::Wake).is_ok());
+}
+#[cfg(any(windows, target_os = "macos"))]
+fn watch_system(_: Sender<SystemSettings>, _: EventLoopProxy<UserEvent>) {}
 
 fn instance(el: &ActiveEventLoop, see_through: bool) -> wgpu::Instance {
     let mut d = wgpu::InstanceDescriptor::new_with_display_handle(Box::new(el.owned_display_handle()));
@@ -840,6 +995,14 @@ mod tests {
         for t in [1.0e19, f64::MAX, f64::INFINITY] {
             assert_eq!(wait_until(now, t), ControlFlow::Wait);
         }
+    }
+
+    #[test]
+    fn windows_open_no_larger_than_the_screen() {
+        let (want, min) = (Size::new(1120.0, 760.0), Size::new(360.0, 700.0));
+        assert_eq!(fitting(want, min, Size::new(1920.0, 1080.0)), want);
+        assert_eq!(fitting(want, min, Size::new(1024.0, 768.0)), Size::new(992.0, 700.0));
+        assert_eq!(fitting(want, min, Size::ZERO), want, "some systems do not say");
     }
 
     #[test]

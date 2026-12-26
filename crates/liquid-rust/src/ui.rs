@@ -13,13 +13,16 @@ use crate::{Animated, Color, Edge, Env, Point, Rect, Scene, Settings, Size, Text
 /// What a view function can know about its surroundings.
 pub struct ViewCx {
     pub theme: Rc<Theme>,
+    /// What the app has chosen, for showing it in the app's own preferences. See
+    /// [`Cx::apply_settings`](crate::Cx::apply_settings).
+    pub settings: Settings,
     /// Size of the window in logical pixels.
     pub size: Size,
     pub maximized: bool,
     pub active: bool,
 }
 impl ViewCx {
-    /// Too narrow for a sidebar next to the content.
+    /// Narrower than 640 pixels, too narrow for a sidebar next to the content.
     pub fn is_compact(&self) -> bool {
         self.size.w < 640.0
     }
@@ -51,8 +54,8 @@ struct TouchState {
 /// A trackpad or touch gesture that scrolls. It stays with the elements where it began,
 /// even when they move away from under the pointer.
 struct Gesture {
-    /// Everything that was hit, topmost first.
-    over: Vec<Id>,
+    /// Everything that was hit, topmost first, each from the root of its tree inwards.
+    over: Vec<Vec<Id>>,
     /// Whether the direction is known.
     aimed: bool,
 }
@@ -200,8 +203,10 @@ impl<S: 'static> Ui<S> {
     fn rebuild(&mut self, app: &S) {
         self.core.rebuild = false;
         self.core.relayout = true;
+        self.core.framed = false;
+        self.core.tabs = 0.0;
         self.rebuilt = true;
-        let theme = self.core.settings.theme(self.core.system_appearance);
+        let theme = self.core.settings.theme(&self.core.system);
         if *self.theme != theme {
             self.theme = Rc::new(theme);
         }
@@ -214,6 +219,7 @@ impl<S: 'static> Ui<S> {
         self.shortcuts.clear();
         let cx = ViewCx {
             theme: self.theme.clone(),
+            settings: self.core.settings.clone(),
             size: self.core.window,
             maximized: self.core.maximized,
             active: self.core.window_active,
@@ -237,30 +243,36 @@ impl<S: 'static> Ui<S> {
             root.position(Point::ZERO);
         }
         self.take_shortcuts(None);
-        self.reconcile_overlays();
-        for i in 0..self.overlays.len() {
-            if self.overlays[i].leaving {
-                continue;
-            }
-            self.layout_overlay(i, app);
+        // Without a rebuild, only elements created during layout can have declared
+        // something new.
+        let mut old = Vec::new();
+        if std::mem::take(&mut self.rebuilt) {
+            old = std::mem::take(&mut self.overlays);
         }
+        self.match_overlays(&mut old);
+        let mut due: Vec<_> = self.overlays.iter().filter(|o| !o.leaving).map(|o| o.id).collect();
+        while !due.is_empty() {
+            for id in due {
+                if let Some(i) = self.overlays.iter().position(|o| o.id == id) {
+                    self.layout_overlay(i, app);
+                    self.take_shortcuts(Some(id));
+                }
+            }
+            // Rows of a list in an overlay have overlays of their own.
+            due = self.match_overlays(&mut old);
+        }
+        self.dismiss_overlays(old);
         self.shared.states.clear();
     }
 
-    /// Matches newly declared overlays with the ones already shown. Overlays that are
-    /// no longer declared keep their last content while they animate out.
-    fn reconcile_overlays(&mut self) {
-        let rebuilt = std::mem::take(&mut self.rebuilt);
-        let mut old = std::mem::take(&mut self.overlays);
-        if !rebuilt {
-            // Only elements created during layout can have declared something new.
-            self.overlays = old;
-            old = Vec::new();
-        }
+    /// Matches newly declared overlays with the ones already shown and returns them.
+    fn match_overlays(&mut self, old: &mut Vec<Entry<S>>) -> Vec<Id> {
+        let mut declared = Vec::new();
         let newest = old.iter().chain(&self.overlays).map(|o| o.opened).max().unwrap_or(0);
         let mut queue: std::collections::VecDeque<_> = std::mem::take(&mut self.shared.overlays).into();
         while let Some((owner, env, mut spec)) = queue.pop_front() {
             let id = owner.child(spec.key);
+            declared.push(id);
             let mut prev = None;
             if let Some(i) = old.iter().position(|o| o.id == id) {
                 prev = Some(old.remove(i));
@@ -302,7 +314,14 @@ impl<S: 'static> Ui<S> {
                 }
             }
         }
-        for mut o in old {
+        declared
+    }
+
+    /// Overlays that are no longer declared keep their last content while they animate
+    /// out.
+    fn dismiss_overlays(&mut self, old: Vec<Entry<S>>) {
+        // Topmost first, so that focus ends up where it was before the lowest opened.
+        for mut o in old.into_iter().rev() {
             o.spec.content.restore_states(&mut self.shared.states);
             if !o.leaving {
                 o.leaving = true;
@@ -323,14 +342,18 @@ impl<S: 'static> Ui<S> {
             _ => self.rect_of(owner).unwrap_or(rect(win.w / 2.0, win.h / 2.0, 0.0, 0.0)),
         };
         let o = &mut self.overlays[i];
-        let max = overlay::available(o.spec.placement, anchor, win);
+        let placement = match o.spec.placement {
+            Placement::Edge(Edge::Bottom, d) if o.spec.above_tabs => Placement::Edge(Edge::Bottom, d + self.core.tabs),
+            p => p,
+        };
+        let max = overlay::available(placement, anchor, win);
         let min = match o.spec.placement {
             Placement::Fill => win,
             _ if o.spec.match_width => Size::new(anchor.w.min(max.w), 0.0),
             _ => Size::ZERO,
         };
         let s = o.spec.content.do_layout(Constraints::new(min, max), app, &mut self.core, &mut self.shared);
-        let (r, pivot) = overlay::place(o.spec.placement, anchor, s, win);
+        let (r, pivot) = overlay::place(placement, anchor, s, win);
         o.pivot = o.spec.grow_from.unwrap_or(pivot);
         o.spec.content.node.pos = r.origin();
         o.spec.content.position(Point::ZERO);
@@ -338,10 +361,7 @@ impl<S: 'static> Ui<S> {
 
     /// Settles focus and hover once positions are known.
     fn after_layout(&mut self, app: &mut S) {
-        // Lazily created elements may have declared overlays while being laid out.
-        if !self.shared.overlays.is_empty() {
-            self.core.relayout = true;
-        }
+        let before = self.core.focus;
         if let Some(k) = self.core.focus_key.take() {
             let mut found = None;
             for el in self.trees() {
@@ -362,6 +382,8 @@ impl<S: 'static> Ui<S> {
                 if !inside {
                     o.restore_focus = o.restore_focus.or(prev);
                     self.core.set_focus(order.first().copied(), self.core.focus_visible);
+                } else if before != prev {
+                    o.restore_focus = o.restore_focus.or(before);
                 }
             }
         }
@@ -552,8 +574,35 @@ impl<S: 'static> Ui<S> {
         }
     }
 
+    /// Shows the result of earlier input, whose callbacks may have changed the app's state.
+    /// Elements made for the old state could act on rows that no longer exist.
+    fn catch_up(&mut self, app: &mut S) {
+        for _ in 0..4 {
+            if !self.core.rebuild {
+                break;
+            }
+            // Lists place their rows while painting, so nothing less than a frame will do.
+            self.frame(app, self.core.now);
+            // It still has to reach the screen.
+            self.core.frame = true;
+        }
+    }
+
     pub fn input(&mut self, app: &mut S, now: f64, input: Input) {
         self.core.now = now;
+        // Movement comes too often for this, and rarely does more than give feedback.
+        let acts = match &input {
+            Input::PointerButton { .. }
+            | Input::Key { .. }
+            | Input::Ime(_)
+            | Input::FilesDropped(_)
+            | Input::Access(_) => true,
+            Input::Touch { phase, .. } => *phase != TouchPhase::Move,
+            _ => false,
+        };
+        if acts {
+            self.catch_up(app);
+        }
         match input {
             Input::PointerMoved(p) => {
                 self.pointer = Some(p);
@@ -610,8 +659,8 @@ impl<S: 'static> Ui<S> {
                     self.core.rebuild = true;
                 }
             }
-            Input::SystemAppearance(a) => {
-                self.core.system_appearance = a;
+            Input::System(s) => {
+                self.core.system = s;
                 self.core.rebuild = true;
             }
             Input::FilesHovered(f) => {
@@ -786,8 +835,8 @@ impl<S: 'static> Ui<S> {
         if !e.precise {
             self.scroll(app, e);
         } else if e.phase == WheelPhase::Began {
-            let ids = self.hits(e.pos).iter().filter_map(|(l, p)| self.tree(*l)?.at(p)).map(|el| el.node.id).collect();
-            self.gesture = Some(Gesture { over: ids, aimed: e.delta != Point::ZERO });
+            let over = self.hits(e.pos).iter().map(|at| self.ids_along(at)).collect();
+            self.gesture = Some(Gesture { over, aimed: e.delta != Point::ZERO });
             self.scroll(app, e);
         } else {
             if e.delta != Point::ZERO
@@ -808,7 +857,11 @@ impl<S: 'static> Ui<S> {
 
     fn scroll(&mut self, app: &mut S, e: WheelEvent) {
         let over: Vec<_> = match &self.gesture {
-            Some(g) if e.precise => g.over.iter().filter_map(|id| self.locate(*id)).collect(),
+            Some(g) if e.precise => {
+                // Rows may have been recycled since, but not the list they were in.
+                let last = |ids: &Vec<Id>| ids.iter().rev().find_map(|id| self.locate(*id));
+                g.over.iter().filter_map(last).collect()
+            }
             _ => Vec::new(),
         };
         // Bars floating over a list let the list scroll.
@@ -817,6 +870,16 @@ impl<S: 'static> Ui<S> {
                 break;
             }
         }
+    }
+    fn ids_along(&self, (layer, path): &(Layer, Vec<usize>)) -> Vec<Id> {
+        let mut ids = Vec::new();
+        let mut el = self.tree(*layer);
+        for i in path {
+            ids.extend(el.map(|e| e.node.id));
+            el = el.and_then(|e| e.children.get(*i));
+        }
+        ids.extend(el.map(|e| e.node.id));
+        ids
     }
 
     fn touch(&mut self, app: &mut S, id: u64, phase: TouchPhase, pos: Point) {
@@ -894,6 +957,7 @@ impl<S: 'static> Ui<S> {
         if self.touch.as_mut().and_then(|t| t.hold_at.take_if(|at| *at <= now)).is_none() || self.core.capture_locked {
             return;
         }
+        self.catch_up(app);
         let Some(at) = self.pointer.and_then(|p| self.hits(p).into_iter().next()) else { return };
         let press = self.core.capture.take();
         let rebuild = std::mem::take(&mut self.core.rebuild);

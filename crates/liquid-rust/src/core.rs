@@ -10,9 +10,10 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use crate::el::Id;
 use crate::event::Cursor;
 use crate::overlay::key_of;
-use crate::{Animatable, Animated, Appearance, Color, Edge, Rect, Size, Spring, TextSystem, Theme};
+use crate::{Animatable, Animated, Appearance, Color, Edge, Rect, Size, Spring, SystemSettings, TextSystem, Theme};
 
-/// Appearance choices that apply to the whole app.
+/// Appearance choices that apply to the whole app. They come on top of what the user has
+/// set for all apps, which is always respected.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Settings {
     /// `None` follows the system.
@@ -23,12 +24,16 @@ pub struct Settings {
     pub increase_contrast: bool,
 }
 impl Settings {
-    pub(crate) fn theme(&self, system: Appearance) -> Theme {
-        let mut t = Theme::new(self.appearance.unwrap_or(system));
+    pub(crate) fn theme(&self, system: &SystemSettings) -> Theme {
+        let mut t = Theme::new(self.appearance.unwrap_or(system.appearance));
         if let Some(c) = self.accent {
             t = t.accent(c);
         }
-        t.accessibility(self.reduce_motion, self.reduce_transparency, self.increase_contrast)
+        t.accessibility(
+            self.reduce_motion || system.reduce_motion,
+            self.reduce_transparency || system.reduce_transparency,
+            self.increase_contrast || system.increase_contrast,
+        )
     }
 }
 
@@ -62,6 +67,12 @@ pub(crate) struct Core {
     pub window: Size,
     pub window_active: bool,
     pub maximized: bool,
+    /// The app may round the window's corners itself.
+    pub round_corners: bool,
+    /// How much a window frame covers of what is behind the window.
+    pub frame_opacity: f32,
+    /// The interface brings its own window frame, which also draws the background.
+    pub framed: bool,
     pub hover: Vec<Id>,
     pub capture: Option<Id>,
     pub capture_locked: bool,
@@ -92,7 +103,9 @@ pub(crate) struct Core {
     pub clipboard: Clipboard,
     pub proxy: Box<dyn Any>,
     pub settings: Settings,
-    pub system_appearance: Appearance,
+    /// Height of a tab bar at the bottom of the window.
+    pub tabs: f32,
+    pub system: SystemSettings,
 }
 impl Core {
     pub fn new(text: Rc<RefCell<TextSystem>>, proxy: Box<dyn Any>, clipboard: Clipboard) -> Self {
@@ -103,6 +116,9 @@ impl Core {
             window: Size::ZERO,
             window_active: true,
             maximized: false,
+            round_corners: true,
+            frame_opacity: 1.0,
+            framed: false,
             hover: Vec::new(),
             capture: None,
             capture_locked: false,
@@ -111,6 +127,7 @@ impl Core {
             focus_visible: false,
             focus_changes: Vec::new(),
             focus_key: None,
+            tabs: 0.0,
             frame: true,
             relayout: true,
             layout_moves: false,
@@ -127,7 +144,7 @@ impl Core {
             clipboard,
             proxy,
             settings: Settings::default(),
-            system_appearance: Appearance::Light,
+            system: SystemSettings::default(),
         }
     }
     pub fn animate<T: Animatable>(&mut self, a: &mut Animated<T>, target: T, s: Spring, reduce: bool) -> bool {
@@ -320,7 +337,7 @@ pub enum Input {
     WindowActive(bool),
     Maximized(bool),
     Resized { size: Size, scale: f32 },
-    SystemAppearance(Appearance),
+    System(SystemSettings),
     FilesHovered(Vec<PathBuf>),
     FilesDropped(Vec<PathBuf>),
     Access(accesskit::ActionRequest),

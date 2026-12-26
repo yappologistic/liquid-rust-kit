@@ -633,6 +633,7 @@ pub(crate) fn on_new_surface(env: &mut Env) {
     env.foreground = None;
     env.font = None;
     env.on_glass = true;
+    env.safe_area = Insets::ZERO;
 }
 
 /// One line of an open menu. The panel around it handles input.
@@ -1005,6 +1006,13 @@ impl<S: 'static> Widget<S> for ContextMenu<S> {
     type State = ContextMenuState;
     fn build(&mut self, st: &mut ContextMenuState, cx: &mut BuildCx<S>) {
         st.show(cx, &self.0);
+    }
+    fn paint(&mut self, st: &mut ContextMenuState, cx: &mut PaintCx<S>) {
+        cx.paint_children();
+        if st.is_open() && cx.env().row {
+            // Shows which row the menu is about, whatever is selected.
+            cx.scene.stroke(cx.bounds().expand_xy(-6.0, -1.0), 8.0, 2.0, cx.env().tint.fade(0.65));
+        }
     }
     fn event(&mut self, st: &mut ContextMenuState, cx: &mut EventCx<S>, e: &Event) {
         if self.0.items.is_empty() && !matches!(e, Event::OverlayDismissed(_)) {
@@ -1395,6 +1403,9 @@ impl<S: 'static, T: Clone + PartialEq + 'static> Widget<S> for Picker<S, T> {
         let mid = r.center().y;
         cx.scene.push_opacity(if env.disabled { 0.42 } else { 1.0 });
         cx.scene.fill(r, radius, k.tertiary_fill.mix(k.fill, hover * 0.4 + press * 0.6));
+        if env.theme.increase_contrast {
+            cx.scene.stroke(r, radius, 1.0, k.separator);
+        }
         let current = self.current().map(|i| &self.choices[i]);
         let mut x = r.x + PICKER_PAD;
         if let Some(i) = current.and_then(|c| c.icon) {

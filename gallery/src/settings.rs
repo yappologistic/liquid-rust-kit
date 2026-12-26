@@ -25,12 +25,12 @@ pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
     let accents = [("Blue", k.blue), ("Purple", k.purple), ("Pink", k.pink), ("Orange", k.orange), ("Green", k.green)]
         .map(|(name, c)| {
             let selected = s.accent.unwrap_or(k.blue) == c;
-            let dot = icon(icons::CHECK).size(15.0).weight(3.0).color(if selected { Color::WHITE } else { c });
-            dot.center()
+            icon_button(icons::CHECK, name)
+                .plain()
+                .on_press(change(move |s| s.accent = Some(c)))
+                .foreground(if selected { Color::WHITE } else { c })
                 .size(28.0, 28.0)
                 .background(c, Corners::CAPSULE)
-                .on_tap(change(move |s| s.accent = Some(c)))
-                .access_label(name)
         });
     let switch = |label: &str, on: bool, set: fn(&mut Settings, bool)| {
         let t = toggle(label, on).hide_label();
@@ -48,9 +48,9 @@ pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
             "Accessibility",
             cx,
             column((
-                switch("Reduce motion", s.reduce_motion, |s, v| s.reduce_motion = v),
-                switch("Reduce transparency", s.reduce_transparency, |s, v| s.reduce_transparency = v),
-                switch("Increase contrast", s.increase_contrast, |s, v| s.increase_contrast = v),
+                switch("Reduce motion", cx.theme.reduce_motion, |s, v| s.reduce_motion = v),
+                switch("Reduce transparency", cx.theme.reduce_transparency, |s, v| s.reduce_transparency = v),
+                switch("Increase contrast", cx.theme.increase_contrast, |s, v| s.increase_contrast = v),
             ))
             .gap(8.0)
             .items(Align::Stretch),

@@ -189,6 +189,8 @@ impl<S: 'static> Widget<S> for Button<S> {
         let glass = |s: GlassStyle| {
             Glass::new(r, Corners::all(radius), s).glow(st.at, r.w.max(r.h) * 0.7, press * 0.28 + hover * 0.03)
         };
+        // White on a pale accent would be next to invisible.
+        let on_accent = if env.disabled { env.label() } else { accent.on_color() };
         let label = match self.style {
             ButtonStyle::Glass if !env.on_glass => {
                 cx.scene.glass(glass(env.theme.glass));
@@ -196,16 +198,19 @@ impl<S: 'static> Widget<S> for Button<S> {
             }
             ButtonStyle::Prominent if !env.on_glass => {
                 cx.scene.glass(glass(env.theme.glass.tinted(accent, 0.86)));
-                accent.on_color()
+                on_accent
             }
             ButtonStyle::Prominent => {
                 let c = accent.lighten(hover * 0.07 + press * 0.12);
                 cx.scene.fill(r, radius, c);
-                accent.on_color()
+                on_accent
             }
             ButtonStyle::Glass | ButtonStyle::Bordered => {
                 let k = &env.theme.colors;
                 cx.scene.fill(r, radius, k.tertiary_fill.mix(k.fill, hover * 0.4 + press * 0.6));
+                if env.theme.increase_contrast {
+                    cx.scene.stroke(r, radius, 1.0, k.separator);
+                }
                 if self.destructive { accent } else { env.label() }
             }
             ButtonStyle::Plain => {

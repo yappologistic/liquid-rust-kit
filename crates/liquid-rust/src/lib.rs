@@ -33,6 +33,7 @@ mod event;
 mod harness;
 pub mod icons;
 mod overlay;
+mod system;
 mod theme;
 mod ui;
 mod view;
@@ -55,6 +56,7 @@ pub use event::{
 };
 pub use harness::{Found, Harness};
 pub use overlay::{AnchorAlign, Overlay, Placement, Transition, key_of};
+pub use system::SystemSettings;
 pub use theme::{Appearance, Colors, ControlSize, Env, Theme, Typography};
 pub use ui::ViewCx;
 pub use view::{Binding, Children, View, action};
@@ -83,3 +85,16 @@ pub use widgets::toast::*;
 pub use widgets::toggle::*;
 pub use widgets::wheel_picker::*;
 pub use widgets::window::*;
+
+/// Compiles the code in the documentation.
+#[cfg(doctest)]
+mod documentation {
+    #[doc = include_str!("../../../README.md")]
+    struct Readme;
+    #[doc = include_str!("../../../docs/guide.md")]
+    struct Guide;
+    #[doc = include_str!("../../../docs/platforms.md")]
+    struct Platforms;
+    #[doc = include_str!("../../../docs/custom-widgets.md")]
+    struct CustomWidgets;
+}

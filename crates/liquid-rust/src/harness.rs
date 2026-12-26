@@ -75,7 +75,7 @@ impl<S: 'static> Harness<S> {
         self
     }
     pub fn set_appearance(&mut self, a: Appearance) {
-        self.input(Input::SystemAppearance(a));
+        self.input(Input::System(crate::SystemSettings { appearance: a, ..self.ui.core.system }));
     }
     pub fn settings(&mut self, s: Settings) {
         self.ui.apply_settings(s);
@@ -331,12 +331,22 @@ impl<S: 'static> Harness<S> {
     pub fn stats(&self) -> FrameStats {
         RENDERER.with(|r| r.borrow().as_ref().map(|r| r.stats()).unwrap_or_default())
     }
-    /// Renders to `out/<name>.png` in the workspace and returns the pixels.
+    /// Changes the app's state from outside and shows the result.
+    pub fn update<R>(&mut self, f: impl FnOnce(&mut S) -> R) -> R {
+        let r = f(&mut self.state);
+        self.ui.invalidate();
+        self.frame();
+        r
+    }
+    /// Renders to `out/<name>.png` next to your project's `Cargo.lock`, and returns the
+    /// pixels.
     pub fn screenshot(&mut self, name: &str) -> Pixels {
         let p = self.render();
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../out");
-        if let Err(e) = p.save_png(dir.join(format!("{name}.png"))) {
-            log::error!("could not save {name}: {e}");
+        let here = std::env::current_dir().unwrap_or_default();
+        let project = here.ancestors().find(|d| d.join("Cargo.lock").exists()).unwrap_or(&here);
+        let file = project.join("out").join(format!("{name}.png"));
+        if let Err(e) = p.save_png(&file) {
+            eprintln!("could not save {}: {e}", file.display());
         }
         p
     }
@@ -345,7 +355,66 @@ impl<S: 'static> Harness<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{View, text};
+    use crate::{View, button, column, lazy_list, text};
+
+    type Names = Vec<&'static str>;
+    type ViewOf<S> = crate::ui::ViewFn<S>;
+
+    #[test]
+    fn inputs_that_arrive_together_see_the_result_of_the_one_before() {
+        let delete = |names: &Names, i: usize| {
+            let remove = move |n: &mut Names, _: &mut Cx| {
+                n.remove(i);
+            };
+            button(names[i]).on_press(remove).el()
+        };
+        let rows = move |n: &Names, _: &ViewCx| column((0..n.len()).map(|i| delete(n, i)).collect::<Vec<_>>()).el();
+        let lazy = move |n: &Names, _: &ViewCx| lazy_list(n.len(), move |n: &Names, i| delete(n, i)).el();
+        let views: [ViewOf<Names>; 2] = [Rc::new(rows), Rc::new(lazy)];
+        let enter = KeyEvent { key: Key::Named(NamedKey::Enter), text: None, mods: Modifiers::NONE, repeat: false };
+        for view in views {
+            let mut h = Harness::with_size(vec!["a", "b", "c"], 200.0, 300.0, move |s, cx| view(s, cx));
+            // Handled one after the other, before the window gets to draw.
+            let send = |h: &mut Harness<Names>, inputs: &[Input]| {
+                for i in inputs {
+                    h.ui.input(&mut h.state, h.now, i.clone());
+                }
+                assert!(h.is_animating(), "the last result has yet to be shown");
+                h.settle();
+            };
+            let mouse = |pressed| Input::PointerButton { button: PointerButton::Primary, pressed };
+            let p = h.get("c").rect.center();
+            h.move_to(p);
+            send(&mut h, &[mouse(true), mouse(false), mouse(true), mouse(false)]);
+            assert_eq!(h.state, ["a", "b"], "nothing is left at the second click");
+            let pos = h.get("b").rect.center();
+            let touch = |phase| Input::Touch { id: 1, phase, pos };
+            use TouchPhase::{Down, Up};
+            send(&mut h, &[touch(Down), touch(Up), touch(Down), touch(Up)]);
+            assert_eq!(h.state, ["a"]);
+            let target_node = h.get("a").id;
+            let press = accesskit::ActionRequest {
+                action: accesskit::Action::Click,
+                target_tree: accesskit::TreeId::ROOT,
+                target_node,
+                data: None,
+            };
+            send(&mut h, &[Input::Access(press.clone()), Input::Access(press)]);
+            assert!(h.state.is_empty());
+        }
+        let last = move |n: &Names, _: &ViewCx| match n.len() {
+            0 => text("empty").el(),
+            i => delete(n, i - 1).key("last"),
+        };
+        let mut h = Harness::new(vec!["a", "b"], last);
+        h.key(NamedKey::Tab);
+        for _ in 0..3 {
+            h.ui.input(&mut h.state, h.now, Input::Key { event: enter.clone(), pressed: true });
+        }
+        assert!(h.state.is_empty());
+        h.settle();
+        assert!(h.exists("empty"));
+    }
 
     #[test]
     fn work_that_arrives_after_a_long_pause_starts_timers_from_now() {

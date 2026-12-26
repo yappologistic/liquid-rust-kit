@@ -257,6 +257,8 @@ pub struct El<S: 'static> {
     /// Hands the children to the next element with this identity, which can then show
     /// what the app no longer describes. See [`BuildCx::take_previous`].
     pub(crate) keep: bool,
+    /// Stands for a view that is not there, such as `None`.
+    pub(crate) absent: bool,
     pub(crate) node: Node,
 }
 
@@ -279,6 +281,7 @@ impl<S: 'static> El<S> {
             flex: 0.0,
             align: None,
             keep: false,
+            absent: false,
             node: Node {
                 id: Id(0),
                 env: BLANK.with(Rc::clone),
@@ -362,10 +365,6 @@ impl<S: 'static> El<S> {
             return Some(self);
         }
         self.children.iter().find_map(|c| c.find(id))
-    }
-    /// The element that child indices lead to.
-    pub(crate) fn at(&self, path: &[usize]) -> Option<&El<S>> {
-        path.iter().try_fold(self, |e, i| e.children.get(*i))
     }
     /// Whether `id` is in this subtree and can receive input.
     pub(crate) fn reaches(&self, id: Id) -> bool {
@@ -467,6 +466,7 @@ fn same_env(a: &Env, b: &Env) -> bool {
         && a.disabled == b.disabled
         && a.on_glass == b.on_glass
         && a.safe_area == b.safe_area
+        && a.row == b.row
 }
 
 pub(crate) type States = HashMap<Id, Box<dyn Any>>;
@@ -620,6 +620,10 @@ impl<'a, S: 'static> LayoutCx<'a, S> {
     }
     pub fn child_count(&self) -> usize {
         self.children.len()
+    }
+    /// Whether child `i` is `None` or `()` and should not even get a gap.
+    pub fn child_absent(&self, i: usize) -> bool {
+        self.children[i].absent && self.children[i].flex == 0.0
     }
     /// The share of free space child `i` asked for with `flex`.
     pub fn child_flex(&self, i: usize) -> f32 {
@@ -797,6 +801,17 @@ impl<S: 'static> EventCx<'_, S> {
         if let Some(c) = self.children.get(i) {
             self.core.set_focus(Some(c.node.id), self.core.focus_visible);
         }
+    }
+    /// Offers a key press to child `i` and what it consists of, although the focus is
+    /// here. Branches are not entered, since the key could be for any of them.
+    pub(crate) fn offer_key(&mut self, i: usize, k: &crate::KeyEvent) {
+        let Some(child) = self.children.get_mut(i) else { return };
+        let (mut path, mut el) = (Vec::new(), &*child);
+        while let [only] = &el.children[..] {
+            path.push(0);
+            el = only;
+        }
+        child.dispatch(&path, &Event::KeyDown(k.clone()), true, self.app, self.core, self.stopped);
     }
     pub fn blur(&mut self) {
         if self.core.focus == Some(self.node.id) {

@@ -240,6 +240,10 @@ impl Image {
     pub fn size(&self) -> Size {
         Size::new(self.0.width as f32, self.0.height as f32)
     }
+    /// The pixels, row by row, in red, green, blue and alpha.
+    pub fn rgba(&self) -> &[u8] {
+        &self.0.rgba
+    }
 }
 impl PartialEq for Image {
     fn eq(&self, o: &Self) -> bool {

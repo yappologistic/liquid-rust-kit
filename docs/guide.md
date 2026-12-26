@@ -1,0 +1,266 @@
+# Guide
+
+All code on this page is compiled by the test suite.
+
+## State and views
+
+An app is a value and a function. The function gets the state and returns the interface:
+
+```rust,no_run
+use liquid_rust::*;
+
+#[derive(Default)]
+struct Todo {
+    draft: String,
+    items: Vec<Item>,
+}
+struct Item {
+    title: String,
+    done: bool,
+}
+
+fn view(app: &Todo, _: &ViewCx) -> El<Todo> {
+    let rows = app.items.iter().enumerate().map(|(i, item)| {
+        checkbox(&item.title, item.done).on_change(move |app: &mut Todo, done, _| app.items[i].done = done)
+    });
+    column((
+        text("To do").title(),
+        text_field(bind!(app.draft)).placeholder("What next?").on_submit(add),
+        column(rows.collect::<Vec<_>>()),
+    ))
+    .items(Align::Stretch)
+    .padding(20.0)
+}
+
+fn add(app: &mut Todo, _: &mut Cx) {
+    let title = std::mem::take(&mut app.draft);
+    app.items.push(Item { title, done: false });
+}
+
+fn main() -> Result<(), AppError> {
+    App::new(Todo::default(), view).title("To do").run()
+}
+```
+
+- **Callbacks** get `&mut` state, and a `Cx` for everything outside of it, such as the
+  clipboard, focus, windows and timers. The view function runs again after each callback.
+- **`bind!(app.field)`** connects a control to a field, for reading and writing.
+  `.and_then(|app, cx| ..)` runs something after each change.
+- **Components** are ordinary functions that return `El<S>`.
+- **`with_state`** keeps something that only one view cares about, such as whether a section
+  is open, out of the app's state.
+- Give items of lists that change a **`.key(id)`**, so that animations and text cursors stay
+  with the right item.
+
+## Layout
+
+`row`, `column` and `layers` take a tuple, an array or a `Vec`. An `Option` is fine too, and
+takes no space when it is `None`.
+
+```rust
+use liquid_rust::*;
+struct App { online: bool }
+fn header(app: &App) -> El<App> {
+    row((
+        icon(icons::USER),
+        column((text("Ada").headline(), (!app.online).then(|| text("Offline").secondary()))).gap(2.0),
+        spacer(),
+        button("Message"),
+    ))
+    .gap(12.0)
+    .padding(16.0)
+}
+```
+
+| To | Use |
+| --- | --- |
+| Share the remaining space | `.flex(1.0)` or `spacer()` |
+| Align across, and along | `.items(Align::Stretch)`, `.justify(Align::End)` |
+| Set a size | `.width(200.0)`, `.max_width(600.0)`, `.fill()` |
+| Flow onto new lines | `wrap_row(gap, items)` |
+| Fit as many columns as possible | `grid(min_width, gap, items)` |
+| Scroll | `scroll(content)`, and `lazy_list` for more than a few hundred rows |
+
+Everything is measured in logical pixels, so it has the same size on every screen.
+
+## Glass
+
+Buttons, bars, menus and sheets already are glass. Put your own content on it with `.glass(radius)`:
+
+```rust
+use liquid_rust::*;
+struct App;
+fn badge_on_photo(photo: Image) -> El<App> {
+    layers((
+        image(photo).fill(),
+        text("Kyoto").headline().padding((18.0, 10.0)).glass(Corners::CAPSULE).position_in(Align::Center, Align::End),
+    ))
+}
+```
+
+`.glass_style(radius, style)` takes a `GlassStyle`, where you can set blur, thickness, rim,
+colour fringes and tint. The first page of the gallery has a slider for each.
+
+Glass looks best over content that is worth seeing through it, and is easiest to read when
+there is little of it. Use it for things that float: bars, menus, players. Put the content
+itself on plain surfaces with `.background(cx.theme.colors.surface, 16.0)`. Over a photo or
+video, `.appearance(Appearance::Dark)` makes the controls inside light on dark.
+
+## Light, dark and accent colour
+
+Apps follow the system. To let the user choose:
+
+```rust
+use liquid_rust::*;
+struct App;
+fn theme_buttons() -> El<App> {
+    row((
+        button("Dark").on_press(|_: &mut App, cx| cx.set_appearance(Some(Appearance::Dark))),
+        button("Like the system").on_press(|_: &mut App, cx| cx.set_appearance(None)),
+        button("Pink").on_press(|_: &mut App, cx| cx.set_accent(Some(Color::hex(0xFF2D55)))),
+    ))
+    .el()
+}
+```
+
+In views, take colours from `cx.theme.colors` rather than writing them out, and both
+appearances will work. Reduced motion, reduced transparency and increased contrast are
+followed as well. With `cx.update_settings(..)` an app can also turn them on by itself.
+
+## Navigation
+
+A sidebar on wide windows, tabs on narrow ones:
+
+```rust
+use liquid_rust::*;
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Section {
+    Inbox,
+    Archive,
+}
+struct Mail {
+    section: Section,
+    sidebar: bool,
+}
+
+fn view(app: &Mail, cx: &ViewCx) -> El<Mail> {
+    let page = |s: Section| match s {
+        Section::Inbox => scroll_page("Inbox", text("Nothing new")).el(),
+        Section::Archive => scroll_page("Archive", text("Empty")).el(),
+    };
+    if cx.is_compact() {
+        let tabs = [
+            tab(Section::Inbox, "Inbox", icons::INBOX).badge(3),
+            tab(Section::Archive, "Archive", icons::ARCHIVE),
+        ];
+        return tab_view(tabs, bind!(app.section), page(app.section)).el();
+    }
+    let items = [
+        sidebar_item(Section::Inbox, "Inbox").icon(icons::INBOX).badge(3),
+        sidebar_item(Section::Archive, "Archive").icon(icons::ARCHIVE),
+    ];
+    split_view(sidebar([sidebar_section("Mail", items)], bind!(app.section)), page(app.section))
+        .shown(bind!(app.sidebar))
+        .el()
+}
+```
+
+`navigation_stack` pushes pages on top of each other, with a back button and swiping back.
+For a window without the system's title bar, see [Platforms](platforms.md).
+
+## Menus, sheets and messages
+
+Whether something is open is part of your state:
+
+```rust
+use liquid_rust::*;
+#[derive(Default)]
+struct App {
+    asking: bool,
+    toasts: Toasts<App>,
+}
+
+fn view(app: &App, _: &ViewCx) -> El<App> {
+    let content = button("Delete").destructive().on_press(|app: &mut App, _| app.asking = true).alert(
+        app.asking,
+        |app: &mut App, _| app.asking = false,
+        || {
+            dialog("Delete this photo?")
+                .message("This cannot be undone.")
+                .destructive_action("Delete", |app: &mut App, _| {
+                    app.toasts.push(toast("Deleted").kind(ToastKind::Success));
+                })
+                .cancel("Keep")
+        },
+    );
+    layers((content.center(), toasts(&app.toasts, |app: &mut App| &mut app.toasts)))
+}
+```
+
+`.sheet`, `.popover` and `.action_sheet` work the same way. `menu_button`, `.context_menu`
+and `.tooltip` need no state.
+
+## Long lists
+
+`lazy_list` and `table` only build the rows that are on screen, so a million rows scroll as
+smoothly as ten:
+
+```rust
+use liquid_rust::*;
+struct Library {
+    songs: Vec<String>,
+    selected: Selection,
+}
+
+fn songs(app: &Library) -> El<Library> {
+    lazy_list(app.songs.len(), |app: &Library, i| list_row(&app.songs[i]).icon(icons::DISC_3))
+        .selection(bind!(app.selected))
+        .label("Songs")
+        .el()
+}
+```
+
+## Slow work
+
+Callbacks run on the interface thread, so anything slow belongs on another one:
+
+```rust
+use liquid_rust::*;
+#[derive(Default)]
+struct App {
+    loading: bool,
+    text: String,
+}
+
+fn load(app: &mut App, cx: &mut Cx) {
+    app.loading = true;
+    cx.spawn(
+        || std::fs::read_to_string("notes.txt"),
+        |app: &mut App, result, _| {
+            app.loading = false;
+            app.text = result.unwrap_or_else(|e| format!("Could not load: {e}"));
+        },
+    );
+}
+```
+
+`cx.after(seconds, ..)` runs something later. `cx.proxy()` gives you a handle that can
+update the app from any thread, for example from a network connection or an async runtime.
+
+## Tests
+
+`Harness` runs an interface without a window. It clicks, types and finds things by the same
+names a screen reader uses, so tests also catch controls that have none:
+
+```rust
+use liquid_rust::*;
+
+let mut h = Harness::new(0, |n: &i32, _| {
+    column((text(format!("Count: {n}")), button("Add").on_press(|n: &mut i32, _| *n += 1))).el()
+});
+h.click_label("Add");
+assert_eq!(h.state, 1);
+assert!(h.exists("Count: 1"));
+```
+
+`h.screenshot("name")` saves what it looks like to `out/name.png`.

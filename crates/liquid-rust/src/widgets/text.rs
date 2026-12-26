@@ -50,11 +50,13 @@ pub enum Emphasis {
 impl Emphasis {
     pub fn color(self, env: &Env) -> Color {
         if let Some(c) = env.foreground {
+            // Usually on a colour, where faint text is harder to read than on the background.
+            let more = env.theme.increase_contrast;
             return match self {
                 Emphasis::Primary => c,
-                Emphasis::Secondary => c.fade(0.68),
-                Emphasis::Tertiary => c.fade(0.45),
-                Emphasis::Quaternary => c.fade(0.25),
+                Emphasis::Secondary => c.fade(if more { 1.0 } else { 0.82 }),
+                Emphasis::Tertiary => c.fade(if more { 0.85 } else { 0.55 }),
+                Emphasis::Quaternary => c.fade(if more { 0.5 } else { 0.3 }),
             };
         }
         let k = &env.theme.colors;

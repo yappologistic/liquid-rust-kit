@@ -1,0 +1,88 @@
+# Components
+
+Everything works with mouse, touch, keyboard and screen readers, in light and dark. Controls
+take a binding (`bind!(app.field)`), or a plain value together with `.on_change(..)`.
+`cargo doc --open -p liquid-rust` shows all options, and the gallery shows them live.
+
+## Controls
+
+| Component | Options worth knowing |
+| --- | --- |
+| `button(label)` | `.prominent()`, `.bordered()`, `.plain()`, `.destructive()`, `.icon(..)` |
+| `icon_button(icon, label)` | The label is for screen readers |
+| `toggle(label, on)`, `checkbox(label, on)` | `.hide_label()`, `.mixed(..)` |
+| `radio_group(choices, value)`, `segmented(choices, value)` | Choices are `(value, "Label")` or `(value, icon, "Label")` |
+| `picker(choices, value)` | A menu to choose from |
+| `slider(range, value)`, `range_slider(range, pair)` | `.step(..)`, `.ticks(..)`, `.icons(..)`, `.vertical()`, `.on_commit(..)` |
+| `stepper(range, value)`, `rating(stars)` | `.show_value()`, `.half_steps()` |
+| `.control_size(..)`, `.tint(..)`, `.disabled(..)` | For any view, and everything inside it |
+
+## Text
+
+| Component | Options worth knowing |
+| --- | --- |
+| `text(..)` | `.large_title()` to `.caption()`, `.bold()`, `.secondary()`, `.max_lines(..)`, `.spans(..)` |
+| `icon(icons::HEART)`, `label(icon, text)` | `.size(..)`, `.weight(..)`, `.filled()`, `.color(..)` |
+| `text_field(value)`, `secure_field(..)`, `search_field(..)` | `.placeholder(..)`, `.on_submit(..)`, `.error(..)`, `.max_length(..)` |
+| `text_editor(value)` | `.min_lines(..)`, `.max_lines(..)` |
+
+## Layout
+
+`row`, `column`, `layers`, `wrap_row`, `grid`, `grid_columns`, `spacer`, `gap`, `divider`,
+`scroll`, `card`
+
+## Lists
+
+| Component | Options worth knowing |
+| --- | --- |
+| `form(sections)`, `section(header, rows, footer)`, `form_row(label, control)` | Settings and other forms |
+| `list_row(title)` | `.subtitle(..)`, `.detail(..)`, `.icon_tile(..)`, `.chevron()`, `.trailing(..)` |
+| `lazy_list(count, row)` | `.selection(..)`, `.on_reorder(..)`, `.swipe_actions(..)`, `.on_end_reached(..)` |
+| `table(columns, count)`, `table_column(title, cell)` | `.sort(..)`, `.zebra()`, `.on_resize(..)` |
+| `outline(roots, children, row)` | A tree. `.expanded(..)`, `.selection(..)` |
+| `disclosure(title, open, content)` | Folds away |
+
+## Menus and dialogs
+
+| Component | Options worth knowing |
+| --- | --- |
+| `menu([..])`, `menu_item(label)` | `.icon(..)`, `.shortcut("cmd+n")`, `.checked(..)`, `.submenu(..)` |
+| `menu_button(label, menu)`, `menu_bar(menus)`, `.context_menu(menu)` | Text fields bring their own Cut, Copy and Paste |
+| `.sheet(open, dismissed, ..)`, `.popover(..)` | Sheets rise from the bottom in narrow windows. `.detents(..)` |
+| `.alert(..)`, `.action_sheet(..)` | Built with `dialog(title)` |
+| `toast(title)`, `toasts(..)` | `.action(..)`, `.seconds(..)`, `.persistent()` |
+| `.tooltip(text)` | For any view |
+
+## Navigation and windows
+
+| Component | Options worth knowing |
+| --- | --- |
+| `split_view(sidebar, content)` | `.inspector(..)`, `.behind(..)`. Turns into a drawer in narrow windows |
+| `sidebar(sections, selection)`, `tab_view(tabs, selection, page)`, `tab_bar(..)` | `.badge(..)` |
+| `navigation_stack(path, root, page)` | Goes back with a button, Alt+Left (Cmd+[ on macOS), a mouse or a swipe |
+| `scroll_page(toolbar, content)`, `fixed_page(..)`, `toolbar(title)` | `.leading(..)`, `.trailing(..)`, `.inline_title()` |
+| `window_frame(content)`, `window_controls()`, `title_bar(..)` | For windows without the system's title bar |
+
+## Pickers
+
+| Component | Options worth knowing |
+| --- | --- |
+| `calendar(dates)` | A `Date`, an `Option<Date>` or a `DateRange`. `.min(..)`, `.max(..)`, `.allow(..)`, `.marks(..)` |
+| `date_picker(date)`, `time_picker(time)` | `.locale(..)`, `.minute_step(..)` |
+| `color_well(color)`, `color_panel(color)` | `.with_opacity()`, `.swatches(..)` |
+| `wheel_picker(options, index)`, `time_wheel(..)`, `duration_wheel(..)` | `.looping()`, `.rows(..)` |
+
+Rust's standard library does not know the time zone. For "today" and "now" in local time,
+call `UtcOffset::set_local` once when the app starts.
+
+## Indicators
+
+| Component | Options worth knowing |
+| --- | --- |
+| `progress_bar(0.4)`, `indeterminate_bar()`, `spinner()`, `progress_ring(..)` | `.label(..)`, `.show_percent()` |
+| `gauge(value, range)`, `goal_rings(goals)` | `.colors(..)` |
+| `bar_chart(values)`, `line_chart(values)`, `sparkline(values)` | One series. Values show on hover and with the arrow keys |
+| `badge(3)`, `badge_dot()`, `chip(label)`, `kbd("cmd+k")` | `.over(view)`, `.on_remove(..)` |
+| `avatar(name)`, `avatar_stack(..)`, `image(..)` | `.image(..)`, `.status(..)`, `.aspect_ratio(..)` |
+| `empty_state(icon, title)`, `skeleton()`, `skeleton_text(3)` | `.message(..)`, `.action(..)` |
+| `page_dots(count, index)` | |

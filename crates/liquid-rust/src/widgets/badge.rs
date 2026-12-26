@@ -45,6 +45,24 @@ macro_rules! counts {
     )+ };
 }
 counts!(i32, u32, u64, usize);
+impl<T: Into<BadgeContent>> From<Option<T>> for BadgeContent {
+    /// `None` is hidden.
+    fn from(b: Option<T>) -> Self {
+        b.map_or(BadgeContent::Count(0), Into::into)
+    }
+}
+impl BadgeContent {
+    /// The text for a small badge. Empty for a dot, and `None` if there is nothing to show.
+    pub(super) fn short(self) -> Option<String> {
+        match self {
+            BadgeContent::Count(0) => None,
+            BadgeContent::Count(n) if n > 999 => Some("999+".into()),
+            BadgeContent::Count(n) => Some(n.to_string()),
+            BadgeContent::Text(t) => Some(t),
+            BadgeContent::Dot => Some(String::new()),
+        }
+    }
+}
 impl From<&str> for BadgeContent {
     fn from(t: &str) -> Self {
         BadgeContent::Text(t.into())
