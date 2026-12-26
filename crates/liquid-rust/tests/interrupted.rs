@@ -645,3 +645,18 @@ fn a_drawer_that_the_app_closes_beneath_two_fingers_goes_away() {
     assert!(!h.exists("Inside"));
     assert!(h.drawn().iter().all(|d| d.kind != "glass"), "{:?}", h.drawn());
 }
+
+#[test]
+fn a_field_that_a_drawer_covers_notices_that_focus_has_left() {
+    let mut h = harness(|s, _| {
+        let field =
+            text_field(bind!(s.text)).label("Name").on_focus_change(|s: &mut S, on, _| s.log.push(format!("{on}")));
+        let shown = Binding::new(s.off, |s: &mut S, on, _| s.off = on);
+        split_view(button("Inside").fill(), field).shown(shown).el()
+    });
+    h.click_label("Name");
+    h.input(Input::Ime(ImeEvent::Preedit("abc".into(), None)));
+    change(&mut h, |s| s.off = true);
+    h.settle();
+    assert_eq!((h.state.log.join(" ").as_str(), h.state.text.as_str()), ("true false", "abc"));
+}

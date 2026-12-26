@@ -463,7 +463,9 @@ impl<S: 'static> Ui<S> {
         if let Some(f) = self.core.focus
             && !self.trees().any(|t| t.reaches(f))
         {
-            // The element is gone, so nothing can be told to end its text input.
+            // The element is gone, or something covers it. One that is gone cannot end its text
+            // input by itself.
+            self.core.focus_changes.push((Some(f), None));
             self.core.focus = None;
             self.core.ime_area = None;
             self.core.frame = true;
