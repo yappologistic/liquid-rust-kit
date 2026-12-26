@@ -299,8 +299,9 @@ impl<S: 'static> App<S> {
         self.may_close = Some(Rc::new(f));
         self
     }
-    /// Runs last, however the app was ended, also from the menu of macOS. This is the time
-    /// to save what is not saved yet. Keep it short.
+    /// Runs last, whether the last window was closed or the app was told to quit, also from
+    /// the menu of macOS. This is the time to save what is not saved yet. Keep it short.
+    /// Nothing runs when the system kills the app, so save what is precious earlier.
     pub fn on_quit(mut self, f: impl FnOnce(&mut S) + 'static) -> Self {
         self.quit = Some(Box::new(f));
         self
@@ -882,12 +883,18 @@ impl<S: 'static> Shell<S> {
     }
 
     fn run_commands(&mut self, el: &ActiveEventLoop, id: WindowId) {
-        let Some(w) = self.windows.get_mut(&id) else { return };
+        if self.obey(el, id) {
+            self.ask_to_close(el, id);
+        }
+    }
+    /// Does what callbacks asked for. Returns whether the window should close, which comes
+    /// last, because another window may be opened to take its place.
+    fn obey(&mut self, el: &ActiveEventLoop, id: WindowId) -> bool {
+        let Some(w) = self.windows.get_mut(&id) else { return false };
         let mut closing = false;
         for c in w.ui.take_commands() {
-            let Some(w) = self.windows.get_mut(&id) else { return };
+            let Some(w) = self.windows.get_mut(&id) else { return closing };
             match c {
-                // Last, because another window may be opened to take its place.
                 Command::CloseWindow => closing = true,
                 Command::Minimize => w.window.set_minimized(true),
                 Command::ToggleMaximize => w.window.set_maximized(!w.window.is_maximized()),
@@ -920,9 +927,7 @@ impl<S: 'static> Shell<S> {
                 Command::Quit => el.exit(),
             }
         }
-        if closing {
-            self.ask_to_close(el, id);
-        }
+        closing
     }
 
     /// Closes a window if the app agrees.
@@ -931,10 +936,15 @@ impl<S: 'static> Shell<S> {
         let main = self.windows.get_mut(&id).filter(|w| w.name.is_none());
         if let (Some(w), Some(may_close)) = (main, self.may_close.clone()) {
             let state = &mut self.state;
-            if !w.ui.with_cx(now, |cx| may_close(state, cx)) {
+            let may = w.ui.with_cx(now, |cx| may_close(state, cx));
+            self.obey(el, id);
+            self.refresh(|_| true);
+            if !may {
                 // It asks in the window, which therefore should be seen.
-                w.window.set_minimized(false);
-                return self.refresh(|_| true);
+                if let Some(w) = self.windows.get(&id) {
+                    w.window.set_minimized(false);
+                }
+                return;
             }
         }
         self.close(el, id);

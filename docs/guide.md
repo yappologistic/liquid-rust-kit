@@ -267,7 +267,7 @@ the one that the callback belongs to. The app ends with its last window, or with
 | Load something when the app starts | `App::on_start(\|app, cx\| ..)` |
 | Keep files in a place of the app's own | `data_folder("org.example.Notes")` |
 | Open windows where they were | `App::remember_windows(file)` |
-| Save when the app ends, for whatever reason | `App::on_quit(\|app\| ..)` |
+| Save when the app ends | `App::on_quit(\|app\| ..)` |
 | Ask about unsaved changes first | `App::on_close(\|app, cx\| ..)`, which returns whether the window may close |
 
 How to store your state is up to you; `serde` with JSON is a common choice. `Date`, `Time` and

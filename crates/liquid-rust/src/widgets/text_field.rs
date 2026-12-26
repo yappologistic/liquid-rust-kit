@@ -284,8 +284,8 @@ impl<S: 'static> Widget<S> for Field<S> {
             if !self.0.search {
                 let state = st.suggesting.clone();
                 let press = Rc::new(move |cx: &mut EventCx<S>| state.toggle(cx));
-                let icon = Some(icons::CHEVRON_DOWN);
-                cx.children.push(El::new(FieldButton { owner, icon, label: "Suggestions", visible: true, press }));
+                let (icon, visible) = (Some(icons::CHEVRON_DOWN), !s.options.is_empty());
+                cx.children.push(El::new(FieldButton { owner, icon, label: "Suggestions", visible, press }));
             }
         }
         if self.0.clearable {

@@ -94,31 +94,26 @@ impl Book {
         &self.expenses[self.rows[i]]
     }
     /// Every change goes through here, which makes sure that it is saved and can be undone.
-    fn change(&mut self, cx: &mut Cx, f: impl FnOnce(&mut Vec<Expense>)) {
+    fn change(&mut self, f: impl FnOnce(&mut Vec<Expense>)) {
         self.history.record(&self.expenses);
         f(&mut self.expenses);
-        self.changed(cx);
+        self.changed();
     }
-    fn undo(&mut self, cx: &mut Cx) {
+    fn undo(&mut self) {
         self.history.undo(&mut self.expenses);
-        self.changed(cx);
+        self.changed();
     }
-    fn redo(&mut self, cx: &mut Cx) {
+    fn redo(&mut self) {
         self.history.redo(&mut self.expenses);
-        self.changed(cx);
+        self.changed();
     }
-    fn changed(&mut self, cx: &mut Cx) {
+    fn changed(&mut self) {
         self.arrange();
-        let Some(file) = self.file.clone() else { return };
-        let text = write(&self.expenses);
-        cx.spawn(
-            move || std::fs::write(file, text),
-            |book: &mut Book, result, _| {
-                if let Err(e) = result {
-                    book.toasts.push(toast("Could not save").message(e.to_string()).kind(ToastKind::Error));
-                }
-            },
-        );
+        let Some(file) = &self.file else { return };
+        // So little is written that nobody will notice. For more, see `Cx::spawn`.
+        if let Err(e) = std::fs::write(file, write(&self.expenses)) {
+            self.toasts.push(toast("Could not save").message(e.to_string()).kind(ToastKind::Error));
+        }
     }
     fn edit(&mut self, id: u64) {
         let Some(e) = self.expenses.iter().find(|e| e.id == id) else { return };
@@ -136,11 +131,11 @@ impl Book {
         self.draft =
             Some(Draft { id: None, date: self.today, payee: String::new(), category: 0, amount, tried: false });
     }
-    fn delete(&mut self, cx: &mut Cx, gone: HashSet<u64>) {
-        self.change(cx, |all| all.retain(|e| !gone.contains(&e.id)));
+    fn delete(&mut self, gone: HashSet<u64>) {
+        self.change(|all| all.retain(|e| !gone.contains(&e.id)));
         self.selected.clear();
         let what = if gone.len() == 1 { "Expense deleted".into() } else { format!("{} expenses deleted", gone.len()) };
-        self.toasts.push(toast(what).icon(icons::TRASH).action("Undo", |book: &mut Book, cx| book.undo(cx)));
+        self.toasts.push(toast(what).icon(icons::TRASH).action("Undo", |book: &mut Book, _| book.undo()));
     }
 }
 
@@ -233,10 +228,10 @@ fn wide_list(book: &Book) -> El<Book> {
                 menu_item("Delete")
                     .icon(icons::TRASH)
                     .destructive()
-                    .on_select(move |book: &mut Book, cx| book.delete(cx, [id].into())),
+                    .on_select(move |book: &mut Book, _| book.delete([id].into())),
             ])
         })
-        .rows(|list| list.on_delete(|book, cx| book.delete(cx, book.selected.clone())))
+        .rows(|list| list.on_delete(|book, _| book.delete(book.selected.clone())))
         .el()
 }
 
@@ -254,7 +249,7 @@ fn narrow_list(book: &Book) -> LazyList<Book> {
     .swipe_actions(|book: &Book, i| {
         let id = book.row(i).id;
         let delete = swipe_action(icons::TRASH, "Delete").destructive();
-        [delete.on_press(move |book: &mut Book, cx| book.delete(cx, [id].into()))]
+        [delete.on_press(move |book: &mut Book, _| book.delete([id].into()))]
     })
 }
 
@@ -267,7 +262,7 @@ fn save_draft(book: &mut Book, cx: &mut Cx) {
     let id = d.id.unwrap_or_else(|| book.expenses.iter().map(|e| e.id + 1).max().unwrap_or(0));
     let new = Expense { id, date: d.date, payee: d.payee.trim().into(), category: d.category, cents };
     book.draft = None;
-    book.change(cx, |all| match all.iter_mut().find(|e| e.id == id) {
+    book.change(|all| match all.iter_mut().find(|e| e.id == id) {
         Some(e) => *e = new,
         None => all.push(new),
     });
@@ -309,7 +304,11 @@ pub fn view(book: &Book, cx: &ViewCx) -> El<Book> {
         let undo = toolbar_button(icons::UNDO_2, "Undo").disabled(!book.history.can_undo());
         let redo = toolbar_button(icons::REDO_2, "Redo").disabled(!book.history.can_redo());
         let add = toolbar_button(icons::PLUS, "New expense").on_press(|book: &mut Book, _| book.add());
-        toolbar(title).trailing(toolbar_group([undo.on_press(Book::undo), redo.on_press(Book::redo), add]))
+        toolbar(title).trailing(toolbar_group([
+            undo.on_press(|book: &mut Book, _| book.undo()),
+            redo.on_press(|book: &mut Book, _| book.redo()),
+            add,
+        ]))
     };
     let search = search_field(bind!(book.query).and_then(|book, _| book.arrange())).placeholder("Search");
     let nothing = match book.expenses.is_empty() {
@@ -339,8 +338,8 @@ pub fn view(book: &Book, cx: &ViewCx) -> El<Book> {
             |d| sheet(editor(book, d)).title(if d.id.is_some() { "Edit expense" } else { "New expense" }).width(420.0),
         )
         .shortcut("cmd+n", |book: &mut Book, _| book.add())
-        .shortcut("cmd+z", Book::undo)
-        .shortcut("cmd+shift+z", Book::redo);
+        .shortcut("cmd+z", |book: &mut Book, _| book.undo())
+        .shortcut("cmd+shift+z", |book: &mut Book, _| book.redo());
     layers((window, toasts(&book.toasts, |book: &mut Book| &mut book.toasts)))
 }
 
