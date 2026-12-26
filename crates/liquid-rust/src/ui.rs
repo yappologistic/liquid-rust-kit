@@ -969,7 +969,8 @@ impl<S: 'static> Ui<S> {
         }
         let now = self.core.now;
         let clicks = match self.last_click {
-            Some((t, q, b, n)) if now - t < 0.4 && q.distance(p) < 6.0 && b == button => n + 1,
+            // A slow frame in between does not make the hand slower.
+            Some((t, q, b, n)) if now - self.core.waited - t < 0.4 && q.distance(p) < 6.0 && b == button => n + 1,
             _ => 1,
         };
         self.last_click = Some((now, p, button, clicks));
@@ -1428,6 +1429,11 @@ impl<S: 'static> Ui<S> {
         }
     }
 
+    /// How often a button was pressed in a row.
+    #[cfg(test)]
+    pub(crate) fn clicks(&self) -> u32 {
+        self.last_click.map_or(0, |c| c.3)
+    }
     /// Where the pointer is, if it is in the window.
     pub(crate) fn pointer(&self) -> Option<Point> {
         self.pointer

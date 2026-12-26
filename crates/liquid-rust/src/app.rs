@@ -376,6 +376,7 @@ impl<S: 'static> App<S> {
             jobs,
             wake,
             epoch: Instant::now(),
+            turn: Turn::default(),
             error: None,
             frames: 0,
             #[cfg(not(any(windows, target_os = "macos")))]
@@ -513,6 +514,23 @@ impl<S: 'static> Win<S> {
     }
 }
 
+/// Tells how long events may have been waiting. The system does not say when they happened.
+#[derive(Default)]
+struct Turn {
+    began: f64,
+    ended: f64,
+    /// Those of this turn, in seconds.
+    waited: f64,
+}
+impl Turn {
+    /// All events that are there are handled in one turn. If the next one follows at once, its
+    /// events may have come at any time during the last one, which was as long as a frame.
+    fn begin(&mut self, now: f64) {
+        self.waited = if now - self.ended < 0.002 { now - self.began } else { 0.0 };
+        self.began = now;
+    }
+}
+
 struct Shell<S: 'static> {
     state: S,
     main: (ViewFn<S>, WindowOptions),
@@ -536,6 +554,7 @@ struct Shell<S: 'static> {
     jobs: Receiver<Job<S>>,
     wake: EventLoopProxy<UserEvent>,
     epoch: Instant,
+    turn: Turn,
     error: Option<AppError>,
     /// How many frames have been shown.
     frames: u64,
@@ -1209,6 +1228,7 @@ impl<S: 'static> Shell<S> {
     fn input(&mut self, el: &ActiveEventLoop, id: WindowId, i: Input) {
         let now = self.now();
         let Some(w) = self.windows.get_mut(&id) else { return };
+        w.ui.core.waited = self.turn.waited;
         w.ui.input(&mut self.state, now, i);
         let changed = std::mem::take(&mut w.ui.core.changed);
         if w.ui.needs_frame() {
@@ -1233,6 +1253,7 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
     }
 
     fn new_events(&mut self, el: &ActiveEventLoop, cause: StartCause) {
+        self.turn.begin(self.now());
         if !matches!(cause, StartCause::ResumeTimeReached { .. }) {
             return;
         }
@@ -1301,6 +1322,7 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
             Some(t) => wait_until(self.epoch, t),
             None => ControlFlow::Wait,
         });
+        self.turn.ended = self.now();
     }
 
     fn user_event(&mut self, el: &ActiveEventLoop, e: UserEvent) {
@@ -1672,6 +1694,38 @@ fn material(a: winit::window::WindowAttributes, _: Backdrop) -> winit::window::W
 mod tests {
     use super::*;
     use winit::keyboard::KeyCode;
+
+    #[test]
+    fn events_wait_as_long_as_a_frame_takes() {
+        let mut t = Turn::default();
+        t.begin(1.0);
+        // Nothing to do for a while, so the next event was handled at once.
+        t.ended = 1.01;
+        t.begin(2.0);
+        assert_eq!(t.waited, 0.0);
+        // Drawing took long, and there was something new right after it.
+        t.ended = 2.3;
+        t.begin(2.3);
+        assert!((t.waited - 0.3).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_slow_frame_does_not_break_a_double_click() {
+        use crate::{Harness, View, button, pt};
+        let second_after = |pause: f64, waited: f64| {
+            let mut h = Harness::with_size((), 200.0, 100.0, |_: &(), _| button("Press").el());
+            h.move_to(pt(100.0, 50.0));
+            h.press();
+            h.release();
+            h.run(pause);
+            h.ui.core.waited = waited;
+            h.press();
+            h.ui.clicks()
+        };
+        assert_eq!(second_after(0.1, 0.0), 2);
+        assert_eq!(second_after(0.6, 0.0), 1);
+        assert_eq!(second_after(0.6, 0.5), 2);
+    }
 
     #[test]
     fn an_error_from_main_can_be_read() {
