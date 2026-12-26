@@ -11,7 +11,7 @@ use parley::{
     LayoutContext, LineHeight, OverflowWrap, StyleProperty,
 };
 
-use crate::{Color, Size, size};
+use crate::{Color, LayoutDirection, Size, size};
 
 /// The bundled variable font used when the platform has no suitable system font.
 pub const INTER: &[u8] = include_bytes!("../assets/InterVariable.ttf");
@@ -107,9 +107,11 @@ impl TextStyle {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum TextAlign {
+    /// Left, or right in a right-to-left interface.
     #[default]
     Start,
     Center,
+    /// Right, or left in a right-to-left interface.
     End,
     Justify,
 }
@@ -122,6 +124,13 @@ pub struct TextOptions {
     pub align: TextAlign,
     /// Cuts the text with an ellipsis after this many lines.
     pub max_lines: Option<usize>,
+    /// Where `Start` is, whatever the language of the text: left if this is `None`. The
+    /// `text` method of the contexts passed to widgets fills this in from the surroundings.
+    /// Letters always run the way their script does.
+    pub direction: Option<LayoutDirection>,
+    /// For text that can be edited: it occupies the whole of `max_width`, and starts where
+    /// its own language does. `direction` only counts for text without letters.
+    pub natural: bool,
 }
 impl TextOptions {
     pub fn width(w: f32) -> Self {
@@ -278,7 +287,7 @@ impl TextSystem {
             s.style.hash_into(&mut h);
             s.color.map(|c| c.to_array().map(f32::to_bits)).hash(&mut h);
         }
-        (opts.max_width.map(f32::to_bits), opts.align, opts.max_lines).hash(&mut h);
+        (opts.max_width.map(f32::to_bits), opts.align, opts.max_lines, opts.direction, opts.natural).hash(&mut h);
         let key = h.finish();
         if let Some((l, used)) = self.cache.get_mut(&key) {
             *used = self.generation;
@@ -289,7 +298,7 @@ impl TextSystem {
         l
     }
 
-    fn shape(&mut self, text: &str, style: &TextStyle, spans: &[TextSpan], opts: TextOptions) -> Layout<TextBrush> {
+    fn shape(&mut self, text: &str, style: &TextStyle, spans: &[TextSpan]) -> Layout<TextBrush> {
         let mut b = self.layouts.ranged_builder(&mut self.fonts, text, 1.0, false);
         for p in Self::properties(style) {
             b.push_default(p);
@@ -304,14 +313,34 @@ impl TextSystem {
             }
             b.push(StyleProperty::Brush(TextBrush(s.color)), a..e);
         }
-        let mut l = b.build(text);
-        // Half a pixel of slack stops text from wrapping at its own measured width.
-        l.break_all_lines(opts.max_width.map(|w| w.max(0.0) + 0.5));
-        l
+        b.build(text)
     }
 
     fn build(&mut self, text: &str, style: &TextStyle, spans: &[TextSpan], opts: TextOptions) -> TextLayout {
-        let mut l = self.shape(text, style, spans, opts);
+        let rtl = opts.direction.is_some_and(LayoutDirection::is_rtl);
+        // Text that is being edited starts where its own language does, if it has one.
+        let (start, end) = match opts.natural && (!rtl || text.contains(char::is_alphabetic)) {
+            true => (Alignment::Start, Alignment::End),
+            false if rtl => (Alignment::Right, Alignment::Left),
+            false => (Alignment::Left, Alignment::Right),
+        };
+        let align = match opts.align {
+            TextAlign::Start => start,
+            TextAlign::Center => Alignment::Center,
+            TextAlign::End => end,
+            TextAlign::Justify => Alignment::Justify,
+        };
+        let last = if opts.align == TextAlign::Justify { start } else { align };
+        // Text that merely starts at one side is as wide as its longest line. All other text
+        // occupies the whole width.
+        let full = opts.max_width.map(|w| w.max(0.0)).filter(|_| opts.natural || opts.align != TextAlign::Start);
+        // How wide the longest line is turns out too late to put lines at the right of it.
+        // A single line is there already.
+        let again = full.is_none() && opts.max_width.is_some() && align == Alignment::Right;
+        let place = if again { (Alignment::Left, Alignment::Left) } else { (align, last) };
+
+        let mut l = self.shape(text, style, spans);
+        break_lines(&mut l, opts.max_width, place, full);
         let mut truncated = false;
         if let Some(max) = opts.max_lines.map(|m| m.max(1)).filter(|m| l.len() > *m) {
             truncated = true;
@@ -323,28 +352,41 @@ impl TextSystem {
                     end -= 1;
                 }
                 let cut = format!("{}…", text[..end].trim_end());
-                l = self.shape(&cut, style, spans, opts);
+                l = self.shape(&cut, style, spans);
+                break_lines(&mut l, opts.max_width, place, full);
                 if l.len() <= max || end == 0 {
                     break;
                 }
                 end -= 1;
             }
         }
-        let align = match opts.align {
-            TextAlign::Start => Alignment::Start,
-            TextAlign::Center => Alignment::Center,
-            TextAlign::End => Alignment::End,
-            TextAlign::Justify => Alignment::Justify,
-        };
-        l.set_alignment(align, AlignmentOptions::default());
-        // Aligned text occupies the whole width it was aligned in.
-        let w = match (opts.align, opts.max_width) {
-            (TextAlign::Start, _) | (_, None) => l.width(),
-            (_, Some(w)) => w,
-        };
-        let size = size(w, l.height());
+        if again && l.len() > 1 {
+            let w = l.width();
+            break_lines(&mut l, opts.max_width, (align, last), Some(w));
+        }
+        let size = size(full.unwrap_or(l.width()), l.height());
         TextLayout { layout: l, size, truncated }
     }
+}
+
+/// Breaks text that is wrapped at `max` into lines, and aligns them within a width, or
+/// within the longest line if there is none. `place` is the alignment, and that of the last
+/// line of each paragraph.
+fn break_lines(l: &mut Layout<TextBrush>, max: Option<f32>, place: (Alignment, Alignment), within: Option<f32>) {
+    // Alignment takes effect when lines are broken.
+    l.set_alignment(place.0, AlignmentOptions { last_line_alignment: Some(place.1), ..Default::default() });
+    // Half a pixel of slack stops text from wrapping at its own measured width.
+    let max = max.map(|w| w.max(0.0) + 0.5);
+    let Some(w) = within else { return l.break_all_lines(max) };
+    let max = max.unwrap_or(f32::MAX);
+    let mut lines = l.break_lines();
+    lines.state_mut().set_layout_max_advance(max);
+    lines.state_mut().set_line_max_advance(max);
+    while lines.break_next().is_some() {
+        // Without the slack.
+        lines.set_prior_line_width(w);
+    }
+    lines.finish();
 }
 
 #[cfg(test)]
@@ -364,6 +406,176 @@ mod tests {
         let cut = t.layout(text, &s, TextOptions::single_line(100.0));
         assert!(cut.is_truncated() && cut.line_count() == 1 && cut.size().w <= 101.0);
         assert!(Arc::ptr_eq(&one, &t.layout(text, &s, TextOptions::default())));
+    }
+
+    #[test]
+    fn right_to_left_text_starts_at_the_right() {
+        use LayoutDirection::*;
+        let mut t = TextSystem::new();
+        let s = TextStyle::new(14.0, 400.0);
+        // Where the lines of a text begin and end.
+        let lines = |l: &TextLayout| -> Vec<(f32, f32)> {
+            // Spaces at the end of a line stick out.
+            let (a, b) = if l.parley().is_rtl() { (1.0, 0.0) } else { (0.0, 1.0) };
+            let edges = |m: &parley::LineMetrics| {
+                (m.offset + a * m.hanging_advance, m.offset + m.advance - b * m.hanging_advance)
+            };
+            l.parley().lines().map(|l| edges(l.metrics())).collect()
+        };
+        let near = |a: f32, b: f32| (a - b).abs() < 1.0;
+        for text in ["The quick brown fox jumps over the lazy dog", "שלום עולם, זה טקסט ארוך יותר משורה אחת"]
+        {
+            let opts = TextOptions { direction: Some(RightToLeft), ..TextOptions::width(120.0) };
+            let l = t.layout(text, &s, opts);
+            assert!(l.line_count() > 1 && l.size().w <= 120.5);
+            for (_, end) in lines(&l) {
+                assert!(near(end, l.size().w), "{text}: {end} {:?}", l.size());
+            }
+            let ends = lines(&t.layout(text, &s, TextOptions { align: TextAlign::End, ..opts }));
+            assert!(ends.iter().all(|(start, _)| near(*start, 0.0)), "{ends:?}");
+            // With more room than it needs.
+            let l = t.layout("שלום", &s, TextOptions { max_width: Some(300.0), ..opts });
+            let (start, end) = lines(&l)[0];
+            assert!(near(start, 0.0) && near(end, l.size().w) && l.size().w < 100.0);
+        }
+        // What is being edited follows its own language, if it has one.
+        let mut start = |text: &str| {
+            let opts = TextOptions { direction: Some(RightToLeft), natural: true, ..TextOptions::width(300.0) };
+            lines(&t.layout(text, &s, opts))[0].0
+        };
+        assert!(start("abc") < 1.0 && start("שלום") > 200.0);
+        assert!(start("12") > 200.0 && start("") > 299.0);
+    }
+
+    const LATIN: &str = "The quick brown fox jumps over the lazy dog and runs away";
+    const HEBREW: &str = "שלום עולם, זה טקסט ארוך יותר משורה אחת ועוד קצת";
+
+    /// Where the glyphs of each line begin and end when they are drawn, without the space
+    /// at the end of the line.
+    fn ink(l: &TextLayout) -> Vec<(f32, f32)> {
+        let line = |line: parley::Line<TextBrush>| {
+            let (mut from, mut to) = (f32::MAX, f32::MIN);
+            for item in line.items() {
+                let parley::PositionedLayoutItem::GlyphRun(r) = item else { continue };
+                (from, to) = (from.min(r.offset()), to.max(r.offset() + r.advance()));
+            }
+            if from > to {
+                (from, to) = (line.metrics().offset, line.metrics().offset);
+            }
+            let space = line.metrics().hanging_advance;
+            if l.parley().is_rtl() { (from + space, to) } else { (from, to - space) }
+        };
+        l.parley().lines().map(line).collect()
+    }
+    fn near(a: f32, b: f32) -> bool {
+        (a - b).abs() < 0.05
+    }
+
+    /// Wrapped, on one line, with line breaks, cut off, and with spans.
+    fn layouts(t: &mut TextSystem, text: &str, opts: TextOptions) -> Vec<Arc<TextLayout>> {
+        let s = TextStyle::new(14.0, 400.0);
+        let end = text.char_indices().nth(20).unwrap().0;
+        let span = TextSpan { range: 4..end, style: TextStyle::new(19.0, 700.0), color: None };
+        // As wide as a line can be before it wraps.
+        let tight = t.layout(text, &s, TextOptions::default()).size().w;
+        let all = vec![
+            t.layout(text, &s, opts),
+            t.layout(&text[..end], &s, TextOptions { max_width: Some(400.0), ..opts }),
+            t.layout(text, &s, TextOptions { max_width: Some(tight), ..opts }),
+            t.layout(&format!("{}\n\n{text}", &text[..end]), &s, opts),
+            t.layout(text, &s, TextOptions { max_lines: Some(1), ..opts }),
+            t.layout(text, &s, TextOptions { max_lines: Some(2), ..opts }),
+            t.layout_rich(text, &s, std::slice::from_ref(&span), opts),
+            t.layout_rich(text, &s, &[span], TextOptions { max_lines: Some(2), ..opts }),
+        ];
+        assert!(all[0].line_count() > 2 && all[1].line_count() == 1 && all[2].line_count() == 1);
+        assert!(all[4].is_truncated() && all[5].is_truncated() && all[7].is_truncated());
+        all
+    }
+
+    #[test]
+    fn lines_are_where_their_alignment_says_and_inside_the_text() {
+        use LayoutDirection::*;
+        let mut t = TextSystem::new();
+        for (text, direction) in
+            [LATIN, HEBREW].iter().flat_map(|t| [None, Some(LeftToRight), Some(RightToLeft)].map(|d| (*t, d)))
+        {
+            let opts = TextOptions { direction, ..TextOptions::width(150.0) };
+            let rtl = direction == Some(RightToLeft);
+            let mut all = |align| layouts(&mut t, text, TextOptions { align, ..opts });
+            let start = all(TextAlign::Start);
+            for align in [TextAlign::Start, TextAlign::Center, TextAlign::End, TextAlign::Justify] {
+                for (i, (l, start)) in all(align).iter().zip(&start).enumerate() {
+                    let name = format!("{align:?} {direction:?} {i} {text}");
+                    let (lines, w) = (ink(l), l.size().w);
+                    let breaks = |l: &TextLayout| l.parley().lines().map(|l| l.text_range()).collect::<Vec<_>>();
+                    assert_eq!(breaks(l), breaks(start), "{name}: alignment must not change where lines break");
+                    let last = |n: usize| {
+                        let next = l.parley().get(n + 1);
+                        next.is_none_or(|next| {
+                            next.text_range().start > 0
+                                && l.parley().get(n).unwrap().break_reason() == parley::layout::BreakReason::Explicit
+                        })
+                    };
+                    for (n, (a, b)) in lines.iter().enumerate() {
+                        assert!(*a > -0.05 && *b < w + 0.05, "{name}: {a} to {b} is not inside of {w}");
+                        let fits = match align {
+                            TextAlign::Center => near(*a, w - b),
+                            TextAlign::Justify if !last(n) => near(*a, 0.0) && near(*b, w),
+                            TextAlign::End => near(if rtl { *a } else { w - b }, 0.0),
+                            _ => near(if rtl { w - b } else { *a }, 0.0),
+                        };
+                        assert!(fits, "{name}: line {n} goes from {a} to {b} of {w}");
+                    }
+                    if align == TextAlign::Start {
+                        let widest = lines.iter().map(|(a, b)| b - a).fold(0.0, f32::max);
+                        assert!(near(w, widest), "{name}: {w} is not {widest}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn text_without_a_width_is_aligned_within_its_longest_line() {
+        let mut t = TextSystem::new();
+        let s = TextStyle::new(14.0, 400.0);
+        for text in ["ab\nabcdef", "שלו\nשלום עולם"] {
+            for (align, left, right) in [
+                (TextAlign::Start, 0.0, 1.0),
+                (TextAlign::Center, 0.5, 0.5),
+                (TextAlign::End, 1.0, 0.0),
+                (TextAlign::Justify, 0.0, 1.0),
+            ] {
+                for direction in [LayoutDirection::LeftToRight, LayoutDirection::RightToLeft] {
+                    let opts = TextOptions { align, direction: Some(direction), ..Default::default() };
+                    let l = t.layout(text, &s, opts);
+                    let (lines, w) = (ink(&l), l.size().w);
+                    let free = w - (lines[0].1 - lines[0].0);
+                    let at = if direction.is_rtl() { right } else { left };
+                    assert!(free > 10.0 && near(lines[0].0, free * at), "{align:?} {direction:?} {text}: {lines:?}");
+                    assert!(near(lines[1].0, 0.0) && near(lines[1].1, w), "{align:?} {direction:?} {text}: {lines:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn edited_text_starts_where_its_language_does_in_any_interface() {
+        let mut t = TextSystem::new();
+        let s = TextStyle::new(14.0, 400.0);
+        for direction in [LayoutDirection::LeftToRight, LayoutDirection::RightToLeft] {
+            let opts = TextOptions { direction: Some(direction), natural: true, ..TextOptions::width(300.0) };
+            for (text, right) in [("abc", false), ("שלום", true), ("12", direction.is_rtl())] {
+                let l = t.layout(text, &s, opts);
+                let (a, b) = ink(&l)[0];
+                assert_eq!(l.size().w, 300.0);
+                assert!(near(if right { 300.0 - b } else { a }, 0.0), "{direction:?} {text}: {a} {b}");
+                let l = t.layout(text, &s, TextOptions { align: TextAlign::End, ..opts });
+                let (a, b) = ink(&l)[0];
+                assert!(near(if right { a } else { 300.0 - b }, 0.0), "{direction:?} {text}: {a} {b}");
+            }
+        }
     }
 
     #[test]

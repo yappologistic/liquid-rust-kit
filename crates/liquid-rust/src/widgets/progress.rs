@@ -17,8 +17,8 @@ use std::rc::Rc;
 
 use crate::words::tr;
 use crate::{
-    AccessCx, Animated, Color, Constraints, Corners, Env, Gradient, GradientKind, LayoutCx, Paint, PaintCx, Point,
-    Rect, Size, Spring, TextOptions, TextStyle, Widget, impl_view, pt, rect, size,
+    AccessCx, Animated, Color, Constraints, Corners, Env, Gradient, GradientKind, LayoutCx, LayoutDirection, Paint,
+    PaintCx, Point, Rect, Size, Spring, TextOptions, TextStyle, Widget, impl_view, pt, rect, size,
 };
 
 /// Where a repeating animation is, `0..1`, while asking for the next frame if `r` can be
@@ -257,6 +257,10 @@ impl Spinner {
 impl_view!(Spinner);
 impl<S: 'static> Widget<S> for Spinner {
     type State = ();
+    fn env(&self, env: &mut Env) {
+        // Clockwise everywhere, like a clock.
+        env.direction = LayoutDirection::LeftToRight;
+    }
     fn layout(&mut self, _: &mut (), cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         let d = self.diameter.unwrap_or(cx.env().size.icon_size() * 1.15);
         cx.set_baseline(Some(d * 0.82));
@@ -266,21 +270,25 @@ impl<S: 'static> Widget<S> for Spinner {
         let env = cx.env().clone();
         let r = cx.bounds();
         let d = r.w.min(r.h);
-        let w = d * 0.13;
-        let radius = (d - w) / 2.0;
+        let w = d * 0.115;
         let color = env.foreground.unwrap_or(env.theme.colors.secondary_label);
         cx.scene.push_opacity(dim(&env));
-        if let Some(t) = phase(cx, r, 0.9) {
-            // The tail fades out behind the head, all the way around.
-            let head = t * TAU;
-            let pad = w / radius.max(0.1);
-            let kind = GradientKind::Conic { center: pt(0.5, 0.5), start: head - TAU + pad };
-            let stops = vec![(0.0, color.fade(0.0)), (0.12, color.fade(0.02)), (1.0 - pad / TAU, color)];
-            cx.scene.arc(r.center(), radius, w, head - TAU * 0.86, TAU * 0.86, Gradient { kind, stops });
-        } else {
-            let a = breath(cx, r);
-            cx.scene.arc(r.center(), radius, w, -FRAC_PI_2, TAU, color.fade(0.25));
-            cx.scene.arc(r.center(), radius, w, -FRAC_PI_2, TAU * 0.3, color.fade(a));
+        // Eight spokes that stay in place while the light goes round. Without motion they
+        // slowly breathe instead.
+        let (turn, strength) = match phase(cx, r, 1.0) {
+            Some(t) => (t, 1.0),
+            None => (0.0, breath(cx, r)),
+        };
+        for i in 0..8 {
+            let at = i as f32 / 8.0;
+            let age = (turn - at).rem_euclid(1.0);
+            // Bright as the light arrives, then fading. The quick rise avoids a hard switch.
+            let light = if age > 0.94 { (age - 0.94) / 0.06 } else { 1.0 - age / 0.94 };
+            let (sin, cos) = (at * TAU - FRAC_PI_2).sin_cos();
+            let (near, far) = (d * 0.25, (d - w) / 2.0);
+            let from = r.center() + pt(cos * near, sin * near);
+            let to = r.center() + pt(cos * far, sin * far);
+            cx.scene.line(from, to, w, color.fade((0.2 + 0.8 * light * light) * strength));
         }
         cx.scene.pop_opacity();
     }
@@ -350,6 +358,10 @@ impl ProgressRing {
 impl_view!(ProgressRing);
 impl<S: 'static> Widget<S> for ProgressRing {
     type State = Animated<f32>;
+    fn env(&self, env: &mut Env) {
+        // Clockwise everywhere, like a clock.
+        env.direction = LayoutDirection::LeftToRight;
+    }
     fn layout(&mut self, _: &mut Animated<f32>, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         let d = self.diameter.unwrap_or(cx.env().size.height() * 0.8);
         c.clamp(Size::square(d))
@@ -439,6 +451,10 @@ impl GoalRings {
 impl_view!(GoalRings);
 impl<S: 'static> Widget<S> for GoalRings {
     type State = Vec<Animated<f32>>;
+    fn env(&self, env: &mut Env) {
+        // Clockwise everywhere, like a clock.
+        env.direction = LayoutDirection::LeftToRight;
+    }
     fn layout(&mut self, st: &mut Vec<Animated<f32>>, _: &mut LayoutCx<S>, c: Constraints) -> Size {
         st.resize_with(self.goals.len(), Animated::default);
         c.clamp(Size::square(self.diameter))

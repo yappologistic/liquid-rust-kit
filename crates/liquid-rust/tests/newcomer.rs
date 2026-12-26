@@ -257,3 +257,35 @@ fn on_change_runs_in_addition_to_the_binding() {
     h.click_label("Two");
     assert_eq!((h.state.tab, h.state.n), (1, 11));
 }
+
+#[test]
+fn wrapped_rows_centre_their_children_and_masonry_leaves_no_gaps() {
+    let block = |name: &'static str, h: f32| text(name).max_lines(1).height(h);
+    let h = Harness::with_size((), 320.0, 400.0, move |_: &(), _| {
+        wrap_row(8.0, (block("Low", 20.0), block("High", 40.0))).el()
+    });
+    assert_eq!(h.get("Low").rect.center().y, h.get("High").rect.center().y);
+
+    let h = Harness::with_size((), 320.0, 400.0, move |_: &(), _| {
+        masonry(140.0, 10.0, (block("A", 100.0), block("B", 40.0), block("C", 40.0), (), block("D", 30.0))).el()
+    });
+    let at = |name| h.get(name).rect;
+    assert_eq!((at("A").y, at("B").y), (0.0, 0.0));
+    assert_eq!((at("C").x, at("D").x), (at("B").x, at("B").x), "both fit beside the tall one");
+    assert!((at("C").center().y - at("B").center().y - 50.0).abs() < 1.0);
+}
+
+#[test]
+fn empty_headers_and_footers_take_no_space() {
+    let height = |header: &'static str, footer: &'static str| {
+        let h = Harness::with_size((), 320.0, 400.0, move |_: &(), _| {
+            column((section(header, (list_row("Row"),), footer), text("After"))).gap(0.0).el()
+        });
+        h.get("After").rect.y
+    };
+    assert!(height("", "") < height("Header", "") && height("", "") < height("", "Footer"));
+    let none = Harness::with_size((), 320.0, 400.0, |_: &(), _| {
+        column((section((), (list_row("Row"),), ()), text("After"))).gap(0.0).el()
+    });
+    assert_eq!(height("", ""), none.get("After").rect.y);
+}

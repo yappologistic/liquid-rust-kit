@@ -122,7 +122,7 @@ impl Knob {
             let (color, dull) =
                 if env.disabled { (self.color.mix(t.colors.background, 0.5), 0.4) } else { (self.color, 1.0) };
             let drop = if dark { 0.34 } else { 0.17 } * dull;
-            cx.scene.shadow(r, radius, 2.6 + lift * 3.0, pt(0.0, 1.0 + lift * 2.0), Color::black(drop), false);
+            cx.scene.shadow(r, radius, 2.6 + lift * 3.0, pt(0.0, 1.0 + lift * 2.0), Color::black(drop), color.a < 1.0);
             cx.scene.fill(r, radius, color);
             cx.scene.stroke(r.expand(0.5), radius, 0.5, Color::black(if dark { 0.25 } else { 0.07 }));
             return;
@@ -134,7 +134,7 @@ impl Knob {
             bezel: short * 0.40,
             thickness: short * self.bend,
             dispersion: 0.3,
-            tint: self.color.alpha(1.0 - (1.0 - clear.tint.a.max(0.14)) * lift),
+            tint: self.color.alpha(self.color.a + (clear.tint.a.max(0.14) - self.color.a) * lift),
             adapt: 0.0,
             rim: 0.95 * lift,
             edge: clear.edge.max(0.12),

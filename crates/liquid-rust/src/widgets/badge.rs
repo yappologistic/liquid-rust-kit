@@ -8,9 +8,9 @@ use super::progress::phase;
 use crate::words::tr;
 use crate::{
     AccessCx, Action, Align, Animated, Binding, Color, Constraints, ContentMode, Corners, Cx, El, Emphasis, Env, Event,
-    EventCx, Gradient, GradientKind, Icon, Image, Insets, LayoutCx, NamedKey, PaintCx, Point, PointerButton,
-    PressState, Rect, Shortcut, Size, Spring, TextAlign, TextLayout, TextOptions, TextRole, TextStyle, View, Widget,
-    column, icon, icons, impl_view, pt, rect, row, size, text,
+    EventCx, Gradient, GradientKind, Icon, Image, Insets, LayoutCx, LayoutDirection, NamedKey, PaintCx, Point,
+    PointerButton, PressState, Rect, Shortcut, Size, Spring, TextAlign, TextLayout, TextOptions, TextRole, TextStyle,
+    View, Widget, column, icon, icons, impl_view, pt, rect, row, size, text,
 };
 
 /// Adds a callback to a binding, after the one it may already have.
@@ -433,6 +433,8 @@ pub struct Avatar {
     color: Option<Color>,
     status: Option<Color>,
     ring: Option<Color>,
+    /// The next one in a stack lies over the end of this one.
+    covered: bool,
 }
 /// Shows the initials of a name on a colour that is always the same for that name.
 ///
@@ -444,7 +446,7 @@ pub struct Avatar {
 /// # }
 /// ```
 pub fn avatar(name: impl Into<String>) -> Avatar {
-    Avatar { name: name.into(), image: None, size: 36.0, color: None, status: None, ring: None }
+    Avatar { name: name.into(), image: None, size: 36.0, color: None, status: None, ring: None, covered: false }
 }
 impl Avatar {
     /// Shows a picture instead. `None` keeps the initials, for people without one.
@@ -512,9 +514,11 @@ impl<S: 'static> Widget<S> for Avatar {
                 let i = Rect::from_center_size(r.center(), Size::square(d * 0.55));
                 cx.scene.icon(icons::USER, i, 2.0, Color::WHITE);
             } else {
-                let font = TextStyle::new(d * if t.chars().count() > 1 { 0.39 } else { 0.46 }, 600.0);
+                // In a stack the letters keep to the part that stays visible.
+                let (scale, shift) = if self.covered { (0.9, d * -0.08) } else { (1.0, 0.0) };
+                let font = TextStyle::new(d * scale * if t.chars().count() > 1 { 0.39 } else { 0.46 }, 600.0);
                 let l = cx.text(&t, &font, TextOptions::default());
-                center_text(cx, &l, r, Color::WHITE);
+                center_text(cx, &l, r.translate(pt(shift, 0.0)), Color::WHITE);
             }
         }
         cx.scene.stroke(r, Corners::CAPSULE, 1.0 / cx.scale_factor(), env.theme.colors.separator);
@@ -593,7 +597,11 @@ impl<S: 'static> Widget<S> for StackOfAvatars {
     fn build(&mut self, _: &mut (), cx: &mut crate::BuildCx<S>) {
         let ring = self.ring.unwrap_or(cx.theme().colors.surface);
         let more = (self.hidden > 0).then(|| MoreAvatars { count: self.hidden, size: self.size, ring }.el());
-        let people = self.avatars.drain(..).map(|a| a.size(self.size).ring(ring).el());
+        let last = self.avatars.len() - usize::from(self.hidden == 0 && !self.avatars.is_empty());
+        let people = self.avatars.drain(..).enumerate().map(|(i, a)| {
+            let a = Avatar { covered: i < last, ..a.size(self.size).ring(ring) };
+            a.el()
+        });
         cx.children.extend(people.chain(more));
     }
     fn layout(&mut self, _: &mut (), cx: &mut LayoutCx<S>, c: Constraints) -> Size {
@@ -1215,6 +1223,10 @@ impl Kbd {
 }
 impl<S: 'static> Widget<S> for Kbd {
     type State = ();
+    fn env(&self, env: &mut Env) {
+        // Shortcuts are read from left to right everywhere.
+        env.direction = LayoutDirection::LeftToRight;
+    }
     fn layout(&mut self, _: &mut (), cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         let env = cx.env().clone();
         let h = (env.size.height() * 0.66).round();

@@ -435,7 +435,8 @@ impl<S: 'static> Panel<S> {
     }
     /// Returns whether the key was used.
     fn on_key(&self, st: &mut PanelState, cx: &mut EventCx<S>, k: &KeyEvent) -> bool {
-        let shortcut = |i: &MenuItem<S>| i.enabled() && i.shortcut.as_ref().is_some_and(|s| s.matches(k));
+        let real = cx.real_key(k);
+        let shortcut = |i: &MenuItem<S>| i.enabled() && i.shortcut.as_ref().is_some_and(|s| s.matches(&real));
         if let Some(i) = self.menu.items.iter().position(shortcut) {
             self.select(st, cx, i, true);
             return true;
@@ -1040,9 +1041,9 @@ impl<S: 'static> Menu<S> {
     /// Runs the item with this shortcut, if there is one.
     pub(crate) fn run_shortcut(&self, cx: &mut EventCx<S>, e: &Event) -> bool {
         let Event::KeyDown(k) = e else { return false };
-        let mut hit = None;
+        let (k, mut hit) = (cx.real_key(k), None);
         self.shortcuts(&mut |s, a| {
-            if hit.is_none() && s.matches(k) {
+            if hit.is_none() && s.matches(&k) {
                 hit = Some(a.clone());
             }
         });

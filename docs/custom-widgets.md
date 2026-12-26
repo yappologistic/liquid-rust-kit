@@ -106,6 +106,39 @@ pointer passes through it with everything inside, and `cursor` which cursor to s
   each layer of glass *above other glass* costs another capture.
 - Use `Shortcut`/`KeyEvent` helpers: `cmd` means Command on macOS and Ctrl elsewhere.
 
+## Right to left
+
+Widgets are mirrored without doing anything. In a right-to-left interface `x` counts from
+the right edge of the window to the left, in `cx.bounds()`, in `place_child`, in the
+positions of events, in `cx.scene` and in the bounds of nodes for `AccessCx::child`. So a
+widget that draws its icon at `r.x` and the text after it has the icon at the right.
+`ArrowRight` is what the left arrow key sends, since it stands for "onwards". Three things
+are worth knowing:
+
+- **Text, images and paths** are moved but not turned round. Icons are turned round if
+  `Icon::is_directional` says so. Arcs, gradients and corners are mirrored.
+- **`cx.real_key(k)`** gives the key that was really pressed. Use it for shortcuts and for
+  moving through text. `cx.shortcut(..)` and `.shortcut(..)` do so already.
+- **What looks the same everywhere**, such as a clock or media controls, sets the direction
+  for itself and everything inside:
+
+```rust
+use liquid_rust::*;
+
+struct Clock;
+
+impl<S: 'static> Widget<S> for Clock {
+    type State = ();
+    fn env(&self, env: &mut Env) {
+        env.direction = LayoutDirection::LeftToRight;
+    }
+}
+```
+
+`cx.env().direction` tells which way it goes, for the rare case that something else depends
+on it. To test a widget, give the `Harness` `Settings { direction, ..Default::default() }`.
+`Found::rect`, clicks and screenshots are always in real window coordinates.
+
 ## Overlays
 
 Anything that floats above the interface, such as a menu or a sheet, is an overlay owned

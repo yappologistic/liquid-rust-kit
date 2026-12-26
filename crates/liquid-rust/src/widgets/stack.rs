@@ -294,20 +294,29 @@ impl<S: 'static> Widget<S> for Flow {
     type State = ();
     fn layout(&mut self, _: &mut (), cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         let (mut x, mut y, mut line_h, mut w) = (0f32, 0f32, 0f32, 0f32);
+        let mut line: Vec<(usize, f32)> = Vec::new();
+        // Children of different heights are centred on their line, as in a row.
+        let finish = |cx: &mut LayoutCx<S>, line: &mut Vec<(usize, f32)>, y: f32, h: f32| {
+            for (i, x) in line.drain(..) {
+                cx.place_child(i, pt(x, y + (h - cx.child_size(i).h) / 2.0));
+            }
+        };
         for i in 0..cx.child_count() {
             let s = cx.layout_child(i, Constraints::up_to(size(c.max.w, f32::INFINITY)));
             if cx.child_absent(i) {
                 continue;
             }
             if x > 0.0 && x + s.w > c.max.w + 0.01 {
+                finish(cx, &mut line, y, line_h);
                 y += line_h + self.gap;
                 (x, line_h) = (0.0, 0.0);
             }
-            cx.place_child(i, pt(x, y));
+            line.push((i, x));
             x += s.w + self.gap;
             line_h = line_h.max(s.h);
             w = w.max(x - self.gap);
         }
+        finish(cx, &mut line, y, line_h);
         c.clamp(size(w, y + line_h))
     }
 }
@@ -368,6 +377,46 @@ impl<S: 'static> Widget<S> for Grid {
             y += h + g;
         }
         c.clamp(size(w.max(0.0), (y - g).max(0.0)))
+    }
+}
+
+/// Columns of equal width for children of different heights, such as the cards of a
+/// dashboard. Each child goes where there is most room, so that no gaps remain. As many
+/// columns as fit with at least `min_width` each, but no more than there are children.
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { notes: Vec<String> }
+/// # fn view(app: &App) -> impl View<App> {
+/// masonry(240.0, 16.0, app.notes.iter().map(|n| card(text(n))))
+/// # }
+/// ```
+pub fn masonry<S: 'static>(min_width: f32, gap: f32, children: impl Children<S>) -> El<S> {
+    El::with_children(Masonry { min_width, gap }, children.into_children())
+}
+struct Masonry {
+    min_width: f32,
+    gap: f32,
+}
+impl<S: 'static> Widget<S> for Masonry {
+    type State = ();
+    fn layout(&mut self, _: &mut (), cx: &mut LayoutCx<S>, c: Constraints) -> Size {
+        let cells: Vec<usize> = (0..cx.child_count()).filter(|i| !cx.child_absent(*i)).collect();
+        let g = self.gap;
+        let w = if c.max.w.is_finite() { c.max.w } else { (self.min_width.max(80.0) + g) * cells.len() as f32 - g };
+        let fit = ((w + g) / (self.min_width + g).max(1.0)).floor().max(1.0) as usize;
+        let cols = fit.min(cells.len()).max(1);
+        let cell = ((w - g * (cols - 1) as f32) / cols as f32).max(0.0);
+        let mut ends = vec![0f32; cols];
+        for i in cells {
+            let h = cx.layout_child(i, Constraints::new(size(cell, 0.0), size(cell, f32::INFINITY))).h;
+            // Ties go to the first column, so that the first children form the first line.
+            let column = (0..cols).fold(0, |best, k| if ends[k] < ends[best] - 0.5 { k } else { best });
+            cx.place_child(i, pt(column as f32 * (cell + g), ends[column]));
+            ends[column] += h + g;
+        }
+        let h = ends.iter().fold(0f32, |a, b| a.max(*b)) - g;
+        c.clamp(size(w.max(0.0), h.max(0.0)))
     }
 }
 

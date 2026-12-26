@@ -7,11 +7,12 @@ use crate::view::wrap;
 use crate::widgets::badge::also;
 use crate::widgets::modifiers::{Cover, EnvMod};
 use crate::widgets::navigation::{BAR_HEIGHT, EDGE, Swipe, SwipeStep};
+use crate::widgets::window::{controls_lead, sidebar_strip};
 use crate::words::tr;
 use crate::{
     AccessCx, Action, Align, Animated, BadgeContent, Binding, BuildCx, Color, Constraints, Corners, Cursor, Cx, Decor,
     El, Event, EventCx, GlassKind, Icon, Id, LayoutCx, NamedKey, PaintCx, Point, PointerButton, PressState, Rect,
-    Shortcut, Size, Spring, TextOptions, View, Widget, column, key_of, pt, rect, scroll, size, window_drag_area,
+    Shortcut, Size, Spring, TextOptions, View, Widget, column, key_of, pt, rect, scroll, size,
 };
 
 /// Space between a panel and the edges of the window.
@@ -126,13 +127,10 @@ impl<S: 'static> SplitView<S> {
     /// Leaves room for the window buttons, in windows with an [integrated title
     /// bar](crate::App::integrated_title_bar): above the sidebar's content on macOS, and
     /// above the inspector elsewhere, where a [`Toolbar::window_bar`](crate::Toolbar::window_bar)
-    /// in [`full_bleed`](SplitView::full_bleed) content reaches across it.
+    /// in [`full_bleed`](SplitView::full_bleed) content reaches across it. In a
+    /// right-to-left interface it is the other way round.
     pub fn window_bar(mut self) -> Self {
         self.window_bar = true;
-        if cfg!(target_os = "macos") {
-            let bar = window_drag_area(().height(36.0).fill_width());
-            self.sidebar.content = column((bar, self.sidebar.content.flex(1.0))).gap(0.0).items(Align::Stretch).el();
-        }
         self
     }
 }
@@ -141,8 +139,15 @@ impl<S: 'static> View<S> for SplitView<S> {
         // The sidebar comes last, so that it lies above everything else.
         let panels = [self.inspector, Some(self.sidebar)];
         let SplitView { content, behind, full_bleed, window_bar, .. } = self;
-        let bar_above = window_bar && full_bleed && !cfg!(target_os = "macos");
-        El::new(SplitBox { panels, content: Some(content), behind, full_bleed, bar_above, sidebar_at: 0 })
+        El::new(SplitBox {
+            panels,
+            content: Some(content),
+            behind,
+            full_bleed,
+            window_bar,
+            bar_above: false,
+            sidebar_at: 0,
+        })
     }
 }
 
@@ -173,6 +178,7 @@ struct SplitBox<S: 'static> {
     content: Option<El<S>>,
     behind: Option<El<S>>,
     full_bleed: bool,
+    window_bar: bool,
     /// Whether the inspector stays below a toolbar.
     bar_above: bool,
     /// The index of the first part of the sidebar.
@@ -224,6 +230,8 @@ impl<S: 'static> Widget<S> for SplitBox<S> {
 
     fn build(&mut self, st: &mut SplitState, cx: &mut BuildCx<S>) {
         let mut parts = Vec::new();
+        let lead = controls_lead(cx.env());
+        self.bar_above = self.window_bar && self.full_bleed && !lead;
         for ((panel, shared), side) in self.panels.iter_mut().zip(&st.panels).zip(SIDES) {
             // After what is behind everything, the content and the parts so far.
             self.sidebar_at = 2 + parts.len();
@@ -231,7 +239,11 @@ impl<S: 'static> Widget<S> for SplitBox<S> {
                 shared.take();
                 continue;
             };
-            let content = std::mem::replace(&mut p.content, ().el());
+            let mut content = std::mem::replace(&mut p.content, ().el());
+            if self.window_bar && lead && side == Side::Leading {
+                let parts = (sidebar_strip(), content.flex(1.0));
+                content = column(parts).gap(0.0).items(Align::Stretch).el();
+            }
             let mut s = shared.borrow_mut();
             s.hold &= p.shown.value;
             let open = p.shown.value && !s.hold;

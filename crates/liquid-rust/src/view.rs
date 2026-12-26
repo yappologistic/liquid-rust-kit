@@ -19,6 +19,12 @@ use crate::{
 /// Implemented by [`El`], all built-in components, strings (as body text), `Option`
 /// (nothing if `None`) and `()`. Modifiers wrap the view, so their order matters:
 /// `.padding(8.0).background(c, 6.0)` pads inside the background.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` cannot be shown in an interface with the state `{S}`",
+    label = "not a view of `{S}`",
+    note = "numbers become text with `text(n.to_string())`",
+    note = "branches of different types become one with `.el()`"
+)]
 pub trait View<S: 'static>: Sized {
     fn el(self) -> El<S>;
 
@@ -158,6 +164,31 @@ pub trait View<S: 'static>: Sized {
     /// Useful for controls over a photo or video.
     fn appearance(self, a: crate::Appearance) -> El<S> {
         wrap(self, EnvMod(Rc::new(move |e| e.set_appearance(a))))
+    }
+    /// Which way everything inside the view runs. Set it for the whole app with
+    /// [`App::direction`](crate::App::direction) or [`Cx::set_direction`], and for single
+    /// views where they differ, such as playback controls, which look the same everywhere.
+    ///
+    /// Right to left means that rows start at the right, and that whatever is said to be at
+    /// the left is at the right and the other way round: insets, offsets, edges, corners and
+    /// also the arrow keys. Icons that point somewhere are turned round. Text in any language
+    /// reads as it always does.
+    ///
+    /// ```
+    /// # use liquid_rust::*;
+    /// # struct App;
+    /// # impl App { fn seek(&mut self, _: f32) {} fn play(&mut self) {} }
+    /// # fn view(app: &App) -> impl View<App> {
+    /// row((
+    ///     icon_button(icons::REWIND, "Back").on_press(|app: &mut App, _| app.seek(-10.0)),
+    ///     icon_button(icons::PLAY, "Play").on_press(|app: &mut App, _| app.play()),
+    ///     icon_button(icons::FAST_FORWARD, "Forward").on_press(|app: &mut App, _| app.seek(10.0)),
+    /// ))
+    /// .direction(LayoutDirection::LeftToRight)
+    /// # }
+    /// ```
+    fn direction(self, d: crate::LayoutDirection) -> El<S> {
+        wrap(self, EnvMod(Rc::new(move |e| e.direction = d)))
     }
     /// Colour of prominent controls inside the view.
     fn tint(self, c: Color) -> El<S> {
@@ -381,6 +412,12 @@ macro_rules! impl_view {
 
 /// A list of views: a tuple of up to sixteen, a `Vec`, an array, what `map` and
 /// `filter_map` of an iterator return, or a single view in a one-element tuple.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a list of views",
+    label = "expected several views",
+    note = "a single child needs a comma to become a list: `(child,)`",
+    note = "more than sixteen children go into nested tuples or a `Vec`: `vec![a.el(), b.el()]`"
+)]
 pub trait Children<S: 'static> {
     fn into_children(self) -> Vec<El<S>>;
 }
