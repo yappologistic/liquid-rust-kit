@@ -5,6 +5,7 @@ pub mod button;
 pub mod color_picker;
 pub mod date_picker;
 pub mod dialog;
+mod editing;
 pub mod list;
 pub mod menu;
 pub mod modifiers;

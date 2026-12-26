@@ -328,3 +328,47 @@ fn bindings_reach_nested_fields() {
     h.click_label("set");
     assert!(h.state.inner.v == 7 && h.state.saved);
 }
+
+/// Tall enough to need scrolling. A key press scrolls to a line near its end.
+struct Page;
+impl_view!(Page);
+impl<T: 'static> Widget<T> for Page {
+    type State = ();
+    fn layout(&mut self, _: &mut (), _: &mut LayoutCx<T>, c: Constraints) -> Size {
+        c.clamp(size(200.0, 2000.0))
+    }
+    fn event(&mut self, _: &mut (), cx: &mut EventCx<T>, e: &Event) {
+        if let Event::KeyDown(_) = e {
+            let line = rect(0.0, 1500.0, 10.0, 20.0);
+            cx.scroll_into_view(line);
+            cx.set_ime_area(Some(line.translate(cx.bounds().origin())));
+        }
+    }
+    fn access(&self, _: &(), cx: &AccessCx) -> Option<accesskit::Node> {
+        Some(cx.node(accesskit::Role::Document, "page"))
+    }
+    fn focusable(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn a_widget_can_ask_for_a_part_of_itself_to_be_visible() {
+    let mut h = harness(|_, _| scroll(Page).el());
+    h.key(NamedKey::Tab);
+    h.key(NamedKey::Enter);
+    h.settle();
+    let y = h.get("page").rect.y + 1500.0;
+    assert!(y > 0.0 && y + 20.0 < 300.0, "the line is at {y}");
+}
+
+#[test]
+fn text_input_ends_with_the_element_that_wanted_it() {
+    let mut h = harness(|s, _| if s.n == 0 { Page.el() } else { text("gone").el() });
+    h.key(NamedKey::Tab);
+    h.key(NamedKey::Enter);
+    assert!(h.ime_area().is_some());
+    h.state.n = 1;
+    h.resize(401.0, 300.0);
+    assert!(h.ime_area().is_none() && h.focused().is_none());
+}

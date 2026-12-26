@@ -493,6 +493,12 @@ macro_rules! common_cx {
                 let at = self.core.now + seconds;
                 self.core.wake_at = Some(self.core.wake_at.map_or(at, |w| w.min(at)));
             }
+            /// Tells the system where text is being edited, in window coordinates, so that
+            /// input method popups appear next to it. Call whenever the caret moves;
+            /// `None` ends text input.
+            pub fn set_ime_area(&mut self, r: Option<Rect>) {
+                self.core.ime_area = r;
+            }
             /// Access to app-level services such as the clipboard and windows.
             pub fn cx(&mut self) -> Cx<'_> {
                 Cx { core: self.core }
@@ -696,10 +702,11 @@ impl<S: 'static> EventCx<'_, S> {
     pub fn dismiss_overlay_chain(&mut self) {
         self.core.dismiss = Some((self.node.id, true));
     }
-    /// Tells the system where text is being edited so that input method popups appear
-    /// next to it. Call whenever the caret moves; `None` ends text input.
-    pub fn set_ime_area(&mut self, r: Option<Rect>) {
-        self.core.ime_area = r;
+    /// Asks scrollable ancestors to show `r`, given relative to this element, once the
+    /// interface is up to date again.
+    pub fn scroll_into_view(&mut self, r: Rect) {
+        self.core.reveal = Some((self.node.id, r));
+        self.request_frame();
     }
     pub fn child_count(&self) -> usize {
         self.children.len()

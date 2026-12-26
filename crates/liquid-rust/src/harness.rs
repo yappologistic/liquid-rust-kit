@@ -245,6 +245,10 @@ impl<S: 'static> Harness<S> {
     pub fn ime(&mut self, e: ImeEvent) {
         self.input(Input::Ime(e));
     }
+    /// Where text is being edited, as the system's input method is told.
+    pub fn ime_area(&self) -> Option<Rect> {
+        self.ui.core.ime_area
+    }
     pub fn clipboard(&mut self) -> Option<String> {
         self.ui.with_cx(|cx| cx.clipboard())
     }
