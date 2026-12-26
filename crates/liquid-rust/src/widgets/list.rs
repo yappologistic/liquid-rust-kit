@@ -11,6 +11,7 @@ use std::rc::Rc;
 use super::menu::{ContextMenu, menu, menu_item};
 use super::navigation::Lead;
 use super::scroll::{Refresh, Trace, catch_up, rubber, unrubber};
+use crate::el::Keep;
 use crate::fold::{fold, fold_char};
 use crate::{
     AccessCx, Action, Animated, BuildCx, Color, Constraints, Corners, Cx, El, Env, Event, EventCx, Icon, Id, Insets,
@@ -465,7 +466,7 @@ impl<S: 'static> View<S> for LazyList<S> {
         let top = self.inset.top;
         let mut e = El::new(ListBox { list: self, top, ready: false, actions: Vec::new() });
         // Rows that are removed stay for a moment to fade.
-        e.keep = true;
+        e.keep = Keep::Children;
         e
     }
 }

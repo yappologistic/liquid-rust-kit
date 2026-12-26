@@ -176,6 +176,10 @@ pub struct FrameStats {
     pub samples: u64,
     /// Pixels copied from one texture to another.
     pub copied: u64,
+    /// Glyphs and icons that the processor had to draw because they were new.
+    pub rasterized: usize,
+    /// Bytes of glyphs, icons and pictures that were sent to the graphics card.
+    pub uploaded: u64,
 }
 impl FrameStats {
     fn shade(&mut self, r: Rect, samples: u64) {

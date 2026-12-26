@@ -14,7 +14,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
-use crate::core::{Clipboard, Command, Cx, Input, Proxy, TouchPhase};
+use crate::core::{Clipboard, Command, Cx, Input, Proxy, TouchPhase, Work};
 use crate::event::{ImeEvent, Key, KeyEvent, Modifiers, NamedKey, PointerButton, Shortcut, WheelPhase};
 use crate::ui::{self, Ui, ViewCx};
 use crate::{
@@ -97,6 +97,7 @@ impl<S: 'static> Harness<S> {
     /// Creates a window of this size, for example a narrow one.
     pub fn with_size<V: View<S>>(state: S, w: f32, h: f32, view: impl Fn(&S, &ViewCx) -> V + 'static) -> Self {
         let (proxy, jobs) = Proxy::new(Arc::new(|| {}));
+        TEXT.with(|t| t.borrow_mut().shaped = 0);
         let ui = Ui::new(ui::erase(view), TEXT.with(Rc::clone), proxy, Clipboard::local());
         let mut h = Harness { state, ui, jobs, now: 0.0, size: Size::new(w, h), scale: 1.0, commands: Vec::new() };
         h.resize(w, h.size.h);
@@ -519,9 +520,27 @@ impl<S: 'static> Harness<S> {
             f(r, self.ui.scene(), size, self.scale, self.ui.background()).expect("rendering works")
         })
     }
+    /// How long the processor needed to prepare the last frame for the graphics card.
+    #[doc(hidden)]
+    pub fn preparing(&self) -> std::time::Duration {
+        RENDERER.with(|r| r.borrow().as_ref().map(|r| r.preparing()).unwrap_or_default())
+    }
     /// What the last rendered frame cost.
     pub fn stats(&self) -> FrameStats {
         RENDERER.with(|r| r.borrow().as_ref().map(|r| r.stats()).unwrap_or_default())
+    }
+    /// What the interface has done since the last call, to find out why something takes long.
+    /// The numbers are the same each time, unlike the times.
+    ///
+    /// ```
+    /// # use liquid_rust::*;
+    /// let rows = |n: &usize, _: &ViewCx| lazy_list(*n, |_, i| text(format!("Row {i}"))).el();
+    /// let mut h = Harness::new(1_000_000, rows);
+    /// assert!(h.work().built < 200);
+    /// ```
+    pub fn work(&mut self) -> Work {
+        let shaped = std::mem::take(&mut self.ui.core.text.borrow_mut().shaped);
+        Work { shaped, ..std::mem::take(&mut self.ui.core.work) }
     }
     /// Changes the app's state from outside and shows the result.
     pub fn update<R>(&mut self, f: impl FnOnce(&mut S) -> R) -> R {

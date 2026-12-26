@@ -1395,4 +1395,11 @@ fn styles_in_an_editor_follow_the_text() {
     h.input(Input::Ime(ImeEvent::Commit("".into())));
     h.settle();
     assert_eq!(heights(&h), now);
+    // The last ones leave nothing behind, and the first ones after that count again.
+    h.update(|s| s.text = s.text.replace('#', ""));
+    h.settle();
+    assert_eq!(heights(&h), [now[1]; 3]);
+    h.update(|s| s.text.insert(0, '#'));
+    h.settle();
+    assert_eq!(heights(&h), [now[0], now[1], now[1]]);
 }

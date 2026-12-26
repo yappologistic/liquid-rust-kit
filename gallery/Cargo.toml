@@ -9,3 +9,7 @@ publish = false
 
 [dependencies]
 liquid-rust.workspace = true
+
+[dev-dependencies]
+# For measuring what the processor does without drawing anything.
+wgpu = { workspace = true, features = ["noop"] }
