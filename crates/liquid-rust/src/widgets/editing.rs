@@ -471,6 +471,15 @@ impl EditState {
     fn deselect(&mut self) {
         self.place(self.caret.at, self.caret);
     }
+    /// Forgets what was true of the text before the user changed it.
+    fn changed(&mut self, now: f64) {
+        self.goal_x = None;
+        // A selection that is being made starts over from the caret.
+        if let Some(d) = &mut self.drag {
+            d.from = self.caret.at..self.caret.at;
+        }
+        self.touch(now);
+    }
     /// Shows a steady caret and keeps it in view.
     fn touch(&mut self, now: f64) {
         (self.blink_from, self.follow) = (now, true);
@@ -542,8 +551,7 @@ impl EditState {
         self.history.record(edit);
         let at = r.start + new.len();
         self.place(at, Caret::new(at));
-        self.goal_x = None;
-        self.touch(now);
+        self.changed(now);
         true
     }
     /// Replaces the selection with text the user typed, pasted or dictated.
@@ -714,8 +722,7 @@ impl EditState {
                 };
                 if let Some((anchor, caret)) = sel {
                     self.place(anchor, Caret::new(caret));
-                    self.goal_x = None;
-                    self.touch(now);
+                    self.changed(now);
                 }
                 sel.is_some()
             }

@@ -384,3 +384,32 @@ fn shortcuts_of_rows_that_were_scrolled_away_are_gone() {
     h.shortcut("cmd+1");
     assert_eq!(h.state.n, 1);
 }
+
+#[test]
+fn text_may_change_while_it_is_being_selected() {
+    let field = |s: &S, _: &ViewCx| text_field(bind!(s.text)).label("Name").width(300.0);
+    // By the app, such as when a message has been sent.
+    let mut h = Harness::new(S { text: "a line of text".into(), ..S::default() }, field);
+    let r = h.get("Name").rect;
+    h.move_to(pt(r.right() - 20.0, r.center().y));
+    h.press();
+    change(&mut h, |s| s.text = "é".into());
+    h.move_to(pt(r.x + 5.0, r.center().y));
+    h.release();
+    h.type_text("x");
+    assert_eq!(h.state.text, "x");
+
+    // By the user, with the other hand.
+    let mut h = Harness::new(S { text: "a line of text".into(), ..S::default() }, field);
+    let all = center(&h, "Name");
+    h.double_click(all);
+    h.move_to(pt(r.right() - 20.0, r.center().y));
+    h.press();
+    h.shortcut("cmd+a");
+    h.key(NamedKey::Backspace);
+    h.type_text("éé");
+    h.move_to(pt(r.x + 5.0, r.center().y));
+    h.release();
+    h.type_text("x");
+    assert_eq!(h.state.text, "x");
+}
