@@ -1017,11 +1017,12 @@ impl Renderer {
         loop {
             self.frame.clear();
             match self.encode(scene, w, h, scale, clear) {
-                Err(full) if self.atlas.make_room(&gpu.device, full) => {}
+                Err(full) if self.atlas.make_room(&gpu, full) => {}
                 _ => break,
             }
         }
-        self.atlas.end_frame();
+        let added = self.atlas.end_frame(&gpu.queue);
+        self.added = (added.0, self.added.1 + added.1);
         self.fit_pyramid();
 
         let window = rect(0.0, 0.0, w as f32, h as f32);
@@ -1495,7 +1496,7 @@ impl Renderer {
                 let near = is_near(r.w / rest.w);
                 let (drawn, scale) = if near { (rest.w, r.w / rest.w) } else { (r.w, 1.0) };
                 let size = (drawn * k * 4.0).round() / 4.0;
-                if let Some(e) = self.atlas.icon(&self.gpu.queue, data, size)? {
+                if let Some(e) = self.atlas.icon(data, size)? {
                     let snap = |v: f32, rest: f32| {
                         if near { v * k + sharpen(rest * k, 1.0, scale) } else { (v * k).round() }
                     };
@@ -1610,7 +1611,7 @@ impl Renderer {
                         embolden: syn.embolden(),
                         coords: coords.clone(),
                     };
-                    let Some(e) = self.atlas.glyph(&self.gpu.queue, key, font.data.data())? else { continue };
+                    let Some(e) = self.atlas.glyph(key, font.data.data())? else { continue };
                     let gr = rect(
                         ix + e.left as f32 * stretch,
                         y - e.top as f32 * stretch,
@@ -1768,6 +1769,37 @@ mod tests {
         assert_eq!(sizes(&r).1, 512, "none of the glyphs has colours");
     }
 
+    #[test]
+    fn what_stays_visible_is_not_drawn_again_when_room_is_made() {
+        let gpu = Gpu::headless().unwrap();
+        let (mut r, mut other) = (Renderer::new(&gpu), Renderer::new(&gpu));
+        let mut t = crate::TextSystem::new();
+        let mut line = |s: &mut Scene, text: &str, size: f32, y: f32| {
+            s.text(&t.layout(text, &crate::TextStyle::new(size, 400.0), Default::default()), pt(4.0, y), Color::BLACK);
+        };
+        let (mut moved, mut most) = (0, 0);
+        for i in 0..400 {
+            let mut s = Scene::new();
+            for n in 0..6 {
+                line(&mut s, "The quick brown fox jumps over the lazy dog", 20.0 + n as f32, 30.0 * n as f32);
+            }
+            let icon = crate::Icon { name: "corner", path: "M4 4h16v16z", view_box: 24 };
+            s.icon(icon, rect(300.0, 180.0, 24.0, 24.0), 2.0, Color::BLACK);
+            line(&mut s, "abcdef", 30.0 + i as f32 * 0.1, 180.0);
+            let before = r.atlas.generation;
+            let picture = r.render_to_image(&s, 600, 240, 1.0, Color::WHITE).unwrap();
+            if r.atlas.generation == before {
+                most = most.max(if i > 0 { r.stats().rasterized } else { 0 });
+                continue;
+            }
+            moved += 1;
+            assert!(r.stats().rasterized <= most, "{:?}", r.stats());
+            other.forget_frame();
+            let fresh = other.render_to_image(&s, 600, 240, 1.0, Color::WHITE).unwrap();
+            assert!(picture.data == fresh.data, "it looks different after moving");
+        }
+        assert!(moved > 0 && r.atlas.mask.size == 1024);
+    }
 
     /// Everything an app can put on the screen, at random places. Glass is always there.
     fn anything(rng: &mut impl FnMut(f32) -> f32, image: &Image, text: &Arc<crate::TextLayout>) -> Scene {
