@@ -314,14 +314,13 @@ pub(super) fn series_color(chosen: &[Color], env: &Env, i: usize) -> Color {
     if !chosen.is_empty() {
         return chosen[i % chosen.len()];
     }
-    let k = &env.theme.colors;
     let (hue, vivid, _) = env.tint.to_hsv();
     let differs = |c: &Color| {
         let d = (c.to_hsv().0 - hue).abs();
         vivid < 0.3 || d.min(360.0 - d) > 18.0
     };
-    let others = [k.blue, k.orange, k.purple, k.green, k.teal, k.pink];
-    let all: Vec<_> = std::iter::once(env.tint).chain(others.into_iter().filter(differs)).take(6).collect();
+    let others = env.theme.series().into_iter().filter(differs);
+    let all: Vec<_> = std::iter::once(env.tint).chain(others).take(6).collect();
     env.theme.mark_color(all[i % all.len()])
 }
 

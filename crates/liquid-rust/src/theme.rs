@@ -127,6 +127,25 @@ impl Theme {
         let ink = if self.is_dark() && self.increase_contrast { Color::BLACK } else { c.on_color() };
         (c.legible_on(ink, self.text_contrast()), ink)
     }
+    /// The colours of the series of a chart, in their order after the tint. They can be told
+    /// apart in this order, first and last included, also by people who are colour-blind, and
+    /// each has a contrast of 3 with a card.
+    pub(crate) fn series(&self) -> [Color; 6] {
+        let k = &self.colors;
+        if self.is_dark() {
+            return [k.blue, k.orange, k.teal, k.pink, k.purple, k.green];
+        }
+        // The usual ones are too pale for thin lines on white, and orange gets muddy when it
+        // is only made darker.
+        [
+            k.blue,
+            Color::hex(0xF06A00),
+            Color::hex(0x1598B4),
+            Color::hex(0xEA2A6C),
+            Color::hex(0x9540EA),
+            Color::hex(0x08A652),
+        ]
+    }
     /// `c` for the bars and lines of charts and other shapes that say something.
     pub(crate) fn mark_color(&self, c: Color) -> Color {
         c.legible_on(self.colors.surface, if self.increase_contrast { 4.5 } else { 3.0 })
@@ -453,6 +472,38 @@ mod tests {
                 for b in behind {
                     assert!(k.secondary_label.over(b).contrast(b) >= 4.5, "{:?} {b:?}", t.appearance);
                     assert!(k.tertiary_label.over(b).contrast(b) >= 3.0, "{:?} {b:?}", t.appearance);
+                }
+            }
+        }
+    }
+
+    /// The colour as somebody sees it whose eyes lack one of the three kinds of cones, in
+    /// OKLab. After Machado, Oliveira and Fernandes, 2009.
+    fn seen(c: Color, eyes: [[f32; 3]; 3]) -> [f32; 3] {
+        let linear = [c.r, c.g, c.b].map(|v| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) });
+        let times = |m: [[f32; 3]; 3], v: [f32; 3]| m.map(|r| r[0] * v[0] + r[1] * v[1] + r[2] * v[2]);
+        let cones = [[0.4122, 0.5363, 0.0514], [0.2119, 0.6807, 0.1074], [0.0883, 0.2817, 0.6300]];
+        let lab = [[0.2105, 0.7936, -0.0041], [1.9780, -2.4286, 0.4506], [0.0259, 0.7828, -0.8087]];
+        times(lab, times(cones, times(eyes, linear).map(|v| v.clamp(0.0, 1.0))).map(f32::cbrt))
+    }
+
+    #[test]
+    fn the_series_of_a_chart_can_be_told_apart_by_everybody() {
+        let eyes = [
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            [[0.152, 1.053, -0.205], [0.115, 0.786, 0.099], [-0.004, -0.048, 1.052]],
+            [[0.367, 0.861, -0.228], [0.280, 0.673, 0.047], [-0.012, 0.043, 0.969]],
+            [[1.256, -0.077, -0.179], [-0.078, 0.931, 0.148], [0.005, 0.691, 0.304]],
+        ];
+        for t in [Theme::light(), Theme::dark()] {
+            let all = t.series();
+            for (i, a) in all.into_iter().enumerate() {
+                assert!(a.contrast(t.colors.surface) >= 3.0, "{i}, {:?}", t.appearance);
+                let next = all[(i + 1) % all.len()];
+                for eye in eyes {
+                    let (a, b) = (seen(a, eye), seen(next, eye));
+                    let apart = (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f32>().sqrt();
+                    assert!(apart > 0.08, "{apart} between {i} and the next, {:?}", t.appearance);
                 }
             }
         }
