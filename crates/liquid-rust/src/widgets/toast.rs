@@ -10,7 +10,7 @@ use crate::words::tr;
 use crate::{
     AccessCx, Action, Align, Animated, BuildCx, Color, Constraints, ControlSize, Cx, Edge, El, Env, Event, EventCx,
     Glass, Icon, LayoutCx, Overlay, PaintCx, Placement, Point, PointerButton, Size, Spring, Theme, Transition, View,
-    Widget, button, column, icon, icon_button, icons, impl_view, pt, row, size, text,
+    WheelPhase, Widget, button, column, icon, icon_button, icons, impl_view, pt, row, size, text,
 };
 
 /// Toasts on screen at the same time. Others wait for their turn.
@@ -404,49 +404,73 @@ impl<S: 'static> Widget<S> for Pile<S> {
         }
     }
     fn event(&mut self, st: &mut PileState<S>, cx: &mut EventCx<S>, e: &Event) {
-        let outward = if self.edge == Edge::Top { -1.0 } else { 1.0 };
         match e {
             Event::PointerDown(p) => {
                 cx.stop();
-                let slot = (0..cx.child_count()).find(|i| cx.child_bounds(*i).contains(p.pos));
-                if let Some(slot) = slot.filter(|_| p.button == PointerButton::Primary) {
-                    let mut pull = st.slots[slot].pull.value();
-                    if pull.y * outward < 0.0 {
-                        pull.y = unrubber(pull.y, INWARD);
-                    }
-                    let trace = Trace::new(p.pos, cx.now());
-                    st.drag = Some(Swipe { slot, from: p.pos - pull, at: p.pos, trace });
+                if p.button == PointerButton::Primary && self.grab(st, cx, p.pos) {
                     cx.lock_pointer();
                 }
             }
-            Event::PointerMove(p) => {
-                let Some(d) = &mut st.drag else { return };
-                d.at = p.pos;
-                d.trace.add(p.pos, cx.now());
-                let mut pull = p.pos - d.from;
-                // It resists being pulled into the window.
-                if pull.y * outward < 0.0 {
-                    pull.y = rubber(pull.y, INWARD);
+            Event::PointerMove(p) => self.pull(st, cx, |_| p.pos),
+            Event::PointerUp(_) => self.let_go(st, cx, true),
+            Event::PointerCancel => self.let_go(st, cx, false),
+            // Two fingers on a trackpad push a toast aside. Up and down scrolls what is behind.
+            Event::Wheel(w) if w.precise && w.phase == WheelPhase::Began => {
+                if w.delta.x.abs() > w.delta.y.abs() && self.grab(st, cx, w.pos) {
+                    cx.stop();
                 }
-                st.slots[d.slot].pull.snap(pull);
-                cx.request_frame();
             }
-            Event::PointerUp(_) | Event::PointerCancel => {
-                let Some(d) = st.drag.take() else { return };
-                cx.request_frame();
-                let velocity = d.trace.velocity(cx.now());
-                let to = d.at - d.from + velocity * 0.12;
-                let sideways = to.x.abs() > 90.0;
-                let s = &mut st.slots[d.slot];
-                s.pull.set_velocity(velocity);
-                if matches!(e, Event::PointerUp(_)) && (sideways || to.y * outward > 34.0) {
-                    let way = if sideways { pt(to.x.signum(), 0.0) } else { pt(0.0, outward) };
-                    s.thrown = Some(s.pull.value() + way * 260.0);
-                    let id = s.id;
-                    cx.emit(&self.remover(id));
+            Event::Wheel(w) if w.precise && st.drag.is_some() => {
+                cx.stop();
+                match w.phase {
+                    WheelPhase::Ended => self.let_go(st, cx, true),
+                    _ => self.pull(st, cx, |at| at + pt(w.delta.x, 0.0)),
                 }
             }
             _ => {}
+        }
+    }
+}
+impl<S: 'static> Pile<S> {
+    fn outward(&self) -> f32 {
+        if self.edge == Edge::Top { -1.0 } else { 1.0 }
+    }
+    /// Takes hold of the toast at a position. Returns whether there is one.
+    fn grab(&self, st: &mut PileState<S>, cx: &mut EventCx<S>, at: Point) -> bool {
+        let Some(slot) = (0..cx.child_count()).find(|i| cx.child_bounds(*i).contains(at)) else { return false };
+        let mut pull = st.slots[slot].pull.value();
+        if pull.y * self.outward() < 0.0 {
+            pull.y = unrubber(pull.y, INWARD);
+        }
+        st.drag = Some(Swipe { slot, from: at - pull, at, trace: Trace::new(at, cx.now()) });
+        true
+    }
+    /// Moves the toast. `to` turns the last position of the pointer into the new one.
+    fn pull(&self, st: &mut PileState<S>, cx: &mut EventCx<S>, to: impl FnOnce(Point) -> Point) {
+        let Some(d) = &mut st.drag else { return };
+        d.at = to(d.at);
+        d.trace.add(d.at, cx.now());
+        let mut pull = d.at - d.from;
+        // It resists being pulled into the window.
+        if pull.y * self.outward() < 0.0 {
+            pull.y = rubber(pull.y, INWARD);
+        }
+        st.slots[d.slot].pull.snap(pull);
+        cx.request_frame();
+    }
+    fn let_go(&self, st: &mut PileState<S>, cx: &mut EventCx<S>, may_leave: bool) {
+        let Some(d) = st.drag.take() else { return };
+        cx.request_frame();
+        let velocity = d.trace.velocity(cx.now());
+        let to = d.at - d.from + velocity * 0.12;
+        let sideways = to.x.abs() > 90.0;
+        let s = &mut st.slots[d.slot];
+        s.pull.set_velocity(velocity);
+        if may_leave && (sideways || to.y * self.outward() > 34.0) {
+            let way = if sideways { pt(to.x.signum(), 0.0) } else { pt(0.0, self.outward()) };
+            s.thrown = Some(s.pull.value() + way * 260.0);
+            let id = s.id;
+            cx.emit(&self.remover(id));
         }
     }
 }

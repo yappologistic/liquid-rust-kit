@@ -858,6 +858,23 @@ fn toasts_can_be_answered_or_swiped_away() {
         h.settle();
         assert!(h.state.toasts.is_empty(), "{d:?}");
     }
+    // Two fingers on a trackpad, first too little and then enough.
+    h.state.toasts.push(undo());
+    refresh(&mut h);
+    h.settle();
+    h.move_to(h.get("Deleted").rect.center());
+    for (way, stays) in [(30.0, true), (160.0, false)] {
+        h.input(Input::Wheel { delta: Point::ZERO, precise: true, phase: WheelPhase::Began });
+        for _ in 0..20 {
+            h.input(Input::Wheel { delta: pt(way / 20.0, 0.1), precise: true, phase: WheelPhase::Moved });
+            h.step(1.0 / 120.0);
+        }
+        h.step(0.2);
+        h.input(Input::Wheel { delta: Point::ZERO, precise: true, phase: WheelPhase::Ended });
+        assert_eq!(!h.state.toasts.is_empty(), stays, "{way}");
+        h.run(0.5);
+    }
+    h.settle();
     h.state.toasts.push(toast("Working").persistent());
     refresh(&mut h);
     h.settle();
