@@ -144,17 +144,27 @@ pub struct App<S: 'static> {
     places: Option<PathBuf>,
 }
 
-#[derive(Debug)]
+/// Why an app could not run.
 pub enum AppError {
     /// The window system is not available.
     EventLoop(winit::error::EventLoopError),
     Window(String),
     Gpu(GpuError),
 }
+/// The same as `Display`, because this is what people see when `main` returns the error.
+impl std::fmt::Debug for AppError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self}")
+    }
+}
 impl std::fmt::Display for AppError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            AppError::EventLoop(e) => write!(f, "could not connect to the window system: {e}"),
+            AppError::EventLoop(e) => {
+                // It begins with a line of code in `winit`, which helps nobody.
+                let e = e.to_string();
+                write!(f, "could not connect to the window system: {}", e.rsplit(": ").next().unwrap_or(&e))
+            }
             AppError::Window(e) => write!(f, "could not open a window: {e}"),
             AppError::Gpu(e) => e.fmt(f),
         }
@@ -1432,6 +1442,14 @@ fn material(a: winit::window::WindowAttributes, _: Backdrop) -> winit::window::W
 mod tests {
     use super::*;
     use winit::keyboard::KeyCode;
+
+    #[test]
+    fn an_error_from_main_can_be_read() {
+        let e: Result<(), _> = Err(AppError::Window("the screen is full".into()));
+        assert_eq!(format!("{:?}", e.unwrap_err()), "could not open a window: the screen is full");
+        let e = AppError::EventLoop(winit::error::EventLoopError::ExitFailure(3));
+        assert!(format!("{e:?}").starts_with("could not connect to the window system: "));
+    }
 
     #[test]
     fn distant_timers_do_not_crash() {

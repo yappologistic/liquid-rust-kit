@@ -22,7 +22,7 @@ use crate::*;
     message = "`{Self}` is not a view",
     label = "cannot be shown",
     note = "numbers become text with `text(n.to_string())`",
-    note = "an iterator needs a container of its own: `column(items.iter().map(..))`",
+    note = "several views need a container: `row((a, b))` or `column(items.iter().map(..))`",
     note = "branches of different types become one with `.el()`",
     note = "views belong to one type of state, here `{S}`"
 )]
