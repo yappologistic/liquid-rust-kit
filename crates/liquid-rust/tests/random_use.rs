@@ -2,7 +2,6 @@
 
 use liquid_rust::*;
 
-mod monkey;
 #[allow(dead_code)]
 #[path = "../examples/controls.rs"]
 mod controls;
@@ -12,6 +11,7 @@ mod files;
 #[allow(dead_code)]
 #[path = "../examples/mail.rs"]
 mod mail;
+mod monkey;
 #[allow(dead_code)]
 #[path = "../examples/navigation.rs"]
 mod navigation;

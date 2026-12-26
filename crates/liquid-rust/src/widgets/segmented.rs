@@ -614,7 +614,9 @@ impl<S: 'static> Widget<S> for Rating<S> {
         let scale = self.scale();
         let v = scale.clamp(self.value.value as f64);
         let mut n = cx.node(Role::Slider, self.label.clone());
-        scale.describe(&mut n, v, format!("{} of {} stars", (v * 10.0).round() / 10.0, self.stars), self.is_editable());
+        let score = ((v * 10.0).round() / 10.0).to_string();
+        let text = tr("{score} of {most} stars").replace("{score}", &score).replace("{most}", &self.stars.to_string());
+        scale.describe(&mut n, v, text, self.is_editable());
         Some(n)
     }
     fn hit_test(&self) -> bool {

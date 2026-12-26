@@ -139,6 +139,8 @@ pub(crate) struct Core {
     /// A click that an element leaves to the ones around it.
     pub passed: Option<(Id, crate::PointerEvent)>,
     pub ime_area: Option<Rect>,
+    /// The input method has to forget what it was composing.
+    pub ime_restart: bool,
     /// Part of an element, relative to it, that should be scrolled into view.
     pub reveal: Option<(Id, Rect)>,
     /// When a button or key was last pressed.
@@ -194,6 +196,7 @@ impl Core {
             dismiss: None,
             passed: None,
             ime_area: None,
+            ime_restart: false,
             reveal: None,
             last_press: f64::NEG_INFINITY,
             cursor: Cursor::Default,

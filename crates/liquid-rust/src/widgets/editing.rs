@@ -544,8 +544,6 @@ impl EditState {
             return false;
         }
         let before = (self.anchor, self.caret.at);
-        // What a press in progress has selected is no longer there.
-        self.drag = None;
         self.doc.replace(r.clone(), new);
         let edit = Edit { at: r.start, removed, inserted: new.into(), before, kind, time: now, joined: false };
         self.history.record(edit);
@@ -714,7 +712,6 @@ impl EditState {
                 false
             }
             EditCommand::Undo | EditCommand::Redo => {
-                self.drag = None;
                 let doc = &mut self.doc;
                 let sel = match c {
                     EditCommand::Undo => self.history.undo(|r, s| doc.replace(r, s)),
@@ -879,6 +876,8 @@ impl EditState {
                 // Text that was being composed is not lost.
                 if let Some(p) = self.doc.preedit().cloned() {
                     self.doc.set_preedit(None);
+                    // The input method must not go on with it elsewhere.
+                    cx.core.ime_restart = true;
                     let changed = self.insert(o, &p.text, Kind::Single, now);
                     self.finish(cx, o, changed);
                 }

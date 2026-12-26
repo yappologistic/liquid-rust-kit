@@ -7,6 +7,7 @@ use std::rc::{Rc, Weak};
 use accesskit::{Action, Orientation, Role};
 
 use crate::widgets::toggle::{INSET, Knob, Slide, also, dim, is_drag, label_style};
+use crate::words::tr;
 use crate::{
     AccessCx, Animated, Binding, BuildCx, Constraints, Corners, Cx, El, Env, Event, EventCx, Icon, Key, KeyEvent,
     LayoutCx, NamedKey, OnChange, PaintCx, Point, PointerButton, PointerEvent, Rect, Scene, Size, Spring, TextOptions,
@@ -306,7 +307,7 @@ impl<S: 'static, T: NumericValue> View<S> for RangeSlider<S, T> {
             model: Rc::new(Model {
                 scale,
                 values: Cell::new([a.min(b), a.max(b)]),
-                labels: vec![name("minimum"), name("maximum")],
+                labels: vec![name(&tr("minimum")), name(&tr("maximum"))],
                 set: self.value.set.map(erase),
                 commit: self.commit.map(erase),
                 format: self.format,

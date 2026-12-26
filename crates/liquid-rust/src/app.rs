@@ -737,7 +737,11 @@ impl<S: 'static> Shell<S> {
             w.cursor = w.ui.core.cursor;
             w.window.set_cursor(w.cursor);
         }
-        if w.ime_area != w.ui.core.ime_area {
+        let restart = std::mem::take(&mut w.ui.core.ime_restart);
+        if restart {
+            w.window.set_ime_allowed(false);
+        }
+        if restart || w.ime_area != w.ui.core.ime_area {
             w.ime_area = w.ui.core.ime_area;
             w.window.set_ime_allowed(w.ime_area.is_some());
             if let Some(r) = w.ime_area {
@@ -1043,7 +1047,8 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
                     return;
                 }
                 let plain = event.key_without_modifiers();
-                let (key, mods) = shortcut_key(event.logical_key, plain, event.physical_key, w.mods);
+                let (key, mods) =
+                    shortcut_key(event.logical_key, plain, event.physical_key, w.mods, cfg!(target_os = "macos"));
                 let e = KeyEvent { key, text: event.text.map(|t| t.to_string()), mods, repeat: event.repeat };
                 Input::Key { event: e, pressed: event.state == ElementState::Pressed }
             }
@@ -1062,7 +1067,11 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
 
 /// Lets shortcuts work with every keyboard layout. `plain` is what the key gives without
 /// modifiers.
-fn shortcut_key(key: Key, plain: Key, physical: PhysicalKey, mods: Modifiers) -> (Key, Modifiers) {
+fn shortcut_key(key: Key, plain: Key, physical: PhysicalKey, mods: Modifiers, mac: bool) -> (Key, Modifiers) {
+    if mac && mods.alt && !mods.ctrl && !mods.meta && matches!(key, Key::Character(_)) {
+        // Option makes a special character of the key. As text it still counts.
+        return (plain, mods);
+    }
     if !(mods.meta || mods.ctrl && !mods.alt) {
         return (key, mods);
     }
@@ -1243,7 +1252,7 @@ mod tests {
     fn shortcuts_work_on_every_keyboard_layout() {
         let press = |c: &str, code, mods| {
             let key = Key::Character(c.into());
-            shortcut_key(key.clone(), key, PhysicalKey::Code(code), mods).0
+            shortcut_key(key.clone(), key, PhysicalKey::Code(code), mods, false).0
         };
         let ctrl = Modifiers { ctrl: true, ..Modifiers::NONE };
         let latin = |c: &str| Key::Character(c.into());
@@ -1254,10 +1263,15 @@ mod tests {
         assert_eq!(press("с", KeyCode::KeyC, Modifiers::NONE), latin("с"), "typing");
 
         let both = Modifiers { shift: true, ..ctrl };
-        let digit =
-            |c: &str, plain: &str, mods| shortcut_key(latin(c), latin(plain), PhysicalKey::Code(KeyCode::Digit1), mods);
+        let digit = |c: &str, plain: &str, mods| {
+            shortcut_key(latin(c), latin(plain), PhysicalKey::Code(KeyCode::Digit1), mods, false)
+        };
         assert_eq!(digit("!", "1", both), (latin("1"), both), "American");
         assert_eq!(digit("1", "&", both), (latin("1"), ctrl), "French");
         assert_eq!(digit("+", "=", both), (latin("+"), both));
+
+        let alt = Modifiers { alt: true, ..Modifiers::NONE };
+        let option = |mac| shortcut_key(latin("å"), latin("a"), PhysicalKey::Code(KeyCode::KeyA), alt, mac).0;
+        assert_eq!((option(true), option(false)), (latin("a"), latin("å")));
     }
 }

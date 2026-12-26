@@ -43,6 +43,9 @@ pub const BUILT_IN_WORDS: &[&str] = &[
     "Swatches",
     "Total",
     "Undo",
+    "maximum",
+    "minimum",
+    "{score} of {most} stars",
 ];
 
 type Translate = Box<dyn Fn(&str) -> Option<String>>;

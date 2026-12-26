@@ -661,6 +661,8 @@ impl<S: 'static> Ui<S> {
             | Input::FilesDropped(_)
             | Input::Access(_) => true,
             Input::Touch { phase, .. } => *phase != TouchPhase::Move,
+            // Lifting the fingers may carry out what a row was swiped to.
+            Input::Wheel { phase, .. } => *phase == WheelPhase::Ended,
             _ => false,
         };
         if acts {

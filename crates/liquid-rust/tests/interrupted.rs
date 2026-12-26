@@ -550,3 +550,17 @@ fn a_row_that_is_being_dragged_cannot_be_swiped() {
     h.settle();
     assert_eq!(h.get("row 3").rect, rest, "it was let go");
 }
+
+#[test]
+fn spoken_values_can_be_translated() {
+    translate(|w| match w {
+        "{score} of {most} stars" => Some("{most} yıldızdan {score}".into()),
+        "minimum" => Some("en az".into()),
+        _ => None,
+    });
+    let h = Harness::with_size((), 300.0, 200.0, |_: &(), _| {
+        column((rating(3.5).label("Score"), range_slider(0.0..=9.0, (2.0, 5.0)).label("Price"))).el()
+    });
+    assert_eq!(h.get("Score").value.as_deref(), Some("5 yıldızdan 3.5"));
+    assert!(h.exists("Price, en az") && h.exists("Price, maximum"));
+}
