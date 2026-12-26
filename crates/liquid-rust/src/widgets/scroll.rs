@@ -3,9 +3,10 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use super::progress::paint_pulled;
 use crate::{
-    AccessCx, Animated, Constraints, Edge, El, Event, EventCx, Insets, LayoutCx, PaintCx, Point, PointerButton, Rect,
-    Size, Spring, View, WheelPhase, Widget, pt, rect, size,
+    AccessCx, Action, Animated, Constraints, Cx, Edge, El, Event, EventCx, Insets, LayoutCx, PaintCx, Point,
+    PointerButton, Rect, Size, Spring, View, WheelPhase, Widget, pt, rect, size,
 };
 
 /// Makes content scrollable. Create one with [`scroll`].
@@ -18,6 +19,14 @@ pub struct Scroll<S: 'static> {
     bottom_fade: f32,
     indicators: bool,
     offset: Option<Rc<Cell<Point>>>,
+    pub(crate) refresh: Option<Refresh<S>>,
+}
+
+/// What pulling content down does.
+pub(crate) struct Refresh<S: 'static> {
+    /// It is being done.
+    pub active: bool,
+    pub run: Action<S>,
 }
 
 /// Scrolls vertically.
@@ -39,6 +48,7 @@ pub fn scroll<S: 'static>(child: impl View<S>) -> Scroll<S> {
         bottom_fade: 0.0,
         indicators: true,
         offset: None,
+        refresh: None,
     }
 }
 impl<S: 'static> Scroll<S> {
@@ -64,6 +74,27 @@ impl<S: 'static> Scroll<S> {
         (self.top_fade, self.bottom_fade) = (top, bottom);
         self
     }
+    /// Runs `f` when the user pulls the content down beyond its start, to load what is new.
+    /// A spinner stays above the content for as long as `refreshing` is `true`.
+    ///
+    /// ```
+    /// # use liquid_rust::*;
+    /// # struct App { news: Vec<String>, loading: bool }
+    /// # fn view(app: &App) -> impl View<App> {
+    /// scroll(column(app.news.iter().map(text))).on_refresh(app.loading, |app, cx| {
+    ///     app.loading = true;
+    ///     cx.spawn(|| vec!["Fresh".to_owned()], |app: &mut App, news, _| {
+    ///         (app.news, app.loading) = (news, false);
+    ///     });
+    /// })
+    /// # }
+    /// ```
+    ///
+    /// This takes a finger or a trackpad, so offer the same with a button or a menu.
+    pub fn on_refresh(mut self, refreshing: bool, f: impl Fn(&mut S, &mut Cx) + 'static) -> Self {
+        self.refresh = Some(Refresh { active: refreshing, run: Rc::new(f) });
+        self
+    }
     pub fn hide_indicators(mut self) -> Self {
         self.indicators = false;
         self
@@ -77,18 +108,20 @@ impl<S: 'static> Scroll<S> {
 }
 impl<S: 'static> View<S> for Scroll<S> {
     fn el(self) -> El<S> {
-        let Scroll { child, x, y, inset, top_fade, bottom_fade, indicators, offset } = self;
-        El::with_children(ScrollBox { x, y, inset, fades: (top_fade, bottom_fade), indicators, offset }, vec![child])
+        let Scroll { child, x, y, inset, top_fade, bottom_fade, indicators, offset, refresh } = self;
+        let fades = (top_fade, bottom_fade);
+        El::with_children(ScrollBox { x, y, inset, fades, indicators, offset, refresh }, vec![child])
     }
 }
 
-struct ScrollBox {
+struct ScrollBox<S: 'static> {
     x: bool,
     y: bool,
     inset: Insets,
     fades: (f32, f32),
     indicators: bool,
     offset: Option<Rc<Cell<Point>>>,
+    refresh: Option<Refresh<S>>,
 }
 
 // ---- physics -----------------------------------------------------------------
@@ -242,7 +275,16 @@ pub struct ScrollState {
     bar_hover: Option<bool>,
     drag: Option<(bool, f32)>,
     paging: Option<Paging>,
+    /// Pulling the content down does something, even if it is too short to scroll.
+    pulls: bool,
+    /// Space above the content for the spinner while that is being done.
+    gap: f32,
+    /// The gesture in progress has pulled far enough.
+    pulled: bool,
 }
+/// Height of the space above content for a spinner, and how far that has to be pulled.
+const GAP: f32 = 52.0;
+const PULL: f32 = 68.0;
 /// The pointer holds the track of an indicator, which scrolls towards it page by page.
 struct Paging {
     vertical: bool,
@@ -370,8 +412,39 @@ impl ScrollState {
             self.fit();
         }
     }
+    /// Makes room for a spinner above the content, or takes it away. What is visible stays
+    /// where it is, and then moves to its place by itself. Returns the height of that room.
+    pub(crate) fn set_refresh<S>(&mut self, r: Option<&Refresh<S>>) -> f32 {
+        self.pulls = r.is_some();
+        let gap = if r.is_some_and(|r| r.active) { GAP } else { 0.0 };
+        if gap != self.gap {
+            self.shift(gap - self.gap);
+            self.gap = gap;
+            self.flinging |= !self.held && self.offset.y < 0.0;
+        }
+        gap
+    }
+    /// Whether the last event has pulled the content down far enough to refresh it.
+    pub(crate) fn takes_pull(&mut self) -> bool {
+        let far = self.pulls && self.held && self.gap == 0.0 && self.offset.y < -PULL;
+        far && !std::mem::replace(&mut self.pulled, true)
+    }
+    /// Draws the spinner above the content. `top` is where the content starts at rest.
+    pub(crate) fn paint_refresh<S: 'static>(&self, cx: &mut PaintCx<S>, top: f32) {
+        let above = self.gap - self.position() as f32;
+        if !self.pulls || above <= 0.0 {
+            return;
+        }
+        let r = cx.bounds();
+        let at = pt(r.center().x, r.y + top + above.min(GAP) - GAP / 2.0);
+        // It turns until it is out of sight.
+        let turns = self.gap > 0.0 || self.pulled;
+        cx.scene.push_opacity(((above - 14.0) / 24.0).clamp(0.0, 1.0));
+        paint_pulled(cx, Rect::from_center_size(at, size(24.0, 24.0)), (!turns).then_some(above / PULL));
+        cx.scene.pop_opacity();
+    }
     fn fit(&mut self) {
-        if self.max_offset() == Point::ZERO {
+        if self.max_offset() == Point::ZERO && !self.pulls {
             // There is nothing left to scroll, so whatever was going on is over.
             (self.glide, self.flinging, self.held) = (None, false, false);
         }
@@ -387,7 +460,7 @@ impl ScrollState {
     /// it should go to an outer scrollable.
     pub fn wheel(&mut self, e: &crate::WheelEvent, x: bool, y: bool, now: f64) -> bool {
         let m = self.max_offset();
-        let (x, y) = (x && m.x > 0.0, y && m.y > 0.0);
+        let (x, y) = (x && m.x > 0.0, y && (m.y > 0.0 || self.pulls));
         if !x && !y {
             // There may have been more when the fingers came down.
             if std::mem::take(&mut self.held) {
@@ -409,7 +482,8 @@ impl ScrollState {
             let across = known && x != y && if x { d.y.abs() > d.x.abs() } else { d.x.abs() > d.y.abs() };
             let (d, off, max) = if vertical { (d.y, self.offset.y, m.y) } else { (d.x, self.offset.x, m.x) };
             // What is around may go on where this one ends.
-            let at_end = known && (d < 0.0 && off.abs() < 0.5 || d > 0.0 && (off - max).abs() < 0.5);
+            let pulls = vertical && self.pulls;
+            let at_end = known && (d < 0.0 && off.abs() < 0.5 && !pulls || d > 0.0 && (off - max).abs() < 0.5);
             let still_across = !known && self.across_at == Some(now);
             self.across_at = across.then_some(now);
             self.declined = across || at_end || still_across;
@@ -430,6 +504,7 @@ impl ScrollState {
                 self.lock = Lock::new(d).filter(|_| x && y);
                 (self.held, self.flinging, self.glide) = (true, false, None);
                 (self.velocity, self.last_wheel, self.spent) = (Point::ZERO, now, false);
+                self.pulled = false;
                 true
             }
             WheelPhase::Ended => {
@@ -743,14 +818,15 @@ impl ScrollState {
     }
 }
 
-impl ScrollBox {
+impl<S: 'static> ScrollBox<S> {
     fn place(&self, st: &ScrollState) -> Point {
-        pt(self.inset.left - st.offset.x, self.inset.top - st.offset.y)
+        pt(self.inset.left - st.offset.x, self.inset.top + st.gap - st.offset.y)
     }
 }
-impl<S: 'static> Widget<S> for ScrollBox {
+impl<S: 'static> Widget<S> for ScrollBox<S> {
     type State = ScrollState;
     fn layout(&mut self, st: &mut ScrollState, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
+        let gap = st.set_refresh(self.refresh.as_ref());
         let (iw, ih) = (self.inset.horizontal(), self.inset.vertical());
         let inner = Constraints::new(
             size(
@@ -763,7 +839,7 @@ impl<S: 'static> Widget<S> for ScrollBox {
             ),
         );
         let s = cx.layout_child(0, inner);
-        let content = size(s.w + iw, s.h + ih);
+        let content = size(s.w + iw, s.h + ih + gap);
         let own = c.clamp(content);
         // Stacks measure with unlimited space first. The position must survive that, so it
         // is only made valid once the final size is known, in `paint`.
@@ -777,7 +853,7 @@ impl<S: 'static> Widget<S> for ScrollBox {
             cx.request_frame();
         }
         if let Some(o) = &self.offset {
-            o.set(st.offset);
+            o.set(st.offset - pt(0.0, st.gap));
         }
         let r = cx.bounds();
         // Whole device pixels keep text sharp while it rests.
@@ -786,6 +862,7 @@ impl<S: 'static> Widget<S> for ScrollBox {
         cx.place_child(0, pt((p.x * k).round() / k, (p.y * k).round() / k));
         cx.scene.push_clip(r, 0.0);
         cx.paint_children();
+        st.paint_refresh(cx, self.inset.top);
         cx.scene.pop_clip();
         st.paint_fades(cx, r, self.fades);
         if self.indicators {
@@ -799,6 +876,9 @@ impl<S: 'static> Widget<S> for ScrollBox {
                 if st.wheel(w, self.x, self.y, cx.now()) {
                     cx.request_frame();
                     cx.stop();
+                }
+                if let Some(r) = self.refresh.as_ref().filter(|_| st.takes_pull()) {
+                    cx.emit(&r.run);
                 }
             }
             Event::ScrollIntoView(target) if !target.is_empty() => {
@@ -822,6 +902,9 @@ impl<S: 'static> Widget<S> for ScrollBox {
         n.set_scroll_y(st.offset.y as f64);
         n.set_scroll_y_min(0.0);
         n.set_scroll_y_max(m.y as f64);
+        if self.refresh.as_ref().is_some_and(|r| r.active) {
+            n.set_busy();
+        }
         Some(n)
     }
     fn hit_test(&self) -> bool {

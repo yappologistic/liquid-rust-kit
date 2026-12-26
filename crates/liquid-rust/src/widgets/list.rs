@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use super::menu::{ContextMenu, menu, menu_item};
 use super::navigation::Lead;
-use super::scroll::{Trace, catch_up, rubber, unrubber};
+use super::scroll::{Refresh, Trace, catch_up, rubber, unrubber};
 use crate::{
     AccessCx, Action, Animated, BuildCx, Color, Constraints, Corners, Cx, El, Env, Event, EventCx, Icon, Id, Insets,
     KeyEvent, LayoutCx, Modifiers, NamedKey, OnChange, PaintCx, Point, PointerButton, PointerEvent, Rect, ScrollState,
@@ -61,6 +61,7 @@ pub struct LazyList<S: 'static> {
     on_reorder: Option<OnChange<S, Reorder>>,
     on_delete: Option<Action<S>>,
     on_end: Option<Action<S>>,
+    pub(crate) refresh: Option<Refresh<S>>,
     swipe: Option<PerRow<S, Vec<SwipeAction<S>>>>,
     handle: Option<ListHandle>,
     /// What a page shows above the rows.
@@ -258,6 +259,7 @@ impl<S: 'static> LazyList<S> {
             on_reorder: None,
             on_delete: None,
             on_end: None,
+            refresh: None,
             swipe: None,
             handle: None,
             lead: None,
@@ -354,6 +356,12 @@ impl<S: 'static> LazyList<S> {
         self.on_end = Some(Rc::new(f));
         self
     }
+    /// Runs `f` when the user pulls the list down beyond its first row. See
+    /// [`Scroll::on_refresh`](crate::Scroll::on_refresh).
+    pub fn on_refresh(mut self, refreshing: bool, f: impl Fn(&mut S, &mut Cx) + 'static) -> Self {
+        self.refresh = Some(Refresh { active: refreshing, run: Rc::new(f) });
+        self
+    }
     /// Actions that appear when a row is swiped to the left on a touch screen or
     /// trackpad. Swiping all the way runs the first one. For everyone who cannot swipe, a
     /// right click and the menu key offer them in a menu, unless the row has a
@@ -396,7 +404,8 @@ impl<S: 'static> LazyList<S> {
 }
 impl<S: 'static> View<S> for LazyList<S> {
     fn el(self) -> El<S> {
-        let mut e = El::new(ListBox { list: self, ready: false, actions: Vec::new() });
+        let top = self.inset.top;
+        let mut e = El::new(ListBox { list: self, top, ready: false, actions: Vec::new() });
         // Rows that are removed stay for a moment to fade.
         e.keep = true;
         e
@@ -490,6 +499,8 @@ fn swipe_menu<S: 'static>(row: El<S>, actions: Vec<SwipeAction<S>>) -> El<S> {
 
 struct ListBox<S: 'static> {
     list: LazyList<S>,
+    /// Where the first row starts when there is no spinner above it.
+    top: f32,
     /// Whether rows have been created since the last rebuild.
     ready: bool,
     /// Actions of the row that is being swiped.
@@ -728,7 +739,7 @@ impl ListState {
 impl<S: 'static> ListBox<S> {
     /// The scroll indicators also go along a title that scrolls.
     fn bar_inset(&self) -> Insets {
-        Insets { top: self.list.lead.as_ref().map_or(self.list.inset.top, Lead::base), ..self.list.inset }
+        Insets { top: self.list.lead.as_ref().map_or(self.top, Lead::base), ..self.list.inset }
     }
     fn interactive(&self) -> bool {
         self.list.picker.is_some() || self.list.on_activate.is_some()
@@ -1624,8 +1635,9 @@ impl<S: 'static> Widget<S> for ListBox<S> {
     fn layout(&mut self, st: &mut ListState, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         st.scroll.tick(cx.now());
         if let Some(l) = &self.list.lead {
-            self.list.inset.top = l.top();
+            self.top = l.top();
         }
+        self.list.inset.top = self.top + st.scroll.set_refresh(self.list.refresh.as_ref());
         let old_count = st.heights.len();
         let old_start = st.start;
         if cx.is_disabled() {
@@ -1800,8 +1812,9 @@ impl<S: 'static> Widget<S> for ListBox<S> {
         let header = if cx.env().on_glass { self.list.header.min(r.h) } else { 0.0 };
         cx.scene.push_clip(rect(r.x, r.y + header, r.w, r.h - header), 0.0);
         if let Some(l) = &self.list.lead {
-            l.paint(cx, at);
+            l.paint(cx, at - (inset.top - self.top) as f64);
         }
+        st.scroll.paint_refresh(cx, self.bar_inset().top);
         self.paint_gone(st, cx, at, x);
         let mut on_top = None;
         let (mut first, mut last) = (None, 0);
@@ -1882,6 +1895,9 @@ impl<S: 'static> Widget<S> for ListBox<S> {
                     cx.request_frame();
                     cx.stop();
                 }
+                if let Some(r) = self.list.refresh.as_ref().filter(|_| st.scroll.takes_pull()) {
+                    cx.emit(&r.run);
+                }
             }
             Event::ScrollIntoView(t) if !t.is_empty() && !cx.is_own_place(*t) => {
                 let y = (t.y - r.y) as f64;
@@ -1942,6 +1958,9 @@ impl<S: 'static> Widget<S> for ListBox<S> {
         n.set_scroll_y(st.scroll.position());
         n.set_scroll_y_min(0.0);
         n.set_scroll_y_max(self.max_position(st, st.scroll.viewport.h));
+        if self.list.refresh.as_ref().is_some_and(|r| r.active) {
+            n.set_busy();
+        }
         Some(n)
     }
     fn hit_test(&self) -> bool {

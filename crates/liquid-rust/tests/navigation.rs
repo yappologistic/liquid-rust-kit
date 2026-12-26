@@ -144,7 +144,7 @@ fn two_fingers(h: &mut Harness<S>, way: f32, seconds: f32) {
     let n = (seconds * 120.0) as i32;
     let mut send = |phase, x: f32| {
         h.input(Input::Wheel { delta: pt(x, if x != 0.0 { 0.2 } else { 0.0 }), precise: true, phase });
-        h.run(1.0 / 120.0);
+        h.step(1.0 / 120.0);
     };
     send(WheelPhase::Began, 0.0);
     (0..n).for_each(|_| send(WheelPhase::Moved, way / n as f32));
@@ -158,7 +158,7 @@ fn two_fingers_on_a_trackpad_go_back() {
     h.input(Input::Wheel { delta: Point::ZERO, precise: true, phase: WheelPhase::Began });
     for _ in 0..10 {
         h.input(Input::Wheel { delta: pt(10.0, 0.0), precise: true, phase: WheelPhase::Moved });
-        h.run(1.0 / 120.0);
+        h.step(1.0 / 120.0);
     }
     assert_eq!(h.get("p2 1").rect.x, 120.0, "the page moves with the fingers");
     h.run(0.3);
@@ -173,7 +173,7 @@ fn two_fingers_on_a_trackpad_go_back() {
     assert_eq!(h.state.path, [1]);
     h.input(Input::Wheel { delta: pt(9.0, 0.0), precise: true, phase: WheelPhase::Began });
     for i in 0..60 {
-        h.run(1.0 / 120.0);
+        h.step(1.0 / 120.0);
         h.input(Input::Wheel { delta: pt(9.0 * 0.95f32.powi(i), 0.0), precise: true, phase: WheelPhase::Moved });
     }
     h.input(Input::Wheel { delta: Point::ZERO, precise: true, phase: WheelPhase::Ended });

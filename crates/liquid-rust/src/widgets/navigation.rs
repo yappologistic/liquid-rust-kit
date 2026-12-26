@@ -8,7 +8,7 @@ use std::rc::Rc;
 use crate::view::wrap;
 use crate::widgets::badge::also;
 use crate::widgets::modifiers::{Cover, EnvMod, Padding};
-use crate::widgets::scroll::{Trace, catch_up};
+use crate::widgets::scroll::{Refresh, Trace, catch_up};
 use crate::widgets::toggle::INERTIA;
 use crate::widgets::window::controls_lead;
 use crate::words::tr;
@@ -497,6 +497,7 @@ pub struct PageView<S: 'static> {
     body: Body<S>,
     pinned: Option<El<S>>,
     margin: f32,
+    refresh: Option<Refresh<S>>,
 }
 
 /// A page whose content scrolls beneath a floating [`toolbar`]. The title starts out
@@ -516,7 +517,7 @@ pub struct PageView<S: 'static> {
 /// # }
 /// ```
 pub fn scroll_page<S: 'static>(toolbar: impl Into<Toolbar<S>>, content: impl View<S>) -> PageView<S> {
-    PageView { toolbar: toolbar.into(), body: Body::Scroll(content.el()), pinned: None, margin: 20.0 }
+    PageView { toolbar: toolbar.into(), body: Body::Scroll(content.el()), pinned: None, margin: 20.0, refresh: None }
 }
 /// Like [`scroll_page`], for a [`lazy_list`](crate::lazy_list()), which scrolls by itself.
 /// Its rows pass beneath the toolbar, and beneath the tab bar of a [`tab_view`].
@@ -531,7 +532,7 @@ pub fn scroll_page<S: 'static>(toolbar: impl Into<Toolbar<S>>, content: impl Vie
 /// # }
 /// ```
 pub fn list_page<S: 'static>(toolbar: impl Into<Toolbar<S>>, list: LazyList<S>) -> PageView<S> {
-    PageView { toolbar: toolbar.into(), body: Body::List(Box::new(list)), pinned: None, margin: 0.0 }
+    PageView { toolbar: toolbar.into(), body: Body::List(Box::new(list)), pinned: None, margin: 0.0, refresh: None }
 }
 /// A page whose content takes up exactly the space below the [`toolbar`], for content
 /// that scrolls by itself or not at all.
@@ -544,13 +545,19 @@ pub fn list_page<S: 'static>(toolbar: impl Into<Toolbar<S>>, list: LazyList<S>) 
 /// # }
 /// ```
 pub fn fixed_page<S: 'static>(toolbar: impl Into<Toolbar<S>>, content: impl View<S>) -> PageView<S> {
-    PageView { toolbar: toolbar.into(), body: Body::Fixed(content.el()), pinned: None, margin: 0.0 }
+    PageView { toolbar: toolbar.into(), body: Body::Fixed(content.el()), pinned: None, margin: 0.0, refresh: None }
 }
 impl<S: 'static> PageView<S> {
     /// Space at both sides of the content. The default is 20, or 0 for a [`fixed_page`]
     /// or [`list_page`].
     pub fn margin(mut self, m: f32) -> Self {
         self.margin = m;
+        self
+    }
+    /// Runs `f` when the user pulls the page down. See
+    /// [`Scroll::on_refresh`](crate::Scroll::on_refresh). A [`fixed_page`] cannot be pulled.
+    pub fn on_refresh(mut self, refreshing: bool, f: impl Fn(&mut S, &mut Cx) + 'static) -> Self {
+        self.refresh = Some(Refresh { active: refreshing, run: Rc::new(f) });
         self
     }
     /// A single line of controls beneath the title that stays in view while the content
@@ -602,7 +609,7 @@ impl<S: 'static> PageBox<S> {
 impl<S: 'static> Widget<S> for PageBox<S> {
     type State = PageState;
     fn build(&mut self, st: &mut PageState, cx: &mut BuildCx<S>) {
-        let Some(PageView { mut toolbar, body, pinned, margin }) = self.page.take() else { return };
+        let Some(PageView { mut toolbar, body, pinned, margin, refresh }) = self.page.take() else { return };
         let area = cx.env().safe_area;
         // Beneath another bar this is not the top of the window.
         toolbar.window_bar &= area.top == 0.0;
@@ -630,11 +637,12 @@ impl<S: 'static> Widget<S> for PageBox<S> {
                     parts.push(View::<S>::height((), extra));
                 }
                 parts.push(without_safe_area(content));
-                scroll(column(parts).gap(0.0).items(Align::Stretch))
+                let mut page = scroll(column(parts).gap(0.0).items(Align::Stretch))
                     .content_inset((top, margin, area.bottom + 20.0, left))
                     .edge_fade(fades.0, fades.1)
-                    .offset_into(st.offset.clone())
-                    .el()
+                    .offset_into(st.offset.clone());
+                page.refresh = refresh;
+                page.el()
             }
             Body::Fixed(content) => {
                 let inset = Insets::new(top + extra, margin, area.bottom, left);
@@ -648,6 +656,9 @@ impl<S: 'static> Widget<S> for PageBox<S> {
                     bottom: area.bottom + 12.0 + given.bottom,
                     left: left + given.left,
                 });
+                if refresh.is_some() {
+                    list.refresh = refresh;
+                }
                 if self.collapses {
                     // The list draws the title, and this speaks for it.
                     hidden = Some(El::new(LargeTitle { painted: false, ..title.clone() }));

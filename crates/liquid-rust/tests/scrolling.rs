@@ -447,3 +447,103 @@ fn the_track_of_an_indicator_turns_pages_and_the_indicator_can_be_dragged() {
     h.run(2.0);
     assert_eq!(bar(&h), None);
 }
+
+// ---- pulling down to refresh -------------------------------------------------
+
+#[derive(Default)]
+struct News {
+    items: Vec<u32>,
+    loading: bool,
+    asked: usize,
+}
+fn ask(s: &mut News, _: &mut Cx) {
+    (s.loading, s.asked) = (true, s.asked + 1);
+}
+/// The same content as a scroll view, a list, and a page with a title above a list.
+fn news(kind: usize, n: u32) -> Harness<News> {
+    let s = News { items: (0..n).collect(), ..News::default() };
+    let mut h = Harness::with_size(s, 300.0, 500.0, move |s: &News, _| {
+        let row = |s: &News, i: usize| button(format!("story {}", s.items[i])).fill_width().height(50.0);
+        let list = lazy_list(s.items.len(), row).row_key(|s: &News, i| s.items[i]);
+        match kind {
+            0 => {
+                let rows: Vec<_> = (0..s.items.len()).map(|i| row(s, i)).collect();
+                scroll(column(rows).gap(0.0)).on_refresh(s.loading, ask).fill().el()
+            }
+            1 => list.on_refresh(s.loading, ask).fill().el(),
+            _ => list_page("News", list).on_refresh(s.loading, ask).el(),
+        }
+    });
+    h.settle();
+    h
+}
+
+#[test]
+fn pulling_down_refreshes_once_and_makes_room_for_a_spinner() {
+    // With a few rows, which would not scroll, and with many.
+    for (kind, n) in [(0, 3), (0, 40), (1, 3), (1, 40), (2, 3), (2, 40)] {
+        let mut h = news(kind, n);
+        let top = |h: &Harness<News>| h.get("story 0").rect.y;
+        let rest = top(&h);
+        let finger = |h: &mut Harness<News>, phase, y: f32| {
+            h.input(Input::Touch { id: 1, phase, pos: pt(150.0, y) });
+            h.step(1.0 / 120.0);
+        };
+        // Not far enough.
+        h.swipe(pt(150.0, 120.0), pt(150.0, 200.0), 0.4);
+        h.settle();
+        assert_eq!((h.state.asked, top(&h)), (0, rest), "{kind} {n}");
+
+        finger(&mut h, TouchPhase::Down, 120.0);
+        let mut before = rest;
+        for i in 0..80 {
+            finger(&mut h, TouchPhase::Move, 120.0 + i as f32 * 3.0);
+            let now = top(&h);
+            assert!((-0.1..4.0).contains(&(now - before)), "{kind} {n}: {before} to {now} is not smooth");
+            before = now;
+        }
+        assert_eq!((h.state.asked, h.state.loading), (1, true), "{kind} {n}");
+        finger(&mut h, TouchPhase::Up, 357.0);
+        h.run(1.5);
+        assert_eq!(top(&h), rest + 52.0, "{kind} {n}: it waits below the spinner");
+        // The new rows arrive.
+        h.update(|s| s.loading = false);
+        assert!(top(&h) > rest + 40.0, "{kind} {n}: it goes back softly");
+        h.settle();
+        assert_eq!((top(&h), h.state.asked), (rest, 1), "{kind} {n}");
+    }
+}
+
+#[test]
+fn refreshing_does_not_move_what_is_being_read() {
+    for kind in 0..3 {
+        let mut h = news(kind, 60);
+        h.wheel(pt(150.0, 250.0), -600.0);
+        h.settle();
+        let y = h.get("story 15").rect.y;
+        for loading in [true, false] {
+            h.update(|s| s.loading = loading);
+            assert_eq!(h.get("story 15").rect.y, y, "{kind}");
+            h.settle();
+            assert_eq!(h.get("story 15").rect.y, y, "{kind}");
+        }
+    }
+}
+
+#[test]
+fn a_spinner_appears_while_pulling() {
+    let mut h = news(2, 40);
+    h.input(Input::Touch { id: 1, phase: TouchPhase::Down, pos: pt(150.0, 150.0) });
+    for i in 0..30 {
+        h.input(Input::Touch { id: 1, phase: TouchPhase::Move, pos: pt(150.0, 150.0 + i as f32 * 3.0) });
+        h.step(1.0 / 120.0);
+    }
+    h.screenshot("refresh_pulling");
+    for i in 30..90 {
+        h.input(Input::Touch { id: 1, phase: TouchPhase::Move, pos: pt(150.0, 150.0 + i as f32 * 3.0) });
+        h.step(1.0 / 120.0);
+    }
+    h.input(Input::Touch { id: 1, phase: TouchPhase::Up, pos: pt(150.0, 417.0) });
+    h.run(1.0);
+    h.screenshot("refresh_waiting");
+}
