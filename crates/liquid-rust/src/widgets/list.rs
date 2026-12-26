@@ -1366,7 +1366,7 @@ impl<S: 'static> ListBox<S> {
     fn pointer_down(&mut self, st: &mut ListState, cx: &mut EventCx<S>, p: &PointerEvent) {
         let r = cx.bounds();
         if let Some(s) = &mut st.swipe {
-            let row = st.rows.iter().find(|r| r.key == s.key).map(|w| rect(r.x, r.y + w.drawn, r.w, w.h));
+            let row = st.rows.iter().find(|r| r.key == s.key).map(|w| rect(r.x, r.y + w.drawn + w.lead, r.w, w.own()));
             s.pressed = row.and_then(|row| s.buttons(row, self.actions.len()).position(|b| b.contains(p.pos)));
             if s.pressed.is_none() {
                 s.raw = 0.0;
