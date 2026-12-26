@@ -715,6 +715,28 @@ fn a_sheet_forgets_the_finger_when_the_window_becomes_wide() {
 }
 
 #[test]
+fn suggestions_stay_with_what_is_chosen_and_go_with_the_focus() {
+    let mut h = harness(|s, _| {
+        let options: Vec<_> = s.rows.iter().map(|i| format!("City {i}")).collect();
+        text_field(bind!(s.text)).label("City").suggestions_as_given(options).el().disabled(s.off)
+    });
+    h.click_label("City");
+    h.key(NamedKey::ArrowDown);
+    h.key(NamedKey::ArrowDown);
+    change(&mut h, |s| s.rows.insert(0, 77));
+    h.key(NamedKey::Enter);
+    assert_eq!(h.state.text, "City 0");
+    h.frame();
+    h.key(NamedKey::ArrowDown);
+    assert!(h.exists("City 77"));
+    for off in [true, false] {
+        change(&mut h, |s| s.off = off);
+        h.settle();
+        assert!(!h.exists("City 77"), "{off}");
+    }
+}
+
+#[test]
 fn what_is_in_use_when_another_tab_opens_has_been_let_go_on_return() {
     let mut h = harness(|s, _| {
         let field = text_field(bind!(s.text)).label("Name");

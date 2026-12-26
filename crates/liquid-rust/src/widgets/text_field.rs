@@ -249,6 +249,9 @@ impl<S: 'static> Field<S> {
     }
     /// Lets the suggestions see an event first. Returns whether that was all there is to it.
     fn suggest(&self, st: &mut FieldState, cx: &mut EventCx<S>, e: &Event) -> bool {
+        if *e == Event::FocusOut {
+            st.suggesting.close(cx);
+        }
         if self.0.suggestions.is_none() || !self.0.ed.is_editable() || cx.is_disabled() {
             return false;
         }
@@ -258,10 +261,6 @@ impl<S: 'static> Field<S> {
             Event::OverlayDismissed(suggestions::OVERLAY) => {
                 st.suggesting.close(cx);
                 true
-            }
-            Event::FocusOut => {
-                st.suggesting.close(cx);
-                false
             }
             _ => false,
         };
@@ -278,7 +277,9 @@ impl<S: 'static> Widget<S> for Field<S> {
         st.edit.sync(&self.0.ed.value, st.cleared.take(), cx.now());
         st.edit.show_overlays(cx, &self.0.ed);
         let owner = cx.id();
-        if let Some(s) = self.0.suggestions.as_ref().filter(|_| self.0.ed.is_editable()) {
+        if !self.0.ed.is_editable() || cx.is_disabled() {
+            st.suggesting.forget();
+        } else if let Some(s) = &self.0.suggestions {
             let label = if self.0.ed.label.is_empty() { &self.0.ed.placeholder } else { &self.0.ed.label };
             st.suggesting.show(cx, s, st.edit.text(), label, self.choose(st));
             if !self.0.search {

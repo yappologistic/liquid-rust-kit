@@ -48,7 +48,7 @@ impl Default for Suggesting {
             active: Cell::new(None),
             offered: RefCell::default(),
             rows: RefCell::default(),
-            closed: Cell::new(f64::NEG_INFINITY),
+            closed: Cell::new(f64::NAN),
         }
     }
 }
@@ -95,15 +95,24 @@ impl Suggesting {
         self.set_open(cx, !text.trim().is_empty());
     }
     pub fn close<S: 'static>(&self, cx: &mut EventCx<S>) {
-        self.closed.set(cx.now());
+        if self.is_open() {
+            self.closed.set(cx.now());
+        }
         self.set_open(cx, false);
+    }
+    /// Closes the panel because the field can no longer be used.
+    pub fn forget(&self) {
+        self.open.set(false);
     }
     /// Shows everything there is, or closes the panel.
     pub fn toggle<S: 'static>(&self, cx: &mut EventCx<S>) {
-        // The same click has just closed it.
-        if self.is_open() || self.closed.get() >= cx.core.last_press {
+        // The press of the same click has just closed it.
+        if self.is_open() || self.closed.get() == cx.core.last_press {
             return self.close(cx);
         }
+        self.show_all(cx);
+    }
+    fn show_all<S: 'static>(&self, cx: &mut EventCx<S>) {
         self.all.set(true);
         self.set_open(cx, true);
     }
@@ -115,7 +124,7 @@ impl Suggesting {
         let (n, active) = (self.offered.borrow().len(), self.active.get());
         let open = self.is_open();
         if k.is(NamedKey::ArrowDown) && !open {
-            self.toggle(cx);
+            self.show_all(cx);
             return true;
         }
         if !open {
@@ -165,7 +174,9 @@ impl Suggesting {
                 offered.clear();
             }
         }
-        self.active.set(self.active.get().filter(|i| *i < offered.len()));
+        // The app may offer others while the user is choosing.
+        let active = self.active.get().and_then(|i| self.offered.borrow().get(i).cloned());
+        self.active.set(active.and_then(|t| offered.iter().position(|o| *o == t)));
         let any = !offered.is_empty();
         *self.offered.borrow_mut() = offered;
         if any {
