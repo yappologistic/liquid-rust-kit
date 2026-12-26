@@ -315,7 +315,7 @@ impl<S: 'static> Harness<S> {
     ///         let pictures = FileDialog::new().filter("Pictures", ["png"]);
     ///         cx.pick_file(pictures, |app: &mut String, path, _| *app = path.display().to_string());
     ///     };
-    ///     column((button("Open…").on_press(open), text(app)))
+    ///     column((button("Open…").on_press(open), text(app))).el()
     /// }
     ///
     /// let mut h = Harness::new(String::new(), view);
