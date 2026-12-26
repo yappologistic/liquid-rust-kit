@@ -18,7 +18,7 @@ use winit::monitor::MonitorHandle;
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 use winit::window::{Fullscreen, ResizeDirection, Window, WindowId};
 
-use crate::core::{Clipboard, Command, Cx, Input, Proxy, TouchPhase, mistake};
+use crate::core::{Clipboard, Command, Cx, Input, Jobs, Proxy, TouchPhase, mistake};
 use crate::event::{ImeEvent, Key, KeyEvent, Modifiers, PointerButton, WheelPhase};
 use crate::places::{Place, Places};
 use crate::ui::{self, Ui, ViewCx, ViewFn};
@@ -121,7 +121,6 @@ impl Identity {
     }
 }
 
-type Job<S> = Box<dyn FnOnce(&mut S, &mut Cx) + Send>;
 type Start<S> = Box<dyn FnOnce(&mut S, &mut Cx)>;
 type MayClose<S> = Rc<dyn Fn(&mut S, &mut Cx) -> bool>;
 type Quit<S> = Box<dyn FnOnce(&mut S)>;
@@ -421,6 +420,7 @@ impl<S: 'static> App<S> {
             clipboard: Clipboard::system(),
             proxy,
             jobs,
+            more_jobs: false,
             wake,
             epoch: Instant::now(),
             turn: Turn::default(),
@@ -442,6 +442,10 @@ impl<S: 'static> App<S> {
         shell.error.map_or(Ok(()), Err)
     }
 }
+
+/// How many seconds updates from other threads may take before windows are drawn and the user
+/// is listened to again.
+const JOB_TIME: f64 = 0.008;
 
 enum UserEvent {
     Wake,
@@ -640,7 +644,9 @@ struct Shell<S: 'static> {
     system_news: Receiver<SystemSettings>,
     clipboard: Clipboard,
     proxy: Proxy<S>,
-    jobs: Receiver<Job<S>>,
+    jobs: Jobs<S>,
+    /// Whether there were more of them than there was time for.
+    more_jobs: bool,
     wake: EventLoopProxy<UserEvent>,
     epoch: Instant,
     turn: Turn,
@@ -1198,6 +1204,8 @@ impl<S: 'static> Shell<S> {
                         self.fail(el, e);
                     }
                 }
+                Command::OpenUrl(url) => crate::links::open(&url),
+                Command::RevealFile(path) => crate::links::reveal(&path),
                 Command::Settings(s) => {
                     self.settings = s.clone();
                     for w in self.windows.values_mut() {
@@ -1208,6 +1216,12 @@ impl<S: 'static> Shell<S> {
                 }
                 Command::Quit => el.exit(),
             }
+        }
+        if !closing
+            && let Some(w) = self.windows.get_mut(&id)
+            && let Some((dialog, chosen)) = w.ui.core.asking.next.take()
+        {
+            crate::files::ask(&w.window, dialog, chosen);
         }
         closing
     }
@@ -1235,7 +1249,13 @@ impl<S: 'static> Shell<S> {
         let main = self.windows.get_mut(&id).filter(|w| w.name.is_none());
         if let (Some(w), Some(may_close)) = (main, self.may_close.clone()) {
             let state = &mut self.state;
+            let active = w.ui.core.window_active;
+            // What it says may depend on what is just being typed.
+            let focus = w.ui.leave(state, now);
             let may = w.ui.with_cx(now, |cx| may_close(state, cx));
+            if !may {
+                w.ui.stay(state, now, focus, active);
+            }
             self.obey(el, id);
             self.refresh(|_| true);
             if !may {
@@ -1314,6 +1334,12 @@ impl<S: 'static> Shell<S> {
 
     fn close(&mut self, el: &ActiveEventLoop, id: WindowId) {
         self.remember(id);
+        let now = self.now();
+        if let Some(w) = self.windows.get_mut(&id) {
+            w.ui.leave(&mut self.state, now);
+            self.obey(el, id);
+            self.refresh(|other| other != id);
+        }
         let Some(old) = self.windows.remove(&id) else { return };
         match self.windows.values_mut().next() {
             // Timers belong to the app, whichever window they were started from.
@@ -1376,14 +1402,22 @@ impl<S: 'static> Shell<S> {
     fn run_jobs(&mut self, el: &ActiveEventLoop) {
         // The main window if it is open, so that its title and the like can be changed.
         let id = self.windows.iter().min_by_key(|(_, w)| w.name.is_some()).map(|(id, _)| *id);
-        let (Some(id), now) = (id, self.now()) else { return };
+        let now = self.now();
+        // They only wake the app once, so without a window they have to be remembered.
+        self.more_jobs = id.is_none();
+        let Some(id) = id else { return };
         let mut any = false;
         while let Some(w) = self.windows.get_mut(&id)
-            && let Ok(j) = self.jobs.try_recv()
+            && let Some(j) = self.jobs.next()
         {
             let state = &mut self.state;
             w.ui.with_cx(now, |cx| j(state, cx));
             any = true;
+            // A busy thread can send them faster than they are done.
+            if self.now() > now + JOB_TIME {
+                self.more_jobs = true;
+                break;
+            }
         }
         if any {
             self.refresh(|_| true);
@@ -1504,6 +1538,9 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
 
     fn new_events(&mut self, el: &ActiveEventLoop, cause: StartCause) {
         self.turn.begin(self.now());
+        if self.more_jobs {
+            self.run_jobs(el);
+        }
         if !matches!(cause, StartCause::ResumeTimeReached { .. }) {
             return;
         }
@@ -1524,8 +1561,12 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
 
     fn exiting(&mut self, _: &ActiveEventLoop) {
         let ids: Vec<_> = self.windows.keys().copied().collect();
+        let now = self.now();
         for id in ids {
             self.remember(id);
+            if let Some(w) = self.windows.get_mut(&id) {
+                w.ui.leave(&mut self.state, now);
+            }
         }
         if let Some(quit) = self.quit.take() {
             quit(&mut self.state);
@@ -1571,6 +1612,7 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
         let next = windows.flat_map(|w| [w.next_wake(), w.strokes.ends_at()]).flatten().chain(self.exit_after);
         let next = next.reduce(f64::min);
         el.set_control_flow(match next {
+            _ if self.more_jobs && !self.windows.is_empty() => ControlFlow::Poll,
             Some(t) => wait_until(self.epoch, t),
             None => ControlFlow::Wait,
         });
@@ -2002,6 +2044,68 @@ mod tests {
         assert_eq!(second_after(0.6, 0.0, 0.4), 1);
         assert_eq!(second_after(0.6, 0.5, 0.4), 2);
         assert_eq!(second_after(0.6, 0.0, 0.9), 2, "the user may want more time");
+    }
+
+    #[test]
+    fn closing_a_window_ends_what_is_being_typed() {
+        use crate::{Color, Date, Harness, NamedKey, View, bind, color_panel, column, date_picker};
+        type Edited = (Date, Color);
+        let start = (Date::new(2026, 3, 4).unwrap(), Color::hex(0x336699));
+        let view =
+            |app: &Edited, _: &ViewCx| column((date_picker(bind!(app.0)).label("Day"), color_panel(bind!(app.1)))).el();
+        let close = |h: &mut Harness<Edited>| {
+            let now = h.now();
+            h.ui.leave(&mut h.state, now);
+        };
+        let mut h = Harness::with_size(start, 400.0, 700.0, view);
+        h.click_label("Day");
+        h.key(NamedKey::End);
+        h.type_text("31");
+        close(&mut h);
+        assert_eq!(h.state.0, Date::new(2031, 3, 4).unwrap());
+        h.click_label("Hex code");
+        h.type_text("f00");
+        close(&mut h);
+        assert_eq!(h.state.1, Color::hex(0xff0000));
+    }
+
+    #[test]
+    fn a_window_may_close_after_the_app_has_removed_what_has_the_focus() {
+        use crate::{Harness, View, column, text_field};
+        let view = |rows: &Vec<String>, _: &ViewCx| {
+            let field = |i: usize| {
+                let b = crate::Binding::new(rows[i].clone(), move |r: &mut Vec<String>, t, _| r[i] = t);
+                text_field(b).label(format!("Row {i}")).on_focus_change(move |r: &mut Vec<String>, _, _| r[i].push('.'))
+            };
+            column((0..rows.len()).map(field).collect::<Vec<_>>()).el()
+        };
+        let mut h = Harness::with_size(vec![String::new(); 2], 400.0, 300.0, view);
+        h.click_label("Row 1");
+        assert_eq!(h.state[1], ".");
+        // As a callback does right before it closes the window.
+        h.state.pop();
+        h.ui.invalidate();
+        h.ui.leave(&mut h.state, 0.1);
+        assert_eq!(h.state, [""]);
+    }
+
+    #[test]
+    fn updates_wake_the_interface_once_until_it_has_looked() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let woken = Arc::new(AtomicU32::new(0));
+        let count = woken.clone();
+        let wake = move || {
+            count.fetch_add(1, Ordering::SeqCst);
+        };
+        let (proxy, jobs) = Proxy::<u32>::new(Arc::new(wake));
+        for _ in 0..1000 {
+            proxy.update(|n, _| *n += 1);
+        }
+        assert_eq!(woken.load(Ordering::SeqCst), 1);
+        assert_eq!(std::iter::from_fn(|| jobs.next()).count(), 1000);
+        proxy.update(|n, _| *n += 1);
+        assert_eq!(woken.load(Ordering::SeqCst), 2);
+        assert!(jobs.next().is_some() && jobs.next().is_none());
     }
 
     #[test]

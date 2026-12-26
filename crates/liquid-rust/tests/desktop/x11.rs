@@ -13,6 +13,7 @@ use x11rb::protocol::xproto::{
 use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
 
+use crate::portal::Portal;
 use crate::running::{Key, Running, Seen, until};
 
 x11rb::atom_manager! {
@@ -36,6 +37,7 @@ pub struct Desktop {
     root: Window,
     atoms: Atoms,
     held: Vec<Key>,
+    portal: Option<Portal>,
 }
 
 /// Accents that are typed before the letter.
@@ -47,7 +49,7 @@ impl Desktop {
         let root = conn.setup().roots[screen].root;
         let atoms = Atoms::new(&conn).unwrap().reply().unwrap();
         conn.xtest_get_version(2, 2).unwrap().reply().expect("the XTEST extension");
-        let desk = Desktop { conn, root, atoms, held: Vec::new() };
+        let desk = Desktop { conn, root, atoms, held: Vec::new(), portal: Portal::open() };
         let manager = || desk.property(root, desk.atoms._NET_SUPPORTING_WM_CHECK).first().copied();
         until("a window manager", manager).unwrap();
         desk
@@ -132,6 +134,7 @@ impl Desktop {
             Key::AltGr => 0xfe03,
             Key::Meta => 0xffeb,
             Key::Escape => 0xff1b,
+            Key::Enter => 0xff0d,
             Key::F4 => 0xffc1,
         };
         let (code, _) = self.find_key(keysym).unwrap_or_else(|| panic!("no key for {k:?}"));
@@ -239,6 +242,20 @@ impl Desktop {
         None
     }
     pub fn choose_first(&mut self) {}
+    /// What the user will do with a dialog for files, which the portal of this test answers.
+    pub fn will_choose(&mut self, file: Option<&str>) {
+        if let Some(p) = &self.portal {
+            p.will_choose(file);
+        }
+    }
+    /// Why dialogs for files cannot be tried.
+    pub fn without_dialogs(&self) -> Option<&str> {
+        self.portal.is_none().then_some("there is no D-Bus session, or it has a portal of its own")
+    }
+    /// What a dialog has been asked for, where the system says so.
+    pub fn dialogs(&self) -> Vec<String> {
+        self.portal.as_ref().map(|p| p.asked()).unwrap_or_default()
+    }
     pub fn has_menus(&self) -> bool {
         self.property(self.root, self.atoms._NET_SUPPORTED).contains(&self.atoms._GTK_SHOW_WINDOW_MENU)
     }

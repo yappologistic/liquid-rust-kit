@@ -10,10 +10,12 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
+use foldhash::HashSet;
+
 use crate::core::{Clipboard, Command, Core, Cx, Input, LocalJob, Proxy, TouchPhase};
 use crate::el::{Constraints, El, Id, Shared};
 use crate::event::*;
-use crate::overlay::{self, Entry, Placement, Transition};
+use crate::overlay::{self, Entry, Flight, Placement, Transition};
 use crate::wheel::{NOTCH, zoom};
 use crate::widgets::editing::Edits;
 use crate::widgets::scroll::Trace;
@@ -139,6 +141,8 @@ pub(crate) struct Ui<S: 'static> {
     /// Shortcuts with the overlay they were declared in, if any.
     /// The overlay and the element they belong to come first.
     shortcuts: Vec<(Option<Id>, Id, Shortcut, crate::Action<S>)>,
+    /// How many there have to be before it is worth looking for those that are gone.
+    many_shortcuts: usize,
     rebuilt: bool,
     /// The tab order before the last rebuild, and what was next to the focus in it if the
     /// focused element is gone since then.
@@ -175,6 +179,8 @@ pub(crate) struct Ui<S: 'static> {
     old_look: Option<OldLook>,
     /// What was clicked last, where it was, and when.
     clicked: Option<(Id, Rect, f64)>,
+    /// The panel that was pressed on its way, where, and how it was drawn then.
+    held: Option<(Id, Point, Flight)>,
     /// Everything the last frame was painted for that no element is told about.
     painted_in: Option<Circumstances>,
     /// Panes of the window that F6 has left, and what had the focus in them.
@@ -190,6 +196,7 @@ impl<S: 'static> Ui<S> {
             overlays: Vec::new(),
             shared: Shared::default(),
             shortcuts: Vec::new(),
+            many_shortcuts: 0,
             rebuilt: false,
             tab_order: Vec::new(),
             tab_from: None,
@@ -212,6 +219,7 @@ impl<S: 'static> Ui<S> {
             theme: Rc::new(Theme::light()),
             chosen_by: None,
             old_look: None,
+            held: None,
             clicked: None,
             painted_in: None,
             left_panes: Vec::new(),
@@ -223,6 +231,24 @@ impl<S: 'static> Ui<S> {
     /// Whether something is on its way to where it will rest.
     pub fn is_moving(&self) -> bool {
         self.core.frame || self.core.rebuild || self.core.relayout || self.core.layout_moves
+    }
+    /// Ends what the user is in the middle of, such as typing a date or dragging a slider,
+    /// because the window is about to close. Returns what had the focus.
+    pub fn leave(&mut self, app: &mut S, now: f64) -> Option<Id> {
+        // What closes the window has often changed something before.
+        self.core.now = now;
+        self.catch_up(app);
+        self.input(app, now, Input::WindowActive(false));
+        self.catch_up(app);
+        let focus = self.core.focus;
+        self.core.set_focus(None, false);
+        self.flush(app);
+        focus
+    }
+    /// Goes on after [`Ui::leave`], because the window stays.
+    pub fn stay(&mut self, app: &mut S, now: f64, focus: Option<Id>, active: bool) {
+        self.core.set_focus(focus, self.core.focus_visible);
+        self.input(app, now, Input::WindowActive(active));
     }
     /// When the next frame is due if nothing else happens.
     pub fn next_wake(&self) -> Option<f64> {
@@ -465,6 +491,13 @@ impl<S: 'static> Ui<S> {
         }
         self.dismiss_overlays(old);
         self.shared.states.clear();
+        if self.shortcuts.len() > self.many_shortcuts.max(200) {
+            // Most may be of rows that were scrolled away.
+            let mut there = HashSet::default();
+            self.trees().for_each(|t| t.each_id(&mut |id| there.extend([id])));
+            self.shortcuts.retain(|s| there.contains(&s.1));
+            self.many_shortcuts = self.shortcuts.len() * 2;
+        }
         self.shared.old_shortcuts.clear();
         self.note_own_edits();
         // Those that were added in the meantime are for the next layout.
@@ -493,9 +526,9 @@ impl<S: 'static> Ui<S> {
             let reopened = prev.as_ref().is_some_and(|p| p.leaving);
             let fresh = prev.is_none() || reopened;
             let opened = prev.as_ref().filter(|_| !fresh).map_or(newest + 1, |p| p.opened);
-            let (presence, flows, restore_focus, source) = match prev {
-                Some(p) => (p.presence, p.flows, p.restore_focus, p.source),
-                None => (Animated::new(0.0), None, None, self.asked()),
+            let (presence, flows, flight, restore_focus, source) = match prev {
+                Some(p) => (p.presence, p.flows, p.flight, p.restore_focus, p.source),
+                None => (Animated::new(0.0), None, Some(Flight::AHEAD), None, self.asked()),
             };
             self.overlays.push(Entry {
                 id,
@@ -509,6 +542,7 @@ impl<S: 'static> Ui<S> {
                 from: Rect::ZERO,
                 source,
                 flows,
+                flight,
                 restore_focus,
                 fresh,
                 opened,
@@ -586,7 +620,7 @@ impl<S: 'static> Ui<S> {
         if let Placement::AnchoredTo { rect, .. } = o.spec.placement {
             return Some(rect);
         }
-        let r = self.rect_of(o.owner)?;
+        let r = self.place_of(o.owner)?;
         Some(if o.env.direction.is_rtl() { r.mirrored(self.core.window.w) } else { r })
     }
     /// Scrolling moves what a panel belongs to without a new layout.
@@ -601,7 +635,7 @@ impl<S: 'static> Ui<S> {
     }
     fn place_overlay(&mut self, i: usize, anchor: Rect) {
         let win = self.core.window;
-        let owner = self.rect_of(self.overlays[i].owner);
+        let owner = self.place_of(self.overlays[i].owner);
         let o = &mut self.overlays[i];
         let placement = match o.spec.placement {
             Placement::Edge(Edge::Bottom, d) if o.spec.above_tabs => Placement::Edge(Edge::Bottom, d + self.core.tabs),
@@ -736,6 +770,7 @@ impl<S: 'static> Ui<S> {
         for i in 0..self.overlays.len() {
             self.follow_owner(i);
             let (o, core, scene) = (&mut self.overlays[i], &mut self.core, &mut self.scene);
+            o.flight = None;
             let target = if o.leaving { 0.0 } else { 1.0 };
             // Without motion, everything fades where it is.
             let transition = match o.spec.transition {
@@ -781,6 +816,10 @@ impl<S: 'static> Ui<S> {
                 }
             };
             let transformed = (scale - 1.0).abs() > 1.0e-4 || offset != Point::ZERO;
+            if transformed || alpha < 1.0 || o.leaving {
+                let f = Flight { scale, anchor: pivot, offset, seen: alpha, ..Flight::AHEAD };
+                o.flight = Some(Flight { shape: f.drawn(r), ..f });
+            }
             if transformed {
                 scene.push_transform(scale, pivot, offset);
             }
@@ -816,8 +855,27 @@ impl<S: 'static> Ui<S> {
     fn find(&self, id: Id) -> Option<&El<S>> {
         self.trees().find_map(|t| t.find(id))
     }
+    /// Where an element is drawn.
     fn rect_of(&self, id: Id) -> Option<Rect> {
+        let r = self.place_of(id)?;
+        Some(self.locate(id).map_or(r, |at| self.drawn(at.0, r)))
+    }
+    /// Where the layout has an element. It is drawn elsewhere while a panel is on its way.
+    fn place_of(&self, id: Id) -> Option<Rect> {
         self.find(id).map(|e| e.node.window_rect())
+    }
+    /// How a layer is drawn, unless everything on it is where the layout has it.
+    fn flight(&self, l: Layer) -> Option<Flight> {
+        match l {
+            Layer::Root => None,
+            Layer::Overlay(i) => self.overlays.get(i)?.flight,
+        }
+    }
+    fn drawn(&self, l: Layer, r: Rect) -> Rect {
+        self.flight(l).map_or(r, |f| f.drawn(r))
+    }
+    fn laid_out(&self, l: Layer, p: Point) -> Point {
+        self.flight(l).map_or(p, |f| f.laid_out(p))
     }
     fn locate(&self, id: Id) -> Option<(Layer, Vec<usize>)> {
         let mut path = Vec::new();
@@ -853,26 +911,71 @@ impl<S: 'static> Ui<S> {
     /// Everything at `p`, topmost first.
     fn hits(&self, p: Point) -> Vec<(Layer, Vec<usize>)> {
         let mut out = Vec::new();
-        for l in self.reachable() {
-            if let Some(t) = self.tree(l) {
-                t.hits(p, self.core.pointer_is_touch, &mut Vec::new(), &mut |path| {
-                    out.push((l, path.to_vec()));
-                    false
-                });
-            }
-        }
+        self.look_at(p, |l, path| {
+            out.push((l, path.to_vec()));
+            false
+        });
         out
     }
     /// What is on top at `p`.
     fn hit(&self, p: Point) -> Option<(Layer, Vec<usize>)> {
-        self.reachable().into_iter().find_map(|l| {
-            let mut path = Vec::new();
-            let found = self.tree(l)?.hits(p, self.core.pointer_is_touch, &mut path, &mut |_| true);
-            found.then_some((l, path))
-        })
+        let mut top = None;
+        self.look_at(p, |l, path| {
+            top = Some((l, path.to_vec()));
+            true
+        });
+        top
+    }
+    /// Goes through what is drawn at `p`, topmost first, until `found` returns `true`.
+    fn look_at(&self, p: Point, mut found: impl FnMut(Layer, &[usize]) -> bool) {
+        for l in self.reachable() {
+            let mut at = p;
+            if let Some(f) = self.flight(l) {
+                if !f.shape.contains(p) {
+                    continue;
+                }
+                // It is in the way of what is beneath, but nobody can tell yet what is on it.
+                if !f.is_clear() {
+                    return;
+                }
+                at = f.laid_out(p);
+            }
+            let touch = self.core.pointer_is_touch;
+            if self.tree(l).is_some_and(|t| t.hits(at, touch, &mut Vec::new(), &mut |path| found(l, path))) {
+                return;
+            }
+        }
+    }
+    /// Whether a panel is in the way at `p` that cannot be pressed: it has only begun to
+    /// appear, or is on its way out and still hides what is beneath.
+    fn is_covered(&self, p: Point) -> bool {
+        let touch = self.core.pointer_is_touch;
+        let comes = |o: &Entry<S>| !o.leaving && o.flight.is_some_and(|f| !f.is_clear() && f.shape.contains(p));
+        let goes = |o: &Entry<S>| {
+            let at = o.flight.map_or(Some(p), |f| (f.is_clear() && f.shape.contains(p)).then(|| f.laid_out(p)));
+            // What it belongs to can be pressed again at once.
+            let own = o.from.contains(p);
+            o.leaving && !own && at.is_some_and(|p| o.spec.content.hits(p, touch, &mut Vec::new(), &mut |_| true))
+        };
+        let open = matches!(self.hit(p), Some((Layer::Overlay(_), _)));
+        !open && self.overlays.iter().any(|o| comes(o) || goes(o))
     }
 
     // ---- for tests -----------------------------------------------------------
+
+    /// Why a click at `p` would not reach the element there yet, if it is a matter of time.
+    pub fn obstacle(&self, id: accesskit::NodeId, p: Point) -> Option<&'static str> {
+        let layer = |id: accesskit::NodeId| self.locate(Id(id.0 as _)).map(|at| at.0);
+        // It may be a part of an element, such as the month in a date.
+        let on = layer(id).or_else(|| layer(self.part(id)?.0));
+        if on.is_some_and(|l| self.flight(l).is_some()) {
+            Some("the panel it is on is still opening")
+        } else if self.is_covered(p) {
+            Some("a panel that is closing is still in front of it")
+        } else {
+            None
+        }
+    }
 
     pub fn view(&self) -> ViewFn<S> {
         self.view.clone()
@@ -920,6 +1023,12 @@ impl<S: 'static> Ui<S> {
         let moves = matches!(e, Event::PointerMove(_) | Event::PointerEnter | Event::PointerLeave | Event::Wheel(_));
         self.core.repaint |= !moves || self.core.capture.is_some();
         let mut stopped = false;
+        let there = match at.0 {
+            Layer::Overlay(i) => self.overlays.get(i).and_then(|o| self.held_in(o.id).or(o.flight)),
+            Layer::Root => None,
+        };
+        let moved = there.map(|f| e.moved(|p| f.laid_out(p)));
+        let e = moved.as_ref().unwrap_or(e);
         let tree = match at.0 {
             Layer::Root => self.root.as_mut(),
             Layer::Overlay(i) => self.overlays.get_mut(i).map(|o| &mut o.spec.content),
@@ -928,6 +1037,12 @@ impl<S: 'static> Ui<S> {
             t.dispatch(&at.1, e, bubble, app, &mut self.core, &mut stopped);
         }
         stopped
+    }
+    /// How a panel was drawn when it was pressed, as long as the pointer has stayed there. What
+    /// was pressed may since have moved on beneath it.
+    fn held_in(&self, panel: Id) -> Option<Flight> {
+        let (id, at, f) = self.held?;
+        (id == panel && self.pointer.is_some_and(|p| p.distance(at) < 9.0)).then_some(f)
     }
     fn send(&mut self, app: &mut S, id: Id, e: &Event, bubble: bool) -> bool {
         match (self.locate(id), e) {
@@ -953,7 +1068,7 @@ impl<S: 'static> Ui<S> {
                     if !back {
                         self.send(app, n, &Event::FocusIn, false);
                     }
-                    if let Some(r) = self.rect_of(n) {
+                    if let Some(r) = self.place_of(n) {
                         self.send(app, n, &Event::ScrollIntoView(r), true);
                     }
                 }
@@ -1200,11 +1315,12 @@ impl<S: 'static> Ui<S> {
                     }
                 }
             }
+            self.held = None;
             self.update_hover(app);
             return;
         }
         // A second button must not start another press.
-        if self.core.capture.is_some() {
+        if self.core.capture.is_some() || self.is_covered(p) {
             return;
         }
         let now = self.core.now;
@@ -1236,6 +1352,10 @@ impl<S: 'static> Ui<S> {
         self.core.focus_visible = false;
         self.core.frame = true;
         self.core.soft_press = false;
+        self.held = hit.as_ref().and_then(|(l, _)| match l {
+            Layer::Overlay(i) => self.overlays[*i].flight.map(|f| (self.overlays[*i].id, p, f)),
+            Layer::Root => None,
+        });
         let e = Event::PointerDown(self.pointer_event(button, clicks));
         let handled = hit.is_some_and(|at| self.dispatch(app, &at, &e, true));
         if button == PointerButton::Primary {
@@ -1277,7 +1397,8 @@ impl<S: 'static> Ui<S> {
                 break;
             }
             // Clicks on plain content inside the overlay are not outside clicks.
-            let inside = self.pointer.is_some_and(|p| o.spec.content.node.window_rect().contains(p));
+            let on = |p| o.spec.content.node.window_rect().contains(p) || o.flight.is_some_and(|f| f.shape.contains(p));
+            let inside = self.pointer.is_some_and(on);
             if inside {
                 break;
             }
@@ -1301,6 +1422,7 @@ impl<S: 'static> Ui<S> {
         if let Some(c) = self.core.capture.take() {
             self.send(app, c, &Event::PointerCancel, false);
         }
+        self.held = None;
         self.core.capture_locked = false;
         self.core.frame = true;
     }
@@ -1500,7 +1622,7 @@ impl<S: 'static> Ui<S> {
             let mut to = Vec::new();
             // What lies behind the finger must not get in the way.
             let el = tree.path_to(id, &mut to).then(|| to.iter().fold(tree, |el, i| &el.children[*i]))?;
-            let r = el.node.window_rect();
+            let r = self.drawn(layer, el.node.window_rect());
             let room = |size: f32| ((FINGER - size) / 2.0).max(0.0);
             if r.w < 1.0 || r.h < 1.0 || !to.starts_with(path) || !r.expand_xy(room(r.w), room(r.h)).contains(p) {
                 return None;
@@ -1737,13 +1859,17 @@ impl<S: 'static> Ui<S> {
         let middles = self
             .reachable()
             .into_iter()
-            .filter_map(|l| Some((l, self.tree(l)?.node.window_rect().center())))
+            .filter_map(|l| Some((l, self.drawn(l, self.tree(l)?.node.window_rect()).center())))
             .flat_map(|(l, p)| self.hits(p).into_iter().filter(move |h| h.0 == l))
             .collect();
         self.core.pointer_is_touch = touch;
         middles
     }
 
+    #[cfg(test)]
+    pub(crate) fn shortcut_count(&self) -> usize {
+        self.shortcuts.len()
+    }
     /// How often a button was pressed in a row.
     #[cfg(test)]
     pub(crate) fn clicks(&self) -> u32 {
@@ -1880,7 +2006,7 @@ impl<S: 'static> Ui<S> {
             (Action::ScrollIntoView, _) => {
                 // Screen readers also ask for a line of text, which is not an element.
                 let part = || self.part(r.target_node).map(|(id, r)| (Id(id.0 as _), r));
-                if let Some((id, r)) = self.rect_of(id).map(|r| (id, r)).or_else(part) {
+                if let Some((id, r)) = self.place_of(id).map(|r| (id, r)).or_else(part) {
                     self.send(app, id, &Event::ScrollIntoView(r), true);
                 }
                 return;
@@ -1918,8 +2044,17 @@ impl<S: 'static> Ui<S> {
         let mut nodes = Vec::new();
         let mut top = Vec::new();
         for l in self.reachable().into_iter().rev() {
+            let first = nodes.len();
             if let Some(t) = self.tree(l) {
                 access_nodes(t, &self.core, &mut nodes, &mut top);
+            }
+            if let Some(f) = self.flight(l) {
+                let k = self.core.scale as f64;
+                for (_, n) in &mut nodes[first..] {
+                    let Some(b) = n.bounds() else { continue };
+                    let [x, y, right, bottom] = [b.x0, b.y0, b.x1, b.y1].map(|v| (v / k) as f32);
+                    n.set_bounds(access_rect(f.drawn(rect(x, y, right - x, bottom - y)), self.core.scale));
+                }
             }
         }
         let (n, said) = &self.core.announcement;
@@ -2127,6 +2262,23 @@ fn find_key<S: 'static>(el: &El<S>, k: u64) -> Option<Id> {
 mod tests {
     use super::*;
     use crate::*;
+
+    #[test]
+    fn shortcuts_of_rows_that_were_scrolled_away_are_forgotten() {
+        use crate::{Harness, View, lazy_list, pt, text};
+        let view = |_: &u32, _: &ViewCx| {
+            let row = |_: &u32, i: usize| text(format!("row {i}")).shortcut("cmd+k", |n: &mut u32, _| *n += 1);
+            lazy_list(1_000_000, row).row_height(20.0).el()
+        };
+        let mut h = Harness::with_size(0, 300.0, 400.0, view);
+        for _ in 0..1000 {
+            h.wheel(pt(100.0, 200.0), -400.0);
+        }
+        let known = h.ui.shortcut_count();
+        assert!(known > 10 && known < 500, "{known}");
+        h.shortcut("cmd+k");
+        assert_eq!(h.state, 1);
+    }
 
     #[test]
     fn keys_of_the_menu_that_every_mac_app_has() {

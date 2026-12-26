@@ -38,3 +38,11 @@ fn preferences_survive() {
 fn a_dashboard_survives() {
     play("dashboard", apps::dashboard, apps::shake_dashboard);
 }
+#[test]
+fn a_board_survives() {
+    // Text that is selected is not what the app knows, so it is not compared with an unused one.
+    for seed in number("MONKEY_FROM", 0)..number("MONKEY_FROM", 0) + number("MONKEY", 4) {
+        let mut h = Harness::with_size(apps::Board::default(), 1000.0, 700.0, apps::board);
+        monkey::play_with("board", seed, 300, &mut h, apps::shake_board, |_| {});
+    }
+}

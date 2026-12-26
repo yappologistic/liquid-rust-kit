@@ -596,6 +596,28 @@ fn a_menu_flows_out_of_its_button_and_back() {
 }
 
 #[test]
+fn a_menu_takes_no_other_glass_when_its_button_has_gone() {
+    let mut h = harness(400.0, 300.0, |s, _| {
+        let files = menu_button(button("File"), menu([menu_item("Delete").on_select(|s: &mut S, _| s.choice = 1)]));
+        column((button("Other").width(120.0), gap(60.0), (s.choice == 0).then_some(files))).padding(20.0)
+    });
+    // Its glass has to be beneath its label, which cannot be read otherwise.
+    let other =
+        |h: &H| h.drawn().iter().filter(|d| d.rect.y < 60.0 && d.alpha > 0.0).map(|d| d.kind).collect::<Vec<_>>();
+    let before = other(&h);
+    click(&mut h, "File");
+    h.settle();
+    click(&mut h, "Delete");
+    let mut frames = 0;
+    while h.is_animating() {
+        h.step(1.0 / 60.0);
+        frames += 1;
+        assert_eq!(other(&h), before, "in frame {frames}");
+    }
+    assert!(frames > 5);
+}
+
+#[test]
 fn an_alert_comes_from_what_was_clicked() {
     let ask = || dialog("Delete?").destructive_action("Delete", |s: &mut S, _| s.on = true).cancel("Keep");
     let make = move || {
@@ -674,6 +696,25 @@ fn toolbars_stay_while_pages_move() {
     press(&mut h, back);
     h.release();
     assert!(h.state.path.is_empty());
+}
+
+#[test]
+fn a_toolbar_that_always_changes_can_be_read() {
+    let mut h = harness(500.0, 300.0, |s, _| {
+        let left = button(format!("{} left", s.choice)).on_press(|_: &mut S, _| {});
+        fixed_page(toolbar("Copy").trailing(left), text("Files")).el()
+    });
+    let resting = h.drawn().len();
+    let mut readable = 0;
+    for _ in 0..200 {
+        h.update(|s| s.choice += 1);
+        h.run(0.05);
+        let drawn = h.drawn();
+        assert!(drawn.len() < resting + 12, "{} things instead of {resting}", drawn.len());
+        let labels = drawn.iter().filter(|d| d.kind == "text" && d.rect.x > 350.0);
+        readable += labels.filter(|d| d.alpha > 0.8).count().min(1);
+    }
+    assert!(readable > 40, "it could be read {readable} times");
 }
 
 #[test]

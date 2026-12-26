@@ -11,7 +11,7 @@ use std::rc::Rc;
 use super::menu::{ContextMenu, menu, menu_item};
 use super::navigation::Lead;
 use super::scroll::{Refresh, Trace, catch_up, rubber, unrubber};
-use crate::el::Keep;
+use crate::el::{FAINT, Keep};
 use crate::fold::{fold, letters};
 use crate::{
     AccessCx, Action, Animated, BuildCx, Color, Constraints, Corners, Cx, El, Env, Event, EventCx, Icon, Id, Insets,
@@ -19,10 +19,13 @@ use crate::{
     ScrollStep, Size, Spring, TextOptions, View, WheelEvent, WheelPhase, Widget, key_of, pt, rect, size,
 };
 
+mod cells;
 mod heights;
 mod rows;
 mod selection;
 
+pub use cells::lazy_grid;
+use cells::{Band, Cells, Way};
 use heights::Heights;
 pub use rows::*;
 pub use selection::*;
@@ -34,9 +37,12 @@ const PART: f64 = 100_000.0;
 /// Space between a row's highlight and the edge of the row.
 const MARGIN: f32 = 6.0;
 const RADIUS: f32 = 8.0;
+/// Space around a selected cell in which its colour can be seen, if there is that much.
+const FRAME: f32 = 3.0;
 
 /// A scrolling list that only creates the rows on screen, so that it works just as well
-/// with a million rows as with ten. Create one with [`lazy_list`].
+/// with a million rows as with ten. Create one with [`lazy_list`], or with [`lazy_grid`] for
+/// several cells in a row.
 #[must_use]
 pub struct LazyList<S: 'static> {
     pub(crate) count: usize,
@@ -51,6 +57,8 @@ pub struct LazyList<S: 'static> {
     /// The words that typing looks for.
     pub(crate) words: Option<PerRow<S, String>>,
     pub(crate) wide: Option<Wide>,
+    /// Puts several next to each other.
+    cells: Option<Cells>,
     /// Height at the top that a header covers. On glass, where the header cannot be
     /// another layer of glass, rows end below it.
     pub(crate) header: f32,
@@ -227,7 +235,8 @@ pub(crate) struct RowSpec<S: 'static> {
 ///
 /// The list fills the height it is given, or is as tall as its rows if there are few.
 /// In a column, let it take the remaining space with [`flex`](View::flex). Rows may
-/// have different heights, which need not be known in advance.
+/// have different heights, which need not be known in advance. A list shows a billion rows
+/// at most.
 ///
 /// # State of rows
 ///
@@ -238,6 +247,9 @@ pub(crate) struct RowSpec<S: 'static> {
 pub fn lazy_list<S: 'static, V: View<S>>(count: usize, row: impl Fn(&S, usize) -> V + 'static) -> LazyList<S> {
     LazyList::from_spec(count, move |app, i| RowSpec::item(row(app, i).el()))
 }
+
+/// Beyond that, finding a row would take longer than a frame.
+const MOST_ROWS: usize = 1_000_000_000;
 
 impl<S: 'static> RowSpec<S> {
     fn item(el: El<S>) -> Self {
@@ -257,6 +269,7 @@ impl<S: 'static> LazyList<S> {
             on_key: None,
             words: None,
             wide: None,
+            cells: None,
             header: 0.0,
             role: accesskit::Role::List,
             label: String::new(),
@@ -277,6 +290,9 @@ impl<S: 'static> LazyList<S> {
             handle: None,
             lead: None,
         }
+    }
+    pub(crate) fn is_grid(&self) -> bool {
+        self.cells.is_some()
     }
     /// Identifies rows by something that stays the same when the data changes, such as
     /// a database id.
@@ -442,7 +458,7 @@ impl<S: 'static> LazyList<S> {
     /// Empty space around the rows that scrolls with them, like
     /// [`Scroll::content_inset`](crate::Scroll::content_inset).
     pub fn content_inset(mut self, i: impl Into<Insets>) -> Self {
-        self.inset = i.into();
+        self.inset = super::stack::insets(i);
         self
     }
     /// Blurs rows close to the top and bottom, like
@@ -465,7 +481,7 @@ impl<S: 'static> LazyList<S> {
 impl<S: 'static> View<S> for LazyList<S> {
     fn el(self) -> El<S> {
         let top = self.inset.top;
-        let mut e = El::new(ListBox { list: self, top, ready: false, actions: Vec::new() });
+        let mut e = El::new(ListBox { list: self, top, ready: false, actions: Vec::new(), section: Cell::new((0, 0)) });
         // Rows that are removed stay for a moment to fade.
         e.keep = Keep::Children;
         e
@@ -595,6 +611,8 @@ struct ListBox<S: 'static> {
     ready: bool,
     /// Actions of the row that is being swiped.
     actions: Vec<SwipeAction<S>>,
+    /// The first item of a section and one further on in it, once that is known.
+    section: Cell<(usize, usize)>,
 }
 
 #[derive(Default)]
@@ -604,6 +622,13 @@ struct ListState {
     /// Index of the first row that exists. Rows are the first children, in order.
     start: usize,
     rows: Vec<Row>,
+    /// How many cells there are in a line, and how wide each is. 0 if it is not a grid.
+    columns: usize,
+    cell: f32,
+    /// What was at the top before the number of columns changed, and the position since.
+    kept: Option<(usize, f64)>,
+    /// Where the arrow keys go up and down, also past lines that are shorter.
+    column: Option<usize>,
     /// Position of the first existing row in the content.
     first_top: f64,
     /// Where the last part that [`ScrollState`] can describe starts.
@@ -634,11 +659,13 @@ struct ListState {
     typed: TypeAhead,
     active: Option<Id>,
     press: Option<Press>,
-    /// The pointer selects all rows that it passes. This is where it is, from the top of the
-    /// list.
-    sweep: Option<f32>,
+    /// The pointer selects all rows that it passes. This is where it is, from the corner of
+    /// the list.
+    sweep: Option<Point>,
     /// The row it has reached.
     reached: Option<usize>,
+    /// The other corner of the rectangle that selects cells.
+    band: Option<Band>,
     /// The row that shows press feedback.
     glow: Option<u64>,
     glow_alpha: Animated<f32>,
@@ -672,15 +699,23 @@ struct Row {
     key: u64,
     /// Relative to the first existing row.
     top: f32,
-    /// Together with the title above it.
+    /// Together with the title above it and the space below.
     h: f32,
+    /// Height of the title above its line, and of the space below.
+    lead: f32,
+    below: f32,
+    /// Its place in the line, and how far that is from the edge.
+    column: usize,
+    x: f32,
     /// The title of its section, and whether that begins with this row.
     section: Option<(String, bool)>,
     text_inset: Option<f32>,
     selected: bool,
-    /// Where it was last drawn, from the top of the list. `NaN` if it was not.
+    /// Where it was last drawn, from the corner of the list. `NaN` if it was not.
     drawn: f32,
+    drawn_x: f32,
     /// Distance from its place while it moves there.
+    dx: Animated<f32>,
     dy: Animated<f32>,
     fade: Animated<f32>,
 }
@@ -689,9 +724,22 @@ impl Row {
     fn title(&self) -> Option<&str> {
         self.section.as_ref().filter(|s| s.1).map(|s| s.0.as_str())
     }
-    /// Height of that title.
-    fn lead(&self) -> f32 {
-        if self.title().is_some() { TITLE } else { 0.0 }
+    /// Height without the title and the space around it.
+    fn own(&self) -> f32 {
+        self.h - self.lead - self.below
+    }
+    /// How far the title is from its place. It moves along with a row that stays below it.
+    fn title_dy(&self) -> f32 {
+        if self.dx.value().abs() < 0.5 { self.dy.value() } else { 0.0 }
+    }
+    /// Lets it move to its new place from where it was drawn. `x` and `base` are where the
+    /// first row is.
+    fn depart(&mut self, x: f32, base: f32, view: f32) {
+        let (vx, vy) = (self.dx.velocity(), self.dy.velocity());
+        self.dx.snap(self.drawn_x - x - self.x);
+        self.dy.snap((self.drawn - base - self.top).clamp(-view, view));
+        self.dx.set_velocity(vx);
+        self.dy.set_velocity(vy);
     }
 }
 /// Height of a section's title.
@@ -701,6 +749,7 @@ struct Gone {
     el: Box<dyn Any>,
     /// Position in the content.
     top: f64,
+    x: f32,
     h: f32,
     fade: Animated<f32>,
     /// It had been swiped away, so that only its action was left to see.
@@ -749,10 +798,10 @@ pub(crate) const LIFT: f32 = 4.0;
 struct Press {
     index: usize,
     at: PointerEvent,
-    /// Where it began, from the top of the list.
-    start: f32,
-    /// Where the pointer is now, from the top of the list.
-    y: f32,
+    /// Where it began, from the corner of the list.
+    start: Point,
+    /// Where the pointer is now, from the corner of the list.
+    now: Point,
     since: f64,
     /// Select only this row on release, because pressing might have started a drag.
     collapse: bool,
@@ -760,13 +809,13 @@ struct Press {
 struct Drag {
     from: usize,
     to: usize,
-    /// Where the pointer took hold of the row, from the top of the row and of the list.
-    grab: f32,
-    start: f32,
+    /// Where the pointer took hold of the row, from the corner of the row and of the list.
+    grab: Point,
+    start: Point,
     /// How far it went before the row came along.
-    slack: f32,
-    /// Where the pointer is, from the top of the list.
-    y: f32,
+    slack: Point,
+    /// Where the pointer is, from the corner of the list.
+    now: Point,
 }
 struct Swipe {
     key: u64,
@@ -807,9 +856,10 @@ impl ListState {
         self.lifted = self.row(p.index).map(|r| r.key);
         self.lift.snap(0.0);
         self.glow = None;
-        let grab = p.start - self.row(p.index).map_or(0.0, |r| r.drawn);
-        let slack = (p.y - p.start).clamp(-LIFT, LIFT);
-        self.drag = Some(Drag { from: p.index, to: p.index, grab, start: p.start, slack, y: p.y });
+        let grab = p.start - self.row(p.index).map_or(Point::ZERO, |r| pt(r.drawn_x, r.drawn));
+        let way = p.now - p.start;
+        let slack = pt(way.x.clamp(-LIFT, LIFT), way.y.clamp(-LIFT, LIFT));
+        self.drag = Some(Drag { from: p.index, to: p.index, grab, start: p.start, slack, now: p.now });
     }
     fn range(&self) -> Range<usize> {
         self.start..self.start + self.rows.len()
@@ -817,11 +867,15 @@ impl ListState {
     fn row(&self, i: usize) -> Option<&Row> {
         i.checked_sub(self.start).and_then(|k| self.rows.get(k))
     }
-    fn row_at(&self, y: f32) -> Option<usize> {
-        if self.pinned.is_some_and(|(_, top)| (top..top + TITLE).contains(&y)) {
+    /// The row or cell at a place, counted from the corner of the list.
+    fn row_at(&self, p: Point) -> Option<usize> {
+        if self.pinned.is_some_and(|(_, top)| (top..top + TITLE).contains(&p.y)) {
             return None;
         }
-        self.rows.iter().position(|r| y >= r.drawn + r.lead() && y < r.drawn + r.h).map(|k| self.start + k)
+        let beside = |r: &Row| self.columns > 0 && !(r.drawn_x..r.drawn_x + self.cell).contains(&p.x);
+        let there = |r: &Row| p.y >= r.drawn + r.lead && p.y < r.drawn + r.h - r.below && !beside(r);
+        // Where rows pass each other, the last one is on top.
+        self.rows.iter().rposition(|r| there(r) && r.fade.value() >= FAINT).map(|k| self.start + k)
     }
     /// How far ahead rows must exist so that the next frame can show them.
     fn margin(&self, view: f32) -> f32 {
@@ -897,8 +951,9 @@ impl<S: 'static> ListBox<S> {
         if let Some(p) = &self.list.prepare {
             self.list.count = p(app);
         }
+        self.list.count = self.list.count.min(MOST_ROWS);
         let n = self.list.count;
-        st.heights.set_estimate(self.list.estimate);
+        st.heights.set_estimate(self.estimate(st.columns));
         let at = st.scroll.position();
         // Looks for a row close to where it used to be. Rows that went somewhere else
         // entirely, as when sorting, are not followed.
@@ -911,9 +966,10 @@ impl<S: 'static> ListBox<S> {
             let found = (at > 0.5 || self.list.from_end)
                 .then(|| find(old, &|i| self.key(app, i) == key && (i == old || next_is(i + 1))));
             if let Some(new) = found.flatten().filter(|new| *new != old) {
-                let within = at - st.heights.top(old);
+                let line = old - st.row(old).map_or(0, |r| r.column);
+                let within = at - st.heights.top(line);
                 st.heights.reset(n);
-                let to = st.heights.top(new) + within;
+                let to = st.heights.top(self.line_anew(app, st.columns, new).start) + within;
                 st.place(to, st.heights.total().max(to), st.scroll.viewport, st.scroll.content.w);
             }
         }
@@ -954,7 +1010,8 @@ impl<S: 'static> ListBox<S> {
         if let (Some(p), Some(i)) = (&mut st.press, press) {
             p.index = i;
         } else {
-            (st.press, st.glow, st.sweep) = (None, None, None);
+            (st.press, st.glow) = (None, None);
+            st.sweep = st.sweep.filter(|_| st.band.is_some());
         }
         if let (Some(d), Some(i)) = (&mut st.drag, drag) {
             (d.from, d.to) = (i, (i + d.to).saturating_sub(d.from).min(n - 1));
@@ -991,18 +1048,21 @@ impl<S: 'static> ListBox<S> {
         };
         let key = self.key(app, i);
         let picker = self.list.picker.as_ref();
+        let section = self.list.section.as_ref().map(|title| (title(app, i), self.begins_section(app, i)));
         let row = Row {
             key,
             top: 0.0,
             h: 0.0,
-            section: self.list.section.as_ref().map(|title| {
-                let title = title(app, i);
-                let begins = self.begins_section(app, i);
-                (title, begins)
-            }),
+            lead: if section.as_ref().is_some_and(|s| s.1) { TITLE } else { 0.0 },
+            below: 0.0,
+            column: 0,
+            x: 0.0,
+            section,
             text_inset: None,
             selected: picker.is_some_and(|p| p.contains(app, i)),
             drawn: f32::NAN,
+            drawn_x: f32::NAN,
+            dx: Animated::default(),
             dy: Animated::default(),
             fade: Animated::default(),
         };
@@ -1024,8 +1084,11 @@ impl<S: 'static> ListBox<S> {
     }
 
     fn measure(&self, st: &mut ListState, cx: &mut LayoutCx<S>, rows: Range<usize>, c: Constraints) {
+        if self.list.cells.is_some() {
+            return self.measure_cells(st, cx, rows);
+        }
         for k in rows {
-            let h = cx.layout_child(k, c).h + st.rows[k].lead();
+            let h = cx.layout_child(k, c).h + st.rows[k].lead;
             st.heights.set(st.start + k, h);
             st.rows[k].h = st.heights.get(st.start + k);
             st.rows[k].text_inset = cx.child_text_inset(k);
@@ -1041,6 +1104,7 @@ impl<S: 'static> ListBox<S> {
             let (els, rows) = make(want.clone());
             cx.splice_children(0..have.len(), els);
             (st.rows, st.start) = (rows, want.start);
+            self.arrange(st);
             self.measure(st, cx, 0..want.len(), c);
             return;
         }
@@ -1052,6 +1116,7 @@ impl<S: 'static> ListBox<S> {
             let (els, rows) = make(have.end..want.end);
             cx.splice_children(have.len()..have.len(), els);
             st.rows.extend(rows);
+            self.arrange(st);
             self.measure(st, cx, have.len()..st.rows.len(), c);
         }
         if want.start > have.start {
@@ -1065,6 +1130,7 @@ impl<S: 'static> ListBox<S> {
             cx.splice_children(0..0, els);
             st.rows.splice(0..0, rows);
             st.start = want.start;
+            self.arrange(st);
             self.measure(st, cx, 0..k, c);
         }
     }
@@ -1102,6 +1168,7 @@ impl<S: 'static> ListBox<S> {
             if let Some(d) = &st.drag {
                 want = want.start.min(d.from)..want.end.max(d.from + 1);
             }
+            want = self.whole_lines(st, cx.app(), want);
             if want == have {
                 break;
             }
@@ -1113,10 +1180,10 @@ impl<S: 'static> ListBox<S> {
 
     /// The scroll position that shows row `i` as asked.
     fn goal_position(&self, st: &ListState, app: &S, (i, goal): (usize, Goal), view: f32) -> f64 {
-        let (top, room) = (st.heights.top(i), view - self.list.inset.vertical());
-        let highest = top - self.covered(app, i) as f64;
+        let ((top, h), room) = (self.line_place(st, app, i), view - self.list.inset.vertical());
+        let highest = top - self.covered(st, app, i) as f64;
         let to = match goal {
-            Goal::Bottom => (top + (st.heights.get(i) - room) as f64).min(highest),
+            Goal::Bottom => (top + (h - room) as f64).min(highest),
             Goal::End => f64::INFINITY,
             _ => highest,
         };
@@ -1130,11 +1197,15 @@ impl<S: 'static> ListBox<S> {
         (st.goal, st.gliding) = (Some((last, if read { Goal::End } else { Goal::Bottom })), false);
     }
     /// Height of the title that covers row `i` when that is at the top.
-    fn covered(&self, app: &S, i: usize) -> f32 {
-        if self.list.section.is_some() && !self.begins_section(app, i) { TITLE } else { 0.0 }
+    fn covered(&self, st: &ListState, app: &S, i: usize) -> f32 {
+        if self.list.section.is_some() && !self.begins_section(app, self.line(st, app, i).start) { TITLE } else { 0.0 }
+    }
+    /// Height of all rows, without the space around them.
+    fn total(&self, st: &ListState) -> f64 {
+        (st.heights.total() - self.below() as f64).max(0.0)
     }
     fn max_position(&self, st: &ListState, view: f32) -> f64 {
-        (st.heights.total() + (self.list.inset.vertical() - view) as f64).max(0.0)
+        (self.total(st) + (self.list.inset.vertical() - view) as f64).max(0.0)
     }
 
     /// Lets rows that are no longer in the data fade instead of vanishing.
@@ -1163,8 +1234,9 @@ impl<S: 'static> ListBox<S> {
             let swipe = st.swipe.as_ref().filter(|s| s.key == o.key && -s.raw >= cx.bounds().w);
             st.gone.push(Gone {
                 el: Box::new(el),
-                top: (o.drawn + o.lead() - self.list.inset.top) as f64 + st.scroll.position(),
-                h: o.h - o.lead(),
+                top: (o.drawn + o.lead - self.list.inset.top) as f64 + st.scroll.position(),
+                x: o.drawn_x - self.list.inset.left + st.scroll.offset.x,
+                h: o.own(),
                 fade: Animated::new(1.0),
                 swiped: swipe.map(|s| s.color),
             });
@@ -1181,7 +1253,7 @@ impl<S: 'static> ListBox<S> {
                 let b = rect(r.x + 4.0, r.y + y + 4.0, r.w - 8.0, ((g.h - 8.0) * t).max(0.0));
                 cx.scene.fill(b, (b.h / 2.0).min(16.0), color.get(cx.env()));
             } else {
-                el.node.pos = pt(x, y);
+                el.node.pos = pt(x + g.x, y);
                 el.do_paint(cx.node.origin, cx.core, cx.scene);
             }
             cx.scene.pop_opacity();
@@ -1202,16 +1274,18 @@ impl<S: 'static> ListBox<S> {
         let base = (st.first_top + self.list.inset.top as f64 - st.scroll.position()) as f32;
         let view = st.scroll.viewport.h;
         let start = st.start;
+        let x = self.list.inset.left - st.scroll.offset.x;
+        let cells = self.list.cells.is_some();
         let matches: Vec<_> = st.rows.iter().map(|r| old.iter().position(|o| o.key == r.key)).collect();
         for (k, (row, m)) in st.rows.iter_mut().zip(&matches).enumerate() {
             if let Some(o) = m.map(|j| &mut old[j]) {
+                std::mem::swap(&mut row.dx, &mut o.dx);
                 std::mem::swap(&mut row.dy, &mut o.dy);
                 std::mem::swap(&mut row.fade, &mut o.fade);
-                row.drawn = o.drawn;
-                if animate && old_start + m.unwrap_or(0) != start + k && !row.drawn.is_nan() {
-                    let v = row.dy.velocity();
-                    row.dy.snap((row.drawn - base - row.top).clamp(-view, view));
-                    row.dy.set_velocity(v);
+                (row.drawn, row.drawn_x) = (o.drawn, o.drawn_x);
+                let elsewhere = old_start + m.unwrap_or(0) != start + k || o.column != row.column;
+                if animate && elsewhere && !row.drawn.is_nan() {
+                    row.depart(x, base, view);
                 }
             }
         }
@@ -1219,6 +1293,11 @@ impl<S: 'static> ListBox<S> {
             return;
         }
         self.see_off(st, cx, &old, old_start, &matches);
+        if cells {
+            // New ones appear where they belong.
+            st.rows.iter_mut().zip(&matches).filter(|m| m.1.is_none()).for_each(|m| m.0.fade.snap(0.0));
+            return;
+        }
         let last = matches.iter().rposition(Option::is_some);
         // Inserted rows unfold from below the row before them. Rows that come into view
         // because others were removed move together with their neighbours.
@@ -1250,7 +1329,7 @@ impl<S: 'static> ListBox<S> {
     /// Makes `i` the current row. `extend` selects everything from the last row that
     /// was chosen without it.
     fn go_to(&self, st: &mut ListState, cx: &mut EventCx<S>, i: usize, extend: bool) {
-        (st.cursor, st.cursor_key, st.roams) = (Some(i), None, false);
+        (st.cursor, st.cursor_key, st.roams, st.column) = (Some(i), None, false, None);
         if extend && self.is_multiple() {
             let p = *st.pivot.get_or_insert(i);
             self.select(cx, (p.min(i)..p.max(i) + 1).into());
@@ -1271,7 +1350,7 @@ impl<S: 'static> ListBox<S> {
     }
     /// The row that the pointer has reached while it selects one after another.
     fn swept(&self, st: &ListState) -> Option<usize> {
-        let y = st.sweep?;
+        let y = st.sweep?.y;
         let last = st.range().end.checked_sub(1)?;
         let shown = |r: &Row| r.drawn + r.h > 0.0 && r.drawn < st.scroll.viewport.h;
         let first = st.rows.iter().position(shown)?;
@@ -1304,9 +1383,14 @@ impl<S: 'static> ListBox<S> {
         }
         cx.stop();
         let multiple = self.is_multiple();
-        let Some(i) = st.row_at(p.pos.y - r.y) else {
+        let at = p.pos - r.origin();
+        let Some(i) = st.row_at(at) else {
             if multiple && !p.touch {
                 self.select(cx, Selection::new());
+                if self.list.cells.is_some() {
+                    st.band = Some(self.band(st, cx.app, at));
+                    cx.capture_pointer();
+                }
             }
             return;
         };
@@ -1326,19 +1410,23 @@ impl<S: 'static> ListBox<S> {
             }
         }
         st.glow = st.row(i).filter(|_| p.touch || self.list.picker.is_none()).map(|r| r.key);
-        let y = p.pos.y - r.y;
         st.trace = Trace::new(p.pos, cx.now());
-        st.press = Some(Press { index: i, at: *p, start: y, y, since: cx.now(), collapse });
+        st.press = Some(Press { index: i, at: *p, start: at, now: at, since: cx.now(), collapse });
     }
 
     fn pointer_move(&mut self, st: &mut ListState, cx: &mut EventCx<S>, p: &PointerEvent) {
-        let y = p.pos.y - cx.bounds().y;
+        let at = p.pos - cx.bounds().origin();
         st.trace.add(p.pos, cx.now());
         if let Some(d) = &mut st.drag {
-            d.y = y;
+            d.now = at;
             cx.request_frame();
+        } else if let Some(b) = &st.band {
+            if st.sweep.is_some() || b.from.distance(at) > LIFT {
+                st.sweep = Some(at);
+                self.select_band(st, cx);
+            }
         } else if let Some(press) = &mut st.press {
-            press.y = y;
+            press.now = at;
             if p.touch || st.sweep.is_none() && press.at.pos.distance(p.pos) <= LIFT {
                 return;
             }
@@ -1347,7 +1435,13 @@ impl<S: 'static> ListBox<S> {
                 cx.lock_pointer();
                 cx.request_frame();
             } else if self.is_multiple() && !press.at.mods.command() && !cx.core.can_carry {
-                if st.sweep.replace(y).is_none() && !press.at.mods.shift {
+                if self.list.cells.is_some() && !press.at.mods.shift {
+                    let from = press.start;
+                    (st.press, st.sweep) = (None, Some(at));
+                    st.band = Some(self.band(st, cx.app, from));
+                    return self.select_band(st, cx);
+                }
+                if st.sweep.replace(at).is_none() && !press.at.mods.shift {
                     st.pivot = Some(press.index);
                 }
                 press.collapse = false;
@@ -1362,7 +1456,7 @@ impl<S: 'static> ListBox<S> {
 
     fn pointer_up(&mut self, st: &mut ListState, cx: &mut EventCx<S>, p: &PointerEvent) {
         cx.request_frame();
-        st.glow = None;
+        (st.glow, st.band) = (None, None);
         if let Some(s) = &mut st.swipe {
             // Any click puts the row back, whether or not it hit a button.
             s.raw = 0.0;
@@ -1375,7 +1469,7 @@ impl<S: 'static> ListBox<S> {
             st.press = None;
         } else if let Some(press) = st.press.take() {
             let i = press.index;
-            if st.row_at(p.pos.y - cx.bounds().y) != Some(i) || !cx.bounds().contains(p.pos) {
+            if st.row_at(p.pos - cx.bounds().origin()) != Some(i) || !cx.bounds().contains(p.pos) {
                 return;
             }
             let single = self.list.picker.is_none();
@@ -1394,9 +1488,13 @@ impl<S: 'static> ListBox<S> {
     fn drop_row(&mut self, st: &mut ListState, cx: &mut EventCx<S>, d: Drag) {
         let Drag { from, to, .. } = d;
         let base = (st.first_top + self.list.inset.top as f64 - st.scroll.position()) as f32;
+        let x = self.list.inset.left - st.scroll.offset.x;
         if let Some(row) = from.checked_sub(st.start).and_then(|k| st.rows.get_mut(k)) {
+            let v = st.trace.velocity(cx.now());
+            row.dx.snap(row.drawn_x - x - row.x);
             row.dy.snap(row.drawn - base - row.top);
-            row.dy.set_velocity(st.trace.velocity(cx.now()).y);
+            row.dx.set_velocity(if self.list.cells.is_some() { v.x } else { 0.0 });
+            row.dy.set_velocity(v.y);
         }
         if from == to {
             return;
@@ -1433,11 +1531,6 @@ impl<S: 'static> ListBox<S> {
             cx.request_frame();
             return cx.stop();
         }
-        let page = |st: &ListState, i: usize, dir: f64| {
-            let y = st.heights.top(i) + dir * (st.scroll.viewport.h - self.list.inset.vertical()).max(1.0) as f64;
-            let j = st.heights.index_at(y);
-            if j == i { i.saturating_add_signed(dir as isize).min(n - 1) } else { j }
-        };
         if !cx.is_focused() || !self.interactive() {
             // A control inside a row has the focus.
             return;
@@ -1491,40 +1584,42 @@ impl<S: 'static> ListBox<S> {
         let first = st.heights.index_at(st.scroll.position());
         // What a search has found is looked through from the top.
         let resume = st.resume.filter(|_| cursor.is_none() && !cx.core.leaves_search);
+        let by = Way::of(*named, self.list.cells.is_some());
+        let up_or_down = matches!(by, Some(Way::Line(_))) || matches!(named, NamedKey::PageUp | NamedKey::PageDown);
         let next = match named {
             // The usual way on Windows and Linux to select rows that are not next to each other.
-            NamedKey::ArrowUp | NamedKey::ArrowDown | NamedKey::Space
-                if multiple && k.mods == Modifiers::COMMAND && !cfg!(target_os = "macos") =>
+            _ if multiple
+                && k.mods == Modifiers::COMMAND
+                && !cfg!(target_os = "macos")
+                && (*named == NamedKey::Space || by.is_some()) =>
             {
                 if let Some(i) = cursor {
-                    if *named == NamedKey::Space {
-                        self.toggle(st, cx, i, false);
-                    } else {
-                        let to = if *named == NamedKey::ArrowUp { i.saturating_sub(1) } else { (i + 1).min(n - 1) };
+                    if let Some(by) = by {
+                        let to = self.next_to(st, cx.app, i, by);
                         (st.cursor, st.pivot, st.cursor_key, st.roams) = (Some(to), Some(to), None, true);
                         self.show(st, cx, to);
+                    } else {
+                        self.toggle(st, cx, i, false);
                     }
                     cx.request_frame();
                 }
                 return cx.stop();
             }
-            NamedKey::ArrowUp | NamedKey::ArrowDown if k.mods.alt && self.list.on_reorder.is_some() => {
-                let down = *named == NamedKey::ArrowDown;
-                if let Some(from) = cursor
-                    && let Some(to) = from.checked_add_signed(if down { 1 } else { -1 }).filter(|i| *i < n)
-                {
-                    self.reorder(st, cx, Reorder { from, to });
-                    self.show(st, cx, to);
+            _ if by.is_some() && k.mods.alt && self.list.on_reorder.is_some() => {
+                if let (Some(from), Some(by)) = (cursor, by) {
+                    let to = self.next_to(st, cx.app, from, by);
+                    if to != from {
+                        self.reorder(st, cx, Reorder { from, to });
+                        self.show(st, cx, to);
+                    }
                 }
                 return cx.stop();
             }
             _ if !plain => return,
-            NamedKey::ArrowUp => cursor.or(resume).map_or(first, |i| i.saturating_sub(1)),
-            NamedKey::ArrowDown => cursor.map(|i| i + 1).or(resume).unwrap_or(first).min(n - 1),
             NamedKey::Home => 0,
             NamedKey::End => n - 1,
-            NamedKey::PageUp => page(st, cursor.unwrap_or(first), -1.0),
-            NamedKey::PageDown => page(st, cursor.unwrap_or(first), 1.0),
+            NamedKey::PageUp => self.a_page_from(st, cx.app, cursor.unwrap_or(first), -1),
+            NamedKey::PageDown => self.a_page_from(st, cx.app, cursor.unwrap_or(first), 1),
             NamedKey::Enter | NamedKey::Space => {
                 let Some(i) = cursor else { return };
                 if *named == NamedKey::Space && self.list.picker.is_some() && !self.is_selected(cx.app, i) {
@@ -1544,9 +1639,16 @@ impl<S: 'static> ListBox<S> {
                 }
                 return;
             }
-            _ => return,
+            _ => match (by, resume) {
+                (None, _) => return,
+                // This is what comes after the one that was removed.
+                (Some(Way::Line(1) | Way::Item(1)), Some(i)) => i.min(n - 1),
+                (Some(by), _) => cursor.or(resume).map_or(first, |i| self.next_to(st, cx.app, i, by)),
+            },
         };
+        let column = up_or_down.then(|| self.column(st, cx.app, cursor.unwrap_or(next)));
         self.move_to(st, cx, next, k.mods.shift);
+        st.column = column;
         cx.stop();
     }
     /// Scrolls by keyboard, unless the keys are for choosing rows.
@@ -1582,10 +1684,10 @@ impl<S: 'static> ListBox<S> {
 
     /// Returns whether a horizontal gesture on a row used the event.
     fn swipe(&mut self, st: &mut ListState, cx: &mut EventCx<S>, w: &WheelEvent) -> bool {
-        let Some(actions) = &self.list.swipe else { return false };
+        let Some(actions) = self.list.swipe.as_ref().filter(|_| self.list.cells.is_none()) else { return false };
         let (now, width) = (cx.now(), cx.bounds().w);
         if w.phase == WheelPhase::Began {
-            let row = st.row_at(w.pos.y - cx.bounds().y);
+            let row = st.row_at(w.pos - cx.bounds().origin());
             // A swipe that continues on the same row picks it up where it is.
             if let Some(s) = &mut st.swipe
                 && row.and_then(|i| i.checked_sub(st.start)).is_none_or(|k| st.rows[k].key != s.key)
@@ -1665,7 +1767,7 @@ impl<S: 'static> ListBox<S> {
     /// Scrolls while a row is dragged or rows are selected near an edge.
     fn auto_scroll(&self, st: &mut ListState, cx: &mut PaintCx<S>, dt: f32) {
         const ZONE: f32 = 40.0;
-        let Some(y) = st.drag.as_ref().map(|d| d.y).or(st.sweep) else { return };
+        let Some(y) = st.drag.as_ref().map(|d| d.now).or(st.sweep).map(|p| p.y) else { return };
         let (top, bottom) = (self.list.inset.top + ZONE, st.scroll.viewport.h - self.list.inset.bottom - ZONE);
         let over = if y < top { y - top } else { (y - bottom).max(0.0) };
         // All rows from the dragged one to here exist, so do not go too far.
@@ -1683,43 +1785,48 @@ impl<S: 'static> ListBox<S> {
     }
 
     /// Finds where the dragged row would go and returns its position.
-    fn drag_target(&self, st: &mut ListState, base: f32) -> Option<f32> {
+    fn drag_target(&self, st: &mut ListState, x: f32, base: f32) -> Option<Point> {
+        if self.list.cells.is_some() {
+            return self.drag_target_of_cell(st, x, base);
+        }
         let start = st.start;
         let view = st.scroll.viewport.h;
         let d = st.drag.as_mut()?;
-        let (h, lead) = st.rows.get(d.from.checked_sub(start)?).map(|r| (r.h, r.lead()))?;
-        let y = (d.start + catch_up(d.y - d.start, d.slack) - d.grab).clamp(-h * 0.5, view - h * 0.5);
+        let (h, lead) = st.rows.get(d.from.checked_sub(start)?).map(|r| (r.h, r.lead))?;
+        let y = (d.start.y + catch_up(d.now.y - d.start.y, d.slack.y) - d.grab.y).clamp(-h * 0.5, view - h * 0.5);
         d.to = d.from;
         for (k, r) in st.rows.iter().enumerate() {
-            let (i, middle) = (start + k, base + r.top + (r.lead() + r.h) / 2.0);
+            let (i, middle) = (start + k, base + r.top + (r.lead + r.h) / 2.0);
             if i > d.from && y + h > middle {
                 d.to = i;
             } else if i < d.from && y + lead < middle {
                 d.to = d.to.min(i);
             }
         }
-        Some(y)
+        Some(pt(x, y))
     }
 
-    fn paint_row(&self, st: &mut ListState, cx: &mut PaintCx<S>, k: usize, x: f32, lift: f32) {
+    fn paint_row(&self, st: &mut ListState, cx: &mut PaintCx<S>, k: usize, lift: f32) {
         let list = &self.list;
         let r = cx.bounds();
         let (i, row) = (st.start + k, &st.rows[k]);
-        let (y, h, key) = (row.drawn + row.lead(), row.h - row.lead(), row.key);
+        let (x, y, h, key) = (row.drawn_x, row.drawn + row.lead, row.own(), row.key);
         let begins = |k: usize| st.rows.get(k).is_some_and(|r| r.title().is_some());
         let (first, last) = (begins(k), begins(k + 1));
         let area = rect(r.x + x, r.y + y, cx.child_bounds(k).w, h);
-        let mark = area.expand_xy(-MARGIN, 0.0);
+        let frame = list.cells.map(|c| c.frame(list.inset));
+        let mark = frame.map_or(area.expand_xy(-MARGIN, 0.0), |f| area.expand(f));
         let c = cx.theme().colors.clone();
         let fade = row.fade.value();
+        cx.children[k].node.faint = fade < FAINT;
         cx.scene.push_opacity(fade);
 
         let slide = self.paint_swipe(st, cx, key, area);
         let mark = mark.translate(pt(slide, 0.0));
         let is_selected = |k: Option<usize>| k.and_then(|k| st.rows.get(k)).is_some_and(|r| r.selected);
         let selected = is_selected(Some(k));
-        let above = !first && is_selected(k.checked_sub(1));
-        let below = !last && is_selected(Some(k + 1));
+        let above = frame.is_none() && !first && is_selected(k.checked_sub(1));
+        let below = frame.is_none() && !last && is_selected(Some(k + 1));
         // It has to cover other rows as soon as it can touch them.
         let solid = (lift * 4.0).min(1.0);
         if lift > 0.0 {
@@ -1751,7 +1858,7 @@ impl<S: 'static> ListBox<S> {
             let ink = if selected { cx.theme().fill_color(cx.env().tint).1.fade(0.7) } else { cx.env().ring() };
             cx.scene.stroke(mark.expand(if selected { -2.0 } else { 0.0 }).expand_xy(0.0, -1.0), RADIUS, 2.0, ink);
         }
-        if list.separators && i + 1 < list.count && !last && !selected && !below && solid < 1.0 {
+        if list.separators && frame.is_none() && i + 1 < list.count && !last && !selected && !below && solid < 1.0 {
             let px = 1.0 / cx.scale_factor();
             let inset = st.rows[k].text_inset.unwrap_or(14.0);
             let line = rect(area.x + inset + slide, area.bottom() - px, area.w - inset - 14.0, px);
@@ -1759,6 +1866,11 @@ impl<S: 'static> ListBox<S> {
         }
         cx.place_child(k, pt(x + slide, y));
         cx.paint_child(k);
+        if selected && frame.is_some_and(|f| f < FRAME) {
+            // There is no space to see it behind something like a photo.
+            let color = cx.theme().fill_color(cx.env().tint).0;
+            cx.scene.stroke(area, 4.0, 3.0, if cx.is_focused() { color } else { c.tertiary_label });
+        }
         if lift > 0.0 {
             cx.scene.pop_transform();
         }
@@ -1772,8 +1884,9 @@ impl<S: 'static> ListBox<S> {
     fn paint_title(&self, cx: &mut PaintCx<S>, title: &str, x: f32, y: f32) {
         let r = cx.bounds();
         let style = cx.theme().typography.subheadline.clone().weight(650.0);
-        let t = cx.text(title, &style, TextOptions::single_line((r.w - x - 28.0).max(0.0)));
-        let at = pt(r.x + x + 14.0, r.y + y + ((TITLE - t.size().h) / 2.0).round() + 2.0);
+        let indent = if self.list.cells.is_some() { 0.0 } else { 14.0 };
+        let t = cx.text(title, &style, TextOptions::single_line((r.w - x - 2.0 * indent).max(0.0)));
+        let at = pt(r.x + x + indent, r.y + y + ((TITLE - t.size().h) / 2.0).round() + 2.0);
         cx.scene.text(&t, at, cx.theme().colors.secondary_label);
     }
     /// Draws the titles of sections above their first rows, except for the one that has
@@ -1782,7 +1895,8 @@ impl<S: 'static> ListBox<S> {
         for (k, r) in st.rows.iter().enumerate() {
             let Some(title) = r.title().filter(|_| st.pinned.is_none_or(|p| p.0 != k)) else { continue };
             // It stays while its first row is dragged away.
-            let y = if st.lifted == Some(r.key) { cx.to_pixels(base + r.top) } else { r.drawn };
+            let stays = st.lifted == Some(r.key) || self.list.cells.is_some() && st.drag.is_some();
+            let y = cx.to_pixels(base + r.top + if stays { 0.0 } else { r.title_dy() });
             if y > self.pin() - 1.0 && y < cx.bounds().h {
                 cx.scene.push_opacity(r.fade.value());
                 self.paint_title(cx, title, x, y);
@@ -1793,7 +1907,7 @@ impl<S: 'static> ListBox<S> {
     fn pinned(&self, st: &ListState, base: f32) -> Option<(usize, f32)> {
         self.list.section.as_ref()?;
         let top = self.pin();
-        let at = |r: &Row| base + r.top + r.dy.value();
+        let at = |r: &Row| base + r.top + r.title_dy();
         // Between two rows of a section as well, whichever side rounding puts them on.
         let k = st.rows.iter().position(|r| at(r) + r.h > top + 0.01)?;
         if st.rows[k].title().is_some() && at(&st.rows[k]) > top - 0.01 {
@@ -1872,7 +1986,7 @@ impl<S: 'static> Widget<S> for ListBox<S> {
         let old_start = st.start;
         if cx.is_disabled() {
             // Nothing tells a disabled list when the pointer goes up.
-            (st.press, st.glow, st.drag, st.sweep) = (None, None, None, None);
+            (st.press, st.glow, st.drag, st.sweep, st.band) = (None, None, None, None, None);
             st.scroll.let_go();
         }
         let old = (!self.ready).then(|| self.refresh(st, cx.app()));
@@ -1892,17 +2006,19 @@ impl<S: 'static> Widget<S> for ListBox<S> {
         if !st.scroll.is_moving() {
             at = at.clamp(0.0, self.max_position(st, st.scroll.viewport.h.min(room.h)));
         }
+        let app = cx.app();
         let anchor = |st: &ListState, at: f64| {
             // The row that begins here, even if the position is off by a rounding error.
-            let i = st.heights.index_at(at + 0.5);
+            let i = self.line(st, app, st.heights.index_at(at + 0.5)).start;
             (i, st.heights.top(i))
         };
+        let flows = self.fit_cells(st, cx, visible_w, &mut at);
         let mut fixed = anchor(st, at);
         self.measure(st, cx, 0..st.rows.len(), rc);
         st.heights.update_estimate();
 
         let height = |st: &ListState| {
-            let content = (st.heights.total() + inset.vertical() as f64).min(room.h as f64) as f32;
+            let content = (self.total(st) + inset.vertical() as f64).min(room.h as f64) as f32;
             c.clamp(size(room.w, content))
         };
         if st.gliding && !st.scroll.is_moving() {
@@ -1930,16 +2046,14 @@ impl<S: 'static> Widget<S> for ListBox<S> {
             }
             // There may be fewer rows than when it was set.
             st.goal.iter_mut().for_each(|g| g.0 = g.0.min(n - 1));
-            if let Some((i, goal)) = st.goal.as_mut().filter(|_| !st.gliding)
-                && *goal == Goal::Nearest
-            {
+            if let Some((i, Goal::Nearest)) = st.goal.filter(|_| !st.gliding) {
                 // Relative to where an earlier request is still heading.
                 let dest = st.scroll.destination();
-                let top = st.heights.top(*i);
+                let (top, h) = self.line_place(st, app, i);
                 let end = dest + (view - inset.vertical()) as f64;
-                let hidden = top - (self.covered(cx.app(), *i) as f64) < dest;
-                *goal = if hidden { Goal::Top } else { Goal::Bottom };
-                if !hidden && top + st.heights.get(*i) as f64 <= end {
+                let hidden = top - (self.covered(st, app, i) as f64) < dest;
+                st.goal = Some((i, if hidden { Goal::Top } else { Goal::Bottom }));
+                if !hidden && top + h as f64 <= end {
                     st.goal = None;
                 }
             }
@@ -1951,7 +2065,8 @@ impl<S: 'static> Widget<S> for ListBox<S> {
                     let short = if goal == Goal::Jump { 0.0 } else { view as f64 * (to - at).signum() };
                     st.scroll.jump_to(st.scroll.offset);
                     at = to - short;
-                    fixed = if goal == Goal::Jump { (i, st.heights.top(i)) } else { anchor(st, at) };
+                    fixed =
+                        anchor(st, if goal == Goal::Jump { st.heights.top(self.line(st, app, i).start) } else { at });
                     st.step = 0.0;
                 }
             }
@@ -1973,13 +2088,15 @@ impl<S: 'static> Widget<S> for ListBox<S> {
         }
 
         let own = height(st);
-        let total = st.heights.total() + inset.vertical() as f64;
+        let total = self.total(st) + inset.vertical() as f64;
         st.place(at, total, own, row_w + inset.horizontal());
         st.first_top = st.heights.top(st.start);
-        let mut top = 0.0;
+        let (mut top, mut line) = (0.0, 0.0);
         for r in &mut st.rows {
+            if r.column == 0 {
+                top += std::mem::replace(&mut line, r.h);
+            }
             r.top = top;
-            top += r.h;
         }
         if let Some(g) = st.goal {
             // Rows on the way may have changed where the goal is.
@@ -1993,7 +2110,7 @@ impl<S: 'static> Widget<S> for ListBox<S> {
             st.gliding = true;
         }
         if let Some(old) = old {
-            let moved = std::mem::take(&mut st.moved) || self.list.key.is_some();
+            let moved = std::mem::take(&mut st.moved) || self.list.key.is_some() || flows;
             self.animate_changes(st, cx, old, old_start, old_count, moved);
             st.before = None;
             if let Some(s) = &st.swipe {
@@ -2004,7 +2121,17 @@ impl<S: 'static> Widget<S> for ListBox<S> {
                     None => st.swipe = None,
                 }
             }
+        } else if flows {
+            let base = (st.first_top + inset.top as f64 - st.scroll.position()) as f32;
+            for r in &mut st.rows {
+                if r.drawn.is_nan() {
+                    r.fade.snap(0.0);
+                } else {
+                    r.depart(inset.left - st.scroll.offset.x, base, own.h);
+                }
+            }
         }
+        st.kept = st.kept.map(|k| (k.0, st.scroll.position()));
         if let Some(Picker { chosen: Chosen::Keys { count: 1, .. }, .. }) = &self.list.picker
             && !st.cursor.is_some_and(|i| self.is_selected(cx.app(), i))
             && let Some(k) = st.rows.iter().position(|r| r.selected)
@@ -2019,7 +2146,8 @@ impl<S: 'static> Widget<S> for ListBox<S> {
         // Drawing places the rows again, but the pointer looks for them before that.
         let base = (st.first_top + inset.top as f64 - st.scroll.position()) as f32;
         for (k, r) in st.rows.iter().enumerate() {
-            cx.place_child(k, pt(inset.left - st.scroll.offset.x, base + r.top + r.dy.value() + r.lead()));
+            let x = inset.left - st.scroll.offset.x + r.x + r.dx.value();
+            cx.place_child(k, pt(x, base + r.top + r.dy.value() + r.lead));
         }
 
         own
@@ -2071,8 +2199,8 @@ impl<S: 'static> Widget<S> for ListBox<S> {
             w.offset.set(st.scroll.offset);
         }
 
-        let held = self.drag_target(st, base);
-        let drag = st.drag.as_ref().map(|d| (d.from, d.to, st.row(d.from).map_or(0.0, |r| r.h - r.lead())));
+        let held = self.drag_target(st, x, base);
+        let drag = st.drag.as_ref().map(|d| (d.from, d.to, st.row(d.from).map_or(0.0, Row::own)));
         let lift = cx.animate(&mut st.lift, held.is_some() as u8 as f32, Spring::SNAPPY).max(0.0);
         if held.is_none() && lift <= 0.0 {
             st.lifted = None;
@@ -2099,17 +2227,21 @@ impl<S: 'static> Widget<S> for ListBox<S> {
         let (mut first, mut last) = (None, 0);
         for k in 0..st.rows.len() {
             let i = st.start + k;
-            let row = &mut st.rows[k];
             let aside = match drag {
-                Some((from, to, h)) if i > from && i <= to => -h,
-                Some((from, to, h)) if i < from && i >= to => h,
-                _ => 0.0,
+                Some((from, to, h)) if i > from && i <= to => self.aside(st, k, k - 1, -h),
+                Some((from, to, h)) if i < from && i >= to => self.aside(st, k, k + 1, h),
+                _ => Point::ZERO,
             };
-            cx.animate(&mut row.dy, aside, Spring::SNAPPY);
+            let row = &mut st.rows[k];
+            if self.list.cells.is_some() {
+                cx.animate(&mut row.dx, aside.x, Spring::SNAPPY);
+            }
+            cx.animate(&mut row.dy, aside.y, Spring::SNAPPY);
             cx.fade(&mut row.fade, 1.0, Spring::SMOOTH);
             row.drawn = snap(base + row.top + row.dy.value());
-            if let (Some(y), true) = (held, drag.is_some_and(|d| d.0 == i)) {
-                row.drawn = snap(y);
+            row.drawn_x = snap(x + row.x + row.dx.value());
+            if let (Some(p), true) = (held, drag.is_some_and(|d| d.0 == i)) {
+                (row.drawn_x, row.drawn) = (snap(p.x), snap(p.y));
             }
             let on_screen = row.drawn + row.h > 0.0 && row.drawn < r.h;
             if on_screen && row.drawn + row.h > inset.top {
@@ -2119,19 +2251,24 @@ impl<S: 'static> Widget<S> for ListBox<S> {
             if st.lifted == Some(row.key) {
                 on_top = Some(k);
             } else if on_screen {
-                self.paint_row(st, cx, k, x, 0.0);
+                self.paint_row(st, cx, k, 0.0);
             } else {
                 // Not drawn, but the pointer must not find it where it was before.
-                let at = pt(x, row.drawn + row.lead());
+                let at = pt(row.drawn_x, row.drawn + row.lead);
                 cx.place_child(k, at);
                 cx.children[k].position(r.origin());
             }
         }
         if let Some(k) = on_top {
-            self.paint_row(st, cx, k, x, lift);
+            self.paint_row(st, cx, k, lift);
         }
         self.paint_titles(st, cx, base, x);
-        if st.sweep.is_some() && self.swept(st) != st.reached {
+        let moved = match &st.band {
+            Some(b) => b.at != at,
+            None => self.swept(st) != st.reached,
+        };
+        self.paint_band(st, cx, x);
+        if st.sweep.is_some() && moved {
             // The rows have moved beneath the pointer that selects them.
             cx.core.point_again = Some(cx.node.id);
         }
@@ -2218,7 +2355,7 @@ impl<S: 'static> Widget<S> for ListBox<S> {
             Event::PointerDown(p) if p.button == PointerButton::Secondary => {
                 // A context menu acts on the selection, so it should include this row.
                 if self.list.picker.is_some()
-                    && let Some(i) = st.row_at(p.pos.y - r.y).filter(|i| !self.is_selected(cx.app, *i))
+                    && let Some(i) = st.row_at(p.pos - r.origin()).filter(|i| !self.is_selected(cx.app, *i))
                 {
                     self.go_to(st, cx, i, false);
                 }
@@ -2226,7 +2363,7 @@ impl<S: 'static> Widget<S> for ListBox<S> {
             Event::PointerMove(p) if cx.has_pointer() => self.pointer_move(st, cx, p),
             Event::PointerUp(p) if cx.has_pointer() => self.pointer_up(st, cx, p),
             Event::PointerCancel => {
-                (st.press, st.glow, st.sweep) = (None, None, None);
+                (st.press, st.glow, st.sweep, st.band) = (None, None, None, None);
                 if let Some(d) = st.drag.take() {
                     let from = d.from;
                     self.drop_row(st, cx, Drag { to: from, ..d });

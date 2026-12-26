@@ -15,6 +15,7 @@
 | Shadow of such windows | By the system | By the system | By `window_frame` |
 | Screen readers | VoiceOver | Narrator, NVDA | Orca |
 | `menu_bar(..)` | At the top of the screen | In the window | In the window |
+| Dialogs for files, as `cx.pick_file(..)` | A sheet on the window | By the system | From the portal of the desktop, otherwise from `zenity` |
 | `cmd` in shortcuts | Command | Ctrl | Ctrl |
 | `.on_files_dropped(..)` | Yes | Yes | X11 only, as `winit` cannot do it on Wayland yet |
 | How far the wheel scrolls | Faster turns go further | As set for the mouse, by lines or pages | 60 px each notch |
@@ -104,14 +105,18 @@ offer its source code along with it, and include the licence and the
   screen, because `winit` does not tell when it does.
 - On Wayland, pasting with a middle click needs a desktop with the data-control protocol.
   Elsewhere it goes through XWayland, which may only know about X11 apps.
+- When a file is saved, macOS and Windows add the ending of the first filter to a name without
+  one. Linux gives your app the name as it was typed.
+- Without a portal and without `zenity`, Linux has no dialogs for files. Your app does not hear
+  of it, as if the user had canceled, and the log says so.
 - Screen readers get long texts in part: at least 128 lines before and after the caret, or
   fewer if they are very long. The part moves along with the caret.
 
 ## Not included
 
-File dialogs, tray icons, notifications and global shortcuts belong to the system rather than
-to your window. Crates such as `rfd`, `tray-icon` and `notify-rust` provide them; call blocking
-ones from `cx.spawn`.
+Tray icons, notifications and global shortcuts belong to the system rather than to your window.
+Crates such as `tray-icon`, `notify-rust` and `global-hotkey` provide them; call blocking ones
+from `cx.spawn`.
 
 ## Smoke tests
 

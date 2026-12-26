@@ -850,6 +850,21 @@ fn swiping_reveals_actions() {
     assert!(rows(&h).iter().all(|r| r.rect.x == 0.0));
 }
 
+#[test]
+fn a_press_is_not_for_a_row_that_only_begins_to_appear() {
+    let mut h = harness(items(5), |s, _| list(s).selection(bind!(s.many)).el());
+    h.settle();
+    let third = h.get("item 2").rect.center();
+    // Another thread adds a row in its place right before the press.
+    h.update(|s| s.items.insert(2, 99));
+    h.step(1.0 / 120.0);
+    h.move_to(third);
+    h.press();
+    h.release();
+    let chosen: Vec<_> = h.state.many.iter().map(|i| h.state.items[i]).collect();
+    assert_eq!(chosen, [2]);
+}
+
 // ---- sections ----------------------------------------------------------------
 
 #[test]

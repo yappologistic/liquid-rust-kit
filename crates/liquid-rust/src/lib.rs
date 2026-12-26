@@ -44,11 +44,13 @@ mod at_spi;
 mod core;
 mod el;
 mod event;
+mod files;
 mod fold;
 mod harness;
 mod history;
 #[allow(missing_docs)]
 pub mod icons;
+mod links;
 mod locale;
 #[cfg(target_os = "macos")]
 mod macos;
@@ -90,6 +92,7 @@ pub use event::{
     Cursor, Event, ImeEvent, Key, KeyEvent, Modifiers, NamedKey, PointerButton, PointerEvent, ScrollStep, Shortcut,
     WheelEvent, WheelPhase,
 };
+pub use files::{FileDialog, FileDialogKind};
 pub use harness::{Found, Harness};
 pub use history::History;
 pub use locale::Locale;

@@ -325,7 +325,11 @@ pub(crate) struct Node {
     /// How far everything it drew last reaches, relative to where it is, if it would draw the
     /// same again. While that is out of sight, there is no need to paint.
     pub still: Option<Rect>,
+    /// It only begins to appear. Nobody means it with a press, but what is seen beneath it.
+    pub faint: bool,
 }
+/// How much of something new there has to be before it can be pressed.
+pub(crate) const FAINT: f32 = 0.1;
 impl Node {
     /// In the coordinates the widget works with.
     pub fn rect(&self) -> Rect {
@@ -352,6 +356,14 @@ impl Node {
     }
 }
 
+/// No element is larger or farther away than this. A size that comes from a division by zero must
+/// not make the places of everything else useless, and with them what screen readers are told.
+const FAR: f32 = 1.0e9;
+/// Makes a coordinate of whatever an app has calculated.
+pub(crate) fn within_reach(v: f32) -> f32 {
+    if v.is_nan() { 0.0 } else { v.clamp(-FAR, FAR) }
+}
+
 /// A node of the interface: a widget and its children.
 ///
 /// Elements are cheap descriptions that are thrown away and recreated whenever the
@@ -368,6 +380,11 @@ impl Node {
 ///     }
 /// }
 /// ```
+///
+/// About two hundred can be inside each other. Beyond that, the main thread of Windows, which
+/// has the smallest stack, may run out of it. Show what nests without end, such as replies to
+/// replies, with an indentation in a flat [`lazy_list`](crate::lazy_list) or an
+/// [`outline`](crate::outline).
 #[must_use = "it only appears if the view function returns it"]
 pub struct El<S: 'static> {
     pub(crate) w: Box<dyn AnyWidget<S>>,
@@ -438,6 +455,7 @@ impl<S: 'static> El<S> {
                 mirror: None,
                 turn: None,
                 still: None,
+                faint: false,
             },
         }
     }
@@ -512,7 +530,7 @@ impl<S: 'static> El<S> {
         (self.node.baseline, self.node.text_inset) = (None, None);
         let mut cx = LayoutCx { app, core, node: &mut self.node, children: &mut self.children, shared };
         let s = self.w.layout(&mut cx, c);
-        self.node.size = size(s.w.max(0.0), s.h.max(0.0));
+        self.node.size = size(s.w.clamp(0.0, FAR).max(0.0), s.h.clamp(0.0, FAR).max(0.0));
         self.node.size
     }
     /// Recomputes window positions of the subtree.
@@ -592,6 +610,11 @@ impl<S: 'static> El<S> {
         }
         self.children.iter().find_map(|c| c.find(id))
     }
+    /// Passes the identity of everything in this subtree to `f`.
+    pub(crate) fn each_id(&self, f: &mut impl FnMut(Id)) {
+        f(self.node.id);
+        self.children.iter().for_each(|c| c.each_id(f));
+    }
     /// Whether `id` is in this subtree and can receive input.
     pub(crate) fn reaches(&self, id: Id) -> bool {
         self.node.id == id || (!self.w.inert() && self.children.iter().any(|c| c.reaches(id)))
@@ -625,7 +648,7 @@ impl<S: 'static> El<S> {
     ) -> bool {
         let p = self.node.turn.map_or(p, |w| p.mirrored(w));
         let inside = self.node.rect().contains(p);
-        if self.w.clips() && !inside {
+        if self.node.faint || (self.w.clips() && !inside) {
             return false;
         }
         if !self.w.inert() {
@@ -712,12 +735,18 @@ fn distinct_keys<S: 'static>(others: &[&[El<S>]], new: &mut [El<S>]) {
     }
     let mut seen: HashSet<_> =
         others.iter().copied().flatten().filter_map(|c| c.key.map(|k| (k, c.w.state_type()))).collect();
+    // Where to go on for a key that many share, or finding a free one would take ever longer.
+    let mut last: HashMap<_, u64> = HashMap::default();
     for c in new {
         let ty = c.w.state_type();
-        while let Some(k) = c.key
-            && !seen.insert((k, ty))
-        {
-            c.key = Some(k.wrapping_add(1));
+        let Some(k) = c.key else { continue };
+        if !seen.insert((k, ty)) {
+            let free = last.entry((k, ty)).or_insert(k);
+            *free = free.wrapping_add(1);
+            while !seen.insert((*free, ty)) {
+                *free = free.wrapping_add(1);
+            }
+            c.key = Some(*free);
         }
     }
 }
@@ -984,7 +1013,7 @@ impl<'a, S: 'static> LayoutCx<'a, S> {
     }
     /// Positions child `i` relative to this element.
     pub fn place_child(&mut self, i: usize, at: Point) {
-        self.children[i].node.pos = at;
+        self.children[i].node.pos = Point::new(within_reach(at.x), within_reach(at.y));
     }
     /// Reports where this element's first text baseline is.
     pub fn set_baseline(&mut self, b: Option<f32>) {
@@ -1075,7 +1104,7 @@ impl<S: 'static> PaintCx<'_, S> {
     }
     /// Moves child `i` without running layout, which is how scrolling stays cheap.
     pub fn place_child(&mut self, i: usize, at: Point) {
-        self.children[i].node.pos = at;
+        self.children[i].node.pos = Point::new(within_reach(at.x), within_reach(at.y));
     }
     /// Moves `a` towards `target` and returns its current value. Frames are drawn for
     /// as long as it moves. The first call jumps straight to the target.

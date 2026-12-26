@@ -693,7 +693,7 @@ pub fn card<S: 'static>(content: impl View<S>) -> Card<S> {
 impl<S: 'static> Card<S> {
     /// Space between the edge and the content. The default is 16.
     pub fn padding(mut self, i: impl Into<Insets>) -> Self {
-        self.padding = i.into();
+        self.padding = super::stack::insets(i);
         self
     }
     /// Corner radius of the card.
@@ -1157,7 +1157,7 @@ pub fn skeleton() -> Skeleton {
 /// # }
 /// ```
 pub fn skeleton_text(lines: usize) -> Skeleton {
-    Skeleton { lines: lines.max(1), ..skeleton() }
+    Skeleton { lines: lines.clamp(1, 1000), ..skeleton() }
 }
 /// A disc, in place of an avatar.
 ///

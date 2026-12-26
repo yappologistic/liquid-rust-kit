@@ -130,7 +130,7 @@ impl<S: 'static> Sheet<S> {
     }
     /// Space around the content. The default is 20 on all sides.
     pub fn inset(mut self, i: impl Into<Insets>) -> Self {
-        self.inset = i.into();
+        self.inset = super::stack::insets(i);
         self
     }
     /// Heights at which the sheet can rest in narrow windows, as shares of the window
@@ -453,7 +453,7 @@ impl<S: 'static> Popover<S> {
     }
     /// Space around the content. The default is 16 on all sides.
     pub fn inset(mut self, i: impl Into<Insets>) -> Self {
-        self.inset = i.into();
+        self.inset = super::stack::insets(i);
         self
     }
     fn overlay(self, anchor: &Anchor) -> Overlay<S> {

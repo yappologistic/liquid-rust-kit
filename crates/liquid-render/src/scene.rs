@@ -853,7 +853,9 @@ impl Scene {
         self.reach(Some(bounds));
         let (of_glass, opacity) = self.both_opacities();
         let opacity = if matches!(kind, PrimKind::Glass(_)) { of_glass } else { opacity };
-        if opacity <= 0.001 {
+        let Rect { x, y, w, h } = bounds;
+        // What an app has calculated may have come from a division by zero.
+        if opacity <= 0.001 || ![x, y, w, h].iter().all(|v| v.is_finite()) {
             return;
         }
         if self.hides(&bounds) {

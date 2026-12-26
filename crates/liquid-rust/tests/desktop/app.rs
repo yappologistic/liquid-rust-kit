@@ -6,6 +6,9 @@ use std::collections::HashMap;
 use std::fmt::Display;
 use std::io::BufRead;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Once};
+use std::time::{Duration, Instant};
 
 use liquid_rust::*;
 
@@ -79,6 +82,12 @@ struct Probe {
 }
 impl<S: 'static> Widget<S> for Probe {
     type State = u32;
+    fn build(&mut self, _: &mut u32, cx: &mut BuildCx<S>) {
+        // The first time, there is no window yet.
+        static EARLY: Once = Once::new();
+        let app = cx.cx().proxy::<S>();
+        EARLY.call_once(|| drop(std::thread::spawn(move || app.update(|_, _| tell("early", true)))));
+    }
     fn layout(&mut self, _: &mut u32, _: &mut LayoutCx<S>, c: Constraints) -> Size {
         c.max
     }
@@ -151,7 +160,10 @@ fn view(app: &State, cx: &ViewCx) -> El<State> {
     let controls = column((
         spot("button", button("Click").on_press(|app: &mut State, _| app.clicks += 1)),
         spot("slider", slider(0.0..=1.0, bind!(app.level)).width(200.0)),
-        spot("field", text_field(bind!(app.text)).label("Text").width(200.0)),
+        spot(
+            "field",
+            text_field(bind!(app.text)).label("Text").on_focus_change(|_, on, _| tell("editing", on)).width(200.0),
+        ),
         spot("sideways", scroll(far).horizontal().width(200.0).height(30.0)),
         spot("rows", rows.height(120.0).width(200.0)),
     ));
@@ -216,8 +228,27 @@ fn obey(app: &mut State, cx: &mut Cx, line: &str) {
         "move" => app.moves = true,
         "rest" => app.moves = false,
         "open" => cx.open_window("other"),
+        "close" => cx.close_window(),
         "full screen" => cx.command(Command::ToggleFullscreen),
         "quit" => cx.quit(),
+        "hurry" => {
+            // For a while, there is always one more update than are done.
+            let app = cx.proxy::<State>();
+            std::thread::spawn(move || {
+                let (waiting, start) = (Arc::new(AtomicU32::new(0)), Instant::now());
+                while start.elapsed() < Duration::from_secs(8) {
+                    if waiting.load(Ordering::Relaxed) < 1000 {
+                        waiting.fetch_add(1, Ordering::Relaxed);
+                        let done = waiting.clone();
+                        app.update(move |_, _| {
+                            std::thread::sleep(Duration::from_micros(50));
+                            done.fetch_sub(1, Ordering::Relaxed);
+                        });
+                    }
+                }
+                app.update(|_, _| tell("calm", true));
+            });
+        }
         #[cfg(target_os = "macos")]
         "look" => crate::system::tell_windows(),
         #[cfg(target_os = "macos")]
@@ -227,7 +258,12 @@ fn obey(app: &mut State, cx: &mut Cx, line: &str) {
         "stay" => app.stays = true,
         "go" => app.stays = false,
         _ => match line.split_once(' ') {
+            Some(("save", folder)) => {
+                let dialog = FileDialog::new().title("A wish").filter("Text", ["txt"]).folder(folder).name("wish.txt");
+                cx.save_file(dialog, |_: &mut State, path, _| tell("saves", path.display()));
+            }
             Some(("text", t)) => app.text = t.into(),
+            Some(("link", t)) => cx.open_url(t),
             Some(("draw", t)) => app.drawn = t.into(),
             #[cfg(target_os = "macos")]
             Some(("choose", t)) => crate::system::choose(t),
