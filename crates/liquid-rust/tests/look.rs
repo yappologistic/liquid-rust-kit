@@ -369,3 +369,13 @@ fn a_narrow_date_field_still_shows_the_whole_date() {
     let end = (0..80 * 4).rev().find(|x| is_ink(*x)).unwrap() as f32 / 4.0;
     assert!((60.0..79.0).contains(&end), "{end}");
 }
+
+#[test]
+fn a_label_that_is_cut_off_keeps_clear_of_the_ends_of_its_button() {
+    let mut h = harness(|_, _| on_white(button("Benachrichtigungseinstellungen").bordered().width(120.0)));
+    let (p, r) = (h.render(), h.get("Benachrichtigungseinstellungen").rect);
+    let line = |x: f32| along(&p, pt(r.x + x, r.y + 8.0), pt(r.x + x, r.bottom() - 8.0));
+    let has_ink = |x: f32| line(x).iter().any(|c| c.contrast(line(3.0)[0]) > 2.0);
+    assert!((4..9).all(|x| !has_ink(x as f32) && !has_ink(r.w - x as f32)));
+    assert!((9..20).any(|x| has_ink(x as f32)));
+}
