@@ -59,8 +59,9 @@ pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
 
 fn pile(app: &Gallery, cx: &ViewCx, pile: usize) -> El<Gallery> {
     let tasks = app.board.tasks.iter().filter(|t| t.pile == pile);
-    let cards: Vec<_> = tasks.enumerate().map(|(i, t)| task(cx, t, i)).collect();
-    let head = row((text(PILES[pile]).headline().flex(1.0), text(cards.len().to_string()).secondary().tabular()));
+    let n = tasks.clone().count();
+    let cards: Vec<_> = tasks.enumerate().map(|(i, t)| task(cx, t, i, i + 1 == n)).collect();
+    let head = row((text(PILES[pile]).headline().flex(1.0), text(n.to_string()).secondary().tabular()));
     // Around the cards is room for their shadows, which the scrolling area would cut off.
     let cards = column(cards).gap(10.0).items(Align::Stretch).padding((8.0, 12.0));
     let cards = cards.on_drop_between(move |app: &mut Gallery, id, to, _| app.board.put(id, pile, to));
@@ -71,15 +72,15 @@ fn pile(app: &Gallery, cx: &ViewCx, pile: usize) -> El<Gallery> {
         .key(pile)
 }
 
-/// `at` is its position in the pile.
-fn task(cx: &ViewCx, t: &Task, at: usize) -> El<Gallery> {
+/// `at` is its position in the pile, which ends there if it is the `last`.
+fn task(cx: &ViewCx, t: &Task, at: usize, last: bool) -> El<Gallery> {
     let (id, pile) = (TaskId(t.id), t.pile);
     let title = column((text(t.title).medium(), text(t.about).footnote().secondary())).gap(2.0);
     // The same without dragging.
     let to = |name: &str, pile: usize, before: usize| {
         menu_item(name).on_select(move |app: &mut Gallery, _| app.board.put(id, pile, before))
     };
-    let within = [to("Up", pile, at.saturating_sub(1)).disabled(at == 0), to("Down", pile, at + 1)];
+    let within = [to("Up", pile, at.saturating_sub(1)).disabled(at == 0), to("Down", pile, at + 1).disabled(last)];
     let others = PILES.iter().enumerate().filter(|(i, _)| *i != pile).map(|(i, name)| to(name, i, usize::MAX));
     card(row((icon(t.icon).color(cx.theme.colors.blue), title)).gap(12.0))
         .draggable(id)
