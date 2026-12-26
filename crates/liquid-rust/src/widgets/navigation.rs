@@ -1223,9 +1223,10 @@ impl<S: 'static> Widget<S> for NavBox<S> {
             paint_page(cx, &mut st.gone, l.page, at);
             st.stage.shift.set(None);
             if let Some(bar) = st.stage.bar.take() {
-                let shift = if cx.env().direction.is_rtl() { -at } else { at };
+                let way = (out - covered).clamp(-1.0, 1.0);
+                let way = if cx.env().direction.is_rtl() { -way } else { way };
                 let there = if i == 0 { 1.0 } else { (1.0 - out).clamp(0.0, 1.0) };
-                bars.push((bar, there * (1.0 - covered.clamp(0.0, 1.0)), shift));
+                bars.push((bar, there * (1.0 - covered.clamp(0.0, 1.0)), way));
             }
         }
         if !bars.is_empty() {
@@ -1237,7 +1238,7 @@ impl<S: 'static> Widget<S> for NavBox<S> {
             }
             cx.scene.set_mirror(mirror);
             let layers: Vec<_> =
-                bars.iter().map(|(bar, share, shift)| bars::Layer { bar, share: *share, shift: *shift }).collect();
+                bars.iter().map(|(bar, share, way)| bars::Layer { bar, share: *share, way: *way }).collect();
             bars::blend(&mut all, &layers, false);
             cx.scene.append(all);
         }
@@ -1749,13 +1750,13 @@ impl<S: 'static> Widget<S> for TabBox<S> {
         if let Some(b) = lens {
             let scale = if clear { 1.0 + (LENS - 1.0) * lift } else { 1.0 };
             if clear && lift > 0.01 {
-                let (dark, solid) = (env.theme.is_dark(), env.theme.reduce_transparency);
                 // At its rim the glass also shows what lies right beneath, in the same colour.
                 cx.scene.push_clip(b, b.h.min(b.w) / 2.0);
                 for i in (0..self.tabs.len()).filter(|i| lit(*i) > 0.0) {
                     tab(cx, i, env.tint_ink(), lift);
                 }
                 cx.scene.pop_clip();
+                let (dark, solid) = (env.theme.is_dark(), env.theme.reduce_transparency);
                 let style = GlassStyle {
                     blur: 0.0,
                     thickness: 12.0,

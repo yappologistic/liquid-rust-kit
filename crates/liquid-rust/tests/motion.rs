@@ -676,6 +676,22 @@ fn glass_answers_to_every_press_and_to_a_pull() {
     // On the very next frame.
     let mut h = make();
     let p = mid(&h, "Go");
+#[test]
+fn there_is_a_title_all_the_time_while_pages_move() {
+    let mut h = bars();
+    for path in [vec![1], vec![1, 2], vec![]] {
+        h.update(|s| s.path = path);
+        while h.is_animating() {
+            h.step(1.0 / 120.0);
+            let titles = |d: &Drawn| d.kind == "text" && d.rect.y < 50.0 && (140.0..260.0).contains(&d.rect.center().x);
+            let seen: Vec<_> = h.drawn().into_iter().filter(titles).collect();
+            assert!(seen.iter().map(|d| d.alpha).sum::<f32>() > 0.75, "{seen:?}");
+            // The new one never covers the old one.
+            assert!(seen.len() < 2 || !seen[0].rect.intersects(&seen[1].rect), "{seen:?}");
+        }
+    }
+}
+
     press(&mut h, p);
     assert!(swell(&mut h, 1) > 100.1);
     h.settle();
