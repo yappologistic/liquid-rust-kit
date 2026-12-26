@@ -401,17 +401,37 @@ impl Clipboard {
     }
 }
 
-/// App-level services, passed to every callback.
+/// Everything outside of the app's own state: windows, focus, the clipboard, settings, timers
+/// and background work. Every callback gets one.
+///
+/// ```
+/// # use liquid_rust::*;
+/// struct App { link: String, copied: bool }
+///
+/// fn copy(app: &mut App, cx: &mut Cx) {
+///     cx.set_clipboard(&app.link);
+///     app.copied = true;
+///     cx.after(2.0, |app: &mut App, _| app.copied = false);
+/// }
+///
+/// fn view(app: &App, _: &ViewCx) -> El<App> {
+///     button(if app.copied { "Copied" } else { "Copy link" }).on_press(copy).el()
+/// }
+/// ```
 pub struct Cx<'a> {
     pub(crate) core: &'a mut Core,
 }
 impl Cx<'_> {
+    /// Asks the window to do something. The methods below are shorter.
     pub fn command(&mut self, c: Command) {
         self.core.commands.push(c);
     }
+    /// Closes the window that the callback belongs to. For the main window,
+    /// [`App::on_close`](crate::App::on_close) may object.
     pub fn close_window(&mut self) {
         self.command(Command::CloseWindow);
     }
+    /// Ends the app without asking [`App::on_close`](crate::App::on_close).
     pub fn quit(&mut self) {
         self.command(Command::Quit);
     }

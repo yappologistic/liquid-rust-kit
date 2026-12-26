@@ -378,3 +378,15 @@ fn rows_of_a_table_have_menus() {
     h.click_label("Add to queue");
     assert_eq!(h.state.queue, ["Two"]);
 }
+
+#[test]
+fn lines_and_columns_can_have_gaps_of_their_own() {
+    let box_ = |n: usize| text(format!("b{n}")).size(40.0, 20.0);
+    let mut h = Harness::with_size((), 100.0, 200.0, move |_: &(), _| {
+        column((wrap_row((10.0, 30.0), (0..3).map(box_)), masonry(40.0, (20.0, 5.0), (3..6).map(box_)))).gap(0.0).el()
+    });
+    h.settle();
+    let at = |n: &str| h.get(n).rect.origin();
+    assert_eq!((at("b1") - at("b0"), at("b2") - at("b0")), (pt(50.0, 0.0), pt(0.0, 50.0)));
+    assert_eq!((at("b4") - at("b3"), at("b5") - at("b3")), (pt(60.0, 0.0), pt(0.0, 25.0)));
+}

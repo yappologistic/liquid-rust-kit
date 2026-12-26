@@ -51,10 +51,18 @@ pub enum Backdrop {
     Transparent,
 }
 
+/// How a window starts out, for [`App::window`] and [`App::options`].
+///
+/// ```
+/// # use liquid_rust::*;
+/// let settings = WindowOptions { title: "Settings".into(), size: size(480.0, 360.0), ..Default::default() };
+/// ```
 #[derive(Clone, Debug)]
 pub struct WindowOptions {
     pub title: String,
+    /// In logical pixels, without the system's title bar. 960 by 640 unless you say so.
     pub size: Size,
+    /// The user cannot make it smaller than this.
     pub min_size: Size,
     pub resizable: bool,
     pub title_bar: TitleBar,
@@ -207,7 +215,20 @@ impl<S: 'static> App<S> {
         self.main.1 = o;
         self
     }
-    /// Registers another window, to be shown with [`Cx::open_window`].
+    /// Registers another window, to be shown with [`Cx::open_window`]. All windows show the
+    /// same state, each with a view function of its own.
+    ///
+    /// ```no_run
+    /// # use liquid_rust::*;
+    /// # struct Notes;
+    /// # fn settings(_: &Notes, _: &ViewCx) -> El<Notes> { spacer() }
+    /// fn view(_: &Notes, _: &ViewCx) -> El<Notes> {
+    ///     button("Settings").shortcut("cmd+,", |_: &mut Notes, cx| cx.open_window("settings"))
+    /// }
+    ///
+    /// App::new(Notes, view).window("settings", WindowOptions::default(), settings)
+    /// # ;
+    /// ```
     pub fn window(
         mut self,
         name: impl Into<String>,

@@ -511,7 +511,22 @@ tuples!(A B C D E F G H I J K L M N);
 tuples!(A B C D E F G H I J K L M N O);
 tuples!(A B C D E F G H I J K L M N O P);
 
-/// A value together with the way to change it. Create one with [`bind!`](crate::bind).
+/// A value together with the way to change it. Create one with [`bind!`](crate::bind), or
+/// with [`Binding::new`] where the value is not simply a field:
+///
+/// ```
+/// # use liquid_rust::*;
+/// struct App { celsius: f32 }
+///
+/// fn view(app: &App, _: &ViewCx) -> El<App> {
+///     let fahrenheit = Binding::new(app.celsius * 1.8 + 32.0, |app: &mut App, f, _| app.celsius = (f - 32.0) / 1.8);
+///     column((
+///         slider(0.0..=100.0, bind!(app.celsius)).label("Celsius"),
+///         slider(32.0..=212.0, fahrenheit).label("Fahrenheit"),
+///     ))
+///     .el()
+/// }
+/// ```
 pub struct Binding<S: 'static, T> {
     pub value: T,
     pub set: Option<OnChange<S, T>>,

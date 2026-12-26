@@ -27,7 +27,30 @@ const PATIENCE: std::time::Duration = std::time::Duration::from_secs(10);
 
 type Jobs<S> = Receiver<Box<dyn FnOnce(&mut S, &mut Cx) + Send>>;
 
-/// A simulated window. Time only advances when told to, so tests are repeatable.
+/// A window that only exists in tests. It finds things by the names that screen readers use,
+/// and does what a user would do. Time only advances when told to, so tests are repeatable.
+///
+/// ```
+/// use liquid_rust::*;
+///
+/// #[derive(Default)]
+/// struct Guests { draft: String, names: Vec<String> }
+///
+/// fn add(app: &mut Guests, _: &mut Cx) {
+///     app.names.push(std::mem::take(&mut app.draft));
+/// }
+/// fn view(app: &Guests, _: &ViewCx) -> El<Guests> {
+///     let field = text_field(bind!(app.draft)).label("Name").on_submit(add);
+///     column((field, text(format!("Guests: {}", app.names.len())))).el()
+/// }
+///
+/// let mut h = Harness::new(Guests::default(), view);
+/// h.click_label("Name");
+/// h.type_text("Ada");
+/// h.key(NamedKey::Enter);
+/// assert_eq!(h.state.names, ["Ada"]);
+/// assert!(h.exists("Guests: 1"));
+/// ```
 pub struct Harness<S: 'static> {
     pub state: S,
     pub(crate) ui: Ui<S>,
