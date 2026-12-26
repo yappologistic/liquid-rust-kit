@@ -86,9 +86,9 @@ pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
     let photos = if s.photos.is_empty() {
         empty_state(icons::IMAGES, "No photos").message("Undo brings them back while the message is there.").el()
     } else {
-        grid(if cx.is_compact() { 150.0 } else { 250.0 }, (14.0, 18.0), photos.collect::<Vec<_>>())
+        grid(if cx.is_compact() { 150.0 } else { 250.0 }, (22.0, 22.0), photos.collect::<Vec<_>>())
     };
-    column((tools(s), photos))
+    column((tools(s, cx), photos))
         .gap(16.0)
         .items(Align::Stretch)
         .sheet(s.making, |a: &mut Gallery, _| a.overlays.making = false, || new_album(app))
@@ -115,7 +115,7 @@ pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
 }
 
 /// What can be done with the photo that is chosen.
-fn tools(s: &State) -> El<Gallery> {
+fn tools(s: &State, cx: &ViewCx) -> El<Gallery> {
     let sort = |label: &str, by_name: bool, shortcut: &str| {
         menu_item(label).selected(s.by_name == by_name).shortcut(shortcut).on_select(move |a: &mut Gallery, _| {
             a.overlays.by_name = by_name;
@@ -136,17 +136,19 @@ fn tools(s: &State) -> El<Gallery> {
         icon_button(icon, name).on_press(move |a: &mut Gallery, _| open(&mut a.overlays)).tooltip(name)
     };
     let details = tool(icons::INFO, "Details", |s| s.details = true);
-    row((
-        menu_button("Arrange", arrange),
-        button("Commands").on_press(|a: &mut Gallery, _| a.finding = true),
-        spacer(),
+    let all =
+        row((menu_button("Arrange", arrange), button("Commands").on_press(|a: &mut Gallery, _| a.finding = true)));
+    let one = row((
         tool(icons::FOLDER_PLUS, "New album", |s| s.making = true),
         details.popover(s.details, |a: &mut Gallery, _| a.overlays.details = false, || about(s.chosen)),
         tool(icons::FOLDER_INPUT, "Move", |s| s.moving = true),
         tool(icons::TRASH, "Delete", |s| s.deleting = true).disabled(s.photos.is_empty()),
-    ))
-    .gap(10.0)
-    .el()
+    ));
+    // On a small phone the names would be cut off in one row.
+    let narrow = cx.size.w < 380.0;
+    let bar =
+        if narrow { column((all.gap(10.0), one.gap(10.0))) } else { row((all.gap(10.0), spacer(), one.gap(10.0))) };
+    bar.gap(10.0).el()
 }
 
 fn about(photo: usize) -> Popover<Gallery> {
@@ -214,10 +216,12 @@ fn tile(i: usize, s: &State, cx: &ViewCx) -> El<Gallery> {
             .height(if cx.is_compact() { 112.0 } else { 176.0 })
             .clip(14.0)
             .padding(4.0)
-            .border(2.0, ring, 18.0),
-        row((text(name).callout().medium().flex(1.0), text(day).footnote().secondary())).padding((6.0, 0.0)),
+            .border(2.0, ring, 18.0)
+            // The ring goes around it, so that the pictures line up with the title.
+            .padding(-4.0),
+        row((text(name).callout().medium().flex(1.0), text(day).footnote().secondary())).padding((2.0, 0.0)),
     ))
-    .gap(5.0)
+    .gap(9.0)
     .items(Align::Stretch)
     .on_tap(choose)
     .context_menu(actions)
