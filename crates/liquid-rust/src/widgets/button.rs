@@ -293,9 +293,6 @@ impl<S: 'static> Widget<S> for Button<S> {
 
         let shape = st.push_drop(cx, r, press);
         cx.scene.push_opacity(dim);
-        let long = pull * 0.6;
-        let shape = rect(r.x + long.x.min(0.0), r.y + long.y.min(0.0), r.w + long.x.abs(), r.h + long.y.abs())
-            .expand_xy(-0.2 * long.y.abs(), -0.2 * long.x.abs());
         let glass = |s: GlassStyle, light: f32| {
             Glass::new(shape, Corners::all(radius), s).glow(st.at, r.w.max(r.h) * 0.7, light)
         };

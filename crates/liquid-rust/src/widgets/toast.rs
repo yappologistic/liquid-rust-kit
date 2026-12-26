@@ -375,8 +375,8 @@ impl<S: 'static> Widget<S> for Pile<S> {
         for (i, s) in st.slots.iter_mut().enumerate() {
             let still = cx.reduces_motion();
             let at = cx.animate(&mut s.at, s.target, Spring::SNAPPY);
-            let rise = cx.fade(&mut s.rise, 1.0, Spring::new(0.44, 0.8));
-            let show = cx.fade(&mut s.show, if s.leaving { 0.0 } else { 1.0 }, Spring::new(0.28, 1.0));
+            let rise = cx.fade(&mut s.rise, 1.0, Spring::SNAPPY);
+            let show = cx.fade(&mut s.show, if s.leaving { 0.0 } else { 1.0 }, Spring::FADE);
             if dragged != Some(i) {
                 // It keeps the speed at which the finger let go, back or away.
                 let to = s.thrown.filter(|_| s.leaving).unwrap_or(Point::ZERO);

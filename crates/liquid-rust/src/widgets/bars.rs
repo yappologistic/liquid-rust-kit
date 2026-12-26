@@ -262,12 +262,12 @@ impl Morph {
             return;
         }
         let calm = cx.reduces_motion();
-        let now = cx.fade(&mut self.now, 1.0, Spring::new(0.4, 1.0));
+        let now = cx.fade(&mut self.now, 1.0, Spring::PAGE);
         if self.now.is_settled() {
             return self.finish();
         }
         for (_, a) in self.under.iter_mut().skip(1) {
-            cx.fade(a, 1.0, Spring::new(0.4, 1.0));
+            cx.fade(a, 1.0, Spring::PAGE);
         }
         let top = BarPicture::take(cx.scene, parts, cx.env().direction.is_rtl());
         let mut left = 1.0 - now;

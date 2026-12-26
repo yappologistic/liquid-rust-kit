@@ -60,11 +60,10 @@ pub enum Transition {
 impl Transition {
     pub(crate) fn spring(self, leaving: bool) -> Spring {
         match self {
-            _ if leaving => Spring::new(0.22, 1.0),
-            Transition::Pop => Spring::new(0.34, 0.8),
-            Transition::Zoom => Spring::new(0.3, 0.9),
-            Transition::Fade | Transition::None => Spring::new(0.2, 1.0),
-            Transition::Slide(_) => Spring::new(0.42, 0.86),
+            _ if leaving => Spring::FADE,
+            Transition::Pop | Transition::Zoom => Spring::SNAPPY,
+            Transition::Fade | Transition::None => Spring::FADE,
+            Transition::Slide(_) => Spring::PAGE,
         }
     }
 }

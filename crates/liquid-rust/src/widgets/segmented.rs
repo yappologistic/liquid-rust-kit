@@ -290,7 +290,7 @@ impl<S: 'static> Widget<S> for Segments<S> {
         let target = selected.unwrap_or(st.slide.pos.value() / 100.0);
         let dragging = held.is_some_and(|h| h.dragging);
         let lifted = held.is_some() || (selected.is_some() && st.slide.is_away(target));
-        let spring = if dragging { Spring::INTERACTIVE } else { Spring::new(0.38, 0.8) };
+        let spring = if dragging { Spring::INTERACTIVE } else { Spring::SNAPPY };
         let (pos, lift) = st.slide.animate(cx, target, lifted, spring);
         let shown = cx.animate(&mut st.shown, selected.is_some() as u8 as f32, Spring::QUICK);
 
@@ -531,7 +531,7 @@ impl<S: 'static> Widget<S> for Rating<S> {
         let (r, k) = (cx.bounds(), &env.theme.colors);
         let (star, pitch) = star_size(&env);
         let value = self.scale().clamp(self.value.value as f64) as f32;
-        let fill = cx.animate(&mut st.fill, value, Spring::new(0.3, 0.9));
+        let fill = cx.animate(&mut st.fill, value, Spring::SNAPPY);
         let swell = cx.animate(&mut st.swell, st.held.is_some() as u8 as f32, Spring::BOUNCY);
         // Faded stars would show the overlap of their fill and outline, so mix instead.
         let color = self.color.unwrap_or(if env.theme.is_dark() { k.yellow } else { k.orange });

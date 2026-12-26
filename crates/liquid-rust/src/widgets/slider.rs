@@ -494,7 +494,7 @@ impl<S: 'static> Widget<S> for Track<S> {
         let mut at = [0.0; 2];
         let mut knobs: [Option<Knob>; 2] = [None, None];
         for i in 0..n {
-            let spring = if held == Some(i) { Spring::INTERACTIVE } else { Spring::new(0.28, 1.0) };
+            let spring = if held == Some(i) { Spring::INTERACTIVE } else { Spring::SMOOTH };
             let slide = &mut st.slides[i];
             let (pos, lift) = slide.animate(cx, self.model.fraction(i), held == Some(i), spring);
             at[i] = rail.m_of(pos);

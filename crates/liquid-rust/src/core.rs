@@ -342,7 +342,7 @@ impl Core {
             None => return 0.0,
         };
         let mut a = std::mem::take(&mut self.rings[i].1);
-        let spring = if on { Spring::new(0.24, 1.0) } else { Spring::new(0.16, 1.0) };
+        let spring = if on { Spring::FADE } else { Spring::QUICK };
         self.frame |= self.animate(&mut a, on as u8 as f32, spring, reduce);
         let t = a.value();
         self.rings[i] = (id, a, on || t > 0.0);

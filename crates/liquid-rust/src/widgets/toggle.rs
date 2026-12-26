@@ -48,7 +48,7 @@ impl Slide {
         let pos = cx.animate(&mut self.pos, target * 100.0, spring) / 100.0;
         // Hundredths of the path are far finer than it can show.
         cx.animate(&mut self.speed, self.pos.velocity() / 100.0, INERTIA);
-        let spring = if lifted { Spring::SNAPPY } else { Spring::new(0.4, 0.9) };
+        let spring = if lifted { Spring::SNAPPY } else { Spring::SMOOTH };
         let lift = cx.animate(&mut self.lift, lifted as u8 as f32, spring);
         (pos, lift.max(0.0))
     }
@@ -294,10 +294,10 @@ impl<S: 'static> Widget<S> for Toggle<S> {
         let drag = st.held.as_ref().filter(|h| h.dragging).map(|h| h.at);
         let target = drag.unwrap_or(self.on.value as u8 as f32);
         let lifted = st.held.as_ref().is_some_and(|h| !h.outside) || st.slide.is_away(target);
-        let spring = if drag.is_some() { Spring::INTERACTIVE } else { Spring::new(0.38, 0.78) };
+        let spring = if drag.is_some() { Spring::INTERACTIVE } else { Spring::SNAPPY };
         let (pos, lift) = st.slide.animate(cx, target, lifted, spring);
         let on = drag.map_or(self.on.value, |at| at > 0.5) as u8 as f32;
-        let on = cx.animate(&mut st.tint, on, Spring::new(0.3, 1.0));
+        let on = cx.animate(&mut st.tint, on, Spring::FADE);
 
         cx.scene.push_opacity(dim(&env));
         if !self.label().is_empty() {
@@ -505,9 +505,9 @@ impl<S: 'static> Widget<S> for Checkbox<S> {
     fn paint(&mut self, st: &mut CheckState, cx: &mut PaintCx<S>) {
         let (press, hover) = st.press.animate(cx);
         let (check, dash) = (self.on.value && !self.mixed, self.mixed);
-        let fill = cx.animate(&mut st.fill, (check || dash) as u8 as f32, Spring::new(0.24, 0.9));
-        let check = cx.animate(&mut st.check, check as u8 as f32, Spring::new(0.3, 1.0));
-        let dash = cx.animate(&mut st.dash, dash as u8 as f32, Spring::new(0.3, 1.0));
+        let fill = cx.animate(&mut st.fill, (check || dash) as u8 as f32, Spring::SNAPPY);
+        let check = cx.animate(&mut st.check, check as u8 as f32, Spring::SMOOTH);
+        let dash = cx.animate(&mut st.dash, dash as u8 as f32, Spring::SMOOTH);
 
         cx.scene.push_opacity(dim(cx.env()));
         let r = paint_marked(cx, self.label());
@@ -645,8 +645,8 @@ impl<S: 'static> Widget<S> for Radio<S> {
     fn paint(&mut self, st: &mut CheckState, cx: &mut PaintCx<S>) {
         let (press, hover) = st.press.animate(cx);
         let on = self.choices.selected == Some(self.index);
-        let fill = cx.animate(&mut st.fill, on as u8 as f32, Spring::new(0.24, 0.9));
-        let dot = cx.animate(&mut st.check, on as u8 as f32, Spring::new(0.36, 0.65));
+        let fill = cx.animate(&mut st.fill, on as u8 as f32, Spring::SNAPPY);
+        let dot = cx.animate(&mut st.check, on as u8 as f32, Spring::BOUNCY);
 
         cx.scene.push_opacity(dim(cx.env()));
         let r = paint_marked(cx, &self.choices.items[self.index].0);

@@ -179,8 +179,6 @@ const LINE: f32 = 40.0;
 const STOP: f32 = 12.0;
 /// Repeated flicks do not get faster than this.
 const MAX_SPEED: f32 = 16_000.0;
-/// Returns content from beyond an end.
-const BOUNCE: Spring = Spring::new(0.42, 1.0);
 
 /// Lets one axis coast for `t` seconds, off the ends at 0 and `max` if it gets there.
 /// Returns whether it still moves. Time is split exactly where it meets an end, so that the
@@ -208,14 +206,14 @@ fn coast(off: &mut f32, v: &mut f32, max: f32, mut t: f32) -> bool {
         };
         let x = *off - end;
         // Pushed back hard, it passes the end and coasts on.
-        let w = std::f32::consts::TAU / BOUNCE.response;
+        let w = std::f32::consts::TAU / Spring::PAGE.response;
         let b = *v + w * x;
         let back = -x / b;
         if x != 0.0 && back > 0.0 && back < t {
             (*off, *v, t) = (end, b * (-w * back).exp(), t - back);
             continue;
         }
-        let (x, nv) = BOUNCE.step(x, *v, t);
+        let (x, nv) = Spring::PAGE.step(x, *v, t);
         if x.abs() < 0.1 && nv.abs() < 5.0 {
             *off = end;
             break;
@@ -786,7 +784,7 @@ impl ScrollState {
         if visible && !self.held && wide.is_none() {
             cx.wake_after(self.active_until - now + 0.01);
         }
-        let a = cx.fade(&mut self.bar_alpha, if visible { 1.0 } else { 0.0 }, Spring::new(0.25, 1.0));
+        let a = cx.fade(&mut self.bar_alpha, if visible { 1.0 } else { 0.0 }, Spring::FADE);
         for v in [true, false] {
             let k = cx.animate(&mut self.bar_width[!v as usize], (wide == Some(v)) as u8 as f32, Spring::QUICK);
             let width = BAR + (WIDE_BAR - BAR) * k;

@@ -1161,7 +1161,7 @@ impl<S: 'static> Widget<S> for NavBox<S> {
         }
         let mut layers = st.track.layers.borrow_mut();
         for l in layers.iter_mut().filter(|l| !l.dragged) {
-            cx.fade(&mut l.out, l.leaves as u8 as f32, Spring::new(0.44, 1.0));
+            cx.fade(&mut l.out, l.leaves as u8 as f32, Spring::PAGE);
         }
         layers.retain(|l| l.dragged || !(l.leaves && l.out.is_settled()));
         // What lies beneath a page at rest cannot be seen.
@@ -1595,7 +1595,7 @@ impl<S: 'static> Widget<S> for TabBox<S> {
         st.compact = cx.window_size().w < 640.0;
         let full = if st.compact { TAB_HEIGHT.0 } else { TAB_HEIGHT.1 };
         let folded = cx.core.fold.enabled && cx.core.fold.folded;
-        let fold = cx.animate(&mut st.fold, folded as u8 as f32, Spring::new(0.38, 0.88)).clamp(0.0, 1.0);
+        let fold = cx.animate(&mut st.fold, folded as u8 as f32, Spring::SMOOTH).clamp(0.0, 1.0);
         cx.core.fold.amount = fold;
         let h = between(full, TAB_FOLDED, fold);
         let font = TabBox::<S>::font(cx.env(), st.compact);
@@ -1675,8 +1675,7 @@ impl<S: 'static> Widget<S> for TabBox<S> {
             let far = (st.blob.value().x - t.x).abs() > t.w * 0.4;
             let spring = match st.drag {
                 Some(_) if !far => Spring::INTERACTIVE,
-                Some(_) => Spring::new(0.26, 0.86),
-                None => Spring::new(0.36, 0.78),
+                _ => Spring::SNAPPY,
             };
             let r = cx.animate(&mut st.blob, t, spring);
             // Fast movement stretches it like a drop.
