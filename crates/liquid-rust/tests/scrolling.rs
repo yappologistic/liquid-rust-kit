@@ -385,6 +385,18 @@ fn a_sheet_grows_before_its_content_scrolls() {
     h.swipe(p, p - pt(0.0, 120.0), 0.3);
     h.settle();
     assert!(height(&h) == 360.0 && y(&h, "line 0") - y(&h, "Lines") < gap - 100.0);
+
+    // Once the window is wide, the sheet is a card that does not grow.
+    h.update(|s| s.open = false);
+    h.settle();
+    h.update(|s| s.open = true);
+    h.settle();
+    h.resize(1000.0, 400.0);
+    h.settle();
+    let (before, p) = (y(&h, "line 0"), pt(500.0, 300.0));
+    h.swipe(p, p - pt(0.0, 120.0), 0.3);
+    h.settle();
+    assert!(y(&h, "line 0") < before - 100.0);
 }
 
 #[test]

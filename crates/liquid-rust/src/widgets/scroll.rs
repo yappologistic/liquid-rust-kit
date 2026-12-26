@@ -81,7 +81,7 @@ impl<S: 'static> Scroll<S> {
     /// # use liquid_rust::*;
     /// # struct App { news: Vec<String>, loading: bool }
     /// # fn view(app: &App) -> impl View<App> {
-    /// scroll(column(app.news.iter().map(text))).on_refresh(app.loading, |app, cx| {
+    /// scroll(column(app.news.iter().map(text))).on_refresh(app.loading, |app: &mut App, cx| {
     ///     app.loading = true;
     ///     cx.spawn(|| vec!["Fresh".to_owned()], |app: &mut App, news, _| {
     ///         (app.news, app.loading) = (news, false);
@@ -338,7 +338,7 @@ impl ScrollState {
     }
     /// Whether the content still moves noticeably after a gesture, a turn of the wheel or
     /// [`scroll_to`](ScrollState::scroll_to). See
-    /// [`Widget::is_coasting`](crate::Widget::is_coasting).
+    /// [`Widget::is_coasting`].
     pub fn is_coasting(&self) -> bool {
         let left = self.glide.as_ref().and_then(|g| Some(g.target()? - g.value()));
         let away = self.offset - self.clamp(self.offset);
@@ -769,6 +769,10 @@ impl ScrollState {
                 let Some(r) = self.bar(view, v, inset, WIDE_BAR) else { return false };
                 let (at, start, len) = if v { (p.pos.y, r.y, r.h) } else { (p.pos.x, r.x, r.w) };
                 let on_bar = (start - 4.0..start + len + 4.0).contains(&at);
+                // A track that nobody has seen yet is not what the click was for.
+                if !on_bar && self.bar_width[!v as usize].value() < 0.3 {
+                    return false;
+                }
                 (self.glide, self.flinging) = (None, false);
                 if on_bar || p.mods.shift || p.mods.alt {
                     // Straight to the pointer, if a key asks for it.

@@ -283,6 +283,9 @@ impl<S: 'static> Widget<S> for SheetPanel {
         if self.detents.is_empty() || !self.compact {
             h = head + cx.layout_child(0, Constraints::new(size(w, 0.0), size(w, room))).h;
         }
+        if cx.core.grows == Some(cx.node.id) {
+            cx.core.grows = None;
+        }
         if self.compact {
             st.heights.clear();
             let win = cx.window_size().h;
