@@ -499,6 +499,8 @@ enum Goal {
     Nearest,
     Top,
     Bottom,
+    /// The end of the list, even if the last row is taller than the view.
+    End,
     Jump,
 }
 
@@ -1085,9 +1087,17 @@ impl<S: 'static> ListBox<S> {
         let highest = top - self.covered(app, i) as f64;
         let to = match goal {
             Goal::Bottom => (top + (st.heights.get(i) - room) as f64).min(highest),
+            Goal::End => f64::INFINITY,
             _ => highest,
         };
         to.clamp(0.0, self.max_position(st, view))
+    }
+    /// Follows the end of the list from the position `at`. A new row that is taller than the
+    /// view stops with its beginning at the top, but whoever has read on stays at the end.
+    fn follow(&self, st: &mut ListState, app: &S, at: f64, view: f32) {
+        let last = self.list.count - 1;
+        let read = at > self.goal_position(st, app, (last, Goal::Top), view) + 1.0;
+        (st.goal, st.gliding) = (Some((last, if read { Goal::End } else { Goal::Bottom })), false);
     }
     /// Height of the title that covers row `i` when that is at the top.
     fn covered(&self, app: &S, i: usize) -> f32 {
@@ -1859,7 +1869,8 @@ impl<S: 'static> Widget<S> for ListBox<S> {
                 (st.goal, st.gliding) = (Some(r), false);
             }
             let view = height(st).h;
-            let follows = self.list.from_end && st.at_end && !st.scroll.is_held();
+            let leaves = st.goal.is_some() && !st.gliding;
+            let follows = self.list.from_end && st.at_end && !leaves && !st.scroll.is_held();
             if self.list.from_end && old_count == 0 {
                 (st.goal, st.gliding) = (Some((n - 1, Goal::Jump)), false);
             } else if follows {
@@ -1867,8 +1878,8 @@ impl<S: 'static> Widget<S> for ListBox<S> {
                 if st.scroll.viewport.h != view && st.goal.is_none() {
                     at = end;
                     fixed = anchor(st, at);
-                } else if end > at + 0.5 && st.goal.is_none_or(|g| g.0 != n - 1) {
-                    (st.goal, st.gliding) = (Some((n - 1, Goal::Bottom)), false);
+                } else if end > at + 1.0 && st.goal.is_none_or(|g| g.0 != n - 1) {
+                    self.follow(st, cx.app(), at, view);
                 }
             }
             // There may be fewer rows than when it was set.
@@ -1905,9 +1916,9 @@ impl<S: 'static> Widget<S> for ListBox<S> {
                 let fixed = anchor(st, to);
                 at = self.cover(st, cx, rc, view, to, fixed);
             }
-            if follows && st.goal.is_none() && self.max_position(st, view) > at + 0.5 {
+            if follows && st.goal.is_none() && self.max_position(st, view) > at + 1.0 {
                 // The last rows have become taller.
-                (st.goal, st.gliding) = (Some((n - 1, Goal::Bottom)), false);
+                self.follow(st, cx.app(), at, view);
             }
         } else {
             cx.set_children(Vec::new());
@@ -2092,7 +2103,9 @@ impl<S: 'static> Widget<S> for ListBox<S> {
             let f = f.clone();
             cx.cx().after(0.0, move |s: &mut S, cx| f(s, cx));
         }
-        st.at_end = at + 1.0 >= self.max_position(st, r.h) || st.at_end && st.goal.is_some();
+        // On its way to another row, it leaves the end.
+        let to_end = st.goal.is_none_or(|g| g.0 + 1 == self.list.count);
+        st.at_end = to_end && (at + 1.0 >= self.max_position(st, r.h) || st.at_end && st.goal.is_some());
         let first = first.unwrap_or(last);
         let key = |i: usize| st.row(i).map(|r| r.key);
         st.anchor = key(first).map(|k| (first, k, key(first + 1)));
