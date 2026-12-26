@@ -75,6 +75,8 @@ fn is_aimed(way: Point) -> bool {
     let (x, y) = (way.x.abs(), way.y.abs());
     x.max(y) >= 6.0 || x.max(y) >= 2.0 && x.max(y) >= 2.0 * x.min(y)
 }
+type Circumstances = ((Option<Id>, bool, Option<Id>, Option<Id>, Option<Id>), (bool, bool, bool, f32));
+
 /// What a notched wheel turned last. It goes on turning that until it rests, so that
 /// neither the end of a list moves the page around it, nor does a list that comes under the
 /// pointer hold up the page.
@@ -123,6 +125,8 @@ pub(crate) struct Ui<S: 'static> {
     /// What the window looked like before a change between light and dark, on which colour,
     /// and how much of that is left.
     old_look: Option<(Arc<Scene>, Color, Animated<f32>)>,
+    /// Everything the last frame was painted for that no element is told about.
+    painted_in: Option<Circumstances>,
 }
 
 impl<S: 'static> Ui<S> {
@@ -151,6 +155,7 @@ impl<S: 'static> Ui<S> {
             alt_tap: false,
             theme: Rc::new(Theme::light()),
             old_look: None,
+            painted_in: None,
         }
     }
     pub fn needs_frame(&self) -> bool {
@@ -531,6 +536,12 @@ impl<S: 'static> Ui<S> {
 
     fn paint(&mut self) {
         (self.core.frame, self.core.endless) = (false, false);
+        let c = &self.core;
+        let circumstances = (
+            (c.focus, c.focus_visible, c.capture, c.dragged, c.drop_target),
+            (c.window_active, c.files_over, c.pointer_is_touch, c.scale),
+        );
+        self.core.repaint |= self.painted_in.replace(circumstances) != Some(circumstances);
         self.scene.clear();
         for r in &mut self.core.rings {
             r.2 = false;
@@ -602,6 +613,7 @@ impl<S: 'static> Ui<S> {
         self.paint_drag();
         self.core.rings.retain(|r| r.2);
         self.core.thrown = 0.0;
+        self.core.repaint = false;
         if removed {
             self.overlays.retain(|o| !o.leaving || !o.presence.is_settled());
         }
@@ -676,6 +688,9 @@ impl<S: 'static> Ui<S> {
     // ---- input ---------------------------------------------------------------
 
     fn dispatch(&mut self, app: &mut S, at: &(Layer, Vec<usize>), e: &Event, bubble: bool) -> bool {
+        // Elements may share state, except while the pointer or the content only moves.
+        let moves = matches!(e, Event::PointerMove(_) | Event::PointerEnter | Event::PointerLeave | Event::Wheel(_));
+        self.core.repaint |= !moves || self.core.capture.is_some();
         let mut stopped = false;
         let tree = match at.0 {
             Layer::Root => self.root.as_mut(),
@@ -1679,6 +1694,7 @@ fn find_key<S: 'static>(el: &El<S>, k: u64) -> Option<Id> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::*;
 
     #[test]
     fn keys_of_the_menu_that_every_mac_app_has() {
@@ -1693,5 +1709,74 @@ mod tests {
         assert_eq!(command("w", meta, true), None, "holding it does not close one window after another");
         assert_eq!(command("w", Modifiers::NONE, false), None);
         assert_eq!(command("w", Modifiers { shift: true, ..meta }, false), None);
+    }
+
+    #[derive(Default)]
+    struct Form {
+        on: [bool; 32],
+        value: f32,
+        text: String,
+        section: usize,
+    }
+    fn long_page(app: &Form, cx: &ViewCx) -> El<Form> {
+        let blue = cx.theme.colors.blue;
+        let block = |i: usize| -> El<Form> {
+            match i % 8 {
+                0 => toggle(format!("Switch {i}"), Binding::new(app.on[i], move |a: &mut Form, v, _| a.on[i] = v)).el(),
+                1 => slider(0.0..=1.0, bind!(app.value)).el(),
+                2 => button(format!("Button {i}")).on_press(move |a: &mut Form, _| a.on[i] ^= true).el(),
+                3 => text_field(bind!(app.text)).label(format!("Field {i}")).el(),
+                4 => row((spinner(), text("Something goes on"), progress_ring(app.value))).gap(8.0).el(),
+                5 => scroll(column((0..12).map(|n| text(format!("Line {n}"))).collect::<Vec<_>>())).height(80.0).el(),
+                6 => segmented([(0, "One"), (1, "Two"), (2, "Three")], bind!(app.section)).el(),
+                _ => card(text("Shadow")).background(blue, 8.0).offset(0.0, i as f32 * 3.0).el(),
+            }
+        };
+        let blocks = (0..32).map(|i| block(i).padding(6.0).el()).collect::<Vec<_>>();
+        scroll(column(blocks).gap(10.0).padding(20.0)).el()
+    }
+
+    #[test]
+    fn what_is_out_of_sight_is_not_painted_and_nobody_can_tell() {
+        let mut state = 9u32;
+        let mut rng = |n: u32| {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            (state >> 8) % n
+        };
+        for direction in [LayoutDirection::LeftToRight, LayoutDirection::RightToLeft] {
+            let settings = Settings { direction, ..Default::default() };
+            let mut all = [(); 2].map(|_| Harness::with_size(Form::default(), 400.0, 500.0, long_page));
+            all.iter_mut().for_each(|h| h.settings(settings.clone()));
+            let mut painted = [0; 2];
+            for step in 0..600 {
+                let p = pt(rng(400) as f32, rng(500) as f32);
+                let (what, dy) = (rng(9), rng(1200) as f32 - 600.0);
+                for (i, h) in all.iter_mut().enumerate() {
+                    // The second one always paints everything.
+                    h.ui.core.repaint |= i == 1;
+                    match what {
+                        0..=2 => h.wheel(p, dy),
+                        3 => h.move_to(p),
+                        4 => h.click(p),
+                        5 => h.key(NamedKey::Tab),
+                        6 => h.key(NamedKey::PageDown),
+                        _ => {}
+                    }
+                    for _ in 0..4 {
+                        h.ui.core.repaint |= i == 1;
+                        h.frame();
+                    }
+                    painted[i] += h.work().painted;
+                }
+                let [a, b] = all.each_ref().map(|h| h.drawn());
+                let apart = a.iter().zip(&b).find(|(a, b)| Drawn { id: b.id, ..(*a).clone() } != **b);
+                assert!(
+                    a.len() == b.len() && apart.is_none(),
+                    "{direction:?}, step {step}, {what} at {p:?}: {apart:?}"
+                );
+            }
+            // Most steps are more than scrolling, and paint everything.
+            assert!(painted[0] * 5 < painted[1] * 4, "{painted:?}");
+        }
     }
 }

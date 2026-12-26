@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use foldhash::{HashMap, HashSet};
 
-use crate::core::{Core, Cx};
+use crate::core::{Core, Cx, Wishes};
 use crate::event::{Cursor, Event, KeyEvent, Shortcut};
 use crate::overlay::{Overlay, key_of};
 use crate::widgets::drag::Part;
@@ -83,7 +83,8 @@ impl Constraints {
 /// 1. [`env`](Widget::env) adjusts what descendants inherit.
 /// 2. [`build`](Widget::build) adds children and declares overlays.
 /// 3. [`layout`](Widget::layout) sizes and places children.
-/// 4. [`paint`](Widget::paint) draws, and runs for every frame.
+/// 4. [`paint`](Widget::paint) draws, and runs for every frame while something of the element
+///    can be seen.
 /// 5. [`event`](Widget::event) reacts to input.
 /// 6. [`access`](Widget::access) describes the widget to screen readers.
 #[allow(unused_variables)]
@@ -270,6 +271,9 @@ pub(crate) struct Node {
     /// The width of the window if `mirror` is not what it is in the parent, so that
     /// everything passed between the two has to be converted.
     pub turn: Option<f32>,
+    /// How far everything it drew last reaches, relative to where it is, if it would draw the
+    /// same again. While that is out of sight, there is no need to paint.
+    pub still: Option<Rect>,
 }
 impl Node {
     /// In the coordinates the widget works with.
@@ -363,6 +367,7 @@ impl<S: 'static> El<S> {
                 text_inset: None,
                 mirror: None,
                 turn: None,
+                still: None,
             },
         }
     }
@@ -435,6 +440,7 @@ impl<S: 'static> El<S> {
     }
     pub(crate) fn do_layout(&mut self, c: Constraints, app: &S, core: &mut Core, shared: &mut Shared<S>) -> Size {
         core.work.laid_out += 1;
+        self.node.still = None;
         (self.node.baseline, self.node.text_inset) = (None, None);
         let mut cx = LayoutCx { app, core, node: &mut self.node, children: &mut self.children, shared };
         let s = self.w.layout(&mut cx, c);
@@ -449,11 +455,28 @@ impl<S: 'static> El<S> {
         }
     }
     pub(crate) fn do_paint(&mut self, parent: Point, core: &mut Core, scene: &mut Scene) {
+        let before = self.node.origin;
         self.node.place(parent);
         let outside = self.node.turn.map(|_| scene.set_mirror(self.node.mirror));
-        core.work.painted += 1;
-        let mut cx = PaintCx { core, node: &self.node, children: &mut self.children, scene };
-        self.w.paint(&mut cx);
+        let at = scene.in_window(self.node.rect());
+        let still = self.node.still.filter(|_| !core.repaint).zip(at).map(|(s, at)| s.translate(at.origin()));
+        if still.is_some_and(|s| scene.hides(&s)) {
+            scene.reach(still);
+            if self.node.origin != before {
+                self.children.iter_mut().for_each(|c| c.position(self.node.origin));
+            }
+        } else {
+            core.work.painted += 1;
+            let (extent, wishes) = (scene.start_extent(), core.take_wishes());
+            let mut cx = PaintCx { core, node: &self.node, children: &mut self.children, scene };
+            self.w.paint(&mut cx);
+            let extent = scene.end_extent(extent).zip(at).map(|(e, at)| e.union(&at).translate(-at.origin()));
+            core.involved |= core.involves(self.node.id);
+            let own = core.take_wishes();
+            self.node.still = extent.filter(|_| own == Wishes::default());
+            core.add_wishes(own);
+            core.add_wishes(wishes);
+        }
         if let Some(m) = outside {
             scene.set_mirror(m);
         }
@@ -530,6 +553,7 @@ impl<S: 'static> El<S> {
     ) {
         let turned = self.node.turn.map(|w| e.mirrored(w));
         let e = turned.as_ref().unwrap_or(e);
+        self.node.still = None;
         if let Some((i, rest)) = path.split_first() {
             if let Some(c) = self.children.get_mut(*i) {
                 c.dispatch(rest, e, bubble, app, core, stopped);

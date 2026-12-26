@@ -62,6 +62,19 @@ pub struct Work {
     pub painting: Duration,
 }
 
+/// What an element asks for while it is painted, other than to be drawn. If that is nothing, it
+/// will look the same the next time.
+#[derive(Default, PartialEq)]
+pub(crate) struct Wishes {
+    frame: bool,
+    endless: bool,
+    relayout: bool,
+    layout_moves: bool,
+    rebuild: bool,
+    involved: bool,
+    wake_at: Option<f64>,
+}
+
 /// Requests to whatever hosts the interface: the window shell or a test harness.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
@@ -181,6 +194,11 @@ pub(crate) struct Core {
     /// The app's state may have changed, which other windows need to know.
     pub changed: bool,
     pub wake_at: Option<f64>,
+    /// What the user is doing concerns the element that is being painted, or one inside.
+    pub involved: bool,
+    /// Everything has to be painted, also what cannot be seen, because something happened that
+    /// any element may react to.
+    pub repaint: bool,
     pub dismiss: Option<(Id, bool)>,
     /// The pointer was a finger on the screen when it was seen last.
     pub pointer_is_touch: bool,
@@ -261,6 +279,8 @@ impl Core {
             rebuild: true,
             changed: false,
             wake_at: None,
+            involved: false,
+            repaint: true,
             dismiss: None,
             pointer_is_touch: false,
             stopped_by: None,
@@ -282,6 +302,31 @@ impl Core {
             system: SystemSettings::default(),
             work: Work::default(),
         }
+    }
+    pub fn take_wishes(&mut self) -> Wishes {
+        use std::mem::take;
+        Wishes {
+            frame: take(&mut self.frame),
+            endless: take(&mut self.endless),
+            relayout: take(&mut self.relayout),
+            layout_moves: take(&mut self.layout_moves),
+            rebuild: take(&mut self.rebuild),
+            involved: take(&mut self.involved),
+            wake_at: take(&mut self.wake_at),
+        }
+    }
+    pub fn add_wishes(&mut self, w: Wishes) {
+        self.frame |= w.frame;
+        self.endless |= w.endless;
+        self.relayout |= w.relayout;
+        self.layout_moves |= w.layout_moves;
+        self.rebuild |= w.rebuild;
+        self.involved |= w.involved;
+        self.wake_at = self.wake_at.into_iter().chain(w.wake_at).reduce(f64::min);
+    }
+    /// Whether an element is under the pointer or has the focus.
+    pub fn involves(&self, id: Id) -> bool {
+        self.focus == Some(id) || self.capture == Some(id) || self.hover.contains(&id)
     }
     /// Says that something in the app [cannot work](mistake).
     pub fn mistake(&mut self, m: String) {

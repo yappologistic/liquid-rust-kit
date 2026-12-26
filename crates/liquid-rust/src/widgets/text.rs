@@ -1,9 +1,11 @@
 //! Text and icons.
 
+use std::sync::Arc;
+
 use super::editing::{EditState, Editable};
 use crate::{
     AccessCx, Binding, BuildCx, Color, Constraints, Cursor, El, Env, Event, EventCx, Icon, LayoutCx, PaintCx, Size,
-    TextAlign, TextOptions, TextSpan, TextStyle, Theme, View, Widget, impl_view, size,
+    TextAlign, TextLayout, TextOptions, TextSpan, TextStyle, Theme, View, Widget, impl_view, size,
 };
 
 /// A step in the type scale.
@@ -256,9 +258,13 @@ impl<S: 'static> View<S> for Text {
     }
 }
 
-/// The width text was last wrapped at.
 #[derive(Default)]
-pub struct Wrapped(Option<f32>);
+pub struct Wrapped {
+    /// The width text was last wrapped at.
+    width: Option<f32>,
+    /// Keeps the text in the cache while it is out of sight and not painted.
+    _layout: Option<Arc<TextLayout>>,
+}
 impl<S: 'static> Widget<S> for Text {
     type State = Wrapped;
     fn layout(&mut self, st: &mut Wrapped, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
@@ -281,14 +287,15 @@ impl<S: 'static> Widget<S> for Text {
             opts = TextOptions { max_width: Some(w), align: self.align, ..opts };
             l = sys.borrow_mut().layout_rich(&self.text, &style, &self.spans, opts);
         }
-        st.0 = opts.max_width;
         cx.set_baseline(Some(l.baseline()));
-        c.clamp(size(w, l.size().h.ceil()))
+        let size = c.clamp(size(w, l.size().h.ceil()));
+        *st = Wrapped { width: opts.max_width, _layout: Some(l) };
+        size
     }
     fn paint(&mut self, st: &mut Wrapped, cx: &mut PaintCx<S>) {
         let style = self.resolve(cx.env());
         let (max_lines, direction) = (self.max_lines, Some(cx.env().direction));
-        let opts = TextOptions { max_width: st.0, align: self.align, max_lines, direction, ..Default::default() };
+        let opts = TextOptions { max_width: st.width, align: self.align, max_lines, direction, ..Default::default() };
         let l = cx.text_system().borrow_mut().layout_rich(&self.text, &style, &self.spans, opts);
         let at = cx.bounds().origin();
         let color = self.ink(cx.env());
@@ -334,7 +341,7 @@ impl<S: 'static> Widget<S> for Selectable<S> {
         let t = &mut self.text;
         let s = Widget::<S>::layout(t, &mut st.wrapped, cx, c);
         let direction = Some(cx.env().direction);
-        let (max_width, align, max_lines) = (st.wrapped.0, t.align, t.max_lines);
+        let (max_width, align, max_lines) = (st.wrapped.width, t.align, t.max_lines);
         let opts = TextOptions { max_width, align, max_lines, direction, ..Default::default() };
         st.edit.display(t.resolve(cx.env()), &t.spans, opts);
         s
