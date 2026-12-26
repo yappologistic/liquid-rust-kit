@@ -45,6 +45,18 @@ impl Default for State {
 }
 impl State {
     fn style(&self, cx: &ViewCx) -> GlassStyle {
+        if cx.theme.reduce_transparency {
+            // Solid pieces lie beneath the words, so these have to be readable on them.
+            let colors = cx.theme.with_appearance(self.wallpaper.appearance()).colors;
+            let solid = if self.wallpaper == Wallpaper::Print { colors.surface } else { colors.blue };
+            // More light on the rim makes up for what does not shine through.
+            return GlassStyle {
+                bezel: self.bezel,
+                rim: self.rim * 2.5,
+                edge: 0.2,
+                ..cx.theme.glass.tinted(solid, 1.0)
+            };
+        }
         let base = match self.material {
             Material::Regular => cx.theme.glass,
             Material::Clear => cx.theme.glass_clear,
@@ -79,9 +91,12 @@ pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
         toolbar_button(icons::SETTINGS_2, "Show optics")
             .on_press(|app: &mut Gallery, _| app.glass.show_panel = !app.glass.show_panel),
     )));
+    let words = Lettering(if s.wallpaper == Wallpaper::Print { Color::hex(0x1B2A41) } else { Color::WHITE }).el();
+    let lenses = Lenses { style: s.style(cx), merge: s.merge, drift: s.playing }.el();
+    let (below, above) = if cx.theme.reduce_transparency { (lenses, words) } else { (words, lenses) };
     let stage = layers((
-        Lettering(if s.wallpaper == Wallpaper::Print { Color::hex(0x1B2A41) } else { Color::WHITE }),
-        Lenses { style: s.style(cx), merge: s.merge, drift: s.playing },
+        below,
+        above,
         safe_area(
             column((spacer(), s.show_panel.then(|| optics(s, cx)), player(s, cx)))
                 .gap(12.0)
@@ -94,9 +109,11 @@ pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
 }
 
 fn optics(s: &State, cx: &ViewCx) -> El<Gallery> {
+    let solid = cx.theme.reduce_transparency;
     let line = |label: &'static str, range, value, set: fn(&mut State, f32)| {
         let control = slider(range, value).label(label).on_change(move |a: &mut Gallery, v, _| set(&mut a.glass, v));
-        row((text(label).footnote().medium().width(66.0), control.flex(1.0))).gap(8.0)
+        let useless = solid && ["Blur", "Thickness", "Rainbow"].contains(&label);
+        row((text(label).footnote().medium().width(66.0), control.flex(1.0))).gap(8.0).disabled(useless)
     };
     let sliders = [
         line("Blur", 0.0..=24.0, s.blur, |s, v| s.blur = v),
@@ -111,8 +128,13 @@ fn optics(s: &State, cx: &ViewCx) -> El<Gallery> {
         a.glass.material = m;
         a.glass.blur = if m == Material::Clear { GlassStyle::CLEAR.blur } else { GlassStyle::LIGHT.blur };
     });
+    let material = if solid {
+        text("Glass is solid because transparency is reduced.").footnote().secondary().center().el()
+    } else {
+        material.fill_width()
+    };
     let columns = if cx.is_compact() { 1 } else { 2 };
-    column((material.fill_width(), grid_columns(columns, (24.0, 6.0), sliders)))
+    column((material, grid_columns(columns, (24.0, 6.0), sliders)))
         .gap(12.0)
         .items(Align::Stretch)
         .control_size(ControlSize::Small)

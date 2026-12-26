@@ -182,3 +182,35 @@ fn the_direction_can_be_switched() {
     turn(&mut h);
     assert_eq!(h.get("Sidebar").rect, left);
 }
+
+/// With this setting glass is solid, which would hide the words and the hearts.
+#[test]
+fn pages_can_be_read_without_transparency() {
+    let solid = |page| {
+        let mut h = open(page, 1120.0, 760.0);
+        h.settings(Settings { reduce_transparency: true, reduce_motion: true, ..Default::default() });
+        h.settle();
+        h
+    };
+    let white = |h: &mut Harness<Gallery>, r: Rect| {
+        let p = h.render();
+        let all = (r.x as u32..r.right() as u32).flat_map(|x| (r.y as u32..r.bottom() as u32).map(move |y| (x, y)));
+        all.filter(|(x, y)| p.get(*x, *y)[..3].iter().all(|c| *c > 235)).count()
+    };
+
+    let mut h = solid(Page::Glass);
+    assert!(h.exists("Glass is solid because transparency is reduced."));
+    let words = rect(400.0, 130.0, 560.0, 270.0);
+    let before = white(&mut h, words);
+    assert!(before > 20_000, "{before}");
+    h.drag(pt(420.0, 210.0), pt(420.0, 640.0));
+    h.settle();
+    let after = white(&mut h, words);
+    assert!(before.abs_diff(after) * 50 < before, "the words had {before} white pixels and then {after}");
+
+    let mut h = solid(Page::Overlays);
+    // In the corner of the second photo.
+    let badge = rect(768.0, 160.0, 32.0, 32.0);
+    let heart = white(&mut h, badge);
+    assert!((40..300).contains(&heart), "{heart} white pixels");
+}
