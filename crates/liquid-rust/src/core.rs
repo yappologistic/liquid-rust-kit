@@ -256,6 +256,8 @@ pub(crate) struct Core {
     pub last_press: f64,
     /// How long the event that is being handled may have waited for its turn.
     pub waited: f64,
+    /// Seconds within which a second click makes a double click.
+    pub double_click: f64,
     pub cursor: Cursor,
     pub commands: Vec<Command>,
     pub timers: Vec<Timer>,
@@ -341,6 +343,7 @@ impl Core {
             point_again: None,
             last_press: f64::NEG_INFINITY,
             waited: 0.0,
+            double_click: 0.4,
             cursor: Cursor::Default,
             commands: Vec::new(),
             timers: Vec::new(),

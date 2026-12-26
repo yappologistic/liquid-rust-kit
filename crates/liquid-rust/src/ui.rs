@@ -1145,7 +1145,11 @@ impl<S: 'static> Ui<S> {
         let now = self.core.now;
         let clicks = match self.last_click {
             // A slow frame in between does not make the hand slower.
-            Some((t, q, b, n)) if now - self.core.waited - t < 0.4 && q.distance(p) < 6.0 && b == button => n + 1,
+            Some((t, q, b, n))
+                if now - self.core.waited - t < self.core.double_click && q.distance(p) < 6.0 && b == button =>
+            {
+                n + 1
+            }
             _ => 1,
         };
         self.last_click = Some((now, p, button, clicks));
