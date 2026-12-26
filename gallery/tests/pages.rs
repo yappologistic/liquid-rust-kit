@@ -12,7 +12,7 @@ fn open_in(direction: LayoutDirection, page: Page, w: f32, h: f32) -> Harness<Ga
     app.page = page;
     let mut h = Harness::with_size(app, w, h, view);
     // Spinners never come to rest otherwise.
-    h.settings(Settings { reduce_motion: page == Page::Indicators, direction, ..Default::default() });
+    h.settings(Settings { reduce_motion: page == Page::Indicators, direction: Some(direction), ..Default::default() });
     h
 }
 

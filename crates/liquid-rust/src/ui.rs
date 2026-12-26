@@ -13,7 +13,10 @@ use crate::event::*;
 use crate::overlay::{self, Entry, Placement, Transition};
 use crate::wheel::{NOTCH, zoom};
 use crate::widgets::scroll::Trace;
-use crate::{Animated, Color, Edge, Env, Point, Rect, Scene, Settings, Size, Spring, TextSystem, Theme, pt, rect};
+use crate::{
+    Animated, Color, Edge, Env, LayoutDirection, Locale, Point, Rect, Scene, Settings, Size, Spring, SystemSettings,
+    TextSystem, Theme, pt, rect,
+};
 
 /// What a view function can know about its surroundings. Rows of lists are built later, so
 /// clone it, or only `cx.theme`, into their closures if they need it.
@@ -23,6 +26,10 @@ pub struct ViewCx {
     /// What the app has chosen, for showing it in the app's own preferences. See
     /// [`Cx::update_settings`](crate::Cx::update_settings).
     pub settings: Settings,
+    /// The language of the interface, and how dates and numbers are written.
+    pub locale: Rc<Locale>,
+    /// Which way the interface runs.
+    pub direction: LayoutDirection,
     /// Size of the window in logical pixels.
     pub size: Size,
     pub maximized: bool,
@@ -135,6 +142,8 @@ pub(crate) struct Ui<S: 'static> {
     /// Alt is held and nothing else has been pressed since.
     alt_tap: bool,
     theme: Rc<Theme>,
+    /// What the locale was made from.
+    chosen_by: Option<(Settings, SystemSettings)>,
     /// What the window looked like before a change between light and dark, on which colour,
     /// and how much of that is left.
     old_look: Option<OldLook>,
@@ -167,6 +176,7 @@ impl<S: 'static> Ui<S> {
             drag: None,
             alt_tap: false,
             theme: Rc::new(Theme::light()),
+            chosen_by: None,
             old_look: None,
         }
     }
@@ -214,6 +224,7 @@ impl<S: 'static> Ui<S> {
     }
     /// Runs `f` at the time `now`, because the last frame may have been long ago.
     pub fn with_cx<R>(&mut self, now: f64, f: impl FnOnce(&mut Cx) -> R) -> R {
+        self.speak();
         (self.core.now, self.core.cause) = (now, now);
         f(&mut Cx { core: &mut self.core })
     }
@@ -222,6 +233,7 @@ impl<S: 'static> Ui<S> {
 
     /// Brings everything up to date and paints. `now` is in seconds.
     pub fn frame(&mut self, app: &mut S, now: f64) -> &Scene {
+        self.speak();
         self.core.now = now;
         if let Some(due) = self.core.wake_at.take_if(|w| *w <= now) {
             // What waited for this moment begins then, however late the frame is.
@@ -269,6 +281,24 @@ impl<S: 'static> Ui<S> {
         &self.scene
     }
 
+    /// Works out the language and the customs again if something they depend on has changed.
+    fn choose_locale(&mut self) {
+        let (settings, system) = (&self.core.settings, &self.core.system);
+        if self.chosen_by.as_ref().is_none_or(|(a, b)| a != settings || b != system) {
+            self.chosen_by = Some((settings.clone(), system.clone()));
+            let locale = Locale::choose(settings, system);
+            if *self.core.locale != locale {
+                self.core.locale = Rc::new(locale);
+            }
+            self.speak();
+        }
+    }
+    /// Makes the locale of this interface the one in use, as tests have several interfaces.
+    fn speak(&self) {
+        Locale::share(&self.core.locale);
+        self.core.text.borrow_mut().set_language(&self.core.locale.fonts);
+    }
+
     fn run_timers(&mut self, app: &mut S) {
         let now = self.core.now;
         let mut due: Vec<_> = Vec::new();
@@ -299,6 +329,7 @@ impl<S: 'static> Ui<S> {
         self.core.tabs = 0.0;
         self.core.fold.enabled = false;
         self.rebuilt = true;
+        self.choose_locale();
         self.tab_order = if self.core.focus.is_some() { self.tab_order() } else { Vec::new() };
         let theme = self.core.settings.theme(&self.core.system);
         if *self.theme != theme {
@@ -321,15 +352,18 @@ impl<S: 'static> Ui<S> {
             o.spec.content.collect_states(&mut self.shared.states);
         }
         self.shortcuts.clear();
+        let direction = self.core.settings.direction.unwrap_or(self.core.locale.direction());
         let cx = ViewCx {
             theme: self.theme.clone(),
             settings: self.core.settings.clone(),
+            locale: self.core.locale.clone(),
+            direction,
             size: self.core.window,
             maximized: self.core.maximized,
             active: self.core.window_active,
         };
         let mut root = (self.view)(app, &cx);
-        let env = Env { direction: self.core.settings.direction, ..Env::new(self.theme.clone()) };
+        let env = Env { direction, ..Env::new(self.theme.clone()) };
         root.attach_root(ROOT, &Rc::new(env), &mut self.core, &mut self.shared);
         self.take_shortcuts(None);
         self.root = Some(root);
@@ -771,6 +805,7 @@ impl<S: 'static> Ui<S> {
     }
 
     pub fn input(&mut self, app: &mut S, now: f64, input: Input) {
+        self.speak();
         (self.core.now, self.core.cause) = (now, now);
         // Movement comes too often for this, and rarely does more than give feedback.
         let acts = match &input {
@@ -1631,6 +1666,7 @@ impl<S: 'static> Ui<S> {
 
     /// Describes the whole window to assistive technology.
     pub fn access_tree(&self, title: &str) -> accesskit::TreeUpdate {
+        self.speak();
         use accesskit::{Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
         let mut nodes = Vec::new();
         let mut top = Vec::new();

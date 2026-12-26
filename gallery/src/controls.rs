@@ -98,7 +98,10 @@ fn pizza(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
     let crusts = [(Crust::Thin, "Thin"), (Crust::Classic, "Classic"), (Crust::Deep, "Deep")];
     let toppings = TOPPINGS.iter().enumerate().map(|(i, (name, price))| {
         let on = checkbox(*name, s.toppings[i]).on_change(move |a: &mut Gallery, v, _| a.controls.toppings[i] = v);
-        row((on.flex(1.0), text(format!("{price:.2} €")).footnote().secondary().tabular()))
+        row((
+            on.flex(1.0),
+            text(format!("{} €", cx.locale.number((*price).into(), 2))).footnote().secondary().tabular(),
+        ))
     });
     let extra: f32 = TOPPINGS.iter().zip(s.toppings).filter(|(_, on)| *on).map(|(t, _)| t.1).sum();
     let total = s.pizzas as f32 * (8.5 + extra);
@@ -110,7 +113,10 @@ fn pizza(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
             column(toppings.collect::<Vec<_>>()).gap(6.0).items(Align::Stretch),
             divider(),
             setting("Pizzas", stepper(1..=9, bind!(app.controls.pizzas)).label("Pizzas").show_value()),
-            button(format!("Order for {total:.2} €")).prominent().on_press(say("On its way")).fill_width(),
+            button(format!("Order for {} €", cx.locale.number(total.into(), 2)))
+                .prominent()
+                .on_press(say("On its way"))
+                .fill_width(),
         ))
         .gap(14.0)
         .items(Align::Stretch),
@@ -146,7 +152,7 @@ fn home(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
         column((
             row((line(icons::WIFI, k.blue, "Wi-Fi"), toggle("Wi-Fi", bind!(app.controls.wifi)).hide_label())),
             row((line(icons::BELL_OFF, k.purple, "Silent"), toggle("Silent", bind!(app.controls.silent)).hide_label())),
-            row((line(icons::LAMP, k.orange, "Lamp"), text(format!("{:.0} %", s.light * 100.0)).secondary().tabular())),
+            row((line(icons::LAMP, k.orange, "Lamp"), text(cx.locale.percent(s.light.into())).secondary().tabular())),
             slider(0.0..=1.0, bind!(app.controls.light)).step(0.1).ticks(11).label("Lamp").tint(k.orange),
             divider(),
             radio_group([(0, "Quiet fan"), (1, "Normal fan"), (2, "Strong fan")], bind!(app.controls.pace))

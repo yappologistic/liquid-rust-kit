@@ -4,6 +4,7 @@
 //! the left and right arrow keys are swapped, so that a widget need not know. See
 //! [`View::direction`](crate::View::direction).
 
+use crate::words::tr;
 use crate::{Point, Rect};
 
 pub use winit::keyboard::{Key, NamedKey};
@@ -275,29 +276,34 @@ impl Shortcut {
         };
         same && self.mods == mods
     }
-    /// The combination as menus show it: symbols on macOS, words elsewhere.
+    /// The combination as menus show it: symbols on macOS, and elsewhere what is written on
+    /// keyboards in the language of the user.
     pub fn label(&self) -> String {
         let mac = cfg!(target_os = "macos");
-        let mut parts: Vec<String> = Vec::new();
+        let same = |sym: &str, word: &str| if mac { sym } else { word }.to_owned();
+        let name = |sym: &str, word: &str| if mac { sym.to_owned() } else { tr(word) };
         let m = &self.mods;
-        for (on, sym, word) in [
-            (m.ctrl, "⌃", "Ctrl"),
-            (m.alt, "⌥", "Alt"),
-            (m.shift, "⇧", "Shift"),
-            (m.meta, "⌘", if cfg!(windows) { "Win" } else { "Super" }),
-        ] {
-            if on {
-                parts.push(if mac { sym } else { word }.into());
-            }
-        }
+        let held = [
+            m.ctrl.then(|| name("⌃", "Ctrl")),
+            // These are on all keyboards.
+            m.alt.then(|| same("⌥", "Alt")),
+            m.shift.then(|| name("⇧", "Shift")),
+            m.meta.then(|| same("⌘", if cfg!(windows) { "Win" } else { "Super" })),
+        ];
+        let mut parts: Vec<String> = held.into_iter().flatten().collect();
         parts.push(match &self.key {
             Key::Character(c) => c.to_uppercase(),
             Key::Named(n) => match n {
-                NamedKey::Enter => if mac { "↩" } else { "Enter" }.into(),
-                NamedKey::Escape => if mac { "⎋" } else { "Esc" }.into(),
-                NamedKey::Backspace => if mac { "⌫" } else { "Backspace" }.into(),
-                NamedKey::Delete => if mac { "⌦" } else { "Del" }.into(),
-                NamedKey::Tab => if mac { "⇥" } else { "Tab" }.into(),
+                NamedKey::Enter => name("↩", "Enter"),
+                NamedKey::Escape => name("⎋", "Esc"),
+                NamedKey::Backspace => name("⌫", "Backspace"),
+                NamedKey::Delete => name("⌦", "Del"),
+                NamedKey::Tab => same("⇥", "Tab"),
+                NamedKey::Home => name("↖", "Home"),
+                NamedKey::End => name("↘", "End"),
+                NamedKey::PageUp => name("⇞", "Page Up"),
+                NamedKey::PageDown => name("⇟", "Page Down"),
+                NamedKey::Space => tr("Space"),
                 NamedKey::ArrowUp => "↑".into(),
                 NamedKey::ArrowDown => "↓".into(),
                 NamedKey::ArrowLeft => "←".into(),

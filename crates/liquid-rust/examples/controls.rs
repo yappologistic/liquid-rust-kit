@@ -175,7 +175,7 @@ fn setting(label: &str, control: impl View<Home>) -> El<Home> {
     row((text(label), spacer(), control)).el()
 }
 fn percent(v: f32) -> Text {
-    text(format!("{:.0} %", v * 100.0)).secondary().tabular()
+    text(Locale::shared().percent(v.into())).secondary().tabular()
 }
 
 fn main() -> Result<(), AppError> {

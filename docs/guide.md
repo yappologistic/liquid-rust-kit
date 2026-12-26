@@ -149,6 +149,11 @@ In views, take colours from `cx.theme.colors` rather than writing them out, and 
 appearances will work. Reduced motion, reduced transparency and increased contrast are
 followed as well. With `cx.update_settings(..)` an app can also turn them on by itself.
 
+People who have asked their system for larger text get everything larger, icons and spacing
+included, so that it still fits together. To the app, the window just seems smaller. That is
+why it should work in a narrow one too. `cx.set_zoom(1.25)` does the same for one app, for
+commands such as "Zoom in".
+
 Bright colours such as `colors.orange` are made for shapes and too pale for words.
 `cx.theme.text_color(c)` gives the shade of a colour that can be read, and
 `cx.theme.fill_color(c)` the one to put text on, together with the colour for that text.
@@ -525,25 +530,79 @@ Small controls react to fingers in an area of 44 points, whatever their size.
 
 ## Other languages
 
-Components bring few words of their own, such as "Back" and "Copy". `BUILT_IN_WORDS` lists
-them, and `translate` replaces them. `DateLocale` does the same for dates and times:
+Name the languages in which your app has its own text. The user gets the one that they read
+best, by the settings of their system:
+
+```rust
+use liquid_rust::*;
+struct App;
+
+fn view(_: &App, cx: &ViewCx) -> El<App> {
+    let hello = match cx.locale.language() {
+        "de" => "Guten Tag",
+        "ar" => "مرحبًا",
+        _ => "Hello",
+    };
+    text(hello).title().el()
+}
+
+fn app() -> liquid_rust::App<App> {
+    liquid_rust::App::new(App, view).languages(["en", "de", "ar"])
+}
+```
+
+The first one is for everybody who reads none of them. `cx.set_language(Some("de"))` changes
+it at any time, for a menu in your app, and `None` follows the system again.
+
+Components then say their own few words, such as "Back" and "Copy", in the same language.
+They know Arabic, Chinese (simplified and traditional), Czech, Danish, Dutch, English,
+Finnish, French, German, Hebrew, Hindi, Hungarian, Indonesian, Italian, Japanese, Korean,
+Norwegian, Persian, Polish, Portuguese (of Brazil and Portugal), Russian, Spanish, Swedish,
+Thai, Turkish, Ukrainian and Vietnamese. Without `languages`, everything stays in English,
+because a window that is half translated is worse than one that is not.
+
+For any other language, or to change a word, use `translate` and `DateLocale`. The words are
+listed in `BUILT_IN_WORDS`:
 
 ```rust
 use liquid_rust::*;
 
 translate(|word| match word {
-    "Back" => Some("Zurück".into()),
-    "Copy" => Some("Kopieren".into()),
+    "Dismiss" => Some("Got it".into()),
     _ => None,
 });
-DateLocale { week_start: Weekday::Monday, hour12: false, ..DateLocale::default() }.set_default();
+DateLocale { week_start: Weekday::Monday, ..DateLocale::default() }.set_default();
 ```
+
+### Dates and numbers
+
+How these are written depends on where the user lives, not on the language of the app. So
+dates, times and numbers in components follow the region of the user even in an app that is
+only in English: the order of day and month, twelve or 24 hours, the first day of the week
+and the decimal sign. Names of months and the digits of Arabic and Persian come with the
+language. In fields, people type and paste dates in their own order and with any digits.
+Write what is in your own text in the same way:
+
+```rust
+use liquid_rust::*;
+
+fn summary(day: Date, total: f64, cx: &ViewCx) -> String {
+    let l = &cx.locale;
+    // "31 Jan 2026: 1,234.50" in Britain
+    format!("{}: {}", l.dates().format_short(day), l.number(total, 2))
+}
+```
+
+`l.percent(0.25)` writes percentages, and `l.parse_number(text)` reads what somebody typed.
+Outside of views there is `Locale::shared()`. To settle on one region, set
+`Settings::region`. All dates are those of the Gregorian calendar; there is no support for
+others, such as the Persian or the Buddhist one.
 
 ### Right to left
 
-Interfaces in Arabic, Hebrew, Persian and so on are mirrored. The app decides, because only
-it knows which language it is in: with `App::direction` at the start, and `cx.set_direction`
-at any time.
+Interfaces in Arabic, Hebrew, Persian and so on are mirrored by themselves once the app
+names such a language. `App::direction` and `cx.set_direction` are for an app that wants
+something else.
 
 ```rust
 use liquid_rust::*;
@@ -559,13 +618,13 @@ fn view(app: &App, _: &ViewCx) -> El<App> {
     column((
         slider(0.0..=1.0, bind!(app.volume)).label("الصوت"),
         playback.direction(LayoutDirection::LeftToRight),
-        button("English").on_press(|_: &mut App, cx| cx.set_direction(LayoutDirection::LeftToRight)),
+        button("English").on_press(|_: &mut App, cx| cx.set_language(Some("en"))),
     ))
     .el()
 }
 
 fn app() -> liquid_rust::App<App> {
-    liquid_rust::App::new(App { volume: 0.5 }, view).direction(LayoutDirection::RightToLeft)
+    liquid_rust::App::new(App { volume: 0.5 }, view).languages(["ar", "en"])
 }
 ```
 

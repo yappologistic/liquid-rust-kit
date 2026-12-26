@@ -41,7 +41,7 @@ impl File {
     fn size(&self) -> String {
         match self.bytes {
             b if b < 1_000_000 => format!("{} KB", b / 1000),
-            b => format!("{:.1} MB", b as f64 / 1.0e6),
+            b => format!("{} MB", Locale::shared().number(b as f64 / 1.0e6, 1)),
         }
     }
     fn modified(&self) -> String {
@@ -323,9 +323,10 @@ fn header(app: &Files, compact: bool) -> El<Files> {
         (Page::List, icons::LIST, "List"),
         (Page::Options, icons::SLIDERS_HORIZONTAL, "Options"),
     ];
+    let number = |n: usize| Locale::shared().number(n as f64, 0);
     let count = match (app.selected.len(), app.files.len()) {
-        (0, n) => format!("{n} files"),
-        (s, n) => format!("{s} of {n} files selected"),
+        (0, n) => format!("{} files", number(n)),
+        (s, n) => format!("{} of {} files selected", number(s), number(n)),
     };
     let folders = icon_button(icons::PANEL_LEFT, "Show folders").on_press(|app: &mut Files, _| app.show_sidebar = true);
     row((

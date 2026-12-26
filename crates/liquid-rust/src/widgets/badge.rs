@@ -9,7 +9,7 @@ use super::progress::phase;
 use crate::words::tr;
 use crate::{
     AccessCx, Action, Align, Animated, Binding, Color, Constraints, ContentMode, Corners, Cx, El, Emphasis, Env, Event,
-    EventCx, Gradient, GradientKind, Icon, Image, Insets, LayoutCx, LayoutDirection, NamedKey, PaintCx, Point,
+    EventCx, Gradient, GradientKind, Icon, Image, Insets, LayoutCx, LayoutDirection, Locale, NamedKey, PaintCx, Point,
     PointerButton, PressState, Rect, Shortcut, Size, Spring, TextAlign, TextLayout, TextOptions, TextRole, TextStyle,
     View, Widget, column, icon, icons, impl_view, pt, rect, row, size, text,
 };
@@ -58,8 +58,8 @@ impl BadgeContent {
     pub(super) fn short(self) -> Option<String> {
         match self {
             BadgeContent::Count(0) => None,
-            BadgeContent::Count(n) if n > 999 => Some("999+".into()),
-            BadgeContent::Count(n) => Some(n.to_string()),
+            BadgeContent::Count(n) if n > 999 => Some(Locale::shared().plain(999) + "+"),
+            BadgeContent::Count(n) => Some(Locale::shared().plain(n)),
             BadgeContent::Text(t) => Some(t),
             BadgeContent::Dot => Some(String::new()),
         }
@@ -144,8 +144,8 @@ impl Badge {
     fn text(&self) -> Option<String> {
         match &self.content {
             BadgeContent::Count(0) => None,
-            BadgeContent::Count(n) if *n > self.max => Some(format!("{}+", self.max)),
-            BadgeContent::Count(n) => Some(n.to_string()),
+            BadgeContent::Count(n) if *n > self.max => Some(Locale::shared().number(self.max as f64, 0) + "+"),
+            BadgeContent::Count(n) => Some(Locale::shared().number(*n as f64, 0)),
             BadgeContent::Text(t) => Some(t.clone()),
             BadgeContent::Dot => Some(String::new()),
         }
@@ -591,7 +591,7 @@ impl<S: 'static> View<S> for AvatarStack {
         let hidden = avatars.len().saturating_sub(max);
         avatars.truncate(max);
         let names = avatars.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ");
-        let label = if hidden > 0 { format!("{names}, +{hidden}") } else { names };
+        let label = if hidden > 0 { format!("{names}, +{}", Locale::shared().plain(hidden)) } else { names };
         El::new(StackOfAvatars { avatars, hidden, size, ring, label })
     }
 }
@@ -647,7 +647,11 @@ impl<S: 'static> Widget<S> for MoreAvatars {
         let r = cx.bounds();
         cx.scene.fill(r.expand((r.w * 0.06).max(1.5)), Corners::CAPSULE, self.ring);
         cx.scene.fill(r, Corners::CAPSULE, k.fill);
-        let l = cx.text(&format!("+{}", self.count), &TextStyle::new(self.size * 0.36, 600.0), TextOptions::default());
+        let l = cx.text(
+            &format!("+{}", Locale::shared().plain(self.count)),
+            &TextStyle::new(self.size * 0.36, 600.0),
+            TextOptions::default(),
+        );
         center_text(cx, &l, r, k.secondary_label);
     }
 }
@@ -971,7 +975,8 @@ impl<S: 'static> Widget<S> for PageDots<S> {
             return None;
         }
         let mut n = cx.node(accesskit::Role::Slider, self.label.clone());
-        n.set_value(format!("{} / {}", self.current() + 1, self.count));
+        let l = Locale::shared();
+        n.set_value(format!("{} / {}", l.plain(self.current() + 1), l.plain(self.count)));
         n.add_action(accesskit::Action::Increment);
         n.add_action(accesskit::Action::Decrement);
         Some(n)

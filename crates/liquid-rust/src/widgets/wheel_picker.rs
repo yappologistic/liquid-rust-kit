@@ -6,11 +6,12 @@ use std::time::Duration;
 
 use super::badge::also;
 use super::scroll::{rubber, unrubber};
+use crate::fold::fold;
 use crate::words::tr;
 use crate::{
     AccessCx, Animated, Binding, BuildCx, Color, Constraints, Corners, Cx, DateLocale, El, Event, EventCx, Glass,
-    KeyEvent, LayoutCx, NamedKey, PaintCx, PointerButton, Rect, Size, Spring, TextOptions, TextStyle, Time, View,
-    WheelEvent, WheelPhase, Widget, pt, rect, size,
+    KeyEvent, LayoutCx, Locale, NamedKey, PaintCx, PointerButton, Rect, Size, Spring, TextOptions, TextStyle, Time,
+    View, WheelEvent, WheelPhase, Widget, pt, rect, size,
 };
 
 /// How much larger the row under the lens is.
@@ -388,9 +389,9 @@ impl<S: 'static> Wheel<S> {
                     st.typed.clear();
                 }
                 st.typed_at = cx.now();
-                st.typed.push_str(&c.to_lowercase());
+                st.typed.push_str(&fold(c));
                 match self.search(&st.typed).or_else(|| {
-                    st.typed = c.to_lowercase();
+                    st.typed = fold(c);
                     self.search(&st.typed)
                 }) {
                     Some(i) => self.row_of(i, at),
@@ -404,7 +405,7 @@ impl<S: 'static> Wheel<S> {
     }
     /// The first option that begins with `t`. Padding does not matter: `5` finds `05`.
     fn search(&self, t: &str) -> Option<usize> {
-        let options = || (0..self.w.count).map(|i| (i, (self.w.text)(i).trim().to_lowercase()));
+        let options = || (0..self.w.count).map(|i| (i, fold((self.w.text)(i).trim())));
         let t = t.trim();
         let number = t.parse::<u64>().ok();
         options()
@@ -624,7 +625,7 @@ impl<S: 'static> Widget<S> for Wheel<S> {
             Event::Increment => self.go(st, cx, self.heading(st) + 1.0),
             Event::Decrement => self.go(st, cx, self.heading(st) - 1.0),
             Event::SetValue(v) => {
-                if let Some(i) = self.search(&v.to_lowercase()) {
+                if let Some(i) = self.search(&fold(v)) {
                     self.go(st, cx, self.row_of(i, st.pos));
                 }
             }
@@ -723,7 +724,11 @@ impl<S: 'static> View<S> for TimeWheel<S> {
         let whole = Rc::new(Cell::new(t));
         let make = |h: u8, m: u8, s: u8| Time::hm(h, m).add_seconds(s.min(59) as i64);
         let hours = if twelve { 12 } else { 24 };
-        let hour_text = move |i: usize| if twelve { ((i + 11) % 12 + 1).to_string() } else { format!("{i:02}") };
+        let l = locale.clone();
+        let two = move |i: usize| l.digits(format!("{i:02}"));
+        let l = locale.clone();
+        let hour_text =
+            move |i: usize| l.digits(if twelve { ((i + 11) % 12 + 1).to_string() } else { format!("{i:02}") });
         let hour = part(&whole, &set, t.hour() as usize % hours, move |t, i| {
             let half = if twelve && t.is_pm() { 12 } else { 0 };
             make(i as u8 + half, t.minute(), t.second())
@@ -734,20 +739,29 @@ impl<S: 'static> View<S> for TimeWheel<S> {
             part(&whole, &set, (t.minute() / step) as usize, move |t, i| make(t.hour(), i as u8 * step, t.second()));
         let minutes = 60usize.div_ceil(step as usize);
         wheels.push(
-            wheel_picker_with(minutes, move |i| format!("{:02}", i * step as usize), minute)
-                .label(&locale.minute)
-                .looping(),
+            wheel_picker_with(
+                minutes,
+                {
+                    let two = two.clone();
+                    move |i| two(i * step as usize)
+                },
+                minute,
+            )
+            .label(&locale.minute)
+            .looping(),
         );
         if seconds {
             let second = part(&whole, &set, t.second() as usize, move |t, i| make(t.hour(), t.minute(), i as u8));
-            wheels.push(wheel_picker_with(60, |i| format!("{i:02}"), second).label(&locale.second).looping());
+            wheels.push(wheel_picker_with(60, two, second).label(&locale.second).looping());
         }
         let clock = wheels.len();
         if twelve {
             let half = part(&whole, &set, t.is_pm() as usize, move |t, i| {
                 make(t.hour() % 12 + 12 * i as u8, t.minute(), t.second())
             });
-            wheels.push(wheel_picker([&locale.am, &locale.pm], half).label(&locale.period));
+            let half = wheel_picker([&locale.am, &locale.pm], half).label(&locale.period);
+            // In East Asia it comes first.
+            wheels.insert(if locale.twelve_hours.starts_with('a') { 0 } else { clock }, half);
         }
         WheelGroup { clock, ..wheel_group(wheels) }.el()
     }
@@ -771,13 +785,7 @@ pub struct DurationWheel<S: 'static> {
 /// # }
 /// ```
 pub fn duration_wheel<S: 'static>(value: impl Into<Binding<S, Duration>>) -> DurationWheel<S> {
-    DurationWheel {
-        value: value.into(),
-        max_hours: 23,
-        step: 1,
-        seconds: false,
-        units: ["h", "min", "s"].map(String::from),
-    }
+    DurationWheel { value: value.into(), max_hours: 23, step: 1, seconds: false, units: ["h", "min", "s"].map(tr) }
 }
 impl<S: 'static> DurationWheel<S> {
     /// Runs when the user picks a duration.
@@ -814,11 +822,8 @@ impl<S: 'static> View<S> for DurationWheel<S> {
         let make = |h: u64, m: u64, s: u64| Duration::from_secs(h * 3600 + m * 60 + s);
         let (hv, mv, sv) = split(value);
         // Screen readers would spell the short forms.
-        let name = |unit: &str| match unit {
-            "h" => tr("Hours"),
-            "min" => tr("Minutes"),
-            "s" => tr("Seconds"),
-            own => own.to_owned(),
+        let name = |unit: &str, i: usize| {
+            if unit == tr(["h", "min", "s"][i]) { tr(["Hours", "Minutes", "Seconds"][i]) } else { unit.to_owned() }
         };
         let step = step as u64;
         let hours = part(&whole, &set, (hv as usize).min(max_hours), move |d, i| {
@@ -829,10 +834,11 @@ impl<S: 'static> View<S> for DurationWheel<S> {
             let (h, _, s) = split(d);
             make(h, i as u64 * step, s)
         });
+        let number = |i: usize| Locale::shared().plain(i);
         let mut wheels = vec![
-            wheel_picker_with(max_hours + 1, |i| i.to_string(), hours).label(name(&h)).unit(h),
-            wheel_picker_with(60u64.div_ceil(step) as usize, move |i| (i as u64 * step).to_string(), minutes)
-                .label(name(&m))
+            wheel_picker_with(max_hours + 1, number, hours).label(name(&h, 0)).unit(h),
+            wheel_picker_with(60u64.div_ceil(step) as usize, move |i| number(i * step as usize), minutes)
+                .label(name(&m, 1))
                 .unit(m)
                 .looping(),
         ];
@@ -841,7 +847,7 @@ impl<S: 'static> View<S> for DurationWheel<S> {
                 let (h, m, _) = split(d);
                 make(h, m, i as u64)
             });
-            wheels.push(wheel_picker_with(60, |i| i.to_string(), secs).label(name(&s)).unit(s).looping());
+            wheels.push(wheel_picker_with(60, number, secs).label(name(&s, 2)).unit(s).looping());
         }
         wheel_group(wheels).el()
     }

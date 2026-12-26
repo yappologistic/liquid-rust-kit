@@ -105,7 +105,7 @@ impl<S: 'static> Harness<S> {
     }
     /// Changes to light or dark at once, without the transition users see.
     pub fn set_appearance(&mut self, a: Appearance) {
-        self.input(Input::System(crate::SystemSettings { appearance: a, ..self.ui.core.system }));
+        self.input(Input::System(crate::SystemSettings { appearance: a, ..self.ui.core.system.clone() }));
         self.finish_look();
     }
     pub fn settings(&mut self, s: Settings) {

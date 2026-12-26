@@ -450,7 +450,7 @@ fn selectable_text_looks_the_same() {
                     column((row((t, text("|"))).align(Align::Baseline), text(long).max_lines(1))).padding(10.0)
                 })
                 .scale(scale);
-                h.settings(Settings { direction, ..Default::default() });
+                h.settings(Settings { direction: Some(direction), ..Default::default() });
                 h.frame();
                 let rects: Vec<_> = h.nodes().iter().map(|n| (n.label.clone(), n.value.clone(), n.rect)).collect();
                 (h.render(), rects)

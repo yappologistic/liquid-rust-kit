@@ -105,7 +105,7 @@ pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
         "Storage",
         donut_chart([("Photos", 48.0), ("Apps", 21.0), ("Music", 9.0), ("Mail", 4.5)])
             .label("Storage")
-            .format(|v| format!("{v} GB"))
+            .format(|v| format!("{} GB", Locale::shared().number(v.into(), (v.fract() != 0.0) as usize)))
             .el(),
     );
     let chips = s.tags.iter().map(|t| {

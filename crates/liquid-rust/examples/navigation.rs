@@ -212,8 +212,14 @@ fn trail_list(app: &Guide, cx: &ViewCx) -> El<Guide> {
     grid(250.0, 14.0, cards)
 }
 
+fn distance(km: f32) -> String {
+    format!("{} km", Locale::shared().number(km.into(), 1))
+}
+fn height(m: u32) -> String {
+    format!("{} m", Locale::shared().number(m.into(), 0))
+}
 fn trail_card(i: usize, t: &Trail, cx: &ViewCx) -> El<Guide> {
-    let facts = format!("{} km  ·  {} m up", t.km, t.climb);
+    let facts = format!("{}  ·  {} up", distance(t.km), height(t.climb));
     let heart = t.saved.then(|| icon(icons::HEART).size(16.0).filled().color(Color::WHITE).padding(12.0));
     column((
         layers((t.art(), heart.position_in(Align::End, Align::Start)))
@@ -248,8 +254,8 @@ fn trail_page(app: &Guide, i: usize, cx: &ViewCx) -> PageView<Guide> {
     let body = column((
         t.art().height(if cx.is_compact() { 190.0 } else { 260.0 }).clip(22.0),
         row((
-            stat(icons::ROUTE, format!("{} km", t.km), "Distance"),
-            stat(icons::MOUNTAIN, format!("{} m", t.climb), "Climb"),
+            stat(icons::ROUTE, distance(t.km), "Distance"),
+            stat(icons::MOUNTAIN, height(t.climb), "Climb"),
             stat(icons::CLOCK, format!("{} h", t.hours), "Time"),
         )),
         text(start),
@@ -287,7 +293,7 @@ fn stages_page(t: &Trail) -> PageView<Guide> {
             text((i + 1).to_string()).headline().tabular().secondary().width(24.0),
             text(name),
             spacer(),
-            text(format!("{:.1} km", t.km * (i as f32 + 1.0) / names.len() as f32)).secondary().tabular(),
+            text(distance(t.km * (i as f32 + 1.0) / names.len() as f32)).secondary().tabular(),
         ))
         .padding((0.0, 13.0))
     };
