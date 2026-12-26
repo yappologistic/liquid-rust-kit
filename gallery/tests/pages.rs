@@ -264,6 +264,66 @@ fn a_card_is_dragged_across_the_board() {
     }
 }
 
+#[test]
+fn a_card_is_put_where_it_is_dropped() {
+    let mut h = open(Page::Lists, 1120.0, 760.0).scale(2.0);
+    h.click_label("Board");
+    h.settle();
+    let y = |h: &Harness<Gallery>, card: &str| h.get(card).rect.y;
+    let (from, to) = (h.get("Museum").rect.center(), h.get("Cooking class").rect.center() - pt(0.0, 12.0));
+    h.move_to(from);
+    h.press();
+    for i in 1..=10 {
+        h.move_to(from.lerp(to, i as f32 / 10.0));
+        h.run(1.0 / 60.0);
+    }
+    h.settle();
+    h.screenshot("gallery-board-between");
+    h.release();
+    h.settle();
+    assert!(y(&h, "Night train") < y(&h, "Museum") && y(&h, "Museum") < y(&h, "Cooking class"));
+    // The same from the menu, and back.
+    h.right_click(h.get("Museum").rect.center());
+    h.settle();
+    h.click_label("Down");
+    h.settle();
+    assert!(y(&h, "Museum") > y(&h, "Cooking class"));
+    h.shortcut("cmd+z");
+    h.shortcut("cmd+z");
+    h.settle();
+    assert!(h.get("Museum").rect.x > h.get("Night train").rect.right());
+}
+
+#[test]
+fn photos_are_sorted_out_without_a_mouse() {
+    let mut h = open(Page::Overlays, 1120.0, 760.0);
+    h.click_label("New album");
+    h.settle();
+    h.type_text("Alps");
+    h.key(NamedKey::Enter);
+    h.settle();
+    h.click_label("Slow light");
+    h.key(NamedKey::ArrowRight);
+    h.key(NamedKey::Space);
+    h.click_label("Move");
+    h.settle();
+    h.click_label("To Alps");
+    h.settle();
+    h.click_label("Details");
+    h.settle();
+    assert!(h.exists("Alps"));
+    h.key(NamedKey::Escape);
+    h.settle();
+    h.key(NamedKey::Delete);
+    h.settle();
+    h.click_label("Delete photo");
+    h.settle();
+    assert!(!h.exists("Blue hour"));
+    h.shortcut("cmd+z");
+    h.settle();
+    assert!(h.exists("Blue hour"));
+}
+
 /// With this setting glass is solid, which would hide the words and the hearts.
 #[test]
 fn pages_can_be_read_without_transparency() {

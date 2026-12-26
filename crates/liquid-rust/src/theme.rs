@@ -443,6 +443,13 @@ pub struct Env {
     pub(crate) pickers: Option<Rc<Cell<(f32, bool)>>>,
     /// Inside a row of a list.
     pub(crate) row: bool,
+    /// Inside of something with a tooltip, which takes the place of one that a control would
+    /// show by itself.
+    pub(crate) explained: bool,
+    /// In a sheet, where Enter presses the prominent button.
+    pub(crate) sheet: bool,
+    /// In a grid, where the arrow keys go on from what was clicked.
+    pub(crate) grid: bool,
     /// Inside of what can be selected as a whole.
     pub(crate) area: Option<Rc<crate::widgets::selection_area::Area>>,
 }
@@ -461,6 +468,9 @@ impl Env {
             direction: LayoutDirection::LeftToRight,
             pickers: None,
             row: false,
+            explained: false,
+            sheet: false,
+            grid: false,
             area: None,
         }
     }

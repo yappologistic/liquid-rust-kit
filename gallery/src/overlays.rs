@@ -1,6 +1,6 @@
 //! A library of photos, in which everything that opens has something to do.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use liquid_rust::*;
 
@@ -13,6 +13,9 @@ pub struct State {
     chosen: usize,
     favourites: HashSet<usize>,
     by_name: bool,
+    albums: Vec<String>,
+    /// Which album photos are in, if any.
+    places: HashMap<usize, usize>,
     /// The name of the new album.
     album: String,
     making: bool,
@@ -28,6 +31,8 @@ impl Default for State {
             chosen: 0,
             favourites: HashSet::from([1, 6]),
             by_name: false,
+            albums: vec!["Holidays".into()],
+            places: HashMap::new(),
             album: String::new(),
             making: false,
             shared: true,
@@ -68,27 +73,35 @@ impl State {
     }
 }
 fn delete(app: &mut Gallery, _: &mut Cx) {
-    let photo = app.overlays.chosen;
-    app.overlays.photos.retain(|p| *p != photo);
-    app.toasts.push(toast(format!("“{}” deleted", PHOTOS[photo].0)).icon(icons::TRASH).action(
-        "Undo",
-        move |app: &mut Gallery, _| {
-            app.overlays.photos.push(photo);
-            app.overlays.sort();
-        },
-    ));
-    app.overlays.chosen = app.overlays.photos.first().copied().unwrap_or(0);
+    let s = &mut app.overlays;
+    let photo = s.chosen;
+    let Some(at) = s.photos.iter().position(|p| *p == photo) else { return };
+    s.photos.remove(at);
+    // The next one is chosen, or else the one before.
+    s.chosen = s.photos.get(at).or(s.photos.last()).copied().unwrap_or(0);
+    let deleted = toast(format!("“{}” deleted", PHOTOS[photo].0)).icon(icons::TRASH);
+    app.toasts.push(deleted.undo(move |app: &mut Gallery, _| {
+        app.overlays.photos.push(photo);
+        app.overlays.sort();
+        app.overlays.chosen = photo;
+    }));
+}
+fn move_to(app: &mut Gallery, album: usize) {
+    let s = &mut app.overlays;
+    s.places.insert(s.chosen, album);
+    let to = format!("Moved to {}", s.albums[album]);
+    say(app, to);
 }
 
 pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
     let s = &app.overlays;
     let photos = s.photos.iter().map(|i| tile(*i, s, cx));
     let photos = if s.photos.is_empty() {
-        empty_state(icons::IMAGES, "No photos").message("Undo brings them back while the message is there.").el()
+        empty_state(icons::IMAGES, "No photos").message("Undo brings them back.").el()
     } else {
         grid(if cx.is_compact() { 150.0 } else { 250.0 }, (22.0, 22.0), photos.collect::<Vec<_>>())
     };
-    column((tools(s, cx), photos))
+    column((tools(s, cx.is_compact()), photos))
         .gap(16.0)
         .items(Align::Stretch)
         .sheet(s.making, |a: &mut Gallery, _| a.overlays.making = false, || new_album(app))
@@ -102,20 +115,10 @@ pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
                     .cancel("Keep")
             },
         )
-        .action_sheet(
-            s.moving,
-            |a: &mut Gallery, _| a.overlays.moving = false,
-            || {
-                dialog(format!("Move “{}”", PHOTOS[s.chosen].0))
-                    .action("To an album", |a: &mut Gallery, _| say(a, "Moved to Holidays"))
-                    .action("To the archive", |a: &mut Gallery, _| say(a, "Archived"))
-                    .cancel("Cancel")
-            },
-        )
 }
 
 /// What can be done with the photo that is chosen.
-fn tools(s: &State, cx: &ViewCx) -> El<Gallery> {
+fn tools(s: &State, compact: bool) -> El<Gallery> {
     let sort = |label: &str, by_name: bool, shortcut: &str| {
         menu_item(label).selected(s.by_name == by_name).shortcut(shortcut).on_select(move |a: &mut Gallery, _| {
             a.overlays.by_name = by_name;
@@ -133,32 +136,41 @@ fn tools(s: &State, cx: &ViewCx) -> El<Gallery> {
         ])),
     ]);
     let tool = |icon, name: &'static str, open: fn(&mut State)| {
-        icon_button(icon, name).on_press(move |a: &mut Gallery, _| open(&mut a.overlays)).tooltip(name)
+        icon_button(icon, name).on_press(move |a: &mut Gallery, _| open(&mut a.overlays))
     };
+    let commands = if compact { icon_button(icons::SEARCH, "Commands") } else { button("Commands") };
     let details = tool(icons::INFO, "Details", |s| s.details = true);
-    let all =
-        row((menu_button("Arrange", arrange), button("Commands").on_press(|a: &mut Gallery, _| a.finding = true)));
-    let one = row((
+    row((
+        menu_button("Arrange", arrange),
+        commands.on_press(|a: &mut Gallery, _| a.finding = true),
+        spacer(),
         tool(icons::FOLDER_PLUS, "New album", |s| s.making = true),
-        details.popover(s.details, |a: &mut Gallery, _| a.overlays.details = false, || about(s.chosen)),
-        tool(icons::FOLDER_INPUT, "Move", |s| s.moving = true),
-        tool(icons::TRASH, "Delete", |s| s.deleting = true).disabled(s.photos.is_empty()),
-    ));
-    // On a phone the names would be cut off in one row.
-    let narrow = cx.size.w < 480.0;
-    let bar =
-        if narrow { column((all.gap(10.0), one.gap(10.0))) } else { row((all.gap(10.0), spacer(), one.gap(10.0))) };
-    bar.gap(10.0).el()
+        details.popover(s.details, |a: &mut Gallery, _| a.overlays.details = false, || about(s)),
+        tool(icons::FOLDER_INPUT, "Move", |s| s.moving = true).action_sheet(
+            s.moving,
+            |a: &mut Gallery, _| a.overlays.moving = false,
+            || {
+                let sheet = dialog(format!("Move “{}”", PHOTOS[s.chosen].0)).cancel("Cancel");
+                s.albums.iter().enumerate().fold(sheet, |sheet, (i, name)| {
+                    sheet.action(format!("To {name}"), move |a: &mut Gallery, _| move_to(a, i))
+                })
+            },
+        ),
+        tool(icons::TRASH, "Delete", |s| s.deleting = true).hotkey("delete").disabled(s.photos.is_empty()),
+    ))
+    .gap(10.0)
+    .el()
 }
 
-fn about(photo: usize) -> Popover<Gallery> {
-    let (name, day, art) = PHOTOS[photo];
+fn about(s: &State) -> Popover<Gallery> {
+    let (name, day, art) = PHOTOS[s.chosen];
+    let album = s.places.get(&s.chosen).map_or("None", |i| &s.albums[*i]);
     let line = |what: &str, value: &str| setting(what, text(value).secondary()).min_height(0.0);
     popover(
         column((
             art.height(120.0).clip(12.0),
             text(name).headline(),
-            column((line("Taken", day), line("Size", "24 MP"), line("Lens", "35 mm, f/4")))
+            column((line("Taken", day), line("Album", album), line("Size", "24 MP"), line("Lens", "35 mm, f/4")))
                 .gap(6.0)
                 .items(Align::Stretch),
         ))
@@ -172,12 +184,13 @@ fn new_album(app: &Gallery) -> Sheet<Gallery> {
     let create = |a: &mut Gallery, _: &mut Cx| {
         a.overlays.making = false;
         let name = std::mem::take(&mut a.overlays.album);
-        let name = if name.is_empty() { "Untitled" } else { &name };
+        let name = if name.is_empty() { "Untitled".into() } else { name };
         say(a, format!("“{name}” created"));
+        a.overlays.albums.push(name);
     };
     sheet(
         column((
-            text_field(bind!(app.overlays.album)).label("Name").placeholder("Name").on_submit(create),
+            text_field(bind!(app.overlays.album)).label("Name").placeholder("Name"),
             toggle("Share with my family", bind!(app.overlays.shared)),
             button("Create album").prominent().on_press(create).fill_width(),
         ))
@@ -207,7 +220,7 @@ fn tile(i: usize, s: &State, cx: &ViewCx) -> El<Gallery> {
         }),
         menu_item("Copy link").icon(icons::LINK).on_select(|a, _| say(a, "Link copied")),
         menu_separator(),
-        menu_item("Delete").icon(icons::TRASH).destructive().on_select(move |a: &mut Gallery, _| {
+        menu_item("Delete").icon(icons::TRASH).destructive().shortcut("delete").on_select(move |a: &mut Gallery, _| {
             (a.overlays.chosen, a.overlays.deleting) = (i, true);
         }),
     ]);

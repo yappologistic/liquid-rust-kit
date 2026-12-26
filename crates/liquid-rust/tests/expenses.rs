@@ -75,6 +75,13 @@ fn expenses_are_found_sorted_and_deleted() {
     h.click_label("Delete");
     h.settle();
     assert_eq!((h.state.rows.len(), h.state.expenses.len()), (5, 47));
+    h.shortcut("cmd+f");
+    h.type_text("m");
+    assert!(h.exists("Expense deleted"));
+    h.shortcut("cmd+z");
+    assert_eq!(h.state.query, "miramar", "the field comes first");
     h.click_label("Undo");
     assert_eq!(h.state.rows.len(), 6);
+    h.settle();
+    assert!(!h.exists("Expense deleted"), "that is no longer true");
 }
