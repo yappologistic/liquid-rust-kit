@@ -101,7 +101,7 @@ pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
     } else {
         grid(if cx.is_compact() { 150.0 } else { 250.0 }, (22.0, 22.0), photos.collect::<Vec<_>>())
     };
-    column((tools(s, cx.is_compact()), photos))
+    column((tools(s, cx), photos))
         .gap(16.0)
         .items(Align::Stretch)
         .sheet(s.making, |a: &mut Gallery, _| a.overlays.making = false, || new_album(app))
@@ -118,7 +118,7 @@ pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
 }
 
 /// What can be done with the photo that is chosen.
-fn tools(s: &State, compact: bool) -> El<Gallery> {
+fn tools(s: &State, cx: &ViewCx) -> El<Gallery> {
     let sort = |label: &str, by_name: bool, shortcut: &str| {
         menu_item(label).selected(s.by_name == by_name).shortcut(shortcut).on_select(move |a: &mut Gallery, _| {
             a.overlays.by_name = by_name;
@@ -138,10 +138,13 @@ fn tools(s: &State, compact: bool) -> El<Gallery> {
     let tool = |icon, name: &'static str, open: fn(&mut State)| {
         icon_button(icon, name).on_press(move |a: &mut Gallery, _| open(&mut a.overlays))
     };
-    let commands = if compact { icon_button(icons::SEARCH, "Commands") } else { button("Commands") };
+    // Where there is no room for a whole name, an icon stands for it.
+    let named = |icon, name: &str, least: f32| if cx.size.w < least { icon_button(icon, name) } else { button(name) };
+    let commands = named(icons::SEARCH, "Commands", 600.0);
+    let sorting = named(icons::ARROW_UP_DOWN, "Arrange", 370.0);
     let details = tool(icons::INFO, "Details", |s| s.details = true);
     row((
-        menu_button("Arrange", arrange),
+        menu_button(sorting, arrange),
         commands.on_press(|a: &mut Gallery, _| a.finding = true),
         spacer(),
         tool(icons::FOLDER_PLUS, "New album", |s| s.making = true),
