@@ -391,3 +391,17 @@ fn a_label_that_is_cut_off_keeps_clear_of_the_ends_of_its_button() {
     assert!((4..9).all(|x| !has_ink(x as f32) && !has_ink(r.w - x as f32)));
     assert!((9..20).any(|x| has_ink(x as f32)));
 }
+
+/// Told by what screen readers hear about the parts, which come from the widths of the text.
+#[test]
+fn the_parts_of_a_narrow_date_field_end_before_its_button() {
+    let day = Date::new(2028, 12, 28).unwrap();
+    for w in 118..170 {
+        let mut h = Harness::with_size((), w as f32, 32.0, move |_, _| date_picker(day).el());
+        h.settle();
+        let t = h.access_tree();
+        let parts = t.nodes.iter().filter(|n| n.1.role() == accesskit::Role::SpinButton);
+        let ends: Vec<_> = parts.filter_map(|n| n.1.bounds()).map(|b| b.x1).collect();
+        assert!(ends.len() == 3 && ends.iter().all(|x| *x < f64::from(w - 32)), "{w}: {ends:?}");
+    }
+}

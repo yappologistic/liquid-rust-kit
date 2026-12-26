@@ -394,6 +394,25 @@ struct Field<S: 'static> {
     popover: Option<Box<dyn FnOnce() -> El<S>>>,
 }
 
+/// How much smaller than usual the text of a narrow field can be.
+const SMALLEST: f32 = 0.7;
+
+/// The size at which text that is `w` wide at the size `usual` fits into `room`. Letters of
+/// some fonts, such as that of macOS, get relatively wider when they are small, so what comes
+/// out is measured with `width` and corrected, which hardly ever takes more than once.
+fn fitting(usual: f32, mut w: f32, room: f32, mut width: impl FnMut(f32) -> f32) -> f32 {
+    let (mut size, least) = (usual, usual * SMALLEST);
+    for _ in 0..6 {
+        if w <= room || size <= least {
+            break;
+        }
+        // A hair less, or the last correction would never be enough.
+        size = (size * (room - 0.5) / w).max(least);
+        w = width(size);
+    }
+    size
+}
+
 impl<S: 'static> Field<S> {
     /// The parts in display order.
     fn parts(&self) -> Vec<Part> {
@@ -762,6 +781,25 @@ impl<S: 'static> Field<S> {
         }
         n
     }
+    /// The room for all parts, with the longest month name, so that nothing moves while
+    /// stepping.
+    fn text_width(&self, cx: &mut LayoutCx<S>, font: &TextStyle) -> f32 {
+        let mut width = |t: &str| cx.text(t, font, TextOptions::default()).size().w;
+        let mut w = 0.0;
+        let (two, four) = (width(&self.locale.digits("00")), width(&self.locale.digits("0000")));
+        for p in self.parts() {
+            w += width(p.mark()) + if p.has_gap() { width("a a") - width("aa") } else { 0.0 };
+            w += match p.unit {
+                Unit::Month if self.named_months() => {
+                    self.locale.short_months.iter().map(|m| width(m)).fold(0.0, f32::max)
+                }
+                Unit::Half => width(&self.locale.am).max(width(&self.locale.pm)),
+                Unit::Year => four,
+                _ => two,
+            };
+        }
+        if self.optional { w.max(width(&self.placeholder)) } else { w }
+    }
     /// Index of the part at `x`, relative to the field.
     fn part_at(&self, st: &FieldState, x: f32) -> usize {
         let away = |s: &(f32, f32)| (s.0 - x).max(x - s.1).max(0.0);
@@ -801,25 +839,8 @@ impl<S: 'static> Widget<S> for Field<S> {
     fn layout(&mut self, st: &mut FieldState, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         let env = cx.env().clone();
         let font = self.font(&env);
-        let mut width = |t: &str| cx.text(t, &font, TextOptions::default()).size().w;
-        // Room for the longest month name, so that nothing moves while stepping.
-        let mut w = 0.0;
-        let (two, four) = (width(&self.locale.digits("00")), width(&self.locale.digits("0000")));
-        for p in self.parts() {
-            w += width(p.mark()) + if p.has_gap() { width("a a") - width("aa") } else { 0.0 };
-            w += match p.unit {
-                Unit::Month if self.named_months() => {
-                    self.locale.short_months.iter().map(|m| width(m)).fold(0.0, f32::max)
-                }
-                Unit::Half => width(&self.locale.am).max(width(&self.locale.pm)),
-                Unit::Year => four,
-                _ => two,
-            };
-        }
+        let w = self.text_width(cx, &font);
         let h = env.size.height();
-        if self.optional {
-            w = w.max(width(&self.placeholder));
-        }
         let text = cx.text("0", &font, TextOptions::default());
         cx.set_baseline(Some(((h - text.size().h) / 2.0).round() + text.baseline()));
         let clear = if self.optional { cx.layout_child(0, Constraints::up_to(size(f32::INFINITY, h))).w } else { 0.0 };
@@ -827,9 +848,9 @@ impl<S: 'static> Widget<S> for Field<S> {
         let room = s.w - env.size.padding() - clear;
         // Where not even smaller text fits, the button leaves only a margin.
         let least = env.size.padding() * 0.6;
-        st.button = if room - h < w * 0.7 { least } else { h };
-        let room = room - st.button;
-        st.font_size = font.size * (room / w).clamp(0.7, 1.0);
+        let mut width = |size: f32| self.text_width(cx, &font.clone().size(size));
+        st.button = if room - h < w && room - h < width(font.size * SMALLEST) { least } else { h };
+        st.font_size = fitting(font.size, w, room - st.button, width);
         if self.optional {
             cx.place_child(0, pt(self.button(st, Rect::from_origin_size(Point::ZERO, s)).x - clear, 0.0));
         }
@@ -1013,5 +1034,26 @@ impl<S: 'static> Widget<S> for Field<S> {
     }
     fn focusable(&self) -> bool {
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_fits_in_fonts_that_get_wider_when_small() {
+        // From one that shrinks in proportion to one that is much worse than any.
+        for wider in [0.0, 0.01, 0.03, 0.05] {
+            let width = |size: f32| 6.0 * size * (1.0 + (14.0 - size) * wider);
+            for room in 40..100 {
+                let room = room as f32;
+                let size = fitting(14.0, width(14.0), room, width);
+                let smallest = 14.0 * SMALLEST;
+                assert!(width(size) <= room || size == smallest, "{wider}, {room}: {}", width(size));
+                // Nor is it much smaller than it has to be.
+                assert!(size == 14.0 || size == smallest || width(size) > room - 2.0, "{wider}, {room}: {size}");
+            }
+        }
     }
 }
