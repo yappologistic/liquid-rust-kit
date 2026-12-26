@@ -418,3 +418,19 @@ fn pickers_in_a_form_are_as_wide_as_the_widest() {
     assert_eq!((short.x, short.w), (long.x, long.w));
     assert_eq!((own.w, own.right()), (90.0, long.right()));
 }
+
+#[test]
+fn a_long_placeholder_ends_with_an_ellipsis() {
+    let mut h = harness(|s, _| {
+        on_white(text_field(bind!(s.text)).placeholder("Benachrichtigungen").label("Field").width(100.0))
+    });
+    let p = h.render();
+    let r = h.get("Field").rect;
+    let ground = color(&p, pt(r.x + 5.0, r.center().y));
+    let ink = |x: f32, from: f32, to: f32| along(&p, pt(x, from), pt(x, to)).iter().any(|c| c.contrast(ground) > 1.5);
+    let last = (0..180).map(|x| r.right() - x as f32 / K).find(|x| ink(*x, r.y + 6.0, r.bottom() - 6.0)).unwrap();
+    // Nothing but dots at the end, which stand below the middle of the letters.
+    for i in 0..10 {
+        assert!(!ink(last - i as f32 / K, r.y + 6.0, r.center().y + 1.0), "a letter ends {i} pixels before {last}");
+    }
+}

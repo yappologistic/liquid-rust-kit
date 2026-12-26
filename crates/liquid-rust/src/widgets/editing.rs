@@ -1591,7 +1591,8 @@ impl EditState {
         if self.is_empty() && !o.placeholder.is_empty() {
             let wrap = o.multiline.then_some((view.w - inset.horizontal()).max(0.0));
             let opts = TextOptions {
-                max_width: wrap,
+                max_width: Some(wrap.unwrap_or(view.w)),
+                max_lines: (!o.multiline).then_some(1),
                 align: if o.multiline { o.align } else { TextAlign::Start },
                 direction: wrap.map(|_| env.direction),
                 ..Default::default()
