@@ -123,6 +123,9 @@ impl Test {
     /// Moves the keyboard focus with a click. Waits for that, because window managers look at
     /// clicks before the app gets them, but not at keys.
     fn focus(&mut self, name: &str) -> Result {
+        if self.app.get("focus").is_some_and(|f| f == name) {
+            return Ok(());
+        }
         self.click(name)?;
         self.app.wait("focus", name)
     }
@@ -269,7 +272,10 @@ impl Test {
         let left = (s.x + 0.5, s.y + s.h / 2.0);
         self.drag(left, (left.0 + 60.0 * s.scale, left.1))?;
         let moved = |n: &Seen| n.x > wider.x + 40.0 * s.scale && (n.x + n.w - wider.x - wider.w).abs() < 2.0;
-        self.window("the left edge to move while the right one stays", moved).map(|_| ())
+        self.window("the left edge to move while the right one stays", moved)?;
+        // The window manager keeps all input until it is done.
+        self.app.catch_up()?;
+        self.app.wait("active", "true")
     }
 
     fn maximises(&mut self) -> Result {
@@ -277,7 +283,7 @@ impl Test {
         self.point_at("title", 0.5, 0.5)?;
         self.desk.click(Primary);
         self.desk.click(Primary);
-        let large = self.window("the window to be maximised", |s| s.maximized)?;
+        let large = self.window("the window to be maximised", |s| s.maximized && s.w > before.w)?;
         self.app.wait("maximized", "true")?;
         self.app.wait("size", &format!("{} {}", large.w / large.scale, large.h / large.scale))?;
         self.desk.photo("desktop-maximised");
