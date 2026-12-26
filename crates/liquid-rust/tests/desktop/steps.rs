@@ -439,10 +439,10 @@ impl Test {
         self.window("the window to fill the screen", |s| s.fullscreen && (s.w, s.h) == (w, h))?;
         self.app.wait("size", &format!("{} {}", w / before.scale, h / before.scale))?;
         self.photo("desktop-full-screen")?;
-        // macOS does not listen while it is still moving things.
+        // macOS does not listen while it is still moving things, which takes one or two seconds.
         let mut asked = None::<Instant>;
         until("the window to leave the full screen", || {
-            if asked.is_none_or(|a| a.elapsed() > Duration::from_secs(1)) {
+            if asked.is_none_or(|a| a.elapsed() > Duration::from_secs(4)) {
                 self.app.tell("full screen");
                 asked = Some(Instant::now());
             }

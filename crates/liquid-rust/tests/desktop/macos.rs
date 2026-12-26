@@ -241,12 +241,12 @@ pub fn tell_windows() {
     for w in windows() {
         let Some(view) = w.contentView().filter(|_| w.isVisible() || w.isMiniaturized()) else { continue };
         let r = w.convertRectToScreen(view.convertRect_toView(view.bounds(), None));
-        let is = [
-            w.isKeyWindow(),
-            w.isMiniaturized(),
-            w.isZoomed() && !w.styleMask().contains(NSWindowStyleMask::FullScreen),
-            w.styleMask().contains(NSWindowStyleMask::FullScreen),
-        ];
+        // The style already changes when the animation begins with which a window leaves the full
+        // screen. Until it ends macOS drops keys, and windows that open are lost. The main window
+        // has a toolbar, which makes its title bar tall, whenever none of this is going on.
+        let changes = w.title().to_string() == crate::app::TITLE && w.toolbar().is_none();
+        let full = changes || w.styleMask().contains(NSWindowStyleMask::FullScreen);
+        let is = [w.isKeyWindow(), w.isMiniaturized(), w.isZoomed() && !full, full];
         let [a, b, c, d] = is.map(|b| b as u8);
         let top = height - r.origin.y - r.size.height;
         println!("window {} {top} {} {} {a} {b} {c} {d} {}", r.origin.x, r.size.width, r.size.height, w.title());
