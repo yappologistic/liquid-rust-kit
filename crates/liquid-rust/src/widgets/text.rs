@@ -4,7 +4,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use super::editing::{EditState, Editable, Look, range_rects};
+use super::editing::{EditState, Editable, Look, range_rects, word_rects};
 use crate::{
     AccessCx, Action, Binding, BuildCx, Color, Constraints, Cursor, Cx, El, Env, Event, EventCx, Icon, LayoutCx,
     PaintCx, Point, PointerButton, Rect, Size, TextAlign, TextLayout, TextOptions, TextSpan, TextStyle, Theme, View,
@@ -363,13 +363,14 @@ impl<S: 'static> Widget<S> for Text {
         let at = cx.bounds().origin();
         let marked = cx.theme().highlight();
         for r in &self.highlights {
-            mark(cx, &l, r, 3.0, marked);
+            mark(cx, &l, |f| word_rects(l.parley(), r.clone(), |r| f(r, 3.0, marked)));
         }
         if let Some(r) = cx.env().area.as_ref().and_then(|a| a.selected(cx.id())) {
             let t = cx.theme();
             let selected = cx.env().tint.alpha(if t.is_dark() { 0.42 } else { 0.24 });
             let c = if cx.is_window_active() { selected } else { t.colors.fill };
-            mark(cx, &l, &r, 2.0, c);
+            let (w, r) = (l.size().w, r.start..r.end.min(l.parley().text_len()));
+            mark(cx, &l, |f| range_rects(l.parley(), r, false, (w, w), |r| f(r, 2.0, c)));
         }
         let color = self.ink(cx.env());
         cx.scene.text(&l, at, color);
@@ -388,16 +389,12 @@ impl<S: 'static> Widget<S> for Text {
 }
 
 /// Fills what is behind a part of a text that is drawn at the place of its element.
-fn mark<S: 'static>(cx: &mut PaintCx<S>, l: &TextLayout, range: &Range<usize>, radius: f32, c: Color) {
-    let end = range.end.min(l.parley().text_len());
-    if range.start < end {
-        let box_ = Rect::from_origin_size(cx.bounds().origin(), l.size());
-        // Text runs the way its script does in any interface.
-        let (to, mirror) = (cx.node.to_window(box_).origin(), cx.scene.set_mirror(None));
-        let widths = (l.size().w, l.size().w);
-        range_rects(l.parley(), range.start..end, false, widths, |r| cx.scene.fill(r.translate(to), radius, c));
-        cx.scene.set_mirror(mirror);
-    }
+fn mark<S: 'static>(cx: &mut PaintCx<S>, l: &TextLayout, rects: impl FnOnce(&mut dyn FnMut(Rect, f32, Color))) {
+    let box_ = Rect::from_origin_size(cx.bounds().origin(), l.size());
+    // Text runs the way its script does in any interface.
+    let (to, mirror) = (cx.node.to_window(box_).origin(), cx.scene.set_mirror(None));
+    rects(&mut |r, radius, c| cx.scene.fill(r.translate(to), radius, c));
+    cx.scene.set_mirror(mirror);
 }
 
 /// Text with links in it. Create one with [`Text::link`].
@@ -436,10 +433,19 @@ impl<S: 'static> Widget<S> for LinkedText<S> {
         let color = env.foreground.is_none().then(|| env.theme.text_color(env.tint));
         let color = color.map(|c| if env.disabled { c.fade(0.45) } else { c });
         for (range, action) in &self.links {
-            let around = self.text.spans.iter().rfind(|s| s.range.contains(&range.start));
-            let mut style = around.map_or_else(|| self.text.resolve(env), |s| s.style.clone());
-            style.underline = true;
-            self.text.spans.push(TextSpan { range: range.clone(), style, color });
+            // Bold words stay bold, so every style in it gets a line of its own.
+            let inside = |at: &usize| range.start < *at && *at < range.end;
+            let mut cuts: Vec<_> =
+                self.text.spans.iter().flat_map(|s| [s.range.start, s.range.end]).filter(inside).collect();
+            cuts.extend([range.start, range.end]);
+            cuts.sort_unstable();
+            cuts.dedup();
+            for part in cuts.windows(2) {
+                let around = self.text.spans.iter().rfind(|s| s.range.contains(&part[0]));
+                let mut style = around.map_or_else(|| self.text.resolve(env), |s| s.style.clone());
+                style.underline = true;
+                self.text.spans.push(TextSpan { range: part[0]..part[1], style, color });
+            }
             let label = self.text.text[range.clone()].to_owned();
             cx.children.push(El::new(LinkPart { label, action: action.clone() }));
         }
@@ -451,16 +457,9 @@ impl<S: 'static> Widget<S> for LinkedText<S> {
         st.places.clear();
         for (i, (range, _)) in self.links.iter().enumerate() {
             let mut lines = Vec::new();
-            for line in l.parley().lines().map(|l| l.text_range()) {
-                let part = range.start.max(line.start)..range.end.min(line.end).min(end);
-                // The space at the end of a line is not part of it.
-                let shown = self.text.text.get(part.clone()).map_or(0, |t| t.trim_end().len());
-                if shown > 0 {
-                    range_rects(l.parley(), part.start..part.start + shown, false, (0.0, w), |r| {
-                        lines.push(if rtl { r.mirrored(w) } else { r });
-                    });
-                }
-            }
+            word_rects(l.parley(), range.start..range.end.min(end), |r| {
+                lines.push(if rtl { r.mirrored(w) } else { r });
+            });
             let all = lines.iter().copied().reduce(|a, b| a.union(&b)).unwrap_or_default();
             cx.layout_child(i, Constraints::tight(all.size()));
             cx.place_child(i, all.origin());

@@ -783,3 +783,44 @@ fn a_selection_goes_on_past_the_edge_of_the_window() {
     h.click(link.center());
     assert_eq!(h.state.taps, 1);
 }
+
+#[test]
+fn a_link_that_wraps_is_one_box_a_line() {
+    let hebrew = "בהמשך השימוש אתם מסכימים לתנאי השימוש המלאים שלנו ולמדיניות הפרטיות.";
+    let english = "By going on you accept the terms of the service and our privacy notice.";
+    let page = move |_: &S, _: &ViewCx| {
+        let bold = TextStyle { weight: 800.0, ..TextStyle::default() };
+        let t = |words: &str, link: &str, strong: &str| {
+            let place = |t: &str| words.find(t).unwrap()..words.find(t).unwrap() + t.len();
+            let span = TextSpan { range: place(strong), style: bold.clone(), color: None };
+            let t = text(words).spans(vec![span]).highlights([place(link)]);
+            t.link(place(link), |s: &mut S, _| s.taps += 1)
+        };
+        let start = t(english, "terms of the service", "of the");
+        let end = t(hebrew, "לתנאי השימוש המלאים", "השימוש המלאים");
+        column((start, end.direction(LayoutDirection::RightToLeft))).gap(20.0).padding(20.0).width(290.0)
+    };
+    let mut h = show(page);
+    h.settle();
+    let img = h.screenshot("links-bold");
+    let links: Vec<Rect> = h.nodes().into_iter().filter(|n| n.role == Role::Link).map(|n| n.rect).collect();
+    assert_eq!(links.len(), 2);
+    for r in links {
+        for y in [r.y, r.center().y].map(|y| y.round() as u32) {
+            let row =
+                |y: u32, is: fn([u8; 4]) -> bool| -> Vec<u32> { (0..400).filter(|x| is(img.get(*x, y))).collect() };
+            // Above the letters is the mark: one box, however many styles there are.
+            let mark = row(y + 1, |p| p[0] > 230 && p[2] < 200);
+            assert_eq!(mark.len() as u32, mark[mark.len() - 1] - mark[0] + 1, "{mark:?}");
+            // One straight line below the letters is as long as the mark.
+            let lines = (y + 12..y + 19).map(|y| row(y, |p| p[2] > 180 && p[0] < 100).len());
+            assert!(lines.max().unwrap().abs_diff(mark.len()) <= 2, "{} {y}", mark.len());
+        }
+    }
+    h.key(NamedKey::Tab);
+    h.settle();
+    h.screenshot("links-bold-ring");
+    h.key(NamedKey::Tab);
+    h.settle();
+    h.screenshot("links-bold-ring-rtl");
+}
