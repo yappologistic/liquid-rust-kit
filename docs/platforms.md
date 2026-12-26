@@ -45,8 +45,18 @@ Rust is all you need, on every system. To build for Linux on a server without a 
 nothing changes: display and font libraries are loaded when the app starts, not when it is
 built.
 
-`cargo build --release` gives you one file to ship, of about 20 MB on Linux with `strip = true` in
-`[profile.release]`. For Windows, start `main.rs` with
+`cargo build --release` gives you one file to ship. On Linux, that of a small app has 30 MB. With
+these settings it has 16 MB, and takes no longer to build:
+
+```toml
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1
+panic = "abort" # A panic ends the app, also one in the background.
+```
+
+For Windows, start `main.rs` with
 `#![windows_subsystem = "windows"]` so that no console opens. `App::icon` sets the icon of
 windows, and `App::id` connects them to your `.desktop` file on Linux. An installer, a macOS
 app bundle and code signing are up to you; `cargo-bundle` and `cargo-packager` can help.
