@@ -95,12 +95,12 @@ impl<S: 'static> Ui<S> {
             _ => self.find(id).is_some_and(|e| e.w.state_type() == title_type()),
         }
     }
-    /// Tells an element that it has lost the focus, but not while a menu only borrows it: to the
-    /// user, what is selected stays selected. Returns whether `new` just gets it back.
+    /// Tells an element that it has lost the focus, but text only once a menu does not just borrow
+    /// it: to the user, what is selected stays selected. Returns whether `new` just gets it back.
     pub(super) fn lend(&mut self, app: &mut S, old: Option<Id>, new: Option<Id>) -> bool {
         let lent = new.is_some_and(|n| self.borrows(n));
         match old {
-            Some(o) if lent && self.lender.is_none() && !self.borrows(o) => {
+            Some(o) if lent && self.core.edits != Edits::default() && self.lender.is_none() => {
                 self.lender = Some(o);
                 self.core.ime_area = None;
             }
@@ -112,14 +112,17 @@ impl<S: 'static> Ui<S> {
         if lent {
             return false;
         }
-        match self.lender.take() {
-            Some(l) if new == Some(l) => true,
-            Some(l) => {
-                self.send(app, l, &Event::FocusOut, false);
-                false
-            }
-            None => false,
+        let lender = self.lender.take();
+        if new.is_some() && new == lender {
+            return true;
         }
+        if let Some(l) = lender {
+            self.send(app, l, &Event::FocusOut, false);
+        }
+        // What has the focus now says what it can do when it is painted.
+        self.core.edits = Edits::default();
+        self.core.menus_changed = true;
+        false
     }
 }
 

@@ -1,5 +1,7 @@
 //! The commands of an edit menu do something to the text that has the focus.
 
+use std::rc::Rc;
+
 use liquid_rust::*;
 
 #[derive(Default)]
@@ -133,4 +135,38 @@ fn a_selection_across_texts_can_be_copied_from_the_menu() {
     choose(&mut h, "Select all");
     choose(&mut h, "Copy");
     assert_eq!(h.clipboard().as_deref(), Some("Above\n\nUnder"));
+}
+
+/// Tells how often it got the focus and lost it.
+struct Ear;
+impl Widget<Vec<Event>> for Ear {
+    type State = ();
+    fn event(&mut self, _: &mut (), cx: &mut EventCx<Vec<Event>>, e: &Event) {
+        if matches!(e, Event::FocusIn | Event::FocusOut) {
+            let e = e.clone();
+            let tell: Action<Vec<Event>> = Rc::new(move |app, _| app.push(e.clone()));
+            cx.emit(&tell);
+        }
+    }
+    fn focusable(&self) -> bool {
+        true
+    }
+}
+
+/// Lists look different while they have the focus, so only text keeps it while a menu is open.
+#[test]
+fn whatever_is_not_text_hears_that_a_menu_took_the_focus() {
+    let menus = || menu([menu_item("Open")]);
+    let view = move |_: &Vec<Event>, _: &ViewCx| El::new(Ear).width(200.0).height(100.0).context_menu(menus());
+    let mut h = Harness::new(Vec::new(), view);
+    h.key(NamedKey::Tab);
+    h.settle();
+    assert_eq!(h.state, [Event::FocusIn]);
+    h.right_click(pt(20.0, 20.0));
+    h.settle();
+    h.key(NamedKey::ArrowDown);
+    assert_eq!(h.state, [Event::FocusIn, Event::FocusOut]);
+    h.key(NamedKey::Escape);
+    h.settle();
+    assert_eq!(h.state, [Event::FocusIn, Event::FocusOut, Event::FocusIn]);
 }
