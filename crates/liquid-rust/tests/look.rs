@@ -681,3 +681,18 @@ fn what_is_typed_on_the_accent_colour_can_be_read() {
         assert!(seen >= 4.0, "{seen}, dark {dark}");
     }
 }
+
+#[test]
+fn the_chevron_of_a_disclosure_stands_where_the_content_begins() {
+    let mut h = harness(|_, _| {
+        let content = ().size(60.0, 40.0).background(Color::BLACK, 0.0);
+        on_white(disclosure("", true, content).tint(Color::BLACK).width(200.0))
+    });
+    h.settle();
+    let content = h.drawn().into_iter().rfind(|d| d.kind == "fill" && d.rect.h == 40.0).unwrap().rect;
+    let p = h.render();
+    let dark = |x: u32, y: u32| p.get(x, y)[0] < 128;
+    let rows = ((content.y - 30.0) * K) as u32..((content.y - 2.0) * K) as u32;
+    let first = (0..p.width).find(|x| rows.clone().any(|y| dark(*x, y))).expect("a chevron") as f32 / K;
+    assert!((first - content.x).abs() <= 0.75, "{first} instead of {}", content.x);
+}
