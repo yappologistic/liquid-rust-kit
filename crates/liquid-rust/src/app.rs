@@ -325,8 +325,10 @@ struct Win<S: 'static> {
     mods: Modifiers,
     touches: usize,
     shown: bool,
-    /// Whether the system has said that nothing of the window can be seen.
-    hidden: bool,
+    /// Whether the system has said that nothing of the window can be seen, because it is
+    /// covered or because it is away: minimised or on another desktop.
+    covered: bool,
+    away: bool,
     /// Whether this frame has been put off once to look for newer input.
     waited: bool,
     /// Whether the shadow has room around the content. See [`MARGIN`].
@@ -360,6 +362,26 @@ impl<S: 'static> Win<S> {
     fn content(&self) -> PhysicalSize<u32> {
         let (px, m) = (self.window.inner_size(), 2 * self.margin());
         PhysicalSize::new(px.width.saturating_sub(m).max(1), px.height.saturating_sub(m).max(1))
+    }
+    fn hidden(&self) -> bool {
+        self.covered || self.away
+    }
+    /// Stops drawing a window that cannot be seen, or starts again.
+    fn set_hidden(&mut self, covered: bool, away: bool) {
+        let before = self.hidden();
+        (self.covered, self.away) = (covered, away);
+        if self.hidden() == before {
+            return;
+        }
+        if let Some((surface, renderer)) = &mut self.graphics {
+            surface.forget_frame();
+            if !before {
+                renderer.release();
+            }
+        }
+        if before {
+            self.window.request_redraw();
+        }
     }
     fn next_wake(&self) -> Option<f64> {
         let t = self.ui.next_wake().into_iter().chain(self.retry).reduce(f64::min)?;
@@ -503,7 +525,8 @@ impl<S: 'static> Shell<S> {
                 mods: Modifiers::NONE,
                 touches: 0,
                 shown: false,
-                hidden: false,
+                covered: false,
+                away: false,
                 waited: false,
                 has_margin,
                 #[cfg(not(any(windows, target_os = "macos")))]
@@ -618,6 +641,8 @@ impl<S: 'static> Shell<S> {
                 let round = self.composited && w.graphics.as_ref().is_some_and(|g| g.0.is_transparent());
                 w.ui.core.rebuild |= w.ui.core.round_corners != round;
                 w.ui.core.round_corners = round;
+                let away = self.x11.as_ref().is_some_and(|x| x.is_away(&w.window));
+                w.set_hidden(w.covered, away && w.shown);
             }
             self.resized(id);
             self.fit_margin(id);
@@ -692,9 +717,8 @@ impl<S: 'static> Shell<S> {
         let Some(w) = self.windows.get_mut(&id) else { return };
         w.asked = None;
         let mut ready = false;
-        if let Some((surface, renderer)) = &mut w.graphics
-            && !(w.hidden && w.shown)
-        {
+        let seen = !w.shown || !w.hidden();
+        if let Some((surface, renderer)) = w.graphics.as_mut().filter(|_| seen) {
             ready = match renderer.acquire(surface) {
                 Ok(r) => r,
                 Err(e) => return self.fail(el, AppError::Gpu(e)),
@@ -777,7 +801,7 @@ impl<S: 'static> Shell<S> {
         }
         // A window that cannot be shown, for example because its display sleeps, only checks
         // back now and then. The system tells when a hidden one can be seen again.
-        w.retry = (!drawn && !w.hidden).then_some(now + PATIENCE);
+        w.retry = (!drawn && !w.hidden()).then_some(now + PATIENCE);
         if w.ui.needs_frame() && drawn {
             w.window.request_redraw();
         }
@@ -983,7 +1007,12 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
             WindowEvent::CloseRequested => return self.close(el, id),
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
                 let px = w.window.inner_size();
-                if px.width == 0 || px.height == 0 {
+                // Windows gives minimised windows no size at all.
+                let none = px.width == 0 || px.height == 0;
+                if cfg!(windows) {
+                    w.set_hidden(w.covered, none);
+                }
+                if none {
                     return;
                 }
                 // The new size should show at once, or the edges lag behind the pointer.
@@ -995,14 +1024,7 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
                 }
                 return self.resized(id);
             }
-            WindowEvent::Occluded(hidden) => {
-                w.hidden = hidden;
-                match &mut w.graphics {
-                    Some((_, renderer)) if hidden => renderer.release(),
-                    _ => w.window.request_redraw(),
-                }
-                return;
-            }
+            WindowEvent::Occluded(covered) => return w.set_hidden(covered, w.away),
             WindowEvent::ThemeChanged(t) => {
                 return self.set_system(SystemSettings { appearance: appearance(Some(t)), ..self.system });
             }

@@ -19,9 +19,12 @@ x11rb::atom_manager! {
     Atoms: AtomsCookie {
         _GTK_EDGE_CONSTRAINTS,
         _GTK_FRAME_EXTENTS,
+        _NET_CURRENT_DESKTOP,
         _NET_SUPPORTED,
         _NET_SUPPORTING_WM_CHECK,
+        _NET_WM_DESKTOP,
         _NET_WM_STATE,
+        _NET_WM_STATE_HIDDEN,
         _NET_WM_STATE_MAXIMIZED_HORZ,
         _NET_WM_STATE_MAXIMIZED_VERT,
     }
@@ -57,8 +60,10 @@ impl X11 {
             x.listen(root)?;
             let of_interest = [
                 atoms._GTK_EDGE_CONSTRAINTS,
+                atoms._NET_CURRENT_DESKTOP,
                 atoms._NET_SUPPORTED,
                 atoms._NET_SUPPORTING_WM_CHECK,
+                atoms._NET_WM_DESKTOP,
                 atoms._NET_WM_STATE,
             ];
             std::thread::Builder::new().name("window manager".into()).spawn(move || {
@@ -111,6 +116,16 @@ impl X11 {
         // Every other bit is for an edge that is tiled, the rest for ones that can be moved.
         let edges = self.atoms_in(id, a._GTK_EDGE_CONSTRAINTS).first().is_some_and(|bits| bits & 0b0101_0101 != 0);
         edges || state.contains(&h) != state.contains(&v)
+    }
+    /// Whether a window is minimised or on another desktop. The X server only tells about
+    /// windows that are covered by others, and with a compositor not even that.
+    pub fn is_away(&self, w: &Window) -> bool {
+        let Some(id) = id(w) else { return false };
+        let a = &self.atoms;
+        let number = |window, property| self.atoms_in(window, property).first().copied();
+        let own = number(id, a._NET_WM_DESKTOP).filter(|d| *d != u32::MAX);
+        let elsewhere = own.zip(number(self.root, a._NET_CURRENT_DESKTOP)).is_some_and(|(own, now)| own != now);
+        elsewhere || self.atoms_in(id, a._NET_WM_STATE).contains(&a._NET_WM_STATE_HIDDEN)
     }
     /// From now on, changes to this window count too.
     pub fn watch(&self, w: &Window) {
