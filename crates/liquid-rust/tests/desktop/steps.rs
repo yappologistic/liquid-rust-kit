@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use liquid_rust::PointerButton::{Primary, Secondary};
 
 use crate::app::{OTHER, TITLE};
-use crate::running::{Key, Result, Running, Seen, until};
+use crate::running::{Key, Result, Running, Seen, expect, until};
 use crate::system::Desktop;
 
 /// Command on macOS, Control elsewhere.
@@ -83,8 +83,9 @@ impl Test {
     /// Where on the screen a part of the main window is that the app has told about. `x` and `y`
     /// go from 0 to 1.
     fn place(&mut self, name: &str, x: f64, y: f64) -> Result<(f64, f64)> {
-        let [left, top, w, h] = self.app.numbers(name)?;
         let s = self.window("the window to be there", |s| !s.minimized)?;
+        self.app.draw()?;
+        let [left, top, w, h] = self.app.numbers(name)?;
         Ok((s.x + (left + w * x) * s.scale, s.y + (top + h * y) * s.scale))
     }
     fn point_at(&mut self, name: &str, x: f64, y: f64) -> Result {
@@ -96,6 +97,12 @@ impl Test {
         self.point_at(name, 0.5, 0.5)?;
         self.desk.click(Primary);
         Ok(())
+    }
+    /// No faster than a hand. Some window managers lose the second click otherwise.
+    fn double_click(&mut self) {
+        self.desk.click(Primary);
+        std::thread::sleep(Duration::from_millis(60));
+        self.desk.click(Primary);
     }
     /// Moves the pointer in steps while the button is held, as a hand does.
     fn drag(&mut self, from: (f64, f64), to: (f64, f64)) -> Result {
@@ -150,8 +157,8 @@ impl Test {
 
     fn clicks(&mut self) -> Result {
         self.click_works()?;
-        self.click("probe")?;
-        self.desk.click(Primary);
+        self.point_at("probe", 0.5, 0.5)?;
+        self.double_click();
         self.app.wait("pressed", "Primary 2")?;
         self.desk.click(Secondary);
         self.app.wait("pressed", "Secondary 1")
@@ -273,7 +280,7 @@ impl Test {
         // The first few pixels only show that it is a drag, and the rest must not get lost.
         let near = |a: f64, b: f64| b - a < 40.0 && a <= b;
         let after = self.window("the window to move", |s| near(s.x - before.x, by.0) && near(s.y - before.y, by.1))?;
-        expect(after.active, || format!("it is not active: {after:?}"))?;
+        self.settle()?;
         expect((after.w, after.h) == (before.w, before.h), || format!("its size became {after:?}"))?;
         self.click_works()
     }
@@ -285,11 +292,15 @@ impl Test {
         self.drag(corner, (corner.0 + 60.0 * s.scale, corner.1 + 40.0 * s.scale))?;
         let wider = self.window("the window to grow", |n| n.w > s.w + 40.0 * s.scale && n.h > s.h + 20.0 * s.scale)?;
         self.app.wait("size", &format!("{} {}", wider.w / s.scale, wider.h / s.scale))?;
+        self.settle()?;
         let left = (s.x + 0.5, s.y + s.h / 2.0);
         self.drag(left, (left.0 + 60.0 * s.scale, left.1))?;
         let moved = |n: &Seen| n.x > wider.x + 40.0 * s.scale && (n.x + n.w - wider.x - wider.w).abs() < 2.0;
         self.window("the left edge to move while the right one stays", moved)?;
-        // The window manager keeps all input until it is done.
+        self.settle()
+    }
+    /// Waits until the window manager is done with a window. It keeps all input until then.
+    fn settle(&mut self) -> Result {
         self.app.catch_up()?;
         self.app.wait("active", "true")
     }
@@ -297,8 +308,7 @@ impl Test {
     fn maximises(&mut self) -> Result {
         let before = self.window("the window", |s| !s.maximized)?;
         self.point_at("title", 0.5, 0.5)?;
-        self.desk.click(Primary);
-        self.desk.click(Primary);
+        self.double_click();
         let large = self.window("the window to be maximised", |s| s.maximized && s.w > before.w)?;
         self.app.wait("maximized", "true")?;
         self.app.wait("size", &format!("{} {}", large.w / large.scale, large.h / large.scale))?;
@@ -306,8 +316,7 @@ impl Test {
         self.point_at("title", 0.5, 0.5)?;
         // A third click would not be a double click.
         self.desk.pause_between_clicks();
-        self.desk.click(Primary);
-        self.desk.click(Primary);
+        self.double_click();
         let same = |s: &Seen| !s.maximized && (s.x, s.y, s.w, s.h) == (before.x, before.y, before.w, before.h);
         self.window(&format!("the window to be as before, {before:?}"), same)?;
         self.app.wait("maximized", "false")?;
@@ -437,8 +446,4 @@ pub fn picture(name: &str) -> std::path::PathBuf {
     let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../out");
     let _ = std::fs::create_dir_all(&folder);
     folder.join(name).with_extension("png")
-}
-
-fn expect(is: bool, otherwise: impl FnOnce() -> String) -> Result {
-    if is { Ok(()) } else { Err(otherwise()) }
 }

@@ -140,7 +140,18 @@ impl Desktop {
                     self.type_text(&letter.to_string());
                 }
                 (None, Some(key)) => self.tap(key),
-                (None, None) => panic!("no key for {c}"),
+                (None, None) => self.insert(c),
+            }
+        }
+    }
+    /// Types a character that no key has, as the emoji panel and programs that expand
+    /// abbreviations do: one half at a time.
+    fn insert(&self, c: char) {
+        for half in c.encode_utf16(&mut [0; 2]) {
+            for up in [0, KEYEVENTF_KEYUP] {
+                let flags = KEYEVENTF_UNICODE | up;
+                let ki = KEYBDINPUT { wVk: 0, wScan: *half, dwFlags: flags, time: 0, dwExtraInfo: 0 };
+                self.send(INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki } });
             }
         }
     }
@@ -166,7 +177,7 @@ impl Desktop {
 
     /// Layouts to try, and what to type with them.
     pub fn layouts(&self) -> Vec<(&'static str, &'static str)> {
-        vec![("de", "Grüße @ 5€"), ("us(intl)", "Olé, mañana"), ("ru", "Привет")]
+        vec![("us", "World 🌍"), ("de", "Grüße @ 5€"), ("us(intl)", "Olé, mañana"), ("ru", "Привет")]
     }
     /// Switches the app to another layout, as the button in the taskbar does.
     pub fn set_layout(&mut self, app: &mut Running, name: &'static str) {
