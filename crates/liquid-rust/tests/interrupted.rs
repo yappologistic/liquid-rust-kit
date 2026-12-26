@@ -737,6 +737,28 @@ fn suggestions_stay_with_what_is_chosen_and_go_with_the_focus() {
 }
 
 #[test]
+fn what_was_half_typed_is_forgotten_when_that_becomes_impossible() {
+    let mut h = harness(|s, _| {
+        let time = Binding::new(Time::hm(9, 41), |s: &mut S, t: Time, _| s.log.push(format!("{t:?}")));
+        let color = Binding::new(Color::BLACK, |s: &mut S, c: Color, _| s.log.push(format!("{c:?}")));
+        let fields = column((time_picker(time).label("Time"), color_panel(color)));
+        column((button("Other"), fields.el().disabled(s.off))).el()
+    });
+    for (label, typed) in [("Time", "1"), ("Hex code", "ff0")] {
+        let at = h.get(label).rect;
+        h.click(pt(at.x + 14.0, at.center().y));
+        h.type_text(typed);
+        h.state.log.clear();
+        change(&mut h, |s| s.off = true);
+        h.click_label("Other");
+        change(&mut h, |s| s.off = false);
+        h.click(pt(at.x + 14.0, at.center().y));
+        h.click_label("Other");
+        assert_eq!(h.state.log, [""; 0], "{label}");
+    }
+}
+
+#[test]
 fn what_is_in_use_when_another_tab_opens_has_been_let_go_on_return() {
     let mut h = harness(|s, _| {
         let field = text_field(bind!(s.text)).label("Name");
