@@ -191,7 +191,7 @@ impl<S: 'static> Widget<S> for Field<S> {
 
     fn build(&mut self, st: &mut FieldState, cx: &mut BuildCx<S>) {
         st.edit.sync(&self.0.ed.value, st.cleared.take(), cx.now());
-        st.edit.show_menu(cx, &self.0.ed);
+        st.edit.show_overlays(cx, &self.0.ed);
         let owner = cx.id();
         if self.0.clearable {
             let (set, cleared) = (self.0.ed.set.clone(), st.cleared.clone());
@@ -303,8 +303,7 @@ impl<S: 'static> Widget<S> for Field<S> {
         };
         let label = if self.0.ed.label.is_empty() { &self.0.ed.placeholder } else { &self.0.ed.label };
         let mut n = cx.node(role, label.clone());
-        let text = st.edit.text();
-        n.set_value(if self.0.ed.secure { "•".repeat(text.chars().count()) } else { text.to_owned() });
+        st.edit.access(cx, &self.0.ed, &mut n);
         self.0.ed.describe(&mut n);
         if let Some(e) = &self.0.error {
             n.set_invalid(Invalid::True);

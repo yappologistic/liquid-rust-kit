@@ -92,7 +92,7 @@ impl<S: 'static> Widget<S> for Editor<S> {
 
     fn build(&mut self, st: &mut EditorState, cx: &mut BuildCx<S>) {
         st.edit.sync(&self.0.ed.value, false, cx.now());
-        st.edit.show_menu(cx, &self.0.ed);
+        st.edit.show_overlays(cx, &self.0.ed);
     }
 
     fn layout(&mut self, st: &mut EditorState, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
@@ -148,13 +148,17 @@ impl<S: 'static> Widget<S> for Editor<S> {
         if st.edit.scroll.bar_event(cx, e, r, bar_inset(plain, self.0.radius.unwrap_or(12.0))) {
             return;
         }
-        if let Event::ScrollIntoView(target) = e
-            && *target == r
-            && r.h > cx.window_size().h / 2.0
-        {
-            // Focus on a tall editor should lead to the caret, not to its first line.
-            cx.stop();
-            return st.edit.reveal_caret(cx);
+        if let Event::ScrollIntoView(target) = e {
+            if *target == r && r.h > cx.window_size().h / 2.0 {
+                // Focus on a tall editor should lead to the caret, not to its first line.
+                cx.stop();
+                return st.edit.reveal_caret(cx);
+            }
+            if *target != r && st.edit.reveal(*target) {
+                // A line that a screen reader is about to read.
+                cx.stop();
+                return cx.request_frame();
+            }
         }
         st.edit.event(cx, e, &self.0.ed);
     }
@@ -162,7 +166,7 @@ impl<S: 'static> Widget<S> for Editor<S> {
     fn access(&self, st: &EditorState, cx: &AccessCx) -> Option<accesskit::Node> {
         let label = if self.0.ed.label.is_empty() { &self.0.ed.placeholder } else { &self.0.ed.label };
         let mut n = cx.node(accesskit::Role::MultilineTextInput, label.clone());
-        n.set_value(st.edit.text());
+        st.edit.access(cx, &self.0.ed, &mut n);
         self.0.ed.describe(&mut n);
         Some(n)
     }

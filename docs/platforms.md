@@ -11,6 +11,7 @@
 | Rounded window corners | By the system | By the system on Windows 11 | By `window_frame` |
 | Screen readers | VoiceOver | Narrator, NVDA | Orca |
 | `cmd` in shortcuts | Command | Ctrl | Ctrl |
+| Middle click in text | | | Pastes what was selected last, in any window |
 
 Every change is built and tested on all three by the project's CI, which also opens the
 gallery in a real window there. That uses software rendering, so judge smoothness and
@@ -59,6 +60,10 @@ app bundle and code signing are up to you; `cargo-bundle` and `cargo-packager` c
 - GNOME has no blur behind windows, so `Backdrop::Blurred` shows a tinted background there.
 - On X11 without a compositor, rounded window corners are black.
 - Windows without system decorations have no shadow on Linux.
+- On Wayland, pasting with a middle click needs a desktop with the data-control protocol.
+  Elsewhere it goes through XWayland, which may only know about X11 apps.
+- Screen readers get long texts in part: at least 128 lines before and after the caret, or
+  fewer if they are very long. The part moves along with the caret.
 
 ## Not included
 

@@ -728,6 +728,10 @@ impl<S: 'static> Widget<S> for Tooltip {
             _ => {}
         }
     }
+    fn access(&self, _: &TooltipState, cx: &AccessCx) -> Option<accesskit::Node> {
+        cx.describe(&self.0);
+        None
+    }
     fn hit_test(&self) -> bool {
         true
     }

@@ -22,7 +22,10 @@ bytemuck = { version = "1", features = ["derive"] }
 pollster = "1"
 accesskit = "0.25"
 accesskit_winit = "0.34"
-arboard = "3.7"
+# Reads the tree the way the adapters for each system do. Only for tests.
+accesskit_consumer = "0.39"
+# Without the feature, the clipboard of a Wayland session goes through X11.
+arboard = { version = "3.7", features = ["wayland-data-control"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 log = "0.4"
 # For reading what the user has set for all apps.
