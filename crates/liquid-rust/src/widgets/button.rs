@@ -208,8 +208,9 @@ impl<S: 'static> Widget<S> for Button<S> {
                 if self.destructive { accent } else { env.label() }
             }
             ButtonStyle::Plain => {
-                cx.scene.fill(r, radius, accent.alpha(hover * 0.09 + press * 0.1));
-                if env.foreground.is_some() && !self.destructive { env.label() } else { accent }
+                let c = if env.foreground.is_some() && !self.destructive { env.label() } else { accent };
+                cx.scene.fill(r, radius, c.alpha(hover * 0.09 + press * 0.1));
+                c
             }
         };
         self.paint_label(cx, label);
