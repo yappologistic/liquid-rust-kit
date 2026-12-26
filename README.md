@@ -60,6 +60,11 @@ runs again after every change. There are no signals, observers or lifetimes to t
 - [Custom widgets](docs/custom-widgets.md): your own drawing, layout and input
 - `cargo doc --open -p liquid-rust`: the full reference
 
+![A mail app in a wide window and on a narrow one](docs/images/mail.webp)
+
+This is [one file of about 400 lines](crates/liquid-rust/examples/mail.rs), for wide and narrow
+windows alike: `cargo run --release -p liquid-rust --example mail`.
+
 ![Controls, menus and dialogs](docs/images/controls.webp)
 ![Lists and indicators in dark mode](docs/images/dark.webp)
 
