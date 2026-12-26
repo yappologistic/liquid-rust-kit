@@ -697,6 +697,21 @@ fn nothing_leaves_a_page_that_is_disabled() {
     assert_eq!((h.state.path.as_slice(), h.get("Detail").rect.x < 30.0), (&[1][..], true));
 }
 
+#[test]
+fn a_popover_stays_in_place_when_its_page_is_covered() {
+    let mut h = harness(|s, _| {
+        let info = button("Info").popover(s.off, |s: &mut S, _| s.off = false, || text("Inside").size(60.0, 40.0));
+        let root = scroll_page("Home", row((spacer(), info, spacer())));
+        navigation_stack(bind!(s.path), root, |_| scroll_page("Next", text("Detail"))).el()
+    });
+    change(&mut h, |s| s.off = true);
+    h.settle();
+    let place = h.get("Inside").rect;
+    change(&mut h, |s| s.path = vec![1]);
+    h.settle();
+    assert_eq!(place, h.get("Inside").rect);
+}
+
 /// Rows of which several can be selected, by what they stand for.
 fn picked(s: &S, _: &ViewCx) -> El<S> {
     let selected: std::collections::HashSet<u32> = s.path.iter().copied().collect();

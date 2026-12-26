@@ -1105,6 +1105,7 @@ impl<S: 'static> Widget<S> for NavBox<S> {
         for l in layers.iter_mut().filter(|l| !l.dragged) {
             cx.fade(&mut l.out, l.leaves as u8 as f32, Spring::new(0.44, 1.0));
         }
+        let moved = layers.len() > 1;
         layers.retain(|l| l.dragged || !(l.leaves && l.out.is_settled()));
         // What lies beneath a page at rest cannot be seen.
         let resting = |l: &Layer| !l.dragged && !l.leaves && l.out.is_settled();
@@ -1115,6 +1116,17 @@ impl<S: 'static> Widget<S> for NavBox<S> {
         if let [only] = &layers[..]
             && resting(only)
         {
+            if moved {
+                // Covered pages are not drawn, so they have to go back to their place now. What
+                // they have opened may still be there.
+                for i in 0..cx.child_count() {
+                    let x = cx.child_bounds(i).x - cx.bounds().x;
+                    if x < 0.0 {
+                        cx.place_child(i, Point::ZERO);
+                        cx.children[i].position(cx.node.origin);
+                    }
+                }
+            }
             paint_page(cx, &mut st.gone, only.page, 0.0);
             return;
         }
