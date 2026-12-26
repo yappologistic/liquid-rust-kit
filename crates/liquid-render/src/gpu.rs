@@ -194,6 +194,13 @@ struct Pyramid {
     steps: Vec<(wgpu::TextureView, wgpu::BindGroup)>,
 }
 
+/// A finished picture that the current scene takes the place of.
+struct Past {
+    of: Arc<Scene>,
+    size: (u32, u32),
+    bind: wgpu::BindGroup,
+}
+
 struct CachedImage {
     bind: wgpu::BindGroup,
     levels: u32,
@@ -227,6 +234,7 @@ pub struct WindowSurface {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     blit: wgpu::RenderPipeline,
+    dissolve: Option<wgpu::RenderPipeline>,
     /// The longest side the device can draw to.
     max: u32,
     dirty: bool,
@@ -272,7 +280,7 @@ impl WindowSurface {
         }
         surface.configure(&gpu.device, &config);
         let blit = renderer.gpu.pipes().blit_pipeline(&gpu.device, format);
-        Ok(WindowSurface { surface, config, blit, max, dirty: false, next: None })
+        Ok(WindowSurface { surface, config, blit, dissolve: None, max, dirty: false, next: None })
     }
     pub fn resize(&mut self, width: u32, height: u32) {
         let (width, height) = (width.min(self.max), height.min(self.max));
@@ -373,14 +381,14 @@ impl Pipes {
                 let source = shader("glass", format!("{common}\n{}", include_str!("shaders/glass.wgsl")));
                 let attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4];
                 let buffer = instances(size_of::<GlassQuad>(), &attrs);
-                pipeline(device, "glass", &[&glass_layout], &source, Some(buffer), FORMAT, true)
+                pipeline(device, "glass", &[&glass_layout], &source, Some(buffer), FORMAT, OVER)
             });
             let blur = s.spawn(|| {
                 let source = shader("blur", include_str!("shaders/blur.wgsl").into());
-                pipeline(device, "blur", &[&blur_layout], &source, None, FORMAT, false)
+                pipeline(device, "blur", &[&blur_layout], &source, None, FORMAT, None)
             });
             let source = shader("quad", format!("{common}\n{}", include_str!("shaders/quad.wgsl")));
-            let quad = quad_pipeline(device, &quad_layout, &image_layout, &source, true);
+            let quad = quad_pipeline(device, &quad_layout, &image_layout, &source, OVER);
             let done =
                 |t: std::thread::ScopedJoinHandle<'_, _>| t.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
             ((source, quad), done(glass), done(blur))
@@ -400,13 +408,26 @@ impl Pipes {
         }
     }
     fn erase(&self, device: &wgpu::Device) -> &wgpu::RenderPipeline {
-        self.erase
-            .get_or_init(|| quad_pipeline(device, &self.quad_layout, &self.image_layout, &self.quad_shader, false))
+        self.erase.get_or_init(|| quad_pipeline(device, &self.quad_layout, &self.image_layout, &self.quad_shader, None))
     }
     fn blit_pipeline(&self, device: &wgpu::Device, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
-        pipeline(device, "blit", &[&self.blit_layout], &self.blit_shader, None, format, false)
+        pipeline(device, "blit", &[&self.blit_layout], &self.blit_shader, None, format, None)
+    }
+    fn dissolve_pipeline(&self, device: &wgpu::Device, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
+        pipeline(device, "dissolve", &[&self.blit_layout], &self.blit_shader, None, format, SHARE)
     }
 }
+
+/// What is drawn covers what is there, by its own alpha or by the blend constant.
+const OVER: Option<wgpu::BlendState> = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
+const SHARE: Option<wgpu::BlendState> = {
+    let part = wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::Constant,
+        dst_factor: wgpu::BlendFactor::OneMinusConstant,
+        operation: wgpu::BlendOperation::Add,
+    };
+    Some(wgpu::BlendState { color: part, alpha: part })
+};
 
 fn instances(stride: usize, attributes: &[wgpu::VertexAttribute]) -> wgpu::VertexBufferLayout<'_> {
     let step_mode = wgpu::VertexStepMode::Instance;
@@ -417,7 +438,7 @@ fn quad_pipeline(
     quad: &wgpu::BindGroupLayout,
     image: &wgpu::BindGroupLayout,
     shader: &wgpu::ShaderModule,
-    blend: bool,
+    blend: Option<wgpu::BlendState>,
 ) -> wgpu::RenderPipeline {
     let attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4,
         4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4];
@@ -431,7 +452,7 @@ fn pipeline(
     shader: &wgpu::ShaderModule,
     buffer: Option<wgpu::VertexBufferLayout<'_>>,
     format: wgpu::TextureFormat,
-    blend: bool,
+    blend: Option<wgpu::BlendState>,
 ) -> wgpu::RenderPipeline {
     let layouts: Vec<_> = layouts.iter().map(|l| Some(*l)).collect();
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -464,11 +485,7 @@ fn pipeline(
             module: shader,
             entry_point: Some("fs"),
             compilation_options: Default::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format,
-                blend: blend.then_some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
+            targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })],
         }),
         multiview_mask: None,
         cache: None,
@@ -493,6 +510,7 @@ pub struct Renderer {
     /// How many frames have been drawn.
     frames: u64,
     targets: Option<Targets>,
+    past: Option<Past>,
     /// What `targets` show.
     frame: Frame,
     /// The one before. Only kept for its memory once the new one is complete.
@@ -543,6 +561,7 @@ impl Renderer {
             no_image: no_image.expect("a 1x1 image is valid"),
             images: HashMap::new(),
             targets: None,
+            past: None,
             frame: Frame::default(),
             last: Frame::default(),
             look: None,
@@ -613,15 +632,23 @@ impl Renderer {
         let Some((tex, again)) = surface.next.take() else { return Ok(false) };
         surface.dirty = again;
         let (w, h) = (surface.config.width, surface.config.height);
+        self.keep_past(scene, w, h, scale);
         let mut enc = self.gpu.device.create_command_encoder(&Default::default());
         self.draw(&mut enc, scene, w, h, scale, clear);
         let format = surface.config.view_formats.first().copied();
         let view = tex.texture.create_view(&wgpu::TextureViewDescriptor { format, ..Default::default() });
+        if self.past.is_some() && surface.dissolve.is_none() {
+            let format = format.unwrap_or(surface.config.format);
+            surface.dissolve = Some(self.gpu.pipes().dissolve_pipeline(&self.gpu.device, format));
+        }
         if let Some(t) = &self.targets {
             let mut pass = begin(&mut enc, "present", &view, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT));
             pass.set_pipeline(&surface.blit);
             pass.set_bind_group(0, &t.blit, &[]);
             pass.draw(0..3, 0..1);
+            if let Some(p) = &surface.dissolve {
+                self.show_past(&mut pass, p, scene);
+            }
         }
         self.gpu.queue.submit([enc.finish()]);
         before_present();
@@ -652,7 +679,58 @@ impl Renderer {
     /// Frees the memory for the picture of the window, which can be large. For windows that
     /// cannot be seen. The next frame needs a little longer.
     pub fn release(&mut self) {
-        (self.targets, self.glass_bind) = (None, None);
+        (self.targets, self.glass_bind, self.past) = (None, None, None);
+    }
+    /// Has a finished picture of what `scene` takes the place of, if it does that softly.
+    fn keep_past(&mut self, scene: &Scene, w: u32, h: u32, scale: f32) {
+        let Some(b) = &scene.before else {
+            self.past = None;
+            return;
+        };
+        if self.past.as_ref().is_some_and(|p| Arc::ptr_eq(&p.of, &b.scene) && p.size == (w, h)) {
+            return;
+        }
+        // Costs nothing if the last frame showed the same.
+        let gpu = self.gpu.clone();
+        let mut enc = gpu.device.create_command_encoder(&Default::default());
+        self.draw(&mut enc, &b.scene, w, h, scale, b.clear);
+        // That may itself have been about to take the place of something.
+        let texture = self.composed(&mut enc, &b.scene, w, h);
+        gpu.queue.submit([enc.finish()]);
+        self.past = texture.map(|texture| {
+            let view = texture.create_view(&Default::default());
+            let bind = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("past"),
+                layout: &gpu.pipes().blit_layout,
+                entries: &[entry(0, wgpu::BindingResource::TextureView(&view))],
+            });
+            Past { of: b.scene.clone(), size: (w, h), bind }
+        });
+    }
+    /// A copy of the last frame with what is left of the past on top.
+    fn composed(&self, enc: &mut wgpu::CommandEncoder, scene: &Scene, w: u32, h: u32) -> Option<wgpu::Texture> {
+        use wgpu::TextureUsages as U;
+        let t = self.targets.as_ref()?;
+        let texture = self.texture("past", (w, h), 1, U::COPY_SRC | U::COPY_DST);
+        let size = wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 };
+        enc.copy_texture_to_texture(t.scene.as_image_copy(), texture.as_image_copy(), size);
+        if scene.before.is_some() && self.past.is_some() {
+            let pipe = self.gpu.pipes().dissolve_pipeline(&self.gpu.device, FORMAT);
+            let view = texture.create_view(&Default::default());
+            self.show_past(&mut begin(enc, "past", &view, wgpu::LoadOp::Load), &pipe, scene);
+        }
+        Some(texture)
+    }
+    fn show_past(&self, pass: &mut wgpu::RenderPass<'_>, pipe: &wgpu::RenderPipeline, scene: &Scene) {
+        let (Some(b), Some(p)) = (&scene.before, &self.past) else { return };
+        if !Arc::ptr_eq(&p.of, &b.scene) {
+            return;
+        }
+        let left = b.left as f64;
+        pass.set_pipeline(pipe);
+        pass.set_blend_constant(wgpu::Color { r: left, g: left, b: left, a: left });
+        pass.set_bind_group(0, &p.bind, &[]);
+        pass.draw(0..3, 0..1);
     }
     fn wait(&self) -> Result<(), GpuError> {
         let done = self.gpu.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
@@ -675,13 +753,21 @@ impl Renderer {
             return Err(GpuError::Surface(format!("{width} by {height} pixels are too many")));
         }
         self.forget_frame();
+        self.keep_past(scene, width, height, scale);
         let mut enc = self.gpu.device.create_command_encoder(&Default::default());
         self.draw(&mut enc, scene, width, height, scale, clear);
+        let composed = scene.before.as_ref().and_then(|_| self.composed(&mut enc, scene, width, height));
         self.gpu.queue.submit([enc.finish()]);
-        self.read_back(width, height, row as u32)
+        self.read_back(composed.as_ref(), width, height, row as u32)
     }
-    /// Reads the last frame, whose rows take `row` bytes each when copied.
-    fn read_back(&self, width: u32, height: u32, row: u32) -> Result<Pixels, GpuError> {
+    /// Reads `texture` or the last frame, whose rows take `row` bytes each when copied.
+    fn read_back(
+        &self,
+        texture: Option<&wgpu::Texture>,
+        width: u32,
+        height: u32,
+        row: u32,
+    ) -> Result<Pixels, GpuError> {
         let mut enc = self.gpu.device.create_command_encoder(&Default::default());
         let buffer = self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("readback"),
@@ -689,9 +775,9 @@ impl Renderer {
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        if let Some(t) = &self.targets {
+        if let Some(t) = texture.or(self.targets.as_ref().map(|t| &t.scene)) {
             enc.copy_texture_to_buffer(
-                t.scene.as_image_copy(),
+                t.as_image_copy(),
                 wgpu::TexelCopyBufferInfo {
                     buffer: &buffer,
                     layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None },
@@ -1576,7 +1662,7 @@ mod tests {
                 let mut scene = Scene::new();
                 scene.prims.extend(things.iter().flat_map(|s| s.prims.clone()));
                 let cost = part.render_offscreen(&scene, w, h, scale, clear).unwrap().shaded;
-                let a = part.read_back(w, h, (w * 4).next_multiple_of(256)).unwrap();
+                let a = part.read_back(None, w, h, (w * 4).next_multiple_of(256)).unwrap();
                 let b = whole.render_to_image(&scene, w, h, scale, clear).unwrap();
                 let (all, far) = a.data.iter().zip(&b.data).fold((0, 0), |(n, m), (x, y)| {
                     let d = x.abs_diff(*y);

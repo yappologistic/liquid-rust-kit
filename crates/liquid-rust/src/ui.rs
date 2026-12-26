@@ -3,6 +3,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::core::{Clipboard, Command, Core, Cx, Input, LocalJob, Proxy, TouchPhase};
 use crate::el::{Constraints, El, Id, Shared};
@@ -81,9 +82,9 @@ pub(crate) struct Ui<S: 'static> {
     /// Alt is held and nothing else has been pressed since.
     alt_tap: bool,
     theme: Rc<Theme>,
-    /// What the window looked like before a change between light and dark, and how much of
-    /// it the new look covers.
-    old_look: Option<(Scene, Animated<f32>)>,
+    /// What the window looked like before a change between light and dark, on which colour,
+    /// and how much of that is left.
+    old_look: Option<(Arc<Scene>, Color, Animated<f32>)>,
 }
 
 impl<S: 'static> Ui<S> {
@@ -220,12 +221,9 @@ impl<S: 'static> Ui<S> {
         let theme = self.core.settings.theme(&self.core.system);
         if *self.theme != theme {
             if self.theme.is_dark() != theme.is_dark() && self.root.is_some() {
-                let mut old = Scene::new();
-                if !self.core.framed {
-                    old.fill(Rect::from_origin_size(Point::ZERO, self.core.window), 0.0, self.background());
-                }
-                old.extend(&self.scene);
-                self.old_look = Some((old, Animated::new(0.0)));
+                let see_through = self.core.framed && self.core.round_corners;
+                let clear = if see_through { Color::TRANSPARENT } else { self.background() };
+                self.old_look = Some((Arc::new(std::mem::take(&mut self.scene)), clear, Animated::new(1.0)));
             }
             self.theme = Rc::new(theme);
         }
@@ -439,19 +437,13 @@ impl<S: 'static> Ui<S> {
             r.2 = false;
         }
         let win = Rect::from_origin_size(Point::ZERO, self.core.window);
-        // Light turns into dark softly: the new look appears on top of the old one.
-        if let Some((_, t)) = &mut self.old_look {
-            if self.core.animate(t, 1.0, Spring::new(0.35, 1.0), false) {
+        // Light turns into dark softly: the new look appears in place of the old one.
+        if let Some((old, clear, t)) = &mut self.old_look {
+            if self.core.animate(t, 0.0, Spring::new(0.35, 1.0), false) {
                 self.core.frame = true;
+                self.scene.dissolve(old, *clear, t.value());
             } else {
                 self.old_look = None;
-            }
-        }
-        if let Some((old, t)) = &self.old_look {
-            self.scene.extend(old);
-            self.scene.push_opacity(t.value());
-            if !self.core.framed {
-                self.scene.fill(win, 0.0, self.theme.colors.background);
             }
         }
         if let Some(r) = &mut self.root {
@@ -507,9 +499,6 @@ impl<S: 'static> Ui<S> {
             if transformed {
                 scene.pop_transform();
             }
-        }
-        if self.old_look.is_some() {
-            self.scene.pop_opacity();
         }
         self.core.rings.retain(|r| r.2);
         self.core.thrown = 0.0;

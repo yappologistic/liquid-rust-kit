@@ -488,6 +488,14 @@ pub struct Scene {
     transforms: Vec<Transform>,
     /// See [`Scene::set_mirror`].
     mirror: Option<f32>,
+    pub(crate) before: Option<Before>,
+}
+/// What a scene takes the place of bit by bit. See [`Scene::dissolve`].
+pub(crate) struct Before {
+    pub scene: Arc<Scene>,
+    pub clear: Color,
+    /// How much of it can still be seen.
+    pub left: f32,
 }
 
 impl Scene {
@@ -500,6 +508,7 @@ impl Scene {
         self.opacities.clear();
         self.transforms.clear();
         self.mirror = None;
+        self.before = None;
     }
     pub fn len(&self) -> usize {
         self.prims.len()
@@ -508,9 +517,13 @@ impl Scene {
         self.prims.is_empty()
     }
 
-    /// Draws everything that `other` consists of, as it is.
-    pub fn extend(&mut self, other: &Scene) {
-        self.prims.extend(other.prims.iter().cloned());
+    /// Lets this scene appear softly in place of `other`, of which the share `left` can
+    /// still be seen, drawn on the colour `clear`. Pass the same `other` until it is gone.
+    ///
+    /// Both are blended as finished pictures, so what looks the same in both does not
+    /// change in between, unlike with [`Scene::push_opacity`].
+    pub fn dissolve(&mut self, other: &Arc<Scene>, clear: Color, left: f32) {
+        self.before = Some(Before { scene: other.clone(), clear, left: left.clamp(0.0, 1.0) });
     }
     /// Swaps left and right in everything that follows, as in an area that is this wide:
     /// what is said to be at the left edge appears at the right one. Text, images and SVG

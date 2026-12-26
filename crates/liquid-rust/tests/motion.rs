@@ -556,3 +556,24 @@ fn light_and_dark_fade_into_each_other() {
     assert!(seen.windows(2).all(|w| w[1] <= w[0] + 1 && w[0] - w[1].min(w[0]) < 50), "{seen:?}");
     assert!((8..60).contains(&seen.len()));
 }
+
+#[test]
+fn what_light_and_dark_have_in_common_stays() {
+    let picture = |_: &S, _: &ViewCx| spacer().background(Color::hex(0x3080C0), 0.0).el();
+    let mut h = harness(60.0, 40.0, picture).scale(1.0);
+    let before = h.render();
+    h.input(Input::System(SystemSettings { appearance: Appearance::Dark, ..Default::default() }));
+    let mut frames = 0;
+    while h.is_animating() {
+        h.step(1.0 / 60.0);
+        frames += 1;
+        if frames == 6 {
+            // Changing one's mind halfway makes no difference.
+            h.input(Input::System(SystemSettings { appearance: Appearance::Light, ..Default::default() }));
+        }
+        let now = h.render();
+        let most = now.data.iter().zip(&before.data).map(|(a, b)| a.abs_diff(*b)).max();
+        assert!(most <= Some(1), "{most:?} in frame {frames}");
+    }
+    assert!(frames > 12);
+}
