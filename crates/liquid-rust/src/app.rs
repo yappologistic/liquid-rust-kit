@@ -340,7 +340,7 @@ impl<S: 'static> App<S> {
     pub fn run(self) -> Result<(), AppError> {
         let mut event_loop = EventLoop::<UserEvent>::with_user_event();
         #[cfg(windows)]
-        crate::windows::look_for_pinches(&mut event_loop);
+        crate::windows::listen(&mut event_loop);
         let event_loop = event_loop.build().map_err(AppError::EventLoop)?;
         let wake = event_loop.create_proxy();
         let (proxy, jobs) = Proxy::new(Arc::new({
@@ -1237,10 +1237,6 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
             return;
         }
         self.end_strokes(el);
-        #[cfg(not(any(windows, target_os = "macos")))]
-        if let Some(w) = &mut self.wayland {
-            w.listen();
-        }
         let now = self.now();
         let due = |w: &Win<S>| w.next_wake().is_some_and(|t| t <= now + 0.001);
         let ids: Vec<_> = self.windows.iter().filter(|(_, w)| due(w)).map(|(id, _)| *id).collect();
@@ -1266,6 +1262,16 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        #[cfg(windows)]
+        if let Some(t) = crate::windows::take_text()
+            && let Some(id) = self.windows.iter().find(|(_, w)| w.ui.core.window_active).map(|(id, _)| *id)
+        {
+            self.input(el, id, Input::Ime(ImeEvent::Commit(t)));
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        if let Some(w) = &mut self.wayland {
+            w.listen();
+        }
         if self.exit_after.is_some_and(|t| self.now() >= t) {
             if self.frames == 0 {
                 self.error = Some(AppError::Window("nothing was shown".into()));
