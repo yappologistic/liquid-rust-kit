@@ -319,6 +319,10 @@ struct PanelState {
     timer: Option<f64>,
     pressed: bool,
     typed: TypeAhead,
+    /// Where a mouse was seen last, unless the keyboard has been used since.
+    mouse: Option<Point>,
+    /// The scroll offset and time of the last frame.
+    drawn: (f32, f64),
 }
 
 /// Declares the overlay of a menu that was opened by a control.
@@ -359,6 +363,7 @@ impl<S: 'static> Panel<S> {
     /// Highlights by keyboard, which also scrolls and closes a submenu.
     fn go(&self, st: &mut PanelState, cx: &mut EventCx<S>, i: Option<usize>) {
         let Some(i) = i else { return };
+        st.mouse = None;
         self.highlight(st, cx, Some(i));
         let origin = cx.bounds().origin() - st.scroll.offset;
         st.scroll.reveal(cx.child_bounds(i).translate(-origin), INSET);
@@ -389,6 +394,37 @@ impl<S: 'static> Panel<S> {
         if !item.keep_open {
             cx.dismiss_overlay_chain();
         }
+    }
+    /// Scrolls a menu that is too long while the pointer is at its edge, which also works
+    /// with the button held, and highlights the row that comes under the pointer.
+    fn scroll_at_edge(&self, st: &mut PanelState, cx: &mut PaintCx<S>, m: &Metrics) {
+        let (last, then) = std::mem::replace(&mut st.drawn, (st.scroll.offset.y, cx.now()));
+        let Some(p) = st.mouse.filter(|_| st.scroll.max_offset().y > 0.0) else { return };
+        let r = cx.bounds();
+        let zone = m.row * 0.8;
+        let deep = |d: f32| (1.0 - d / zone).clamp(0.0, 1.0);
+        let pull = deep(r.bottom() - p.y) - deep(p.y - r.y);
+        // A menu that has just opened under the pointer stays where it is.
+        if pull != 0.0 && st.travel > 6.0 && !st.scroll.is_moving() {
+            let dt = Some(cx.now() - then).filter(|t| *t < 0.1).unwrap_or(0.0) as f32;
+            let to = st.scroll.offset.y + (pull.signum() * 120.0 + pull * 480.0) * dt;
+            let to = st.scroll.clamp(pt(0.0, to));
+            if to != st.scroll.offset || dt == 0.0 {
+                st.scroll.offset = to;
+                cx.request_frame();
+            }
+        }
+        if st.scroll.offset.y != last && st.link.open.get().is_none() {
+            let y = p.y - r.y + st.scroll.offset.y;
+            let mut end = INSET;
+            let row = self.menu.items.iter().position(|i| {
+                end += i.height(m);
+                y < end
+            });
+            st.over = row.filter(|i| self.menu.items[*i].enabled());
+            st.link.active.set(st.over);
+        }
+        st.drawn.0 = st.scroll.offset.y;
     }
     fn hover(&self, st: &mut PanelState, cx: &mut EventCx<S>, p: Point) {
         let open = st.link.open.get();
@@ -551,6 +587,7 @@ impl<S: 'static> Widget<S> for Panel<S> {
             p.sub.set(r);
         }
         let m = Metrics::new(cx.env().size);
+        self.scroll_at_edge(st, cx, &m);
         self.place(st.scroll.offset.y, &m, |i, at| cx.place_child(i, at));
         let glass = cx.theme().glass_panel;
         cx.scene.glass(Glass::new(r, RADIUS, glass));
@@ -567,7 +604,9 @@ impl<S: 'static> Widget<S> for Panel<S> {
     fn event(&mut self, st: &mut PanelState, cx: &mut EventCx<S>, e: &Event) {
         let used = match e {
             Event::PointerMove(p) => {
+                st.mouse = (!p.touch).then_some(p.pos);
                 self.hover(st, cx, p.pos);
+                cx.request_frame();
                 true
             }
             Event::PointerDown(p) => {
@@ -595,7 +634,7 @@ impl<S: 'static> Widget<S> for Panel<S> {
                 false
             }
             Event::PointerLeave => {
-                (st.over, st.timer) = (None, None);
+                (st.over, st.timer, st.mouse) = (None, None, None);
                 st.link.active.set(st.link.open.get());
                 cx.request_frame();
                 false

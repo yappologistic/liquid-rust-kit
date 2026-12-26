@@ -266,6 +266,39 @@ fn menus_that_do_not_fit_scroll() {
 }
 
 #[test]
+fn a_long_menu_scrolls_while_the_pointer_is_at_its_edge() {
+    let many = || menu((0..60).map(|i| menu_item(format!("Item {i}")).on_select(move |s: &mut S, _| s.choice = i)));
+    let mut h = harness(move |_, _| menu_button("Many", many()).position_in(Align::Center, Align::Start));
+    // Pressed, dragged to the end of the menu and held there.
+    h.move_to(center(&h, "Many"));
+    h.press();
+    h.run(0.2);
+    let menu = h.nodes().into_iter().find(|n| n.role == accesskit::Role::Menu).unwrap().rect;
+    h.move_to(menu.center());
+    h.run(0.5);
+    let y = |h: &Harness<S>| h.get("Item 5").rect.y;
+    let before = y(&h);
+    h.run(0.5);
+    assert_eq!(y(&h), before, "nothing moves in the middle");
+    let edge = pt(menu.center().x, menu.bottom() - 4.0);
+    h.move_to(edge);
+    let mut last = before;
+    for _ in 0..30 {
+        h.step(1.0 / 60.0);
+        assert!((0.0..15.0).contains(&(last - y(&h))), "it moves smoothly");
+        last = y(&h);
+    }
+    assert!(last < before - 100.0);
+    h.run(8.0);
+    let at = |h: &Harness<S>, l: &str| h.get(l).rect;
+    assert!(menu.contains(at(&h, "Item 59").center()), "to the very end");
+    let under = (0..60).find(|i| at(&h, &format!("Item {i}")).contains(edge - pt(0.0, 4.0))).unwrap();
+    h.move_to(edge - pt(0.0, 4.0));
+    h.release();
+    assert_eq!(h.state.choice, under);
+}
+
+#[test]
 fn a_menu_can_stay_open_and_closes_with_the_window_size() {
     let mut h = harness(|s, _| {
         let on = s.open;
