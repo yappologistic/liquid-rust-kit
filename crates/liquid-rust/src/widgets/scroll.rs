@@ -908,9 +908,16 @@ impl<S: 'static> Widget<S> for ScrollBox<S> {
     fn access(&self, st: &ScrollState, cx: &AccessCx) -> Option<accesskit::Node> {
         let mut n = cx.node(accesskit::Role::ScrollView, "");
         let m = st.max_offset();
-        n.set_scroll_y(st.offset.y as f64);
-        n.set_scroll_y_min(0.0);
-        n.set_scroll_y_max(m.y as f64);
+        if self.y {
+            n.set_scroll_y(st.offset.y as f64);
+            n.set_scroll_y_min(0.0);
+            n.set_scroll_y_max(m.y as f64);
+        }
+        if self.x {
+            n.set_scroll_x(st.offset.x as f64);
+            n.set_scroll_x_min(0.0);
+            n.set_scroll_x_max(m.x as f64);
+        }
         if self.refresh.as_ref().is_some_and(|r| r.active) {
             n.set_busy();
         }

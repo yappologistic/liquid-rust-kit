@@ -2179,6 +2179,12 @@ impl<S: 'static> Widget<S> for ListBox<S> {
         n.set_scroll_y(st.scroll.position());
         n.set_scroll_y_min(0.0);
         n.set_scroll_y_max(self.max_position(st, st.scroll.viewport.h));
+        let wide = st.scroll.max_offset().x;
+        if wide > 0.0 {
+            n.set_scroll_x(st.scroll.offset.x as f64);
+            n.set_scroll_x_min(0.0);
+            n.set_scroll_x_max(wide as f64);
+        }
         if self.list.refresh.as_ref().is_some_and(|r| r.active) {
             n.set_busy();
         }
