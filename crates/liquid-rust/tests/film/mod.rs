@@ -69,7 +69,10 @@ fn follow(a: &[Drawn], b: &[Drawn]) -> Vec<Option<usize>> {
     };
     let far = |p: &Drawn, q: &Drawn| -> f32 {
         let (e, f) = (edges(p.rect), edges(q.rect));
-        (0..4).map(|k| (e[k] - f[k]).abs()).sum::<f32>() + (p.radius - q.radius).abs() + (p.alpha - q.alpha).abs()
+        let place = (0..4).map(|k| (e[k] - f[k]).abs()).sum::<f32>();
+        // Two in the same place are told apart by their colours.
+        let look = (p.alpha - q.alpha).abs() + (p.color.r - q.color.r).abs() + (p.color.b - q.color.b).abs();
+        place + (p.radius - q.radius).abs() + look
     };
     let old = group(a);
     let mut out = vec![None; b.len()];

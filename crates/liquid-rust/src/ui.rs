@@ -166,6 +166,8 @@ pub(crate) struct Ui<S: 'static> {
     /// What the window looked like before a change between light and dark, on which colour,
     /// and how much of that is left.
     old_look: Option<OldLook>,
+    /// What was clicked last, where it was, and when.
+    clicked: Option<(Id, Rect, f64)>,
     /// Everything the last frame was painted for that no element is told about.
     painted_in: Option<Circumstances>,
 }
@@ -200,6 +202,7 @@ impl<S: 'static> Ui<S> {
             theme: Rc::new(Theme::light()),
             chosen_by: None,
             old_look: None,
+            clicked: None,
             painted_in: None,
         }
     }
@@ -473,9 +476,9 @@ impl<S: 'static> Ui<S> {
             let reopened = prev.as_ref().is_some_and(|p| p.leaving);
             let fresh = prev.is_none() || reopened;
             let opened = prev.as_ref().filter(|_| !fresh).map_or(newest + 1, |p| p.opened);
-            let (presence, flows, restore_focus) = match prev {
-                Some(p) => (p.presence, p.flows, p.restore_focus),
-                None => (Animated::new(0.0), None, None),
+            let (presence, flows, restore_focus, source) = match prev {
+                Some(p) => (p.presence, p.flows, p.restore_focus, p.source),
+                None => (Animated::new(0.0), None, None, self.asked()),
             };
             self.overlays.push(Entry {
                 id,
@@ -487,6 +490,7 @@ impl<S: 'static> Ui<S> {
                 shown: 1.0,
                 pivot: Point::ZERO,
                 from: Rect::ZERO,
+                source,
                 flows,
                 restore_focus,
                 fresh,
@@ -514,6 +518,10 @@ impl<S: 'static> Ui<S> {
             o.spec.content.restore_states(&mut self.shared.states);
             if !o.leaving {
                 o.leaving = true;
+                // There is nothing to return to if the button is gone as well.
+                if o.presence.is_settled() {
+                    o.source = o.source.and_then(|s| Some((s.0, self.rect_of(s.0)?)));
+                }
                 let way = self.core.window.h - o.spec.content.node.pos.y;
                 let thrown = std::mem::take(&mut self.core.thrown);
                 if thrown > 0.0 && way > 0.0 {
@@ -528,6 +536,12 @@ impl<S: 'static> Ui<S> {
             // Below what is open now, since it is on its way out.
             self.overlays.insert(0, o);
         }
+    }
+
+    /// What the user has just clicked to open something.
+    fn asked(&self) -> Option<(Id, Rect)> {
+        let (id, r, at) = self.clicked?;
+        (self.core.now - at < 0.5).then_some((id, r))
     }
 
     fn layout_overlay(&mut self, i: usize, app: &S) {
@@ -720,6 +734,9 @@ impl<S: 'static> Ui<S> {
                 scene.fill(win, 0.0, Color::black(o.spec.scrim * fade * o.shown));
             }
             if o.grows() {
+                if o.spec.transition == Transition::Zoom {
+                    o.from = o.source.map_or(Rect::ZERO, |s| s.1);
+                }
                 grow::paint(o, core, scene, t);
                 continue;
             }
@@ -1146,6 +1163,7 @@ impl<S: 'static> Ui<S> {
             match self.core.capture {
                 Some(_) if button != self.core.capture_button => return,
                 Some(c) => {
+                    self.clicked = self.rect_of(c).map(|r| (c, r, self.core.now));
                     self.send(app, c, &e, false);
                     self.core.capture = None;
                     self.core.capture_locked = false;
@@ -1608,6 +1626,8 @@ impl<S: 'static> Ui<S> {
             self.core.key_taken = false;
             self.core.last_press = self.core.now;
             self.core.frame = true;
+            let focus = self.core.focus.filter(|_| e.is_activation());
+            self.clicked = focus.and_then(|f| Some((f, self.rect_of(f)?, self.core.now)));
         }
         let target =
             self.core.focus.and_then(|f| self.locate(f)).or_else(|| self.reachable().first().map(|l| (*l, Vec::new())));
