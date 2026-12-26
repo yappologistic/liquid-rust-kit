@@ -342,7 +342,8 @@ pub trait View<S: 'static>: Sized {
     }
 
     /// Opens a menu on a right click, a long press, or the menu key (or Shift-F10)
-    /// while keyboard focus is inside the view. The innermost view with a menu wins.
+    /// while keyboard focus is inside the view. The innermost view with a menu wins. The Tab
+    /// key stops at a view that has no controls inside, where Enter and Space open the menu.
     fn context_menu(self, m: Menu<S>) -> El<S> {
         wrap(self, ContextMenu { menu: m, touch: true })
     }

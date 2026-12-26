@@ -1069,16 +1069,19 @@ impl ContextMenuState {
             _ if cx.is_disabled() => return false,
             Event::PointerDown(p) if p.button == PointerButton::Secondary => {
                 let how = if p.touch { How::Touch } else { How::Mouse };
-                self.0 = Some(Opened::new(cx, how, Rect::from_origin_size(p.pos, Size::ZERO)));
+                self.open(cx, how, Rect::from_origin_size(p.pos, Size::ZERO));
             }
             Event::KeyDown(k) if k.is(NamedKey::ContextMenu) || (k.is(NamedKey::F10) && k.mods == Modifiers::SHIFT) => {
-                self.0 = Some(Opened::new(cx, How::Keys, at(cx)));
+                self.open(cx, How::Keys, at(cx));
             }
             _ => return false,
         }
+        true
+    }
+    fn open<S: 'static>(&mut self, cx: &mut EventCx<S>, how: How, at: Rect) {
+        self.0 = Some(Opened::new(cx, how, at));
         cx.stop();
         cx.request_rebuild();
-        true
     }
 }
 
@@ -1110,6 +1113,7 @@ impl<S: 'static> Widget<S> for ContextMenu<S> {
             // Shows which row the menu is about, whatever is selected.
             cx.scene.stroke(cx.bounds().expand_xy(-6.0, -1.0), 8.0, 2.0, cx.env().ring());
         }
+        cx.focus_ring(cx.bounds(), 8.0);
     }
     fn event(&mut self, st: &mut ContextMenuState, cx: &mut EventCx<S>, e: &Event) {
         if self.menu.items.is_empty() && !matches!(e, Event::OverlayDismissed(_)) {
@@ -1122,12 +1126,33 @@ impl<S: 'static> Widget<S> for ContextMenu<S> {
             let focused = cx.core.focus.and_then(|f| cx.children.iter().find_map(|c| c.find(f)));
             focused.map_or(cx.bounds(), |f| f.node.rect())
         };
-        if !st.event(cx, e, at) {
+        let pressed = match e {
+            Event::KeyDown(k) => k.is_activation() && !k.repeat && cx.is_focused(),
+            _ => *e == Event::Activate,
+        };
+        if pressed && !cx.is_disabled() {
+            st.open(cx, How::Keys, cx.bounds());
+        } else if !st.event(cx, e, at) {
             self.menu.run_shortcut(cx, e);
         }
     }
+    fn access(&self, _: &ContextMenuState, cx: &AccessCx) -> Option<accesskit::Node> {
+        // Only shows up if the keyboard stops here.
+        if cx.node.env.row {
+            return None;
+        }
+        let mut n = cx.node(accesskit::Role::Button, "");
+        n.set_has_popup(HasPopup::Menu);
+        n.add_action(accesskit::Action::Click);
+        Some(n)
+    }
     fn hit_test(&self) -> bool {
         true
+    }
+    /// The menu of something without controls would otherwise be out of reach. In rows, the
+    /// list opens it.
+    fn focusable_alone(&self, _: &ContextMenuState, env: &Env) -> bool {
+        !self.menu.items.is_empty() && !env.row && !env.disabled
     }
 }
 

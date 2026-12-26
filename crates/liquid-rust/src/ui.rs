@@ -2029,11 +2029,9 @@ fn stands_alone<S: 'static>(el: &El<S>, n: &accesskit::Node) -> bool {
 /// The control that a label is put on, with nothing in between that has room for others.
 fn labelled<S: 'static>(el: &El<S>, core: &Core) -> Option<accesskit::NodeId> {
     let inner = el.children.first()?;
-    match inner.w.access(&crate::el::AccessCx::new(core, &inner.node)) {
-        Some(n) => {
-            let control = does_something(&n) || inner.w.focusable();
-            (control && stands_alone(inner, &n)).then_some(accesskit::NodeId(inner.node.id.0 as _))
-        }
+    let node = inner.w.access(&crate::el::AccessCx::new(core, &inner.node));
+    match node.filter(|n| stands_alone(inner, n)) {
+        Some(n) => (does_something(&n) || inner.w.focusable()).then_some(accesskit::NodeId(inner.node.id.0 as _)),
         None if inner.wraps && !inner.w.inert() => labelled(inner, core),
         None => None,
     }

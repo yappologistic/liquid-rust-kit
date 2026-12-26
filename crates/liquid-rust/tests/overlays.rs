@@ -251,6 +251,30 @@ fn the_innermost_context_menu_wins() {
 }
 
 #[test]
+fn things_without_controls_offer_their_menu_to_the_keyboard() {
+    let mut h = harness(|_, _| {
+        let more = || menu([item("Copy"), item("Delete")]);
+        let photo = |name: &str| text("art").access_label(name).context_menu(more());
+        let mail = card(button("Reply")).context_menu(more());
+        column((grid(100.0, 8.0, [photo("Dusk"), photo("Dawn")]), mail)).el()
+    });
+    h.key(NamedKey::Tab);
+    let dusk = h.focused().unwrap();
+    assert_eq!((dusk.label.as_str(), dusk.node.has_popup()), ("Dusk", Some(accesskit::HasPopup::Menu)));
+    h.key(NamedKey::ArrowRight);
+    assert_eq!(h.focused().unwrap().label, "Dawn");
+    h.key(NamedKey::Enter);
+    h.settle();
+    h.screenshot("menu-by-enter");
+    h.key(NamedKey::Enter);
+    h.settle();
+    assert_eq!((h.state.log.as_slice(), h.focused().unwrap().label.as_str()), (&["Copy"][..], "Dawn"));
+    h.key(NamedKey::Tab);
+    assert_eq!(h.focused().unwrap().label, "Reply", "the menu is in reach from there");
+    assert!(h.nodes().iter().filter(|n| n.node.has_popup().is_some()).count() == 2);
+}
+
+#[test]
 fn menus_that_do_not_fit_scroll() {
     let many = || menu((0..60).map(|i| menu_item(format!("Item {i}"))));
     let mut h = harness(move |_, _| menu_button("Many", many()).position_in(Align::Center, Align::Center));
