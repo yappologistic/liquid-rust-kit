@@ -188,7 +188,7 @@ impl Knob {
 
 /// Text next to a control, in proportion to its size.
 pub(crate) fn label_style(env: &Env) -> TextStyle {
-    env.font.clone().unwrap_or_else(|| env.theme.type_.body.clone().size(env.size.font_size()))
+    env.font.clone().unwrap_or_else(|| env.theme.typography.body.clone().size(env.size.font_size()))
 }
 /// Opacity of a whole control.
 pub(crate) fn dim(env: &Env) -> f32 {
@@ -198,6 +198,7 @@ pub(crate) fn dim(env: &Env) -> f32 {
 // ---- switch ------------------------------------------------------------------
 
 /// Turns something on or off, right away. Create one with [`toggle`].
+#[must_use]
 pub struct Toggle<S: 'static> {
     label: String,
     on: Binding<S, bool>,
@@ -225,6 +226,7 @@ pub fn toggle<S: 'static>(label: impl Into<String>, on: impl Into<Binding<S, boo
 impl_view!(Toggle<S>);
 
 impl<S: 'static> Toggle<S> {
+    /// Runs after the user turned it on or off.
     pub fn on_change(mut self, f: impl Fn(&mut S, bool, &mut Cx) + 'static) -> Self {
         also(&mut self.on, f);
         self
@@ -436,6 +438,7 @@ fn paint_well<S: 'static>(cx: &mut PaintCx<S>, r: Rect, radius: f32, on: f32, pr
 }
 /// Selects something that takes effect later, or one of several independent options.
 /// Create one with [`checkbox`].
+#[must_use]
 pub struct Checkbox<S: 'static> {
     label: String,
     on: Binding<S, bool>,
@@ -466,6 +469,7 @@ pub fn checkbox<S: 'static>(label: impl Into<String>, on: impl Into<Binding<S, b
 impl_view!(Checkbox<S>);
 
 impl<S: 'static> Checkbox<S> {
+    /// Runs after the user checked or cleared it.
     pub fn on_change(mut self, f: impl Fn(&mut S, bool, &mut Cx) + 'static) -> Self {
         also(&mut self.on, f);
         self
@@ -556,6 +560,7 @@ impl<S: 'static> Widget<S> for Checkbox<S> {
 // ---- radio buttons -----------------------------------------------------------
 
 /// Selects one of a few options that are all visible. Create one with [`radio_group`].
+#[must_use]
 pub struct RadioGroup<S: 'static, T> {
     options: Vec<Choice<T>>,
     selected: Binding<S, T>,
@@ -587,6 +592,7 @@ pub fn radio_group<S: 'static, T: Clone + PartialEq + 'static>(
 }
 
 impl<S: 'static, T: Clone + PartialEq + 'static> RadioGroup<S, T> {
+    /// Runs after the user chose another option.
     pub fn on_change(mut self, f: impl Fn(&mut S, T, &mut Cx) + 'static) -> Self {
         also(&mut self.selected, f);
         self

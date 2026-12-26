@@ -37,6 +37,7 @@ fn polyline<S: 'static>(cx: &mut PaintCx<S>, points: &[Point], width: f32, c: Co
 }
 
 /// A line without axes. Create one with [`sparkline`].
+#[must_use]
 pub struct Sparkline {
     values: Vec<f32>,
     label: String,
@@ -115,6 +116,7 @@ impl ChartValues for Vec<f32> {
 type Format = Rc<dyn Fn(f32) -> String>;
 
 /// Values with names along an axis. Create one with [`bar_chart`] or [`line_chart`].
+#[must_use]
 pub struct Chart {
     names: Vec<String>,
     /// All series of the first name, then of the next one.
@@ -469,7 +471,7 @@ pub struct ChartState {
     map: (f64, f64),
 }
 pub(super) fn axis_font(env: &Env) -> TextStyle {
-    env.theme.type_.caption.clone().size(env.size.font_size() * 0.8).weight(450.0).tabular()
+    env.theme.typography.caption.clone().size(env.size.font_size() * 0.8).weight(450.0).tabular()
 }
 impl Chart {
     fn slot(&self, plot: Rect) -> f32 {
@@ -566,7 +568,7 @@ impl Chart {
     fn paint_readout<S: 'static>(&self, cx: &mut PaintCx<S>, env: &Env, plot: Rect, i: usize, top: f32) {
         const PAD: f32 = 10.0;
         let k = &env.theme.colors;
-        let bold = env.theme.type_.body.clone().size(env.size.font_size()).weight(620.0).tabular();
+        let bold = env.theme.typography.body.clone().size(env.size.font_size()).weight(620.0).tabular();
         let small = axis_font(env);
         let name = cx.text(&self.names[i], &small, TextOptions::single_line(160.0));
         let row = self.row(i);

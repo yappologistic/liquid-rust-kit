@@ -19,6 +19,7 @@ use crate::{
 pub trait NumericValue: Copy + PartialEq + 'static {
     /// The step of a control that is not given one. Zero moves freely.
     const STEP: f64;
+    /// The number as an `f64`.
     fn to_f64(self) -> f64;
     /// Rounds and limits `v` to what the type can hold.
     fn from_f64(v: f64) -> Self;
@@ -153,6 +154,7 @@ struct Look {
 }
 
 /// Chooses a value from a range. Create one with [`slider`].
+#[must_use]
 pub struct Slider<S: 'static, T> {
     range: RangeInclusive<T>,
     value: Binding<S, T>,
@@ -190,6 +192,7 @@ pub fn slider<S: 'static, T: NumericValue>(range: RangeInclusive<T>, value: impl
 }
 
 /// Chooses a part of a range. Create one with [`range_slider`].
+#[must_use]
 pub struct RangeSlider<S: 'static, T> {
     range: RangeInclusive<T>,
     value: Binding<S, (T, T)>,
@@ -682,6 +685,7 @@ impl<S: 'static> Widget<S> for Thumb<S> {
 // ---- stepper -----------------------------------------------------------------
 
 /// Changes a number in small steps. Create one with [`stepper`].
+#[must_use]
 pub struct Stepper<S: 'static, T> {
     range: RangeInclusive<T>,
     value: Binding<S, T>,
@@ -707,6 +711,7 @@ pub fn stepper<S: 'static, T: NumericValue>(
     Stepper { range, value: value.into(), step: None, format: None, label: String::new(), show_value: false }
 }
 impl<S: 'static, T: NumericValue> Stepper<S, T> {
+    /// Runs after every step, also while a button is held.
     pub fn on_change(mut self, f: impl Fn(&mut S, T, &mut Cx) + 'static) -> Self {
         also(&mut self.value, f);
         self

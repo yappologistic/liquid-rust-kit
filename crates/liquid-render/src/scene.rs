@@ -12,7 +12,9 @@ use crate::{Color, Corners, Point, Rect, Size, Vec2, pt, rect};
 /// How a shape is coloured.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Paint {
+    /// One colour everywhere.
     Solid(Color),
+    /// Colours that flow into each other.
     Gradient(Gradient),
 }
 impl From<Color> for Paint {
@@ -27,32 +29,28 @@ impl From<Gradient> for Paint {
 }
 
 /// The geometry of a [`Gradient`], in unit coordinates of the painted rectangle.
+#[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum GradientKind {
-    Linear {
-        start: Point,
-        end: Point,
-    },
+    /// Along a line from `start` to `end`.
+    Linear { start: Point, end: Point },
     /// `radius` is relative to the shorter side.
-    Radial {
-        center: Point,
-        radius: f32,
-    },
+    Radial { center: Point, radius: f32 },
     /// Clockwise from `start` radians, where 0 points right.
-    Conic {
-        center: Point,
-        start: f32,
-    },
+    Conic { center: Point, start: f32 },
 }
 
+/// Up to eight colours that flow into each other.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Gradient {
+    /// Where the colours go.
     pub kind: GradientKind,
     /// Up to eight `(offset, colour)` stops in increasing order.
     pub stops: Vec<(f32, Color)>,
 }
 
 impl Gradient {
+    /// How many colours fit into one gradient.
     pub const MAX_STOPS: usize = 8;
     /// Spreads the colours evenly.
     pub fn new(kind: GradientKind, colors: &[Color]) -> Self {
@@ -60,18 +58,23 @@ impl Gradient {
         let stops = colors.iter().enumerate().map(|(i, c)| (i as f32 / n, *c)).collect();
         Gradient { kind, stops }
     }
+    /// From top to bottom.
     pub fn vertical(colors: &[Color]) -> Self {
         Self::new(GradientKind::Linear { start: pt(0.0, 0.0), end: pt(0.0, 1.0) }, colors)
     }
+    /// From left to right.
     pub fn horizontal(colors: &[Color]) -> Self {
         Self::new(GradientKind::Linear { start: pt(0.0, 0.0), end: pt(1.0, 0.0) }, colors)
     }
+    /// From the top left to the bottom right.
     pub fn diagonal(colors: &[Color]) -> Self {
         Self::new(GradientKind::Linear { start: pt(0.0, 0.0), end: pt(1.0, 1.0) }, colors)
     }
+    /// From the centre to the edge.
     pub fn radial(colors: &[Color]) -> Self {
         Self::new(GradientKind::Radial { center: pt(0.5, 0.5), radius: 0.5 }, colors)
     }
+    /// Once around the centre, clockwise from the top.
     pub fn conic(colors: &[Color]) -> Self {
         Self::new(GradientKind::Conic { center: pt(0.5, 0.5), start: -std::f32::consts::FRAC_PI_2 }, colors)
     }
@@ -103,6 +106,7 @@ pub struct GlassStyle {
     pub thickness: f32,
     /// Colour fringing at the rim, `0..=1`.
     pub dispersion: f32,
+    /// How vivid the backdrop is behind the glass. 1 leaves it as it is.
     pub saturation: f32,
     /// Colour mixed over the backdrop, using its alpha as the amount.
     pub tint: Color,
@@ -114,8 +118,11 @@ pub struct GlassStyle {
     /// Darkness of the hairline that separates light glass from light content. Negative
     /// values draw a light one, for dark glass on dark content.
     pub edge: f32,
+    /// Colour of the shadow beneath the glass.
     pub shadow: Color,
+    /// How soft the shadow is.
     pub shadow_blur: f32,
+    /// How far down the shadow falls.
     pub shadow_y: f32,
 }
 
@@ -162,6 +169,7 @@ impl GlassStyle {
         self.rim *= 0.6;
         self
     }
+    /// The same glass without a shadow.
     pub fn no_shadow(mut self) -> Self {
         self.shadow = Color::TRANSPARENT;
         self
@@ -215,14 +223,18 @@ impl GlassStyle {
 /// One rounded rectangle that belongs to a [`Glass`] body.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GlassShape {
+    /// Where it is.
     pub rect: Rect,
+    /// How round its corners are.
     pub radii: Corners,
 }
 
 /// A body of glass made of one or more shapes that flow together when close.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Glass {
+    /// The shapes, which look like one body where they are close.
     pub shapes: Vec<GlassShape>,
+    /// What the glass looks like.
     pub style: GlassStyle,
     /// Distance at which neighbouring shapes start to merge.
     pub merge: f32,
@@ -230,10 +242,12 @@ pub struct Glass {
     pub glow: Option<(Point, f32, f32)>,
     /// How large what is behind it looks, seen from its middle, where 1 is natural size.
     pub magnify: f32,
+    /// 0 for glass that is not there yet, 1 for all of it.
     pub opacity: f32,
 }
 
 impl Glass {
+    /// Glass with one shape.
     pub fn new(rect: Rect, radii: impl Into<Corners>, style: GlassStyle) -> Self {
         Glass {
             shapes: vec![GlassShape { rect, radii: radii.into() }],
@@ -244,9 +258,11 @@ impl Glass {
             opacity: 1.0,
         }
     }
+    /// Glass with several shapes, which flow together when they are closer than `merge`.
     pub fn merged(shapes: Vec<GlassShape>, merge: f32, style: GlassStyle) -> Self {
         Glass { shapes, style, merge, glow: None, magnify: 1.0, opacity: 1.0 }
     }
+    /// Adds a soft light inside, as when a button is pressed. `intensity` goes from 0 to 1.
     pub fn glow(mut self, at: Point, radius: f32, intensity: f32) -> Self {
         self.glow = Some((at, radius, intensity));
         self
@@ -256,16 +272,19 @@ impl Glass {
         self.magnify = k;
         self
     }
+    /// Shows only a part of the glass, for glass that comes or goes.
     pub fn opacity(mut self, o: f32) -> Self {
         self.opacity = o;
         self
     }
+    /// The rectangle around all shapes.
     pub fn bounds(&self) -> Rect {
         self.shapes.iter().fold(Rect::ZERO, |a, s| a.union(&s.rect))
     }
 }
 
 /// The side of a rectangle. Left and right are swapped in a right-to-left interface.
+#[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Edge {
     Top,
@@ -320,6 +339,7 @@ impl Image {
             image::ImageError::Limits(image::error::LimitError::from_kind(image::error::LimitErrorKind::DimensionError))
         })
     }
+    /// Its size in pixels.
     pub fn size(&self) -> Size {
         Size::new(self.0.width as f32, self.0.height as f32)
     }
@@ -342,13 +362,16 @@ pub enum ContentMode {
     Fill,
     /// Shows the whole image.
     Fit,
+    /// Changes the proportions of the image to fill the rectangle exactly.
     Stretch,
 }
 
 /// A vector shape given as SVG path data in a square view box.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Icon {
+    /// What the icon is called at Lucide, such as `arrow-left`.
     pub name: &'static str,
+    /// The outline, as in the `d` attribute of an SVG path.
     pub path: &'static str,
     /// Side length of the view box.
     pub view_box: u16,
@@ -695,9 +718,11 @@ impl Before {
 }
 
 impl Scene {
+    /// An empty scene.
     pub fn new() -> Self {
         Self::default()
     }
+    /// Removes everything, but keeps the memory for the next frame.
     pub fn clear(&mut self) {
         self.prims.clear();
         self.clips.clear();
@@ -707,9 +732,11 @@ impl Scene {
         self.before = None;
         self.extent = Extent::default();
     }
+    /// How many things are in the scene.
     pub fn len(&self) -> usize {
         self.prims.len()
     }
+    /// Whether there is nothing to draw.
     pub fn is_empty(&self) -> bool {
         self.prims.is_empty()
     }
@@ -817,6 +844,7 @@ impl Scene {
         let all = Clip::new(new.rect);
         self.clips.push(self.clips.last().unwrap_or(&all).within(new));
     }
+    /// Ends the innermost [`push_clip`](Scene::push_clip).
     pub fn pop_clip(&mut self) {
         self.clips.pop();
     }
@@ -837,6 +865,8 @@ impl Scene {
         let ((glass, rest), o) = (self.both_opacities(), o.clamp(0.0, 1.0));
         self.opacities.push((glass * o, rest * ((o - 0.3) / 0.7).max(0.0)));
     }
+    /// Ends the innermost [`push_opacity`](Scene::push_opacity) or
+    /// [`push_appearance`](Scene::push_appearance).
     pub fn pop_opacity(&mut self) {
         self.opacities.pop();
     }
@@ -850,10 +880,12 @@ impl Scene {
         let local = anchor * (1.0 - scale) + offset;
         self.transforms.push(Transform { scale: t.scale * scale, offset: t.p(local) });
     }
+    /// Ends the innermost [`push_transform`](Scene::push_transform).
     pub fn pop_transform(&mut self) {
         self.transforms.pop();
     }
 
+    /// Draws a filled shape. Colours and gradients both work as `paint`.
     pub fn fill(&mut self, r: Rect, radii: impl Into<Corners>, paint: impl Into<Paint>) {
         let t = self.t();
         let (r, paint) = (t.r(self.mr(r)), self.paint(paint.into()));
@@ -947,6 +979,7 @@ impl Scene {
             self.push(r.expand(2.0), PrimKind::Icon { data, rect: r, rest, color });
         }
     }
+    /// Draws a picture into `r`.
     pub fn image(&mut self, image: &Image, r: Rect, radii: impl Into<Corners>, mode: ContentMode) {
         let t = self.t();
         let mut r = t.r(self.mr(r));

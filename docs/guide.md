@@ -69,7 +69,7 @@ fn main() -> Result<(), AppError> {
 | expected `El<App>`, found `Stack<_>` | The view function returns a component. Write `.el()` at its end |
 | type annotations needed for `&mut _` | Write the type in the callback: `\|app: &mut App, _\|` |
 | `if` and `else` have incompatible types | Write `.el()` after both, or use `cond.then(..)` if there is no `else` |
-| no method named `gap` found for struct `El` | It belongs to the component. Call it before `.padding(..)` and the like |
+| the methods of a component come before those of every view | `.padding(..)`, `.tooltip(..)` and the like return a plain `El`. Call `.gap(..)` or `.on_press(..)` before them |
 | `..` is not a list of views | More than sixteen children, or things that are not views. Nest them, or use a `Vec` |
 | no associated function named `new` found for struct `App` | Your state is called `App` as well. Rename it, or write `liquid_rust::App::new(..)` |
 | borrowed data escapes outside of function | A callback uses something of the view. Clone it or copy its id, and write `move` |
@@ -120,7 +120,7 @@ fn badge_on_photo(photo: Image) -> El<App> {
 }
 ```
 
-`.glass_style(radius, style)` takes a `GlassStyle`, where you can set blur, thickness, rim,
+`.glass_style(style, radius)` takes a `GlassStyle`, where you can set blur, thickness, rim,
 colour fringes and tint. The first page of the gallery has a slider for each.
 
 Glass looks best over content that is worth seeing through it, and is easiest to read when
@@ -262,7 +262,7 @@ fn editor(app: &Notes, _: &ViewCx) -> El<Notes> {
 }
 
 fn settings(app: &Notes, _: &ViewCx) -> El<Notes> {
-    form([section("", toggle("Lock the text", bind!(app.locked)), "")]).el()
+    form(section((), toggle("Lock the text", bind!(app.locked)))).el()
 }
 
 fn main() -> Result<(), AppError> {
@@ -338,7 +338,8 @@ fn view(app: &App, _: &ViewCx) -> El<App> {
 }
 ```
 
-`.sheet`, `.popover` and `.action_sheet` work the same way. `menu_button`, `.context_menu`
+`.sheet`, `.popover` and `.action_sheet` work the same way. `.sheet_for(app.draft.as_ref(), ..)`
+is open while there is something to edit, and hands it to the sheet. `menu_button`, `.context_menu`
 and `.tooltip` need no state.
 
 ### A command palette
@@ -413,6 +414,15 @@ fn songs(app: &Library) -> El<Library> {
 }
 ```
 
+Two kinds of list have a method of their own. `.section_title(|app, i| ..)` puts headings between
+rows, which stay in view until the next one comes. `.starts_at_end()` is for conversations: the
+list opens at its last row and follows new ones while the user is there.
+`.on_start_reached(..)` loads what came before, and `.row_key(..)` keeps what is on screen where
+it is while older rows are added.
+
+A `table` has columns that can be sorted and resized. A narrow window has no room for them, so
+show a `lazy_list` with a `.subtitle(..)` there: `cx.is_compact()` tells which one to build.
+
 Rows are built while the list scrolls, after the view function has returned. That is why the
 closure gets the state again. Clone other things that it needs into it, such as
 `let theme = cx.theme.clone();`.
@@ -441,6 +451,36 @@ fn view(app: &Shop, _: &ViewCx) -> El<Shop> {
 
 The first argument has to contain all of the app's state that the view uses. What is missing
 there does not show up when it changes.
+
+## Pictures
+
+`Image::decode` reads PNG and JPEG files. Large ones take a while, so do it on another thread and
+keep the result in your state. A clone of an `Image` shares its pixels:
+
+```rust
+use liquid_rust::*;
+#[derive(Default)]
+struct App {
+    photo: Option<Image>,
+}
+
+fn open(file: std::path::PathBuf, cx: &mut Cx) {
+    cx.spawn(
+        move || Image::decode(&std::fs::read(file).ok()?).ok(),
+        |app: &mut App, photo, _| app.photo = photo,
+    );
+}
+
+fn photo(app: &App) -> El<App> {
+    match &app.photo {
+        Some(photo) => image(photo.clone()).fit().radius(12.0).height(200.0).el(),
+        None => skeleton().height(200.0).el(),
+    }
+}
+```
+
+Icons need no files. All of [Lucide](https://lucide.dev/icons) is in `icons`, and only those that
+an app uses end up in it.
 
 ## Dragging to other views
 
@@ -471,7 +511,7 @@ fn view(app: &App, _: &ViewCx) -> El<App> {
                 true => Songs(app.selected.iter().copied().collect()),
                 false => Songs(vec![id]),
             },
-            |_, songs| text(format!("{} songs", songs.0.len())).el(),
+            |_, songs| text(format!("{} songs", songs.0.len())),
         )
     })
     .selection_by_key(|app: &App, i| app.songs[i].0, bind!(app.selected));
@@ -735,7 +775,8 @@ assert!(h.exists("Count: 1"));
 
 `h.screenshot("name")` saves what it looks like to `out/name.png`, next to your `Cargo.lock`.
 Use `h.key(..)`, `h.type_text(..)` and `h.shortcut("cmd+z")` for the keyboard, and
-`Harness::with_size` for narrow windows.
+`Harness::with_size` for narrow windows. Clicks let animations finish and keys do not, so call
+`h.settle()` before a screenshot of what was typed.
 
 | To | Use |
 | --- | --- |

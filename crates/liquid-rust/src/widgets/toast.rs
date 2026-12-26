@@ -1,5 +1,6 @@
 //! Toasts: short messages that appear at the edge of the window and leave by themselves.
 
+use std::fmt;
 use std::rc::Rc;
 
 use accesskit::{Live, Role};
@@ -20,6 +21,7 @@ const GAP: f32 = 8.0;
 const MARGIN: f32 = 16.0;
 
 /// What a toast is about, which decides its icon and how urgently it is announced.
+#[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ToastKind {
     #[default]
@@ -56,6 +58,7 @@ impl ToastKind {
 pub struct ToastId(u64);
 
 /// A short message. Create one with [`toast`] and show it with [`Toasts::push`].
+#[must_use]
 pub struct Toast<S: 'static> {
     title: String,
     message: String,
@@ -91,6 +94,7 @@ impl<S: 'static> Toast<S> {
         self.message = m.into();
         self
     }
+    /// What the toast is about, which decides its icon.
     pub fn kind(mut self, k: ToastKind) -> Self {
         self.kind = k;
         self
@@ -140,6 +144,16 @@ impl<S: 'static> Default for Toasts<S> {
         Toasts { list: Vec::new(), next: 0 }
     }
 }
+impl<S: 'static> Clone for Toasts<S> {
+    fn clone(&self) -> Self {
+        Toasts { list: self.list.clone(), next: self.next }
+    }
+}
+impl<S: 'static> fmt::Debug for Toasts<S> {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.debug_list().entries(self.list.iter().map(|(_, t)| &t.title)).finish()
+    }
+}
 impl<S: 'static> Toasts<S> {
     /// Shows a toast, after others if there are many. Strings can be used directly.
     pub fn push(&mut self, t: impl Into<Toast<S>>) -> ToastId {
@@ -157,15 +171,19 @@ impl<S: 'static> Toasts<S> {
             None => self.list.push((id, t)),
         }
     }
+    /// Takes a toast away, if it is still there.
     pub fn dismiss(&mut self, id: ToastId) {
         self.list.retain(|t| t.0 != id);
     }
+    /// Takes all toasts away.
     pub fn clear(&mut self) {
         self.list.clear();
     }
+    /// How many toasts there are, with those that wait for their turn.
     pub fn len(&self) -> usize {
         self.list.len()
     }
+    /// Whether there are none.
     pub fn is_empty(&self) -> bool {
         self.list.is_empty()
     }
@@ -174,6 +192,7 @@ impl<S: 'static> Toasts<S> {
 type Access<S> = Rc<dyn Fn(&mut S) -> &mut Toasts<S>>;
 
 /// Shows the app's [`Toasts`] above everything else. Create one with [`toasts`].
+#[must_use]
 pub struct ToastHost<S: 'static> {
     items: Vec<(ToastId, Rc<Toast<S>>)>,
     access: Access<S>,
@@ -482,7 +501,7 @@ impl<S: 'static> Toast<S> {
             // Without a kind the icon looks like the text.
             if self.kind == ToastKind::Plain { i } else { i.color(self.kind.color(theme)) }
         });
-        let title = text(self.title.clone()).style(theme.type_.body.clone().size(13.5).weight(550.0)).max_lines(2);
+        let title = text(self.title.clone()).style(theme.typography.body.clone().size(13.5).weight(550.0)).max_lines(2);
         let message = (!self.message.is_empty()).then(|| text(self.message.clone()).callout().secondary().max_lines(3));
         let words = if message.is_some() { column((title, message)).gap(1.0).el() } else { title.el() };
         // The toast itself says this. What announces it would say the parts as well.

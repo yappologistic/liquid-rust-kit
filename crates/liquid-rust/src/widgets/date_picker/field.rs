@@ -83,6 +83,7 @@ fn optional<S: 'static, T: 'static, V: PickerValue<T>>(set: Option<OnChange<S, V
 }
 
 /// Edits a [`Date`] in a compact field. Create one with [`date_picker`].
+#[must_use]
 pub struct DatePicker<S: 'static, V = Date> {
     value: Binding<S, V>,
     locale: Rc<DateLocale>,
@@ -202,6 +203,7 @@ impl<S: 'static, V: PickerValue<Date>> View<S> for DatePicker<S, V> {
 }
 
 /// Edits a [`Time`] in a compact field. Create one with [`time_picker`].
+#[must_use]
 pub struct TimePicker<S: 'static, V = Time> {
     value: Binding<S, V>,
     locale: Rc<DateLocale>,
@@ -730,7 +732,7 @@ impl<S: 'static> Field<S> {
     }
 
     fn font(&self, env: &Env) -> TextStyle {
-        env.theme.type_.body.clone().size(env.size.font_size()).weight(500.0).tabular()
+        env.theme.typography.body.clone().size(env.size.font_size()).weight(500.0).tabular()
     }
     fn icon(&self) -> Icon {
         if matches!(self.kind, Kind::Date { .. }) { icons::CALENDAR } else { icons::CLOCK }

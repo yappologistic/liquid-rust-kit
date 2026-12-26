@@ -569,7 +569,7 @@ fn part_of_a_window_can_have_its_own_appearance() {
     h.screenshot("appearance");
     let (light, dark) = (Theme::light(), Theme::dark());
     let v = seen.borrow();
-    let [light, dark] = [light, dark].map(|t| t.accessibility(false, false, true));
+    let [light, dark] = [light, dark].map(Theme::increase_contrast);
     assert_eq!(v[0], (light.colors.label, light.colors.accent, true));
     assert_eq!(v[1], (dark.colors.label, dark.colors.accent, true));
     assert_eq!(v[2].1, dark.fill_color(Color::BLACK).0, "a tint set inside stays, in a shade that can be seen");

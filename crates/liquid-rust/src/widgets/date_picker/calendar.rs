@@ -99,6 +99,7 @@ impl<S: 'static, V: DateValue> DateSource<S> for V {
 }
 
 /// Shows a month and lets the user pick days. Create one with [`calendar`].
+#[must_use]
 pub struct Calendar<S: 'static, V> {
     value: Binding<S, V>,
     locale: Rc<DateLocale>,
@@ -405,7 +406,7 @@ impl Title {
     }
 }
 fn title_font(env: &crate::Env) -> crate::TextStyle {
-    env.theme.type_.headline.clone().size(env.size.font_size() * 1.12).weight(650.0)
+    env.theme.typography.headline.clone().size(env.size.font_size() * 1.12).weight(650.0)
 }
 impl<S: 'static> Widget<S> for Title {
     type State = PressState;
@@ -669,7 +670,7 @@ impl<S: 'static, V: DateValue> Grid<S, V> {
                 cx.scene.fill(band, round / 2.0, env.tint.alpha(if env.theme.is_dark() { 0.28 } else { 0.16 }));
             }
         }
-        let base = env.theme.type_.body.clone().size(env.size.font_size() * 1.05).tabular();
+        let base = env.theme.typography.body.clone().size(env.size.font_size() * 1.05).tabular();
         let (fill, ink) = env.theme.fill_color(env.tint);
         for i in 0..count {
             let Some(d) = date(i) else { continue };
@@ -778,7 +779,7 @@ impl<S: 'static, V: DateValue> Widget<S> for Grid<S, V> {
         cx.scene.push_transform(1.0 - 0.08 * cx.swell(1.0 - appear), r.center(), Point::ZERO);
         if n.level == Level::Days {
             let start = self.cal.week_start.unwrap_or(self.cal.locale.week_start).index();
-            let font = env.theme.type_.caption.clone().size(env.size.font_size() * 0.8).weight(560.0);
+            let font = env.theme.typography.caption.clone().size(env.size.font_size() * 0.8).weight(560.0);
             for i in 0..7 {
                 let cell = cells.rect(i);
                 let name = &self.cal.locale.short_weekdays[(start + i) % 7];
