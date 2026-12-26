@@ -182,6 +182,10 @@ impl<S: 'static> Table<S> {
     pub fn on_activate(self, f: impl Fn(&mut S, usize, &mut Cx) + 'static) -> Self {
         self.rows(|l| l.on_activate(f))
     }
+    /// See [`LazyList::type_to_select`].
+    pub fn type_to_select(self, name: impl Fn(&S, usize) -> String + 'static) -> Self {
+        self.rows(|l| l.type_to_select(name))
+    }
     /// See [`LazyList::row_key`]. With it, sorting moves rows to their new place.
     pub fn row_key<K: std::hash::Hash>(self, f: impl Fn(&S, usize) -> K + 'static) -> Self {
         self.rows(|l| l.row_key(f))

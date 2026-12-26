@@ -7,7 +7,7 @@ use std::hash::Hash;
 use std::ops::Range;
 use std::rc::Rc;
 
-use super::menu::{ContextMenu, menu, menu_item};
+use super::menu::{ContextMenu, TypeAhead, menu, menu_item};
 use super::navigation::Lead;
 use super::scroll::{Trace, catch_up, rubber, unrubber};
 use crate::{
@@ -44,6 +44,8 @@ pub struct LazyList<S: 'static> {
     pub(crate) picker: Option<Picker<S>>,
     pub(crate) on_activate: Option<OnChange<S, usize>>,
     pub(crate) on_key: Option<KeyHook<S>>,
+    /// What rows are called, to get to them by typing.
+    pub(crate) name: Option<PerRow<S, String>>,
     pub(crate) wide: Option<Wide>,
     /// Height at the top that a header covers. On glass, where the header cannot be
     /// another layer of glass, rows end below it.
@@ -226,6 +228,7 @@ impl<S: 'static> LazyList<S> {
             picker: None,
             on_activate: None,
             on_key: None,
+            name: None,
             wide: None,
             header: 0.0,
             role: accesskit::Role::List,
@@ -298,6 +301,22 @@ impl<S: 'static> LazyList<S> {
     /// Enter. In lists without selection a single click is enough.
     pub fn on_activate(mut self, f: impl Fn(&mut S, usize, &mut Cx) + 'static) -> Self {
         self.on_activate = Some(Rc::new(f));
+        self
+    }
+    /// Lets the user get to a row by typing how it starts. `name` returns what a row is
+    /// called, and is asked for many rows at once, so it should be quick.
+    ///
+    /// ```
+    /// # use liquid_rust::*;
+    /// # struct App { files: Vec<String>, file: Option<usize> }
+    /// # fn view(app: &App) -> impl View<App> {
+    /// lazy_list(app.files.len(), |app: &App, i| list_row(&app.files[i]))
+    ///     .selection(bind!(app.file))
+    ///     .type_to_select(|app: &App, i| app.files[i].clone())
+    /// # }
+    /// ```
+    pub fn type_to_select(mut self, name: impl Fn(&S, usize) -> String + 'static) -> Self {
+        self.name = Some(Box::new(name));
         self
     }
     /// Lets the user drag rows to another place, on touch screens after holding them for
@@ -462,6 +481,7 @@ struct ListBox<S: 'static> {
 
 #[derive(Default)]
 struct ListState {
+    typed: TypeAhead,
     scroll: ScrollState,
     heights: Heights,
     /// Index of the first row that exists. Rows are the first children, in order.
@@ -1170,6 +1190,19 @@ impl<S: 'static> ListBox<S> {
         }
         let multiple = self.list.picker.as_ref().is_some_and(|p| p.multiple);
         let plain = !(k.mods.ctrl || k.mods.alt || k.mods.meta);
+        let typed = match &k.key {
+            crate::Key::Character(c) => Some(c.as_str()),
+            crate::Key::Named(NamedKey::Space) if st.typed.is_going(cx.now()) => Some(" "),
+            _ => None,
+        };
+        if let (Some(name), Some(t), true) = (&self.list.name, typed, plain) {
+            self.find_cursor(st, cx.app);
+            let app = &*cx.app;
+            if let Some(i) = st.typed.find(cx.now(), t, n, st.cursor, |i| Some(name(app, i))) {
+                self.move_to(st, cx, i, false);
+            }
+            return cx.stop();
+        }
         let crate::Key::Named(named) = &k.key else {
             if multiple && matches!(&k.key, crate::Key::Character(c) if c.eq_ignore_ascii_case("a")) && k.mods.command()
             {

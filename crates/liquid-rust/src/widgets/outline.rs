@@ -35,6 +35,7 @@ pub struct Outline<S: 'static, T: 'static> {
     expanded: Option<Binding<S, HashSet<T>>>,
     select: Option<Select<S, T>>,
     on_activate: Option<OnChange<S, T>>,
+    name: Option<PerItem<S, T, String>>,
     custom: Option<Customize<S>>,
 }
 /// Makes the selection that a list needs out of the one that the app has.
@@ -71,6 +72,7 @@ pub fn outline<S: 'static, T: Clone + Eq + Hash + 'static, V: View<S>>(
         expanded: None,
         select: None,
         on_activate: None,
+        name: None,
         custom: None,
     }
 }
@@ -93,6 +95,12 @@ impl<S: 'static, T: Clone + Eq + Hash + 'static> Outline<S, T> {
     /// it, this opens and closes branches.
     pub fn on_activate(mut self, f: impl Fn(&mut S, T, &mut Cx) + 'static) -> Self {
         self.on_activate = Some(Rc::new(f));
+        self
+    }
+    /// Lets the user get to a visible item by typing how it starts, like
+    /// [`LazyList::type_to_select`].
+    pub fn type_to_select(mut self, name: impl Fn(&S, &T) -> String + 'static) -> Self {
+        self.name = Some(Rc::new(name));
         self
     }
     /// Gives access to everything else that a [`LazyList`] can do, such as insets.
@@ -138,7 +146,7 @@ impl<S: 'static, T: Clone + Eq + Hash + 'static> Widget<S> for OutlineBox<S, T> 
 
     fn build(&mut self, st: &mut TreeState<T>, cx: &mut BuildCx<S>) {
         let Some(o) = self.0.take() else { return };
-        let Outline { roots, children, row, expanded, select, on_activate, custom } = o;
+        let Outline { roots, children, row, expanded, select, on_activate, name, custom } = o;
         let tree = st.0.clone();
         if let Some(b) = &expanded {
             tree.open.borrow_mut().clone_from(&b.value);
@@ -184,6 +192,10 @@ impl<S: 'static, T: Clone + Eq + Hash + 'static> Widget<S> for OutlineBox<S, T> 
             move |_, i| key_of(&tree.items.borrow()[i].id)
         }));
         list.picker = select.map(|s| s(tree.clone()));
+        if let Some(name) = name {
+            let tree = tree.clone();
+            list = list.type_to_select(move |app, i| name(app, &tree.items.borrow()[i].id));
+        }
         list.prepare = Some(Box::new({
             let (tree, children) = (tree.clone(), children.clone());
             move |app| {

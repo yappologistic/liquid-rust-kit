@@ -150,6 +150,7 @@ fn planets(app: &Gallery) -> El<Gallery> {
         .sort(sort)
         .zebra()
         .selection_by_key(move |app, i| planet(app, i).0, bind!(app.lists.planets))
+        .type_to_select(move |app, i| planet(app, i).0.to_owned())
         .el()
 }
 

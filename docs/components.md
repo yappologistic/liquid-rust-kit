@@ -21,7 +21,7 @@ take a binding (`bind!(app.field)`), or a plain value together with `.on_change(
 
 | Component | Options worth knowing |
 | --- | --- |
-| `text(..)` | `.large_title()` to `.caption()`, `.bold()`, `.secondary()`, `.max_lines(..)`, `.spans(..)`, `.selectable()` to let people copy it |
+| `text(..)` | `.large_title()` to `.caption()`, `.bold()`, `.secondary()`, `.max_lines(..)`, `.spans(..)`, `.selectable()` to let people copy it, `.as_heading()` for screen readers |
 | `icon(icons::HEART)`, `label(icon, text)` | `.size(..)`, `.weight(..)`, `.filled()`, `.color(..)` |
 | `text_field(value)`, `secure_field(..)`, `search_field(..)` | `.placeholder(..)`, `.on_submit(..)`, `.error(..)`, `.max_length(..)` |
 | `text_editor(value)` | `.min_lines(..)`, `.max_lines(..)` |
@@ -37,7 +37,7 @@ take a binding (`bind!(app.field)`), or a plain value together with `.on_change(
 | --- | --- |
 | `form(sections)`, `section(header, rows, footer)`, `form_row(label, control)` | Settings and other forms |
 | `list_row(title)` | `.subtitle(..)`, `.detail(..)`, `.icon_tile(..)`, `.chevron()`, `.trailing(..)` |
-| `lazy_list(count, row)` | `.selection(..)`, `.selection_by_key(..)`, `.on_reorder(..)`, `.swipe_actions(..)`, `.on_end_reached(..)` |
+| `lazy_list(count, row)` | `.selection(..)`, `.selection_by_key(..)`, `.type_to_select(..)`, `.on_reorder(..)`, `.swipe_actions(..)`, `.on_end_reached(..)` |
 | `table(columns, count)`, `table_column(title, cell)` | `.sort(..)`, `.selection_by_key(..)`, `.zebra()`, `.on_resize(..)` |
 | `outline(roots, children, row)` | A tree. `.expanded(..)`, `.selection(..)` |
 | `disclosure(title, open, content)` | Folds away |

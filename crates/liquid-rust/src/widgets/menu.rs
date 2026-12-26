@@ -317,8 +317,41 @@ struct PanelState {
     /// When the row under the pointer opens its submenu or closes another one.
     timer: Option<f64>,
     pressed: bool,
+    typed: TypeAhead,
+}
+
+/// What was typed to get to a row that starts with it.
+#[derive(Default)]
+pub(crate) struct TypeAhead {
     typed: String,
-    typed_at: f64,
+    at: f64,
+}
+impl TypeAhead {
+    /// Whether a key typed now belongs to what was typed before.
+    pub(crate) fn is_going(&self, now: f64) -> bool {
+        !self.typed.is_empty() && now - self.at <= 1.0
+    }
+    /// Finds the next of `n` rows that starts with what was typed. Typing one letter
+    /// repeatedly goes through all rows that start with it.
+    pub(crate) fn find(
+        &mut self,
+        now: f64,
+        t: &str,
+        n: usize,
+        active: Option<usize>,
+        name: impl Fn(usize) -> Option<String>,
+    ) -> Option<usize> {
+        if !self.is_going(now) {
+            self.typed.clear();
+        }
+        self.at = now;
+        self.typed.push_str(&t.to_lowercase());
+        let first = self.typed.chars().next();
+        let repeated = self.typed.chars().all(|c| Some(c) == first);
+        let word = if repeated { first.map(String::from).unwrap_or_default() } else { self.typed.clone() };
+        let from = active.map_or(0, |a| if repeated { a + 1 } else { a });
+        (0..n).map(|d| (from + d) % n).find(|i| name(*i).is_some_and(|l| l.to_lowercase().starts_with(&word)))
+    }
 }
 
 /// Declares the overlay of a menu that was opened by a control.
@@ -414,23 +447,10 @@ impl<S: 'static> Panel<S> {
             cx.request_frame();
         }
     }
-    /// Finds the row that starts with what was typed. Typing one letter repeatedly
-    /// goes through all rows that start with it.
     fn type_ahead(&self, st: &mut PanelState, cx: &mut EventCx<S>, t: &str) {
-        if cx.now() - st.typed_at > 1.0 {
-            st.typed.clear();
-        }
-        st.typed_at = cx.now();
-        st.typed.push_str(&t.to_lowercase());
-        let first = st.typed.chars().next();
-        let repeated = st.typed.chars().all(|c| Some(c) == first);
-        let word = if repeated { first.map(String::from).unwrap_or_default() } else { st.typed.clone() };
-        let n = self.menu.items.len();
-        let from = st.link.active.get().map_or(0, |a| if repeated { a + 1 } else { a });
-        let hit = (0..n).map(|d| (from + d) % n).find(|i| {
-            let item = &self.menu.items[*i];
-            item.enabled() && item.label.to_lowercase().starts_with(&word)
-        });
+        let items = &self.menu.items;
+        let name = |i: usize| items[i].enabled().then(|| items[i].label.clone());
+        let hit = st.typed.find(cx.now(), t, items.len(), st.link.active.get(), name);
         self.go(st, cx, hit);
     }
     /// Returns whether the key was used.
