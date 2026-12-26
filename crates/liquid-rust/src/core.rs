@@ -78,6 +78,8 @@ pub(crate) struct Core {
     pub ime_area: Option<Rect>,
     /// Part of an element, relative to it, that should be scrolled into view.
     pub reveal: Option<(Id, Rect)>,
+    /// When a button or key was last pressed.
+    pub last_press: f64,
     pub cursor: Cursor,
     pub commands: Vec<Command>,
     pub timers: Vec<Timer>,
@@ -109,6 +111,7 @@ impl Core {
             dismiss: None,
             ime_area: None,
             reveal: None,
+            last_press: f64::NEG_INFINITY,
             cursor: Cursor::Default,
             commands: Vec::new(),
             timers: Vec::new(),

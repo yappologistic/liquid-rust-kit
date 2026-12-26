@@ -12,13 +12,14 @@ use crate::{
     Widget, icons, impl_view, pt, rect, size,
 };
 
-/// An option of a [`segmented`] control or a [`radio_group`](crate::radio_group).
+/// An option of a [`segmented`] control, a [`picker`](crate::picker) or a
+/// [`radio_group`](crate::radio_group).
 ///
 /// Usually written as a tuple: `(value, "Label")` or `(value, icons::MAP, "Label")`.
 pub struct Choice<T> {
     pub value: T,
     pub label: String,
-    /// Shown by segmented controls only.
+    /// Not shown by radio groups.
     pub icon: Option<Icon>,
 }
 impl<T, L: Into<String>> From<(T, L)> for Choice<T> {

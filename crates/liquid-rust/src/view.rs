@@ -6,8 +6,13 @@ use std::rc::Rc;
 
 use crate::el::{Action, Align, El, OnChange};
 use crate::overlay::key_of;
+use crate::widgets::dialog::{Modal, Presenter, Tooltip};
+use crate::widgets::menu::ContextMenu;
 use crate::widgets::modifiers::*;
-use crate::{Color, ControlSize, Corners, Cx, Edge, GlassStyle, Insets, Paint, Point, Shortcut, TextStyle};
+use crate::{
+    Color, ControlSize, Corners, Cx, Dialog, Edge, GlassStyle, Insets, Menu, Paint, Point, Popover, Sheet, Shortcut,
+    TextStyle,
+};
 
 /// Anything that can appear in an interface.
 ///
@@ -167,6 +172,101 @@ pub trait View<S: 'static>: Sized {
     fn access_label(self, l: impl Into<String>) -> El<S> {
         wrap(self, AccessLabel(l.into()))
     }
+
+    /// Opens a menu on a right click, a long press, or the menu key (or Shift-F10)
+    /// while keyboard focus is inside the view. The innermost view with a menu wins.
+    fn context_menu(self, m: Menu<S>) -> El<S> {
+        wrap(self, ContextMenu(m))
+    }
+    /// Explains the view when the pointer rests on it.
+    fn tooltip(self, t: impl Into<String>) -> El<S> {
+        wrap(self, Tooltip(t.into()))
+    }
+    /// Shows a sheet while `open` is true: a card in the middle of wide windows, and a
+    /// panel at the bottom of narrow ones that can be dragged away.
+    ///
+    /// `dismissed` runs when the user wants to close it and has to change the app's
+    /// state accordingly. `content` is only called while the sheet is open and returns
+    /// an [`El`], or a [`sheet`](crate::sheet()) with more settings.
+    ///
+    /// ```ignore
+    /// page.sheet(app.editing, |app: &mut App, _| app.editing = false, || editor(app))
+    /// ```
+    fn sheet<C: Into<Sheet<S>>>(
+        self,
+        open: bool,
+        dismissed: impl Fn(&mut S, &mut Cx) + 'static,
+        content: impl FnOnce() -> C,
+    ) -> El<S> {
+        present(self, open.then(|| Modal::Sheet(content().into())), dismissed)
+    }
+    /// Like [`sheet`](View::sheet), open while there is an item to show in it.
+    ///
+    /// ```ignore
+    /// list.sheet_for(app.selected.as_ref(), |app: &mut App, _| app.selected = None, |photo| details(photo))
+    /// ```
+    fn sheet_for<T, C: Into<Sheet<S>>>(
+        self,
+        item: Option<T>,
+        dismissed: impl Fn(&mut S, &mut Cx) + 'static,
+        content: impl FnOnce(T) -> C,
+    ) -> El<S> {
+        present(self, item.map(|i| Modal::Sheet(content(i).into())), dismissed)
+    }
+    /// Shows a small panel that points at this view while `open` is true. `content`
+    /// returns an [`El`], or a [`popover`](crate::popover()) with more settings.
+    fn popover<C: Into<Popover<S>>>(
+        self,
+        open: bool,
+        dismissed: impl Fn(&mut S, &mut Cx) + 'static,
+        content: impl FnOnce() -> C,
+    ) -> El<S> {
+        present(self, open.then(|| Modal::Popover(content().into())), dismissed)
+    }
+    /// Interrupts the user with a question or message while `open` is true.
+    /// `dismissed` runs for every way of closing it, after the button's own action.
+    ///
+    /// ```ignore
+    /// page.alert(app.asking, |app: &mut App, _| app.asking = false, || {
+    ///     dialog("Delete?").destructive_action("Delete", |app: &mut App, _| app.delete()).cancel("Cancel")
+    /// })
+    /// ```
+    fn alert(
+        self,
+        open: bool,
+        dismissed: impl Fn(&mut S, &mut Cx) + 'static,
+        dialog: impl FnOnce() -> Dialog<S>,
+    ) -> El<S> {
+        present(self, open.then(|| Modal::Alert(dialog())), dismissed)
+    }
+    /// Like [`alert`](View::alert), open while there is an item to ask about.
+    fn alert_for<T>(
+        self,
+        item: Option<T>,
+        dismissed: impl Fn(&mut S, &mut Cx) + 'static,
+        dialog: impl FnOnce(T) -> Dialog<S>,
+    ) -> El<S> {
+        present(self, item.map(|i| Modal::Alert(dialog(i))), dismissed)
+    }
+    /// Offers choices about something the user just did: next to this view in wide
+    /// windows, at the bottom of narrow ones. Unlike an alert it goes away when the
+    /// user clicks elsewhere.
+    fn action_sheet(
+        self,
+        open: bool,
+        dismissed: impl Fn(&mut S, &mut Cx) + 'static,
+        dialog: impl FnOnce() -> Dialog<S>,
+    ) -> El<S> {
+        present(self, open.then(|| Modal::ActionSheet(dialog())), dismissed)
+    }
+}
+
+fn present<S: 'static>(
+    v: impl View<S>,
+    modal: Option<Modal<S>>,
+    dismissed: impl Fn(&mut S, &mut Cx) + 'static,
+) -> El<S> {
+    wrap(v, Presenter { modal, dismissed: Rc::new(dismissed) })
 }
 
 pub(crate) fn wrap<S: 'static>(v: impl View<S>, w: impl crate::Widget<S>) -> El<S> {

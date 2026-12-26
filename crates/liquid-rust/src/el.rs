@@ -688,6 +688,13 @@ impl<S: 'static> EventCx<'_, S> {
     pub fn focus(&mut self) {
         self.core.set_focus(Some(self.node.id), false);
     }
+    /// Gives keyboard focus to child `i`, for composite widgets such as menus where
+    /// arrow keys move between children.
+    pub fn focus_child(&mut self, i: usize) {
+        if let Some(c) = self.children.get(i) {
+            self.core.set_focus(Some(c.node.id), self.core.focus_visible);
+        }
+    }
     pub fn blur(&mut self) {
         if self.core.focus == Some(self.node.id) {
             self.core.set_focus(None, false);

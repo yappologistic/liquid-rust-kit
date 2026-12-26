@@ -43,7 +43,13 @@ struct TouchState {
     last_time: f64,
     velocity: Point,
     panning: bool,
+    /// When resting the finger here becomes a long press.
+    hold_at: Option<f64>,
+    /// Secondary once it has been a long press.
+    button: PointerButton,
 }
+/// Seconds until a resting finger counts as a long press.
+const LONG_PRESS: f64 = 0.5;
 
 pub(crate) struct Ui<S: 'static> {
     pub core: Core,
@@ -60,6 +66,8 @@ pub(crate) struct Ui<S: 'static> {
     mods: Modifiers,
     last_click: Option<(f64, Point, PointerButton, u32)>,
     touch: Option<TouchState>,
+    /// Alt is held and nothing else has been pressed since.
+    alt_tap: bool,
     theme: Rc<Theme>,
 }
 
@@ -79,6 +87,7 @@ impl<S: 'static> Ui<S> {
             mods: Modifiers::NONE,
             last_click: None,
             touch: None,
+            alt_tap: false,
             theme: Rc::new(Theme::light()),
         }
     }
@@ -87,7 +96,8 @@ impl<S: 'static> Ui<S> {
     }
     /// When the next frame is due if nothing else happens.
     pub fn next_wake(&self) -> Option<f64> {
-        self.core.timers.iter().map(|t| t.at).chain(self.core.wake_at).reduce(f64::min)
+        let hold = self.touch.as_ref().and_then(|t| t.hold_at);
+        self.core.timers.iter().map(|t| t.at).chain(self.core.wake_at).chain(hold).reduce(f64::min)
     }
     pub fn take_commands(&mut self) -> Vec<Command> {
         std::mem::take(&mut self.core.commands)
@@ -122,6 +132,7 @@ impl<S: 'static> Ui<S> {
             self.core.wake_at = None;
         }
         self.run_timers(app);
+        self.long_press(app);
         // Reacting to the new layout can ask for another pass, for example when
         // something slides under the pointer. A few passes are plenty; anything
         // left over is picked up by the next frame.
@@ -227,6 +238,7 @@ impl<S: 'static> Ui<S> {
             self.overlays = old;
             old = Vec::new();
         }
+        let newest = old.iter().chain(&self.overlays).map(|o| o.opened).max().unwrap_or(0);
         let mut queue: std::collections::VecDeque<_> = std::mem::take(&mut self.shared.overlays).into();
         while let Some((owner, env, mut spec)) = queue.pop_front() {
             let id = owner.child(spec.key);
@@ -243,6 +255,7 @@ impl<S: 'static> Ui<S> {
             queue.extend(std::mem::take(&mut self.shared.overlays));
             let reopened = prev.as_ref().is_some_and(|p| p.leaving);
             let fresh = prev.is_none() || reopened;
+            let opened = prev.as_ref().filter(|_| !fresh).map_or(newest + 1, |p| p.opened);
             let (presence, restore_focus) = match prev {
                 Some(p) => (p.presence, p.restore_focus),
                 None => (Animated::new(0.0), None),
@@ -257,7 +270,18 @@ impl<S: 'static> Ui<S> {
                 pivot: Point::ZERO,
                 restore_focus,
                 fresh,
+                opened,
             });
+        }
+        // What opened last is on top, wherever it was declared. An alert would
+        // otherwise be hidden by the sheet it is about.
+        let modal: Vec<_> = (0..self.overlays.len()).filter(|i| self.overlays[*i].spec.modal).collect();
+        for n in (1..modal.len()).rev() {
+            for w in modal[..=n].windows(2) {
+                if self.overlays[w[0]].opened > self.overlays[w[1]].opened {
+                    self.overlays.swap(w[0], w[1]);
+                }
+            }
         }
         for mut o in old {
             o.spec.content.restore_states(&mut self.shared.states);
@@ -288,7 +312,7 @@ impl<S: 'static> Ui<S> {
         };
         let s = o.spec.content.do_layout(Constraints::new(min, max), &mut self.core, &mut self.shared);
         let (r, pivot) = overlay::place(o.spec.placement, anchor, s, win);
-        o.pivot = pivot;
+        o.pivot = o.spec.grow_from.unwrap_or(pivot);
         o.spec.content.node.pos = r.origin();
         o.spec.content.position(Point::ZERO);
     }
@@ -550,6 +574,7 @@ impl<S: 'static> Ui<S> {
                 self.core.window_active = a;
                 self.core.rebuild = true;
                 if !a {
+                    self.alt_tap = false;
                     self.cancel_press(app);
                 }
             }
@@ -676,6 +701,8 @@ impl<S: 'static> Ui<S> {
             _ => 1,
         };
         self.last_click = Some((now, p, button, clicks));
+        self.core.last_press = now;
+        self.alt_tap = false;
         let hit = self.hits(p).into_iter().next();
         if self.dismiss_outside(app, hit.as_ref().map(|h| h.0)) {
             return;
@@ -701,6 +728,10 @@ impl<S: 'static> Ui<S> {
             let o = &self.overlays[i];
             if o.leaving {
                 continue;
+            }
+            // Closing a menu takes its parent menus along, but not a sheet beneath.
+            if swallowed && !o.spec.menu {
+                break;
             }
             // Clicks on plain content inside the overlay are not outside clicks.
             let inside = self.pointer.is_some_and(|p| o.spec.content.node.rect().contains(p));
@@ -757,6 +788,8 @@ impl<S: 'static> Ui<S> {
                     last_time: now,
                     velocity: Point::ZERO,
                     panning: false,
+                    hold_at: Some(now + LONG_PRESS),
+                    button: PointerButton::Primary,
                 });
                 self.update_hover(app);
                 self.pointer_button(app, PointerButton::Primary, true);
@@ -767,13 +800,17 @@ impl<S: 'static> Ui<S> {
                 let dt = (now - t.last_time).max(0.001) as f32;
                 t.velocity = t.velocity.lerp(delta / dt, 0.4);
                 (t.last, t.last_time) = (pos, now);
-                let (start, panning) = (t.start, t.panning);
+                let moved = t.start.distance(pos) > 9.0;
+                if moved {
+                    t.hold_at = None;
+                }
+                let (panning, held) = (t.panning, t.button == PointerButton::Secondary);
                 if !panning {
                     // What was pressed sees the move first, so that a slider can claim even
                     // a fast swipe, which gets far in a single event.
                     self.pointer_moved(app);
                 }
-                let begin = !panning && !self.core.capture_locked && start.distance(pos) > 9.0;
+                let begin = moved && !panning && !held && !self.core.capture_locked;
                 if begin {
                     if let Some(t) = &mut self.touch {
                         t.panning = true;
@@ -792,7 +829,7 @@ impl<S: 'static> Ui<S> {
                     let v = if now - t.last_time > 0.08 { Point::ZERO } else { t.velocity };
                     self.wheel(app, wheel(v, WheelPhase::Ended, self.mods));
                 } else if phase == TouchPhase::Up {
-                    self.pointer_button(app, PointerButton::Primary, false);
+                    self.pointer_button(app, t.button, false);
                 } else {
                     self.cancel_press(app);
                 }
@@ -803,12 +840,50 @@ impl<S: 'static> Ui<S> {
         }
     }
 
+    /// Turns a finger that rests on the screen into a secondary press, if there is
+    /// something that reacts to one.
+    fn long_press(&mut self, app: &mut S) {
+        let now = self.core.now;
+        if self.touch.as_mut().and_then(|t| t.hold_at.take_if(|at| *at <= now)).is_none() || self.core.capture_locked {
+            return;
+        }
+        let Some(at) = self.pointer.and_then(|p| self.hits(p).into_iter().next()) else { return };
+        let press = self.core.capture.take();
+        let rebuild = std::mem::take(&mut self.core.rebuild);
+        let e = Event::PointerDown(self.pointer_event(PointerButton::Secondary, 1));
+        self.dispatch(app, &at, &e, true);
+        // Glass stops every press without doing anything with it, so look at the effect.
+        let used = self.core.rebuild;
+        self.core.rebuild |= rebuild;
+        if used {
+            if let Some(t) = &mut self.touch {
+                t.button = PointerButton::Secondary;
+            }
+            if let Some(c) = press {
+                self.send(app, c, &Event::PointerCancel, false);
+            }
+        } else {
+            self.core.capture = press;
+        }
+        self.flush(app);
+    }
+
     fn key(&mut self, app: &mut S, e: KeyEvent, pressed: bool) {
+        let alt = e.is(NamedKey::Alt);
+        if pressed {
+            self.alt_tap = alt;
+            self.core.last_press = self.core.now;
+            self.core.frame = true;
+        }
         let target =
             self.core.focus.and_then(|f| self.locate(f)).or_else(|| self.reachable().first().map(|l| (*l, Vec::new())));
         if !pressed {
             if let Some(at) = target {
-                self.dispatch(app, &at, &Event::KeyUp(e), true);
+                self.dispatch(app, &at, &Event::KeyUp(e.clone()), true);
+            }
+            // Alt is part of many combinations, so on its own it counts when released.
+            if alt && std::mem::take(&mut self.alt_tap) {
+                self.run_shortcut(app, &KeyEvent { mods: Modifiers::NONE, ..e });
             }
             return;
         }
@@ -828,13 +903,19 @@ impl<S: 'static> Ui<S> {
                 return;
             }
         }
+        if !alt {
+            self.run_shortcut(app, &e);
+        }
+    }
+
+    fn run_shortcut(&mut self, app: &mut S, e: &KeyEvent) {
         let modal = self.modal();
         let allowed = |layer: &Option<Id>| match (modal, layer) {
             (None, _) => true,
             (Some(_), None) => false,
             (Some(m), Some(id)) => self.overlays[m..].iter().any(|o| o.id == *id),
         };
-        let hit = self.shortcuts.iter().find(|(l, s, _)| allowed(l) && s.matches(&e)).map(|s| s.2.clone());
+        let hit = self.shortcuts.iter().find(|(l, s, _)| allowed(l) && s.matches(e)).map(|s| s.2.clone());
         if let Some(a) = hit {
             a(app, &mut Cx { core: &mut self.core });
             self.core.rebuild = true;
