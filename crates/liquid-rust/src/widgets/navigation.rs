@@ -599,12 +599,13 @@ pub fn scroll_page<S: 'static>(toolbar: impl Into<Toolbar<S>>, content: impl Vie
         body: Body::Scroll(content.el()),
         pinned: None,
         bottom: None,
-        margin: 20.0,
+        margin: MARGIN,
         refresh: None,
     }
 }
-/// Like [`scroll_page`], for a [`lazy_list`](crate::lazy_list()), which scrolls by itself.
-/// Its rows pass beneath the toolbar, and beneath the tab bar of a [`tab_view`].
+/// Like [`scroll_page`], for a [`lazy_list`](crate::lazy_list()) or a
+/// [`lazy_grid`](crate::lazy_grid()), which scroll by themselves. Rows and cells pass beneath
+/// the toolbar, and beneath the tab bar of a [`tab_view`].
 ///
 /// ```
 /// # use liquid_rust::*;
@@ -616,12 +617,13 @@ pub fn scroll_page<S: 'static>(toolbar: impl Into<Toolbar<S>>, content: impl Vie
 /// # }
 /// ```
 pub fn list_page<S: 'static>(toolbar: impl Into<Toolbar<S>>, list: LazyList<S>) -> PageView<S> {
+    let margin = if list.is_grid() { MARGIN } else { 0.0 };
     PageView {
         toolbar: toolbar.into(),
         body: Body::List(Box::new(list)),
         pinned: None,
         bottom: None,
-        margin: 0.0,
+        margin,
         refresh: None,
     }
 }
@@ -646,8 +648,8 @@ pub fn fixed_page<S: 'static>(toolbar: impl Into<Toolbar<S>>, content: impl View
     }
 }
 impl<S: 'static> PageView<S> {
-    /// Space at both sides of the content. The default is 20, or 0 for a [`fixed_page`]
-    /// or [`list_page`].
+    /// Space at both sides of the content. The default is 20, or 0 for a [`fixed_page`] and for
+    /// the rows of a [`list_page`].
     pub fn margin(mut self, m: f32) -> Self {
         self.margin = m;
         self
@@ -692,6 +694,8 @@ enum Body<S: 'static> {
 
 /// Height of the line of pinned controls.
 const PINNED: f32 = 48.0;
+/// Space at both sides of what a page shows, and below it.
+const MARGIN: f32 = 20.0;
 
 /// What a page and its parts tell each other.
 #[derive(Clone, Default)]
@@ -761,11 +765,11 @@ impl<S: 'static> Widget<S> for PageBox<S> {
                 wrap(without_safe_area(content), Padding(inset))
             }
             Body::List(list) => {
-                let given = list.inset;
+                let (given, below) = (list.inset, if list.is_grid() { MARGIN } else { 12.0 });
                 let mut list = list.edge_fade(fades.0, fades.1).content_inset(Insets {
                     top: top + given.top,
                     right: margin + given.right,
-                    bottom: area.bottom + 12.0 + given.bottom,
+                    bottom: area.bottom + below + given.bottom,
                     left: left + given.left,
                 });
                 if refresh.is_some() {
@@ -776,7 +780,9 @@ impl<S: 'static> Widget<S> for PageBox<S> {
                     hidden = Some(El::new(LargeTitle { painted: false, ..title.clone() }));
                 }
                 let title = self.collapses.then_some(title);
-                list.lead = Some(Lead { title, state: st.clone(), base: list.inset.top, extra, x: left + 14.0 });
+                // Above what is in the rows, or above the cells.
+                let x = if list.is_grid() { list.inset.left } else { left + 14.0 };
+                list.lead = Some(Lead { title, state: st.clone(), base: list.inset.top, extra, x });
                 without_safe_area(list.el())
             }
         };

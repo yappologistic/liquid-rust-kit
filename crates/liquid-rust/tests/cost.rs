@@ -58,7 +58,11 @@ fn nothing_new_costs_nothing() {
 fn nothing_new_costs_nothing_with_glass_in_the_corner() {
     let view = |at: &u32, _: &ViewCx| {
         let lines = (0..40).map(|i| list_row(format!("Line {i}"))).collect::<Vec<_>>();
-        tab_view([tab(0, icons::HOUSE, "First"), tab(1, icons::STAR, "Second")], *at, scroll_page("Page", column(lines)))
+        tab_view(
+            [tab(0, icons::HOUSE, "First"), tab(1, icons::STAR, "Second")],
+            *at,
+            scroll_page("Page", column(lines)),
+        )
     };
     let mut h = Harness::with_size(0, 1000.0, 700.0, view);
     h.wheel(pt(500.0, 400.0), -200.0);
