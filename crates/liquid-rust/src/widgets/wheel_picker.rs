@@ -7,9 +7,9 @@ use std::time::Duration;
 use super::badge::also;
 use super::scroll::{rubber, unrubber};
 use crate::{
-    AccessCx, Animated, Binding, Color, Constraints, Corners, Cx, DateLocale, El, Event, EventCx, Glass, KeyEvent,
-    LayoutCx, NamedKey, PaintCx, PointerButton, Rect, Size, Spring, TextOptions, TextStyle, Time, View, WheelEvent,
-    WheelPhase, Widget, pt, rect, size,
+    AccessCx, Animated, Binding, BuildCx, Color, Constraints, Corners, Cx, DateLocale, El, Event, EventCx, Glass,
+    KeyEvent, LayoutCx, NamedKey, PaintCx, PointerButton, Rect, Size, Spring, TextOptions, TextStyle, Time, View,
+    WheelEvent, WheelPhase, Widget, pt, rect, size,
 };
 
 /// How much larger the row under the lens is.
@@ -512,6 +512,13 @@ fn unit_font(f: &TextStyle) -> TextStyle {
 impl<S: 'static> Widget<S> for Wheel<S> {
     type State = WheelState;
 
+    fn build(&mut self, st: &mut WheelState, cx: &mut BuildCx<S>) {
+        if cx.is_disabled() && matches!(st.motion, Motion::Drag { .. }) {
+            // Nothing tells a disabled drum when the pointer goes up.
+            st.velocity = 0.0;
+            self.glide(st, self.nearest(st.pos));
+        }
+    }
     fn layout(&mut self, st: &mut WheelState, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         // The group asks for the natural width first and then hands out the final one.
         if c.min == c.max {

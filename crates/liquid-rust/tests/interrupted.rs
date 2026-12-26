@@ -134,6 +134,87 @@ fn rows_may_vanish_between_the_start_and_the_movement_of_a_swipe() {
     h.settle();
 }
 
+#[test]
+fn a_drum_that_was_disabled_while_held_lets_go() {
+    let mut h = harness(|s, _| {
+        wheel_picker((0..30).map(|i| format!("o{i}")), bind!(s.n)).label("Drum").center().disabled(s.off)
+    });
+    let p = center(&h, "Drum");
+    h.move_to(p);
+    h.press();
+    h.move_to(p + pt(0.0, -10.0));
+    change(&mut h, |s| s.off = true);
+    h.release();
+    change(&mut h, |s| s.off = false);
+    h.settle();
+    let n = h.state.n;
+    for i in 0..8 {
+        h.move_to(p + pt(0.0, -10.0 * i as f32));
+    }
+    h.settle();
+    assert_eq!(h.state.n, n, "nothing is pressed");
+}
+
+#[test]
+fn a_tab_bar_that_was_disabled_while_held_lets_go() {
+    let mut h = harness(|s, _| {
+        let tabs = ["A", "B", "C"].into_iter().enumerate().map(|(i, t)| tab(i, t, icons::HEART));
+        tab_bar(tabs, bind!(s.n)).el().position_in(Align::Start, Align::Start).disabled(s.off)
+    });
+    h.settle();
+    let (a, c) = (center(&h, "A"), center(&h, "C"));
+    let still = h.render();
+    h.move_to(c);
+    h.press();
+    change(&mut h, |s| s.off = true);
+    h.release();
+    change(&mut h, |s| s.off = false);
+    h.move_to(a);
+    h.move_to(pt(390.0, 390.0));
+    h.settle();
+    assert_eq!(h.state.n, 0);
+    let now = h.render();
+    assert!(now.data == still.data, "the selection is back in its place");
+}
+
+#[test]
+fn a_list_that_was_disabled_while_pressed_lets_go() {
+    let mut h = harness(rows());
+    let p = center(&h, "row 3");
+    touch(&mut h, TouchPhase::Down, p);
+    change(&mut h, |s| s.off = true);
+    touch(&mut h, TouchPhase::Up, p);
+    change(&mut h, |s| s.off = false);
+    h.run(1.0);
+    // Clicking another row, with a hand that trembles a little.
+    let p = center(&h, "row 7");
+    h.move_to(p);
+    h.press();
+    h.move_to(p + pt(0.0, 1.0));
+    h.release();
+    h.settle();
+    assert_eq!(h.state.rows, (0..10).collect::<Vec<_>>(), "nothing was dragged");
+    assert_eq!(h.state.log, ["open 7"]);
+}
+
+#[test]
+fn a_scroll_bar_that_was_disabled_while_dragged_lets_go() {
+    let mut h = harness(|s, _| lazy_list(200, |_: &S, i| text(format!("row {i}")).height(30.0)).el().disabled(s.off));
+    h.wheel(pt(200.0, 200.0), -30.0);
+    h.move_to(pt(396.0, 10.0));
+    h.run(0.2);
+    h.press();
+    h.move_to(pt(396.0, 60.0));
+    let y = h.get("row 30").rect.y;
+    change(&mut h, |s| s.off = true);
+    h.release();
+    change(&mut h, |s| s.off = false);
+    h.move_to(pt(200.0, 300.0));
+    h.move_to(pt(200.0, 350.0));
+    h.settle();
+    assert_eq!(h.get("row 30").rect.y, y);
+}
+
 /// Shows an overlay, and logs when it should close.
 struct Shows(fn() -> Overlay<S>, &'static str);
 impl_view!(Shows for S);

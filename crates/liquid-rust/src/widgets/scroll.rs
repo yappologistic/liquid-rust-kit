@@ -510,6 +510,10 @@ impl ScrollState {
             }
         }
     }
+    /// Forgets that an indicator is being dragged.
+    pub(crate) fn let_go(&mut self) {
+        self.drag = None;
+    }
     /// Handles dragging an indicator, and shows it when the pointer comes near.
     /// Returns whether the event was used.
     pub fn bar_event<S: 'static>(&mut self, cx: &mut EventCx<S>, e: &Event, view: Rect, inset: Insets) -> bool {

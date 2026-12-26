@@ -1367,7 +1367,10 @@ impl<S: 'static> TabBox<S> {
 impl<S: 'static> Widget<S> for TabBox<S> {
     type State = TabState;
 
-    fn build(&mut self, _: &mut TabState, cx: &mut BuildCx<S>) {
+    fn build(&mut self, st: &mut TabState, cx: &mut BuildCx<S>) {
+        if cx.is_disabled() {
+            (st.drag, st.opening) = (None, false);
+        }
         for (i, t) in self.tabs.iter().enumerate() {
             // Like radio buttons, the tabs are one stop for the Tab key.
             let active = self.selected.unwrap_or(0) == i;

@@ -1472,6 +1472,11 @@ impl<S: 'static> Widget<S> for ListBox<S> {
         }
         let old_count = st.heights.len();
         let old_start = st.start;
+        if cx.is_disabled() {
+            // Nothing tells a disabled list when the pointer goes up.
+            (st.press, st.glow, st.drag) = (None, None, None);
+            st.scroll.let_go();
+        }
         let old = (!self.ready).then(|| self.refresh(st, cx.app()));
 
         let (n, inset) = (self.list.count, self.list.inset);
