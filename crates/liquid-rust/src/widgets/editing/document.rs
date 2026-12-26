@@ -743,7 +743,8 @@ impl Document {
         let l = self.layout(sys, i);
         let Some(c) = Cluster::from_byte_index(l.parley(), self.to_layout(i, at) - 1) else { return at..at };
         let start = self.position_in_text(i, c.text_range().start);
-        if c.is_emoji() || self.look.masked {
+        let flag_or_key = |c| matches!(c, '\u{1f1e6}'..='\u{1f1ff}' | '\u{20e3}');
+        if c.is_emoji() || self.look.masked || self.text[start..at].contains(flag_or_key) {
             return start..at;
         }
         // Accents and vowel signs typed separately are also deleted separately.
@@ -976,6 +977,29 @@ mod tests {
         for want in [31, 30, 29, 21, 3, 0, 0] {
             c = d.step(&mut sys, c, false);
             assert_eq!(c.at, want);
+        }
+    }
+
+    #[test]
+    fn deleting_takes_what_was_typed_as_one() {
+        // Emoji go as a whole, letters lose one mark after the other.
+        for (text, starts) in [
+            ("a🇩🇪", vec![1, 0]),
+            ("1\u{fe0f}\u{20e3}", vec![0]),
+            ("👍🏽👨\u{200d}👩\u{200d}👧", vec![8, 0]),
+            ("🏴\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}", vec![0]),
+            ("❤\u{fe0f}", vec![0]),
+            ("e\u{301}\u{323}", vec![3, 1, 0]),
+            ("ที่", vec![6, 3, 0]),
+            ("한", vec![0]),
+            ("a\r\nb", vec![3, 1, 0]),
+        ] {
+            let (mut d, mut sys) = doc(text, None);
+            for start in starts {
+                let r = d.before(&mut sys, d.end());
+                assert_eq!(r, start..d.end(), "{text:?}");
+                d.replace(r, "");
+            }
         }
     }
 
