@@ -135,6 +135,14 @@ impl ScrollState {
         );
         self.scroll_to(to, false);
     }
+    /// Moves the position without disturbing motion or a gesture, because content above
+    /// what is visible became `dy` taller.
+    pub fn shift(&mut self, dy: f32) {
+        self.offset.y += dy;
+        if let Some(g) = &mut self.glide {
+            g.shift(pt(0.0, dy));
+        }
+    }
     /// Keeps the position valid after the content or viewport changed size.
     pub fn set_sizes(&mut self, viewport: Size, content: Size) {
         let changed = self.viewport != viewport || self.content != content;
@@ -487,6 +495,18 @@ mod tests {
         assert_eq!(settle(&mut s, 5.0), 900.0);
         // At the end the event is left for an outer scrollable.
         assert!(!s.wheel(&ev(-50.0, false, WheelPhase::Moved), false, true, 9.0));
+    }
+
+    #[test]
+    fn shifting_keeps_the_distance_left_to_glide() {
+        let mut s = st();
+        s.scroll_to(pt(0.0, 300.0), false);
+        s.tick(0.0);
+        s.tick(0.05);
+        let left = 300.0 - s.offset.y;
+        s.shift(40.0);
+        assert_eq!(340.0 - s.offset.y, left);
+        assert_eq!(settle(&mut s, 0.1), 340.0);
     }
 
     #[test]

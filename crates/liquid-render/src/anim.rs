@@ -144,6 +144,13 @@ impl<T: Animatable> Animated<T> {
         }
         self.target = Some(v);
     }
+    /// Moves both the value and its target by `d`, which leaves the motion as it is.
+    pub fn shift(&mut self, d: T) {
+        let d = d.to_components();
+        let to = self.target.map(|t| t.to_components());
+        self.target = to.map(|t| T::from_components(std::array::from_fn(|i| t[i] + d[i])));
+        self.pos = std::array::from_fn(|i| self.pos[i] + d[i]);
+    }
     pub fn target(&self) -> Option<T> {
         self.target
     }

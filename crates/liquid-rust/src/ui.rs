@@ -135,6 +135,11 @@ impl<S: 'static> Ui<S> {
             self.layout();
             self.after_layout(app);
         }
+        if let Some((id, r)) = self.core.reveal.take()
+            && let Some(o) = self.rect_of(id)
+        {
+            self.send(app, id, &Event::ScrollIntoView(r.translate(o.origin())), true);
+        }
         self.paint();
         self.core.text.borrow_mut().end_frame();
         &self.scene
@@ -320,7 +325,9 @@ impl<S: 'static> Ui<S> {
         if let Some(f) = self.core.focus
             && self.find(f).is_none()
         {
+            // The element is gone, so nothing can be told to end its text input.
             self.core.focus = None;
+            self.core.ime_area = None;
             self.core.frame = true;
         }
         self.flush(app);
