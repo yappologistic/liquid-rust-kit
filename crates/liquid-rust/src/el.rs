@@ -332,6 +332,8 @@ pub struct El<S: 'static> {
     pub(crate) keep: bool,
     /// Stands for a view that is not there, such as `None`.
     pub(crate) absent: bool,
+    /// Adds something to its only child, rather than being a place for children.
+    pub(crate) wraps: bool,
     pub(crate) node: Node,
 }
 
@@ -355,6 +357,7 @@ impl<S: 'static> El<S> {
             align: None,
             keep: false,
             absent: false,
+            wraps: false,
             node: Node {
                 id: Id(0),
                 env: BLANK.with(Rc::clone),

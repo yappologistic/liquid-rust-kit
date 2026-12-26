@@ -214,3 +214,26 @@ fn announcements_are_new_each_time() {
     h.click_label("Search");
     assert_ne!(said(&h).unwrap().0, first.0, "or the same words would not be read again");
 }
+
+#[test]
+fn a_label_names_a_control_in_either_order() {
+    assert_eq!(
+        read(|_, _| text("●").access_label("Light look").on_tap(|_, _| {})).last().unwrap(),
+        "Button Light look"
+    );
+    assert_eq!(read(|_, _| text("●").padding(4.0).on_tap(|_, _| {}).access_label("Light look")), ["Button Light look"]);
+    let wrapped = read(|_, _| {
+        let tap = text("●").on_tap(|_, _| {}).context_menu(menu([menu_item("Copy")]));
+        tap.opacity(0.5).padding(4.0).access_label("Light look")
+    });
+    assert_eq!(wrapped, ["Button Light look"]);
+    assert_eq!(read(|_, _| text("●").on_double_tap(|_, _| {}).access_label("Open")), ["Button Open"]);
+    assert_eq!(read(|_, _| button("OK").access_label("Confirm the order")), ["Button Confirm the order"]);
+    // What has room for several controls is a group of them.
+    assert_eq!(read(|_, _| row(button("OK")).access_label("Answers")), ["Button OK", "Group Answers"]);
+    // Words that are only there to be read are one unit, as before.
+    assert_eq!(read(|_, _| text("5").access_label("Five of ten")), ["Group Five of ten"]);
+    // Neither is the ground that a button is on.
+    let both = read(|_, _| row((text("a"), button("b"))).on_tap(|_, _| {}).access_label("Both"));
+    assert!(both.contains(&"Button b".to_owned()) && both.last().unwrap() == "Group Both", "{both:?}");
+}

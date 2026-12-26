@@ -1530,10 +1530,24 @@ fn access_nodes<S: 'static>(
     let own = el.w.access(&cx);
     let (one, active) = (cx.one.get(), cx.active.get());
     let (parts, description) = (cx.parts.into_inner(), cx.description.into_inner());
-    // What reacts to taps is a button, unless it is the ground that buttons are on.
-    let own = own.filter(|n| n.role() != Role::Button || n.label().is_some() || el.is_tab_stop());
+    let own = own.filter(|n| stands_alone(el, n));
     let mut kids = Vec::new();
     let (first, before) = (nodes.len(), parent.len());
+    if one
+        && el.wraps
+        && let Some(label) = own.as_ref().and_then(|n| n.label())
+        && let Some(id) = labelled(el, core)
+    {
+        el.children.iter().for_each(|c| access_nodes(c, core, nodes, parent));
+        // It comes after what is inside of it.
+        let Some(at) = nodes[first..].iter().position(|n| n.0 == id).map(|i| first + i) else { return };
+        nodes[at].1.set_label(label);
+        if nodes[at].1.role() == Role::Button && !nodes[first..at].iter().any(|(_, k)| does_something(k)) {
+            nodes[at].1.clear_children();
+            nodes.drain(first..at);
+        }
+        return;
+    }
     if own.is_some() {
         kids.extend(parts.iter().map(|p| p.0));
     }
@@ -1639,6 +1653,24 @@ fn window_command(e: &KeyEvent) -> Option<Command> {
 }
 
 /// Whether there is more to do with a node than to read it.
+/// What reacts to taps is a button, unless it is the ground that buttons are on.
+fn stands_alone<S: 'static>(el: &El<S>, n: &accesskit::Node) -> bool {
+    n.role() != accesskit::Role::Button || n.label().is_some() || el.is_tab_stop()
+}
+
+/// The control that a label is put on, with nothing in between that has room for others.
+fn labelled<S: 'static>(el: &El<S>, core: &Core) -> Option<accesskit::NodeId> {
+    let inner = el.children.first()?;
+    match inner.w.access(&crate::el::AccessCx::new(core, &inner.node)) {
+        Some(n) => {
+            let control = does_something(&n) || inner.w.focusable();
+            (control && stands_alone(inner, &n)).then_some(accesskit::NodeId(inner.node.id.0 as _))
+        }
+        None if inner.wraps && !inner.w.inert() => labelled(inner, core),
+        None => None,
+    }
+}
+
 fn does_something(n: &accesskit::Node) -> bool {
     use accesskit::Action::*;
     n.live().is_some() || [Click, Focus, Increment, SetValue].iter().any(|a| n.supports_action(*a))

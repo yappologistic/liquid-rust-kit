@@ -250,7 +250,8 @@ pub trait View<S: 'static>: Sized {
         wrap(self, EnvMod(Rc::new(move |e| e.size = s)))
     }
     /// Describes the view to screen readers as one unit with this label. Of what is inside,
-    /// they only find controls.
+    /// they only find controls. What is a control itself, or becomes one with
+    /// [`on_tap`](View::on_tap), is called by the label in either order.
     fn access_label(self, l: impl Into<String>) -> El<S> {
         wrap(self, AccessLabel(l.into()))
     }
@@ -375,7 +376,7 @@ pub(crate) fn wrap<S: 'static>(v: impl View<S>, w: impl crate::Widget<S>) -> El<
     // Wrapping must not hide how the view wants to be laid out or found.
     let (key, flex, align) = (inner.key, inner.flex, inner.align);
     let mut e = El::with_children(w, vec![inner]);
-    (e.key, e.flex, e.align) = (key, flex, align);
+    (e.key, e.flex, e.align, e.wraps) = (key, flex, align, true);
     e
 }
 
