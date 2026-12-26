@@ -433,8 +433,12 @@ impl Test {
                 self.app.wait("active", "false")?;
                 std::thread::sleep(Duration::from_millis(1500));
                 self.desk.photo("desktop-save");
-                self.press(&[if chosen.is_some() { Key::Enter } else { Key::Escape }]);
-                self.app.wait("active", "true")?;
+                // It may be there for a while before it listens.
+                until("the dialog to close", || {
+                    self.press(&[if chosen.is_some() { Key::Enter } else { Key::Escape }]);
+                    std::thread::sleep(Duration::from_millis(1500));
+                    self.app.get("active").filter(|a| a == "true")
+                })?;
             }
             // The app goes on meanwhile and afterwards.
             self.click_works()?;
