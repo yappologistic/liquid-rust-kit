@@ -673,6 +673,24 @@ fn hovered_rows_stay_hovered_when_the_view_is_built_again() {
     change(&mut h, |s| s.n += 1);
     assert_eq!(h.state.log, ["true"]);
 }
+#[test]
+fn rows_at_rest_do_not_move_when_the_view_is_built_again() {
+    let mut h = harness(|s, _| {
+        lazy_list(s.rows.len(), |s: &S, i| text(format!("row {i}")).height(30.0 + (i * s.n % 7) as f32 * 0.2))
+            .starts_at_end()
+            .el()
+    });
+    for n in 0..40 {
+        h.input(Input::Resized { size: size(400.0, 400.0 + n as f32 * 0.4), scale: 1.25 });
+        change(&mut h, |s| (s.n, s.rows) = (n, (0..50 + n as u32).collect()));
+        h.run(1.5);
+        h.settle();
+        let places = |h: &Harness<S>| h.drawn().iter().map(|d| d.rect.y).collect::<Vec<_>>();
+        let before = places(&h);
+        change(&mut h, |_| {});
+        assert_eq!(before, places(&h), "{n}");
+    }
+}
 
 #[test]
 fn a_screen_reader_that_is_late_cannot_reach_beneath_an_alert() {

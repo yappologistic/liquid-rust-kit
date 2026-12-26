@@ -1989,8 +1989,9 @@ impl<S: 'static> Widget<S> for ListBox<S> {
         if fast || st.needs_layout(self.list.count, inset, st.margin(r.h)) {
             cx.request_layout();
         }
-        // Whole device pixels keep text sharp while it rests.
-        let snap = |v: f32| (v * k).round() / k;
+        // Whole device pixels keep text sharp while it rests. Positions are often halfway
+        // between two, and must not go to the other one with the next rounding error.
+        let snap = |v: f32| (v * k + 0.01).round() / k;
         let base = (st.first_top + inset.top as f64 - at) as f32;
         let x = snap(inset.left - st.scroll.offset.x);
         if let Some(w) = &self.list.wide {
