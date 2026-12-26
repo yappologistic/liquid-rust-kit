@@ -350,6 +350,17 @@ fn files_can_be_dropped_on_a_view() {
 }
 
 #[test]
+fn files_reach_a_small_place_for_them() {
+    let mut h = Harness::with_size(Vec::new(), 420.0, 320.0, |files: &Vec<std::path::PathBuf>, _: &ViewCx| {
+        let strip = text("Attach files").on_files_dropped(|all: &mut Vec<_>, files, _| all.extend(files));
+        column((text(files.len().to_string()), spacer(), strip)).el()
+    });
+    h.input(Input::FilesHovered(vec!["a.csv".into()]));
+    h.input(Input::FilesDropped(vec!["a.csv".into()]));
+    assert_eq!(h.state.len(), 1, "it lit up, and systems do not tell where files are let go");
+}
+
+#[test]
 fn buttons_that_differ_can_share_an_array() {
     let h = Harness::new((), |_: &(), _| {
         let undo = toolbar_button(icons::UNDO, "Undo").on_press(|_, _| {}).disabled(true);

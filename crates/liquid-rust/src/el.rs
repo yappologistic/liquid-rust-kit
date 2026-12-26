@@ -506,6 +506,13 @@ impl<S: 'static> El<S> {
             }
         }
     }
+    /// Everything that can get input, from the inside outwards.
+    pub(crate) fn ids(&self, out: &mut Vec<Id>) {
+        if !self.w.inert() {
+            self.children.iter().for_each(|c| c.ids(out));
+        }
+        out.push(self.node.id);
+    }
     pub(crate) fn reading_order(&self) -> impl Iterator<Item = &El<S>> {
         let (before, first) = self.children.split_at(self.w.first_read().min(self.children.len()));
         first.iter().chain(before)

@@ -760,7 +760,7 @@ impl<S: 'static> Ui<S> {
             }
             Input::FilesHovered(f) => {
                 (self.core.files_over, self.core.frame) = (!f.is_empty(), true);
-                let at = self.hits(self.pointer.unwrap_or_default());
+                let at = self.hits(self.pointer.unwrap_or(pt(self.core.window.w / 2.0, self.core.window.h / 2.0)));
                 if let Some(at) = at.first() {
                     self.dispatch(app, at, &Event::FilesHovered(f), true);
                 }
@@ -768,10 +768,13 @@ impl<S: 'static> Ui<S> {
             Input::FilesDropped(f) => {
                 (self.core.files_over, self.core.frame) = (false, true);
                 let p = self.pointer.unwrap_or(pt(self.core.window.w / 2.0, self.core.window.h / 2.0));
-                for at in self.hits(p) {
-                    if self.dispatch(app, &at, &Event::FilesDropped(p, f.clone()), true) {
-                        break;
-                    }
+                let e = Event::FilesDropped(p, f);
+                if !self.hits(p).iter().any(|at| self.dispatch(app, at, &e, true)) {
+                    // Systems do not tell where the pointer is while something is dragged over
+                    // the window, so a place that takes files may be elsewhere.
+                    let mut ids = Vec::new();
+                    self.reachable().into_iter().filter_map(|l| self.tree(l)).for_each(|t| t.ids(&mut ids));
+                    ids.into_iter().any(|id| self.send(app, id, &e, false));
                 }
             }
             Input::Access(r) => self.access_action(app, r),

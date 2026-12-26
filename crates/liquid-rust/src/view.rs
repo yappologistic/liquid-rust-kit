@@ -159,10 +159,10 @@ pub trait View<S: 'static>: Sized {
     fn on_hover(self, f: impl Fn(&mut S, bool, &mut Cx) + 'static) -> El<S> {
         wrap(self, Hover(Rc::new(f)))
     }
-    /// Runs `f` with the files that are dropped on the view, which lights up while they are
-    /// held over the window. Put it around as much of the window as makes sense. Not all
-    /// systems have this: see the table in `docs/platforms.md`. So offer another way too,
-    /// such as a button that opens a file dialog.
+    /// Runs `f` with the files that are dropped on the window, and lights up while they are
+    /// held over it. Systems do not tell where in the window they are, so have one such view
+    /// at a time. Not all systems have this at all: see the table in `docs/platforms.md`. So
+    /// offer another way too, such as a button that opens a file dialog.
     ///
     /// ```
     /// # use liquid_rust::*;
