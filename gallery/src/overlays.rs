@@ -99,7 +99,7 @@ pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
     let photos = if s.photos.is_empty() {
         empty_state(icons::IMAGES, "No photos").message("Undo brings them back.").el()
     } else {
-        grid(if cx.is_compact() { 150.0 } else { 250.0 }, (14.0, 18.0), photos.collect::<Vec<_>>())
+        grid(if cx.is_compact() { 150.0 } else { 250.0 }, (22.0, 22.0), photos.collect::<Vec<_>>())
     };
     column((tools(s, cx.is_compact()), photos))
         .gap(16.0)
@@ -229,10 +229,12 @@ fn tile(i: usize, s: &State, cx: &ViewCx) -> El<Gallery> {
             .height(if cx.is_compact() { 112.0 } else { 176.0 })
             .clip(14.0)
             .padding(4.0)
-            .border(2.0, ring, 18.0),
-        row((text(name).callout().medium().flex(1.0), text(day).footnote().secondary())).padding((6.0, 0.0)),
+            .border(2.0, ring, 18.0)
+            // The ring goes around it, so that the pictures line up with the title.
+            .padding(-4.0),
+        row((text(name).callout().medium().flex(1.0), text(day).footnote().secondary())).padding((2.0, 0.0)),
     ))
-    .gap(5.0)
+    .gap(9.0)
     .items(Align::Stretch)
     .on_tap(choose)
     .context_menu(actions)

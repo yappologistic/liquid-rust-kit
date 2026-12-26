@@ -1,6 +1,7 @@
 //! Colours, type and motion shared by all components, and the [`Env`] that carries
 //! them down the element tree.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use crate::{Color, GlassStyle, Insets, LayoutDirection, TextStyle};
@@ -437,6 +438,9 @@ pub struct Env {
     /// Which way the interface runs. Widgets rarely need it, because everything they say
     /// about left and right is mirrored for them. See [`View::direction`](crate::View::direction).
     pub direction: LayoutDirection,
+    /// Among rows that belong together, every [`picker`](crate::picker()) is as wide as the
+    /// widest. This is how wide that is so far, and whether there was a narrower one before it.
+    pub(crate) pickers: Option<Rc<Cell<(f32, bool)>>>,
     /// Inside a row of a list.
     pub(crate) row: bool,
     /// Inside of something with a tooltip, which takes the place of one that a control would
@@ -462,6 +466,7 @@ impl Env {
             on_glass: false,
             safe_area: Insets::ZERO,
             direction: LayoutDirection::LeftToRight,
+            pickers: None,
             row: false,
             explained: false,
             sheet: false,
@@ -493,7 +498,7 @@ impl Env {
     }
     /// The colour of the ring around what has the keyboard focus.
     pub(crate) fn ring(&self) -> Color {
-        self.theme.mark_color(self.tint).fade(0.85)
+        if self.theme.is_dark() { self.tint_ink() } else { self.theme.mark_color(self.tint) }
     }
 }
 

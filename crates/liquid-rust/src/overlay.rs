@@ -46,7 +46,8 @@ pub enum Transition {
     /// and back into it. Fades if motion is to be reduced.
     #[default]
     Pop,
-    /// Settles from slightly larger, for alerts.
+    /// Grows out of the control that was just clicked, wherever that is, and back into it.
+    /// Settles from slightly larger if there was none. For alerts and sheets.
     Zoom,
     /// Becomes visible where it is.
     Fade,
@@ -59,9 +60,9 @@ impl Transition {
     pub(crate) fn spring(self, leaving: bool) -> Spring {
         match self {
             _ if leaving => Spring::FADE,
-            Transition::Pop | Transition::Zoom => Spring::SNAPPY,
+            Transition::Pop => Spring::SNAPPY,
             Transition::Fade | Transition::None => Spring::FADE,
-            Transition::Slide(_) => Spring::PAGE,
+            Transition::Zoom | Transition::Slide(_) => Spring::PAGE,
         }
     }
 }
@@ -171,6 +172,8 @@ pub(crate) struct Entry<S: 'static> {
     pub pivot: Point,
     /// What it belongs to and grows from, in window coordinates.
     pub from: Rect,
+    /// What was clicked to open it, and where that is.
+    pub source: Option<(Id, Rect)>,
     /// Whether it flows out of the glass of what it belongs to, once that is known. It stays
     /// that way until it has arrived.
     pub flows: Option<bool>,
@@ -184,7 +187,13 @@ impl<S: 'static> Entry<S> {
     /// Whether it is on its way out of what it belongs to, or back.
     pub fn grows(&self) -> bool {
         let rests = !self.leaving && self.presence.is_settled() && self.presence.value() == 1.0;
-        self.spec.transition == Transition::Pop && !self.env.theme.reduce_motion && !rests
+        let origin = match self.spec.transition {
+            Transition::Pop => true,
+            // Something as large as the panel is no place to come from.
+            Transition::Zoom => self.source.is_some_and(|s| s.1.h < self.spec.content.node.size.h / 2.0),
+            _ => false,
+        };
+        origin && !self.env.theme.reduce_motion && !rests
     }
 }
 

@@ -193,13 +193,17 @@ fn overview(book: &Book, cx: &ViewCx) -> El<Book> {
     };
     let by_month = bar_chart(bars).series(CATEGORIES).stacked().colors(colors).format(euros).label("By month");
     let by_category = donut_chart(parts).colors(colors).format(euros).label("By category");
+    let this = tile("This month", euros(total(months[5])));
+    let last = tile("Last month", euros(total(months[4])));
+    let average = tile("On average", euros(months.iter().map(|m| total(*m)).sum::<f32>() / 6.0));
+    // Three next to each other would cut the numbers in two on a small phone.
+    let totals = if cx.size.w < 420.0 {
+        column((row((this,)), row((last, average)).gap(12.0))).gap(12.0).items(Align::Stretch)
+    } else {
+        row((this, last, average)).gap(12.0)
+    };
     column((
-        row((
-            tile("This month", euros(total(months[5]))),
-            tile("Last month", euros(total(months[4]))),
-            tile("On average", euros(months.iter().map(|m| total(*m)).sum::<f32>() / 6.0)),
-        ))
-        .gap(12.0),
+        totals,
         card(column((text("By month").headline(), by_month)).gap(12.0).items(Align::Stretch)),
         card(column((text("By category").headline(), by_category)).gap(12.0).items(Align::Stretch)),
     ))

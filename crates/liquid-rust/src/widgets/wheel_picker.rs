@@ -568,7 +568,7 @@ impl<S: 'static> Widget<S> for Wheel<S> {
             cx.scene.text(&l, pt(x, r.center().y - l.size().h / 2.0 + 0.5), label.fade(0.62));
         }
         let ring = if self.single { lens } else { lens.expand_xy(-5.0, -5.0) };
-        cx.focus_ring(ring, env.size.height() * 0.36 - if self.single { 0.0 } else { 5.0 });
+        cx.focus_ring(ring, ring.h / 2.0);
     }
 
     fn event(&mut self, st: &mut WheelState, cx: &mut EventCx<S>, e: &Event) {

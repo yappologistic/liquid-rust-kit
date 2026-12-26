@@ -185,5 +185,6 @@ fn cards(cards: Vec<El<Gallery>>) -> El<Gallery> {
 
 /// A label with a control at the end of the line.
 fn setting(label: &str, control: impl View<Gallery>) -> El<Gallery> {
-    row((text(label).flex(1.0), control)).gap(12.0).min_height(30.0)
+    // In a narrow window whichever is wider gives way, and no word is cut in two.
+    row((text(label), control)).gap(12.0).justify(Justify::SpaceBetween).min_height(30.0).el()
 }

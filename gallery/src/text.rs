@@ -64,6 +64,17 @@ fn account(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
     let create = |a: &mut Gallery, _: &mut Cx| {
         a.toasts.push(toast("Welcome aboard").message("Your account is ready.").kind(ToastKind::Success));
     };
+    // Shows links in a text.
+    let read = |what: &'static str| {
+        move |a: &mut Gallery, _: &mut Cx| {
+            a.toasts.push(toast(what));
+        }
+    };
+    let terms = text("By creating one you accept the terms and the privacy notice.")
+        .footnote()
+        .secondary()
+        .link(31..36, read("The terms: be kind."))
+        .link(45..59, read("Privacy: nothing leaves this window."));
     card(
         "Create an account",
         cx,
@@ -77,6 +88,7 @@ fn account(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
                 .icon(icons::GLOBE)
                 .suggestions(COUNTRIES),
             button("Create account").prominent().on_press(create).fill_width().disabled(s.name.is_empty() || !valid),
+            terms,
         ))
         .gap(12.0)
         .items(Align::Stretch),
@@ -117,7 +129,8 @@ fn chat(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
         "Messages",
         cx,
         column((
-            column(s.chat.iter().map(bubble).collect::<Vec<_>>()).gap(6.0).items(Align::Stretch),
+            // A selection can run from one message to the next.
+            selection_area(column(s.chat.iter().map(bubble).collect::<Vec<_>>()).gap(6.0).items(Align::Stretch)),
             row((
                 field.flex(1.0),
                 icon_button(icons::ARROW_UP, "Send").prominent().on_press(send).disabled(s.reply.trim().is_empty()),
@@ -149,7 +162,10 @@ fn cities(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
     let rows: Vec<_> = found
         .map(|(city, country)| {
             let place = icon(icons::MAP_PIN).size(16.0).color(cx.theme.text_color(cx.theme.colors.accent));
-            row((place, text(*city).flex(1.0), text(*country).secondary())).min_height(34.0).key(*city)
+            let typed = city.to_lowercase().find(&wanted).map(|at| at..at + wanted.len());
+            row((place, text(*city).highlights(typed).flex(1.0), text(*country).secondary()))
+                .min_height(34.0)
+                .key(*city)
         })
         .collect();
     let list = if rows.is_empty() {
