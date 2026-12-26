@@ -56,11 +56,75 @@ pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
             .items(Align::Stretch),
         ),
         card(
-            "Language",
+            "Language of components",
             cx,
-            switch("Right to left", s.direction.is_rtl(), |s, v| {
-                s.direction = if v { LayoutDirection::RightToLeft } else { LayoutDirection::LeftToRight }
-            }),
+            column((
+                setting("Words", choice("Words", &LANGUAGES, &s.language, |s, v| s.language = v)),
+                setting("Dates and numbers", choice("Dates and numbers", &REGIONS, &s.region, |s, v| s.region = v)),
+                switch("Right to left", cx.direction.is_rtl(), |s, v| {
+                    s.direction = Some(if v { LayoutDirection::RightToLeft } else { LayoutDirection::LeftToRight })
+                }),
+            ))
+            .gap(8.0)
+            .items(Align::Stretch),
         ),
     ])
+}
+
+/// All languages that components speak, by the names they have themselves.
+const LANGUAGES: [(&str, &str); 29] = [
+    ("id", "Bahasa Indonesia"),
+    ("cs", "Čeština"),
+    ("da", "Dansk"),
+    ("de", "Deutsch"),
+    ("en", "English"),
+    ("es", "Español"),
+    ("fr", "Français"),
+    ("it", "Italiano"),
+    ("hu", "Magyar"),
+    ("nl", "Nederlands"),
+    ("nb", "Norsk bokmål"),
+    ("pl", "Polski"),
+    ("pt", "Português (Brasil)"),
+    ("pt-PT", "Português (Portugal)"),
+    ("fi", "Suomi"),
+    ("sv", "Svenska"),
+    ("vi", "Tiếng Việt"),
+    ("tr", "Türkçe"),
+    ("ru", "Русский"),
+    ("uk", "Українська"),
+    ("he", "עברית"),
+    ("ar", "العربية"),
+    ("fa", "فارسی"),
+    ("hi", "हिन्दी"),
+    ("th", "ไทย"),
+    ("ko", "한국어"),
+    ("ja", "日本語"),
+    ("zh-Hans", "简体中文"),
+    ("zh-Hant", "繁體中文"),
+];
+const REGIONS: [(&str, &str); 10] = [
+    ("BR", "Brazil"),
+    ("EG", "Egypt"),
+    ("FR", "France"),
+    ("DE", "Germany"),
+    ("IN", "India"),
+    ("JP", "Japan"),
+    ("SE", "Sweden"),
+    ("CH", "Switzerland"),
+    ("GB", "United Kingdom"),
+    ("US", "United States"),
+];
+
+/// A menu of tags with their names, or what the system says.
+fn choice(
+    label: &str,
+    all: &[(&str, &str)],
+    now: &Option<String>,
+    set: fn(&mut Settings, Option<String>),
+) -> impl View<Gallery> {
+    let named = all.iter().map(|(tag, name)| (Some(tag.to_string()), name.to_string()));
+    picker([(None, "System".to_owned())].into_iter().chain(named), now.clone())
+        .label(label)
+        .on_change(move |app: &mut Gallery, v, cx| change(move |s| set(s, v.clone()))(app, cx))
 }
