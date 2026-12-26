@@ -151,7 +151,7 @@ impl Knob {
             bezel: short * 0.40,
             thickness: short * self.bend,
             dispersion: 0.3,
-            tint: self.color.alpha(self.color.a + (clear.tint.a.max(0.14) - self.color.a) * lift),
+            tint: self.color.alpha(self.color.a + (clear.tint.a.max(0.24) - self.color.a) * lift),
             adapt: 0.0,
             rim: 0.95 * lift,
             edge: clear.edge.max(0.12),
