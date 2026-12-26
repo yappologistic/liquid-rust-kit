@@ -1650,7 +1650,7 @@ impl EditState {
         let width = (view.w - inset.horizontal()).max(0.0);
         self.paint_highlights(cx, sys, visible.clone(), &o.highlights);
         self.paint_selection(cx, sys, visible.clone(), width, o.selection.is_some());
-        self.doc.preedit_rects(sys, |r| cx.scene.fill(r.translate(origin), 3.0, env.tint.alpha(0.18)));
+        self.doc.preedit_rects(sys, |r| cx.scene.fill(r.translate(origin), 3.0, env.tint_bar().alpha(0.18)));
         for i in visible.clone() {
             let mut l = self.doc.layout(sys, i);
             if !o.multiline && !self.focused && !o.secure && l.size().w > view.w && !l.parley().is_rtl() {
@@ -1735,7 +1735,7 @@ impl EditState {
             });
         }
         let c = if cx.is_window_active() && self.focused {
-            env.tint.alpha(if env.theme.is_dark() { 0.42 } else { 0.24 })
+            env.tint_bar().alpha(if env.theme.is_dark() { 0.42 } else { 0.24 })
         } else {
             env.theme.colors.fill
         };
@@ -1756,7 +1756,7 @@ impl EditState {
             return cx.scene.fill(
                 rect(r.x - CARET_WIDTH / 2.0, r.y, CARET_WIDTH, r.h),
                 Corners::CAPSULE,
-                cx.env().tint,
+                cx.env().tint_bar(),
             );
         }
         let to = r.origin();
@@ -1782,7 +1782,7 @@ impl EditState {
         if o.multiline {
             x = x.min(self.view.right() - CARET_WIDTH).max(self.view.x);
         }
-        let c = cx.env().tint;
+        let c = cx.env().tint_bar();
         cx.scene.fill(rect(x, p.y + (r.h - h) / 2.0, CARET_WIDTH, h), Corners::CAPSULE, c);
     }
 
@@ -2089,7 +2089,8 @@ pub(crate) fn paint_surface<S: 'static>(
         }
         _ => {
             cx.scene.fill(r, radius, k.tertiary_fill.mix(k.secondary_fill, hover * (1.0 - focus)));
-            if !env.theme.is_dark() {
+            // What is typed can be read on it, unless its ink was meant for a colour behind.
+            if !env.theme.is_dark() && env.label_on(k.surface) == env.label() {
                 cx.scene.fill(r, radius, k.surface.fade(focus * 0.85));
             }
             if env.theme.increase_contrast {

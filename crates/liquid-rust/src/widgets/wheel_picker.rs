@@ -559,6 +559,7 @@ impl<S: 'static> Widget<S> for Wheel<S> {
             }
             return;
         }
+        let label = if env.on_glass { label } else { env.label_on(env.theme.colors.raised).fade(dim) };
         self.paint_rows(st, cx, lens, MAGNIFY, label);
         if let Some(u) = &self.w.unit {
             let font = self.font(&env);

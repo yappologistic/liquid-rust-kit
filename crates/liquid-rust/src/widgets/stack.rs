@@ -333,7 +333,8 @@ impl<S: 'static> Widget<S> for Flow {
 }
 
 /// Columns of equal width that adapt to the space: as many as fit with at least
-/// `min_width` each.
+/// `min_width` each. All cells are built, so use [`lazy_grid`](crate::lazy_grid()) for more than
+/// a few hundred.
 ///
 /// ```
 /// # use liquid_rust::*;

@@ -344,10 +344,11 @@ impl<S: 'static> Widget<S> for Chip<S> {
         cx.scene.push_opacity(1.0 - on);
         paint_quiet(cx, r, r.h / 2.0, press, hover);
         cx.scene.pop_opacity();
-        let (fill, ink) = env.theme.fill_color(env.tint);
+        let (fill, ink) = env.tint_fill();
         cx.scene.fill(r, Corners::CAPSULE, fill.lighten(hover * 0.07 + press * 0.1).fade(on));
         // White on a pale colour would be next to invisible.
-        let ink = if env.disabled { env.label() } else { env.label().mix(ink, on) };
+        let faint = env.disabled && env.on_own_tint().is_none();
+        let ink = if faint { env.label() } else { env.label().mix(ink, on) };
         let mut x = r.x + r.h * 0.42;
         if let Some(i) = self.icon {
             let s = env.size.icon_size() * 0.9;
@@ -732,6 +733,11 @@ struct CardBox<S: 'static> {
 }
 impl<S: 'static> Widget<S> for CardBox<S> {
     type State = PressState;
+    fn env(&self, env: &mut Env) {
+        if !env.on_glass && env.foreground.is_some() {
+            env.foreground = Some(env.label_on(self.color.unwrap_or(env.theme.colors.surface)));
+        }
+    }
     fn paint(&mut self, st: &mut PressState, cx: &mut PaintCx<S>) {
         let (press, hover) = if self.action.is_some() { st.animate(cx) } else { (0.0, 0.0) };
         let env = cx.env().clone();
@@ -945,7 +951,7 @@ impl<S: 'static> Widget<S> for PageDots<S> {
             let after = self.count as f32 - first - MAX_DOTS as f32;
             let s = edge(first, slot).min(edge(after, MAX_DOTS as f32 - 1.0 - slot));
             let dot = Rect::from_center_size(pt(x, r.center().y), size((DOT + near * 10.0) * s, DOT * s));
-            let color = env.theme.colors.tertiary_label.mix(env.label(), near);
+            let color = Emphasis::Tertiary.color(&env).mix(env.label(), near);
             cx.scene.fill(dot, Corners::CAPSULE, color.fade(k));
         }
         cx.focus_ring(r, r.h / 2.0);

@@ -259,7 +259,8 @@ impl<S: 'static> Widget<S> for Group {
     type State = GroupState;
     fn env(&self, env: &mut Env) {
         // Plain buttons use the tint colour unless told otherwise.
-        env.foreground = Some(env.label());
+        let label = if env.on_glass { env.label() } else { env.label_on(env.theme.colors.raised) };
+        env.foreground = Some(label);
     }
     fn build(&mut self, st: &mut GroupState, cx: &mut BuildCx<S>) {
         let items: Vec<_> = std::mem::take(cx.children).into_iter().filter(|e| !e.absent).collect();
@@ -600,12 +601,13 @@ pub fn scroll_page<S: 'static>(toolbar: impl Into<Toolbar<S>>, content: impl Vie
         body: Body::Scroll(content.el()),
         pinned: None,
         bottom: None,
-        margin: 20.0,
+        margin: MARGIN,
         refresh: None,
     }
 }
-/// Like [`scroll_page`], for a [`lazy_list`](crate::lazy_list()), which scrolls by itself.
-/// Its rows pass beneath the toolbar, and beneath the tab bar of a [`tab_view`].
+/// Like [`scroll_page`], for a [`lazy_list`](crate::lazy_list()) or a
+/// [`lazy_grid`](crate::lazy_grid()), which scroll by themselves. Rows and cells pass beneath
+/// the toolbar, and beneath the tab bar of a [`tab_view`].
 ///
 /// ```
 /// # use liquid_rust::*;
@@ -617,12 +619,13 @@ pub fn scroll_page<S: 'static>(toolbar: impl Into<Toolbar<S>>, content: impl Vie
 /// # }
 /// ```
 pub fn list_page<S: 'static>(toolbar: impl Into<Toolbar<S>>, list: LazyList<S>) -> PageView<S> {
+    let margin = if list.is_grid() { MARGIN } else { 0.0 };
     PageView {
         toolbar: toolbar.into(),
         body: Body::List(Box::new(list)),
         pinned: None,
         bottom: None,
-        margin: 0.0,
+        margin,
         refresh: None,
     }
 }
@@ -647,8 +650,8 @@ pub fn fixed_page<S: 'static>(toolbar: impl Into<Toolbar<S>>, content: impl View
     }
 }
 impl<S: 'static> PageView<S> {
-    /// Space at both sides of the content. The default is 20, or 0 for a [`fixed_page`]
-    /// or [`list_page`].
+    /// Space at both sides of the content. The default is 20, or 0 for a [`fixed_page`] and for
+    /// the rows of a [`list_page`].
     pub fn margin(mut self, m: f32) -> Self {
         self.margin = m;
         self
@@ -693,6 +696,8 @@ enum Body<S: 'static> {
 
 /// Height of the line of pinned controls.
 const PINNED: f32 = 48.0;
+/// Space at both sides of what a page shows, and below it.
+const MARGIN: f32 = 20.0;
 
 /// What a page and its parts tell each other.
 #[derive(Clone, Default)]
@@ -762,11 +767,11 @@ impl<S: 'static> Widget<S> for PageBox<S> {
                 wrap(without_safe_area(content), Padding(inset))
             }
             Body::List(list) => {
-                let given = list.inset;
+                let (given, below) = (list.inset, if list.is_grid() { MARGIN } else { 12.0 });
                 let mut list = list.edge_fade(fades.0, fades.1).content_inset(Insets {
                     top: top + given.top,
                     right: margin + given.right,
-                    bottom: area.bottom + 12.0 + given.bottom,
+                    bottom: area.bottom + below + given.bottom,
                     left: left + given.left,
                 });
                 if refresh.is_some() {
@@ -777,7 +782,9 @@ impl<S: 'static> Widget<S> for PageBox<S> {
                     hidden = Some(El::new(LargeTitle { painted: false, ..title.clone() }));
                 }
                 let title = self.collapses.then_some(title);
-                list.lead = Some(Lead { title, state: st.clone(), base: list.inset.top, extra, x: left + 14.0 });
+                // Above what is in the rows, or above the cells.
+                let x = if list.is_grid() { list.inset.left } else { left + 14.0 };
+                list.lead = Some(Lead { title, state: st.clone(), base: list.inset.top, extra, x });
                 without_safe_area(list.el())
             }
         };
@@ -1754,10 +1761,22 @@ impl<S: 'static> Widget<S> for TabBox<S> {
         let lift = lift.min(1.0);
         let font = TabBox::<S>::font(&env, st.compact);
         let tab = |cx: &mut PaintCx<S>, i: usize, color: Color, shown: f32| {
+            if shown <= 0.0 {
+                return;
+            }
             let current = self.selected.unwrap_or(0) == i;
             cx.scene.push_opacity(shown * if current { 1.0 } else { 1.0 - fold * 2.5 });
             paint_tab(cx, &self.tabs[i], st.tiles[i].translate(o), st.widths[i], &font, st.compact, fold, color);
             cx.scene.pop_opacity();
+        };
+        let label = if env.on_glass { env.label() } else { env.label_on(colors.raised) };
+        // Readable on the tile, which is darker than the bar in light mode and lighter in dark
+        // mode. Dark glass is a little lighter than any background.
+        let bar = if env.theme.is_dark() { colors.raised.lighten(0.05) } else { colors.background };
+        let chosen = match env.on_own_tint() {
+            // The glass has the colour of the tint already.
+            Some(_) => label,
+            None => env.tint.legible_on(colors.secondary_fill.over(bar), env.theme.text_contrast()),
         };
         // Tabs lie beneath the lens, which bends them at its rim, and once more on it, where
         // they are sharp and have the colour of the selection.
@@ -1768,7 +1787,7 @@ impl<S: 'static> Widget<S> for TabBox<S> {
         for i in 0..self.tabs.len() {
             // Twice in the same place would look bold, unless there is glass in between.
             let inside = (lit(i) * 2.0 - 1.0).max(0.0);
-            tab(cx, i, env.label().mix(env.tint_ink(), inside), 1.0 - inside * (1.0 - lift * 4.0).max(0.0));
+            tab(cx, i, label.mix(chosen, inside), 1.0 - inside * (1.0 - lift * 4.0).max(0.0));
         }
         if let Some(b) = lens {
             let scale = if clear { 1.0 + (LENS - 1.0) * lift } else { 1.0 };
@@ -1794,7 +1813,7 @@ impl<S: 'static> Widget<S> for TabBox<S> {
             cx.scene.push_clip(flat, flat.h.min(flat.w) / 2.0);
             cx.scene.push_transform(scale, b.center(), Point::ZERO);
             for i in (0..self.tabs.len()).filter(|i| lit(*i) > 0.0) {
-                tab(cx, i, env.tint_ink(), 1.0);
+                tab(cx, i, chosen, 1.0);
             }
             cx.scene.pop_transform();
             cx.scene.pop_clip();

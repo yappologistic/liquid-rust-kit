@@ -115,7 +115,7 @@ impl<S: 'static> Widget<S> for Handle {
     type State = ();
     fn paint(&mut self, _: &mut (), cx: &mut PaintCx<S>) {
         let Some(s) = self.all.spots[self.i].get() else { return };
-        let c = cx.env().tint;
+        let c = cx.env().tint_bar();
         let knob = Rect::from_center_size(s.knob(), Size::square(Spot::RADIUS * 2.0));
         if s.side != Side::Caret {
             cx.scene.fill(rect(s.line.x - 1.0, s.line.y, 2.0, s.line.h), 0.0, c);

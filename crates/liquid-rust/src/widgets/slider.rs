@@ -10,9 +10,9 @@ use crate::widgets::button::paint_quiet;
 use crate::widgets::toggle::{INSET, Knob, Slide, also, dim, is_drag, label_style};
 use crate::words::tr;
 use crate::{
-    AccessCx, Animated, Binding, BuildCx, Constraints, Corners, Cx, El, Env, Event, EventCx, Icon, Key, KeyEvent,
-    LayoutCx, Locale, NamedKey, OnChange, PaintCx, Point, PointerButton, PointerEvent, Rect, Scene, Size, Spring,
-    TextOptions, TextStyle, View, Widget, action, icons, pt, rect, size,
+    AccessCx, Animated, Binding, BuildCx, Constraints, Corners, Cx, El, Emphasis, Env, Event, EventCx, Icon, Key,
+    KeyEvent, LayoutCx, Locale, NamedKey, OnChange, PaintCx, Point, PointerButton, PointerEvent, Rect, Scene, Size,
+    Spring, TextOptions, TextStyle, View, Widget, action, icons, pt, rect, size,
 };
 
 /// Numbers that sliders and steppers can edit: all of Rust's integers and floats.
@@ -523,14 +523,18 @@ impl<S: 'static> Widget<S> for Track<S> {
             if env.theme.increase_contrast {
                 scene.stroke(rail.span(0.0, rail.len(), thick), Corners::CAPSULE, 1.0, k.secondary_label);
             }
-            scene.fill(rail.span(from, to, thick), Corners::CAPSULE, env.tint);
+            scene.fill(rail.span(from, to, thick), Corners::CAPSULE, env.tint_bar());
         };
         if self.look.ticks > 1 && rail.path() / (self.look.ticks - 1) as f32 >= 4.0 {
             let side = (rail.thumb.h / 2.0 + (env.size.height() - rail.thumb.h) / 4.0).round();
             let side = if rail.vertical { pt(side, 0.0) } else { pt(0.0, side) };
             for i in 0..self.look.ticks {
                 let c = rail.point(rail.m_of(i as f32 / (self.look.ticks - 1) as f32)) + side;
-                cx.scene.fill(Rect::from_center_size(c, Size::square(2.5)), Corners::CAPSULE, k.tertiary_label);
+                cx.scene.fill(
+                    Rect::from_center_size(c, Size::square(2.5)),
+                    Corners::CAPSULE,
+                    Emphasis::Tertiary.color(&env),
+                );
             }
         }
         let lens = held.or(Some(st.front)).and_then(|i| knobs[i].as_ref()).filter(|k| k.lift > 0.01);

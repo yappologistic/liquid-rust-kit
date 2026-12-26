@@ -112,7 +112,7 @@ fn pages_are_mirrored_in_right_to_left() {
 #[test]
 fn what_opens_is_mirrored_in_right_to_left() {
     for (size, w, h) in [("wide", 1120.0, 760.0), ("narrow", 390.0, 800.0)] {
-        for kind in ["Long list", "Table", "Tree", "Board"] {
+        for kind in ["List", "Grid", "Table", "Tree", "Board"] {
             let mut p = Pair::new(Page::Lists, w, h);
             p.both(|h| {
                 h.click_label(kind);

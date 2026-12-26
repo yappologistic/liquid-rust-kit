@@ -10,9 +10,9 @@ use crate::widgets::slider::Scale;
 use crate::widgets::toggle::{Drag, INSET, Knob, LENS, Slide, also, dim, is_drag, label_style};
 use crate::words::tr;
 use crate::{
-    AccessCx, Animated, Binding, BuildCx, Color, Constraints, Corners, Cx, El, Event, EventCx, Icon, KeyEvent,
-    LayoutCx, Locale, NamedKey, OnChange, PaintCx, Point, PointerButton, Rect, Size, Spring, TextOptions, TextStyle,
-    View, Widget, icons, impl_view, pt, rect, size,
+    AccessCx, Animated, Binding, BuildCx, Color, Constraints, Corners, Cx, El, Emphasis, Event, EventCx, Icon,
+    KeyEvent, LayoutCx, Locale, NamedKey, OnChange, PaintCx, Point, PointerButton, Rect, Size, Spring, TextOptions,
+    TextStyle, View, Widget, icons, impl_view, pt, rect, size,
 };
 
 /// An option of a [`segmented`] control, a [`picker`](crate::picker) or a
@@ -324,13 +324,15 @@ impl<S: 'static> Widget<S> for Segments<S> {
         cx.scene.pop_opacity();
         if shown > 0.01 {
             let rest = rect(r.x + path * pos, r.y, cell, r.h).expand(-INSET);
+            let color = match dark {
+                true if see_through => Color::white(0.24),
+                true => Color::hex(0x5E5E64),
+                false => Color::WHITE,
+            };
+            let ink = if see_through { env.label() } else { env.label_on(color) };
             let knob = Knob {
                 rect: rest,
-                color: match dark {
-                    true if see_through => Color::white(0.24),
-                    true => Color::hex(0x5E5E64),
-                    false => Color::WHITE,
-                },
+                color,
                 lift,
                 grow: size(r.h * 0.34, r.h * 0.34),
                 speed: st.slide.speed(path),
@@ -343,7 +345,7 @@ impl<S: 'static> Widget<S> for Segments<S> {
             cx.scene.push_opacity(dim(&env));
             knob.show_through(cx, |cx| {
                 for i in (0..n).filter(|i| near(*i) > 0.0) {
-                    self.paint_segment(cx, i, cell_rect(i), env.label());
+                    self.paint_segment(cx, i, cell_rect(i), ink);
                 }
             });
             cx.scene.pop_opacity();
@@ -553,7 +555,7 @@ impl<S: 'static> Widget<S> for Rating<S> {
         let dull = |c: Color| if env.disabled { c.mix(k.background, 0.55) } else { c };
         // The outline tells how many there are where the fill is bright.
         let (color, outline) = (dull(color), dull(env.theme.mark_color(color)));
-        let empty = if env.disabled { k.quaternary_label } else { k.tertiary_label };
+        let empty = if env.disabled { k.quaternary_label } else { Emphasis::Tertiary.color(&env) };
         let last = (value.ceil() as usize).saturating_sub(1);
         for i in 0..self.stars {
             let c = pt(r.x + pitch * i as f32 + star / 2.0, r.center().y);
