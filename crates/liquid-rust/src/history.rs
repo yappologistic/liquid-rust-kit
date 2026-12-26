@@ -87,9 +87,11 @@ impl<T: Clone> History<T> {
     }
 }
 impl<T> History<T> {
+    /// Whether there is a change to undo, for a button or menu item.
     pub fn can_undo(&self) -> bool {
         !self.past.is_empty()
     }
+    /// Whether there is a change to make again.
     pub fn can_redo(&self) -> bool {
         !self.future.is_empty()
     }

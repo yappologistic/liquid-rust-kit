@@ -1,6 +1,7 @@
 //! The [`View`] trait: everything that can be turned into an element, and the
 //! modifiers that work on all of them.
 
+use std::fmt;
 use std::hash::Hash;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -28,6 +29,8 @@ use crate::*;
     note = "branches of different types become one with `.el()`"
 )]
 pub trait View<S: 'static>: Sized {
+    /// The element for the view. Call it where views of different types have to become one,
+    /// such as at the end of a view function.
     fn el(self) -> El<S>;
 
     /// Gives the element an identity that does not depend on its position, so that it
@@ -55,24 +58,31 @@ pub trait View<S: 'static>: Sized {
     fn padding(self, i: impl Into<Insets>) -> El<S> {
         El { shape: None, ..wrap(self, Padding(i.into())) }
     }
+    /// Makes the view exactly this wide.
     fn width(self, w: f32) -> El<S> {
         wrap(self, Frame { min_w: Some(w), max_w: Some(w), ..Default::default() })
     }
+    /// Makes the view exactly this high.
     fn height(self, h: f32) -> El<S> {
         wrap(self, Frame { min_h: Some(h), max_h: Some(h), ..Default::default() })
     }
+    /// Makes the view exactly this large.
     fn size(self, w: f32, h: f32) -> El<S> {
         wrap(self, Frame { min_w: Some(w), max_w: Some(w), min_h: Some(h), max_h: Some(h), ..Default::default() })
     }
+    /// Makes the view at least this wide.
     fn min_width(self, w: f32) -> El<S> {
         wrap(self, Frame { min_w: Some(w), ..Default::default() })
     }
+    /// Makes the view at most this wide.
     fn max_width(self, w: f32) -> El<S> {
         wrap(self, Frame { max_w: Some(w), ..Default::default() })
     }
+    /// Makes the view at least this high.
     fn min_height(self, h: f32) -> El<S> {
         wrap(self, Frame { min_h: Some(h), ..Default::default() })
     }
+    /// Makes the view at most this high.
     fn max_height(self, h: f32) -> El<S> {
         wrap(self, Frame { max_h: Some(h), ..Default::default() })
     }
@@ -120,9 +130,11 @@ pub trait View<S: 'static>: Sized {
         e
     }
 
+    /// Fills the area behind the view with a colour or gradient.
     fn background(self, p: impl Into<Paint>, radius: impl Into<Corners>) -> El<S> {
         self.decor(Decor::new(radius).fill(p))
     }
+    /// Draws a line around the view, just inside its edge.
     fn border(self, width: f32, c: Color, radius: impl Into<Corners>) -> El<S> {
         self.decor(Decor::new(radius).border(width, c))
     }
@@ -136,13 +148,14 @@ pub trait View<S: 'static>: Sized {
         self.decor(Decor::new(radius).glass(GlassKind::Regular))
     }
     /// Puts the view on a custom glass.
-    fn glass_style(self, radius: impl Into<Corners>, s: GlassStyle) -> El<S> {
+    fn glass_style(self, s: GlassStyle, radius: impl Into<Corners>) -> El<S> {
         self.decor(Decor::new(radius).glass(GlassKind::Custom(s)))
     }
     /// Cuts off everything outside a rounded rectangle.
     fn clip(self, radius: f32) -> El<S> {
         self.decor(Decor::new(radius).clip())
     }
+    /// Makes the view translucent: 0 is invisible, 1 is the usual.
     fn opacity(self, o: f32) -> El<S> {
         wrap(self, Opacity(o))
     }
@@ -226,17 +239,17 @@ pub trait View<S: 'static>: Sized {
     ///     let id = app.songs[i].id;
     ///     list_row(&app.songs[i].title).draggable_with(
     ///         move |app: &App| app.with_selection(id),
-    ///         |_, ids| label(icons::MUSIC, format!("{} songs", ids.len())).el(),
+    ///         |_, ids| label(icons::MUSIC, format!("{} songs", ids.len())),
     ///     )
     /// })
     /// # }
     /// ```
-    fn draggable_with<T: 'static>(
+    fn draggable_with<T: 'static, V: View<S>>(
         self,
         value: impl Fn(&S) -> T + 'static,
-        preview: impl Fn(&S, &T) -> El<S> + 'static,
+        preview: impl Fn(&S, &T) -> V + 'static,
     ) -> El<S> {
-        let part = source(value, move |app, v| Some(preview(app, v)));
+        let part = source(value, move |app, v| Some(preview(app, v).el()));
         El { part: Some(part), ..wrap(self, Draggable) }
     }
     /// Runs `f` with what was dragged here from a [`draggable`](View::draggable) view, if it
@@ -308,6 +321,8 @@ pub trait View<S: 'static>: Sized {
         wrap(self, EdgeFade(e))
     }
 
+    /// Pales controls inside the view and keeps them from being used. `false` does not enable
+    /// what is disabled further out.
     fn disabled(self, d: bool) -> El<S> {
         wrap(self, EnvMod(Rc::new(move |e| e.disabled |= d)))
     }
@@ -354,6 +369,7 @@ pub trait View<S: 'static>: Sized {
     fn font(self, s: TextStyle) -> El<S> {
         wrap(self, EnvMod(Rc::new(move |e| e.font = Some(s.clone()))))
     }
+    /// Makes all controls inside the view smaller or larger.
     fn control_size(self, s: ControlSize) -> El<S> {
         wrap(self, EnvMod(Rc::new(move |e| e.size = s)))
     }
@@ -604,6 +620,7 @@ macro_rules! impl_view {
     note = "more than sixteen children go into nested tuples or a `Vec`: `vec![a.el(), b.el()]`"
 )]
 pub trait Children<S: 'static> {
+    /// The elements for the views, in their order.
     fn into_children(self) -> Vec<El<S>>;
 }
 impl<S: 'static, V: View<S>> Children<S> for Vec<V> {
@@ -641,7 +658,7 @@ only_child! {
     [] El<S>, [] &str, [] String, [] &String, [V: View<S>] Option<V>,
     [] AvatarStack, [] Button<S>, [] Card<S>, [] Chip<S>, [] ColorPanel<S>, [] ColorWell<S>, [] Disclosure<S>, [] Divider,
     [] DurationWheel<S>, [] EmptyState<S>, [] Label, [] LazyList<S>, [] ListDetail<S>, [] ListRow<S>, [] PageView<S>,
-    [] Scroll<S>, [] SplitView<S>, [] Stack<S>, [] Table<S>, [] Text, [] TextEditor<S>, [] TextField<S>, [] TimeWheel<S>,
+    [] Scroll<S>, [] Section<S>, [] SplitView<S>, [] Stack<S>, [] Table<S>, [] Text, [] TextEditor<S>, [] TextField<S>, [] TimeWheel<S>,
     [] Toolbar<S>, [] WheelGroup<S>, [] WheelPicker<S>, [] WindowFrame<S>,
     [T: NumericValue] Slider<S, T>, [T: NumericValue] RangeSlider<S, T>, [T: NumericValue] Stepper<S, T>,
     [T: Clone + PartialEq + 'static] Picker<S, T>, [T: Clone + PartialEq + 'static] RadioGroup<S, T>,
@@ -694,8 +711,11 @@ tuples!(A B C D E F G H I J K L M N O P);
 ///     .el()
 /// }
 /// ```
+#[must_use]
 pub struct Binding<S: 'static, T> {
+    /// What the control shows.
     pub value: T,
+    /// What the user's changes do. `None` if nothing can be changed.
     pub set: Option<OnChange<S, T>>,
 }
 impl<S: 'static, T: Clone> Clone for Binding<S, T> {
@@ -703,7 +723,13 @@ impl<S: 'static, T: Clone> Clone for Binding<S, T> {
         Binding { value: self.value.clone(), set: self.set.clone() }
     }
 }
+impl<S: 'static, T: fmt::Debug> fmt::Debug for Binding<S, T> {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.debug_struct("Binding").field("value", &self.value).finish_non_exhaustive()
+    }
+}
 impl<S: 'static, T> Binding<S, T> {
+    /// A value, and what to do with a new one.
     pub fn new(value: T, set: impl Fn(&mut S, T, &mut Cx) + 'static) -> Self {
         Binding { value, set: Some(Rc::new(set)) }
     }

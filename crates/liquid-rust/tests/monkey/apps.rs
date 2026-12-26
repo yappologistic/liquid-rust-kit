@@ -465,9 +465,9 @@ pub fn preferences(app: &Preferences, _: &ViewCx) -> El<Preferences> {
         let more =
             disclosure("More", bind!(app.more), column((wheel, radio_group(options(app.choices), bind!(app.choice)))));
         let content = form((
-            section("Pages", links, ()),
-            section("Values", rows, "All of them."),
-            section((), (more, popover), ()),
+            section("Pages", links),
+            section("Values", rows).footer("All of them."),
+            section((), (more, popover)),
         ));
         fixed_page(title, content.disabled(app.locked)).pinned(search_field(bind!(app.query)))
     };
@@ -518,7 +518,7 @@ pub fn dashboard(app: &Dashboard, cx: &ViewCx) -> El<Dashboard> {
             0 => bar_chart(points()).label("Bars").height(120.0),
             1 => line_chart(both()).series(["One", "Two"]).area().label("Lines").height(90.0 + 10.0 * i as f32),
             2 => donut_chart(points()).height(130.0),
-            3 => gauge(first, 0.0..=10.0).label("Gauge").el(),
+            3 => gauge(0.0..=10.0, first).label("Gauge").el(),
             4 => bar_chart(both()).series(["One", "Two"]).stacked().label("Stacked").height(140.0),
             5 => row((sparkline(v.clone()).label("Spark"), progress_ring(first / 10.0).label("Ring"))).el(),
             6 => goal_rings([goal("Move", first / 5.0, cx.theme.colors.red)]).el(),

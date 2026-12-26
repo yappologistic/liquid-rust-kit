@@ -12,7 +12,9 @@ use crate::{Color, Corners, Point, Rect, Size, Vec2, pt, rect};
 /// How a shape is coloured.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Paint {
+    /// One colour everywhere.
     Solid(Color),
+    /// Colours that flow into each other.
     Gradient(Gradient),
 }
 impl From<Color> for Paint {
@@ -27,32 +29,28 @@ impl From<Gradient> for Paint {
 }
 
 /// The geometry of a [`Gradient`], in unit coordinates of the painted rectangle.
+#[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum GradientKind {
-    Linear {
-        start: Point,
-        end: Point,
-    },
+    /// Along a line from `start` to `end`.
+    Linear { start: Point, end: Point },
     /// `radius` is relative to the shorter side.
-    Radial {
-        center: Point,
-        radius: f32,
-    },
+    Radial { center: Point, radius: f32 },
     /// Clockwise from `start` radians, where 0 points right.
-    Conic {
-        center: Point,
-        start: f32,
-    },
+    Conic { center: Point, start: f32 },
 }
 
+/// Up to eight colours that flow into each other.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Gradient {
+    /// Where the colours go.
     pub kind: GradientKind,
     /// Up to eight `(offset, colour)` stops in increasing order.
     pub stops: Vec<(f32, Color)>,
 }
 
 impl Gradient {
+    /// How many colours fit into one gradient.
     pub const MAX_STOPS: usize = 8;
     /// Spreads the colours evenly.
     pub fn new(kind: GradientKind, colors: &[Color]) -> Self {
@@ -60,18 +58,23 @@ impl Gradient {
         let stops = colors.iter().enumerate().map(|(i, c)| (i as f32 / n, *c)).collect();
         Gradient { kind, stops }
     }
+    /// From top to bottom.
     pub fn vertical(colors: &[Color]) -> Self {
         Self::new(GradientKind::Linear { start: pt(0.0, 0.0), end: pt(0.0, 1.0) }, colors)
     }
+    /// From left to right.
     pub fn horizontal(colors: &[Color]) -> Self {
         Self::new(GradientKind::Linear { start: pt(0.0, 0.0), end: pt(1.0, 0.0) }, colors)
     }
+    /// From the top left to the bottom right.
     pub fn diagonal(colors: &[Color]) -> Self {
         Self::new(GradientKind::Linear { start: pt(0.0, 0.0), end: pt(1.0, 1.0) }, colors)
     }
+    /// From the centre to the edge.
     pub fn radial(colors: &[Color]) -> Self {
         Self::new(GradientKind::Radial { center: pt(0.5, 0.5), radius: 0.5 }, colors)
     }
+    /// Once around the centre, clockwise from the top.
     pub fn conic(colors: &[Color]) -> Self {
         Self::new(GradientKind::Conic { center: pt(0.5, 0.5), start: -std::f32::consts::FRAC_PI_2 }, colors)
     }
@@ -103,6 +106,7 @@ pub struct GlassStyle {
     pub thickness: f32,
     /// Colour fringing at the rim, `0..=1`.
     pub dispersion: f32,
+    /// How vivid the backdrop is behind the glass. 1 leaves it as it is.
     pub saturation: f32,
     /// Colour mixed over the backdrop, using its alpha as the amount.
     pub tint: Color,
@@ -114,8 +118,11 @@ pub struct GlassStyle {
     /// Darkness of the hairline that separates light glass from light content. Negative
     /// values draw a light one, for dark glass on dark content.
     pub edge: f32,
+    /// Colour of the shadow beneath the glass.
     pub shadow: Color,
+    /// How soft the shadow is.
     pub shadow_blur: f32,
+    /// How far down the shadow falls.
     pub shadow_y: f32,
 }
 
@@ -162,6 +169,7 @@ impl GlassStyle {
         self.rim *= 0.6;
         self
     }
+    /// The same glass without a shadow.
     pub fn no_shadow(mut self) -> Self {
         self.shadow = Color::TRANSPARENT;
         self
@@ -173,6 +181,24 @@ impl GlassStyle {
         self.shadow_blur *= k;
         self.shadow_y *= k;
         self
+    }
+    /// The look between this one and `o`, for glass that turns into other glass.
+    pub fn mix(&self, o: &GlassStyle, t: f32) -> Self {
+        let f = |a: f32, b: f32| a + (b - a) * t;
+        GlassStyle {
+            blur: f(self.blur, o.blur),
+            bezel: f(self.bezel, o.bezel),
+            thickness: f(self.thickness, o.thickness),
+            dispersion: f(self.dispersion, o.dispersion),
+            saturation: f(self.saturation, o.saturation),
+            tint: self.tint.mix(o.tint, t),
+            adapt: f(self.adapt, o.adapt),
+            rim: f(self.rim, o.rim),
+            edge: f(self.edge, o.edge),
+            shadow: self.shadow.mix(o.shadow, t),
+            shadow_blur: f(self.shadow_blur, o.shadow_blur),
+            shadow_y: f(self.shadow_y, o.shadow_y),
+        }
     }
     /// The look of glass with the opacity `o`, and how much of what is behind it that
     /// replaces. Glass does not fade in like a picture, which would leave the sharp backdrop
@@ -197,43 +223,68 @@ impl GlassStyle {
 /// One rounded rectangle that belongs to a [`Glass`] body.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GlassShape {
+    /// Where it is.
     pub rect: Rect,
+    /// How round its corners are.
     pub radii: Corners,
 }
 
 /// A body of glass made of one or more shapes that flow together when close.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Glass {
+    /// The shapes, which look like one body where they are close.
     pub shapes: Vec<GlassShape>,
+    /// What the glass looks like.
     pub style: GlassStyle,
     /// Distance at which neighbouring shapes start to merge.
     pub merge: f32,
     /// A soft light inside the glass, used for touch feedback: position, radius, intensity.
     pub glow: Option<(Point, f32, f32)>,
+    /// How large what is behind it looks, seen from its middle, where 1 is natural size.
+    pub magnify: f32,
+    /// 0 for glass that is not there yet, 1 for all of it.
     pub opacity: f32,
 }
 
 impl Glass {
+    /// Glass with one shape.
     pub fn new(rect: Rect, radii: impl Into<Corners>, style: GlassStyle) -> Self {
-        Glass { shapes: vec![GlassShape { rect, radii: radii.into() }], style, merge: 0.0, glow: None, opacity: 1.0 }
+        Glass {
+            shapes: vec![GlassShape { rect, radii: radii.into() }],
+            style,
+            merge: 0.0,
+            glow: None,
+            magnify: 1.0,
+            opacity: 1.0,
+        }
     }
+    /// Glass with several shapes, which flow together when they are closer than `merge`.
     pub fn merged(shapes: Vec<GlassShape>, merge: f32, style: GlassStyle) -> Self {
-        Glass { shapes, style, merge, glow: None, opacity: 1.0 }
+        Glass { shapes, style, merge, glow: None, magnify: 1.0, opacity: 1.0 }
     }
+    /// Adds a soft light inside, as when a button is pressed. `intensity` goes from 0 to 1.
     pub fn glow(mut self, at: Point, radius: f32, intensity: f32) -> Self {
         self.glow = Some((at, radius, intensity));
         self
     }
+    /// Makes what is behind it look this much larger, or smaller below 1, as a lens does.
+    pub fn magnify(mut self, k: f32) -> Self {
+        self.magnify = k;
+        self
+    }
+    /// Shows only a part of the glass, for glass that comes or goes.
     pub fn opacity(mut self, o: f32) -> Self {
         self.opacity = o;
         self
     }
+    /// The rectangle around all shapes.
     pub fn bounds(&self) -> Rect {
         self.shapes.iter().fold(Rect::ZERO, |a, s| a.union(&s.rect))
     }
 }
 
 /// The side of a rectangle. Left and right are swapped in a right-to-left interface.
+#[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Edge {
     Top,
@@ -288,6 +339,7 @@ impl Image {
             image::ImageError::Limits(image::error::LimitError::from_kind(image::error::LimitErrorKind::DimensionError))
         })
     }
+    /// Its size in pixels.
     pub fn size(&self) -> Size {
         Size::new(self.0.width as f32, self.0.height as f32)
     }
@@ -310,13 +362,16 @@ pub enum ContentMode {
     Fill,
     /// Shows the whole image.
     Fit,
+    /// Changes the proportions of the image to fill the rectangle exactly.
     Stretch,
 }
 
 /// A vector shape given as SVG path data in a square view box.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Icon {
+    /// What the icon is called at Lucide, such as `arrow-left`.
     pub name: &'static str,
+    /// The outline, as in the `d` attribute of an SVG path.
     pub path: &'static str,
     /// Side length of the view box.
     pub view_box: u16,
@@ -524,6 +579,44 @@ pub(crate) struct Prim {
     pub opacity: f32,
 }
 
+impl Prim {
+    const NOTHING: Prim = Prim {
+        kind: PrimKind::Fill { rect: Rect::ZERO, radii: Corners::ZERO, paint: Paint::Solid(Color::TRANSPARENT) },
+        clip: None,
+        opacity: 0.0,
+    };
+    /// Whether it is a body of glass all around `part`.
+    fn holds_glass(&self, part: Rect) -> bool {
+        matches!(&self.kind, PrimKind::Glass(g) if g.shapes.iter().any(|s| s.rect.expand(1.0).contains_rect(&part)))
+    }
+}
+impl PrimKind {
+    /// Whether all of it can be seen within `r`.
+    fn lies_in(&self, r: &Rect) -> bool {
+        let free = matches!(self, PrimKind::Shadow { .. } | PrimKind::Glass(_) | PrimKind::EdgeBlur { .. });
+        !free && r.contains_rect(&self.bounds())
+    }
+    fn bounds(&self) -> Rect {
+        match self {
+            PrimKind::Fill { rect, .. }
+            | PrimKind::Stroke { rect, .. }
+            | PrimKind::Shadow { rect, .. }
+            | PrimKind::Mesh { rect, .. }
+            | PrimKind::Icon { rect, .. }
+            | PrimKind::Image { rect, .. }
+            | PrimKind::EdgeBlur { rect, .. } => *rect,
+            PrimKind::Glass(g) => g.bounds(),
+            PrimKind::Arc { center, radius, width, .. } => {
+                Rect::from_center_size(*center, Size::square((radius + width) * 2.0))
+            }
+            PrimKind::Line { a, b, width, .. } => Rect::from_points(*a, *b).expand(*width / 2.0),
+            PrimKind::Text { layout, origin, scale, .. } => {
+                rect(origin.x, origin.y, layout.size().w * scale, layout.size().h * scale)
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Transform {
     scale: f32,
@@ -625,9 +718,11 @@ impl Before {
 }
 
 impl Scene {
+    /// An empty scene.
     pub fn new() -> Self {
         Self::default()
     }
+    /// Removes everything, but keeps the memory for the next frame.
     pub fn clear(&mut self) {
         self.prims.clear();
         self.clips.clear();
@@ -637,9 +732,11 @@ impl Scene {
         self.before = None;
         self.extent = Extent::default();
     }
+    /// How many things are in the scene.
     pub fn len(&self) -> usize {
         self.prims.len()
     }
+    /// Whether there is nothing to draw.
     pub fn is_empty(&self) -> bool {
         self.prims.is_empty()
     }
@@ -747,6 +844,7 @@ impl Scene {
         let all = Clip::new(new.rect);
         self.clips.push(self.clips.last().unwrap_or(&all).within(new));
     }
+    /// Ends the innermost [`push_clip`](Scene::push_clip).
     pub fn pop_clip(&mut self) {
         self.clips.pop();
     }
@@ -767,6 +865,8 @@ impl Scene {
         let ((glass, rest), o) = (self.both_opacities(), o.clamp(0.0, 1.0));
         self.opacities.push((glass * o, rest * ((o - 0.3) / 0.7).max(0.0)));
     }
+    /// Ends the innermost [`push_opacity`](Scene::push_opacity) or
+    /// [`push_appearance`](Scene::push_appearance).
     pub fn pop_opacity(&mut self) {
         self.opacities.pop();
     }
@@ -780,10 +880,12 @@ impl Scene {
         let local = anchor * (1.0 - scale) + offset;
         self.transforms.push(Transform { scale: t.scale * scale, offset: t.p(local) });
     }
+    /// Ends the innermost [`push_transform`](Scene::push_transform).
     pub fn pop_transform(&mut self) {
         self.transforms.pop();
     }
 
+    /// Draws a filled shape. Colours and gradients both work as `paint`.
     pub fn fill(&mut self, r: Rect, radii: impl Into<Corners>, paint: impl Into<Paint>) {
         let t = self.t();
         let (r, paint) = (t.r(self.mr(r)), self.paint(paint.into()));
@@ -877,6 +979,7 @@ impl Scene {
             self.push(r.expand(2.0), PrimKind::Icon { data, rect: r, rest, color });
         }
     }
+    /// Draws a picture into `r`.
     pub fn image(&mut self, image: &Image, r: Rect, radii: impl Into<Corners>, mode: ContentMode) {
         let t = self.t();
         let mut r = t.r(self.mr(r));
@@ -928,6 +1031,81 @@ impl Scene {
             self.push(r, PrimKind::EdgeBlur { rect: r, edge, sigma: blur * t.scale, tint });
         }
     }
+    /// Splits it into the glass that it starts with, if any, and what lies on that.
+    pub fn take_glass(&mut self) -> Option<(Glass, Scene)> {
+        let Prim { kind: PrimKind::Glass(g), opacity, .. } = self.prims.first()? else { return None };
+        let glass = Glass { opacity: g.opacity * opacity, ..g.clone() };
+        Some((glass, Scene { prims: self.prims.drain(..).skip(1).collect(), ..Scene::default() }))
+    }
+    /// Takes out a body of glass and what is on it, to draw them elsewhere with
+    /// [`glass`](Scene::glass) and [`picture`](Scene::picture). It is the glass that `items`,
+    /// counted by [`len`](Scene::len), start with, or else the one that they lie on at `part`,
+    /// without its neighbours. Does nothing if some of it is hidden, or if it could not flow
+    /// into `other` because that has another colour or covers it.
+    pub fn lift(&mut self, items: std::ops::Range<usize>, part: Rect, other: &Glass) -> Option<(Glass, Scene)> {
+        let own = matches!(self.prims.get(items.start)?.kind, PrimKind::Glass(_));
+        let at = if own { items.start } else { self.prims[..items.start].iter().rposition(|p| p.holds_glass(part))? };
+        let Prim { kind: PrimKind::Glass(g), clip, opacity } = &self.prims[at] else { return None };
+        let i = g.shapes.iter().position(|s| own || s.rect.expand(1.0).contains_rect(&part))?;
+        let body = g.shapes[i];
+        let near = |s: &GlassShape| s.rect.expand(g.merge).intersects(&body.rect);
+        if clip.is_some_and(|c| !c.holds(&body.rect))
+            || other.bounds().intersects(&body.rect)
+            || !g.style.tint.resembles(other.style.tint)
+            || g.shapes.iter().enumerate().any(|(n, s)| n != i && near(s))
+        {
+            return None;
+        }
+        let taken: Vec<usize> = if own && g.shapes.len() == 1 {
+            (at + 1..items.end).collect()
+        } else {
+            let on = |k: &usize| self.prims[*k].kind.lies_in(&body.rect.expand(1.0));
+            (at + 1..self.prims.len()).filter(on).collect()
+        };
+        let glass = Glass { shapes: vec![body], opacity: g.opacity * opacity, ..g.clone() };
+        // What is left keeps its number.
+        let rest = taken.into_iter().map(|k| std::mem::replace(&mut self.prims[k], Prim::NOTHING)).collect();
+        match &mut self.prims[at].kind {
+            PrimKind::Glass(g) if g.shapes.len() > 1 => drop(g.shapes.remove(i)),
+            _ => self.prims[at] = Prim::NOTHING,
+        }
+        Some((glass, Scene { prims: rest, ..Scene::default() }))
+    }
+    /// A copy of `items`, counted by [`len`](Scene::len), as they are in the window.
+    pub fn part(&self, items: std::ops::Range<usize>) -> Scene {
+        Scene { prims: self.prims[items].to_vec(), ..Scene::default() }
+    }
+    /// Takes out `items`, counted by [`len`](Scene::len), each as a scene of its own, to draw
+    /// them elsewhere with [`picture`](Scene::picture).
+    pub fn take(&mut self, items: std::ops::Range<usize>) -> Vec<Scene> {
+        // What is left keeps its number.
+        let taken = self.prims[items].iter_mut().map(|p| std::mem::replace(p, Prim::NOTHING));
+        let alone = |p| Scene { prims: vec![p], ..Scene::default() };
+        taken.filter(|p| p.opacity > 0.0).map(alone).collect()
+    }
+    /// Adds what is in `other` exactly as it is there.
+    pub fn append(&mut self, mut other: Scene) {
+        self.prims.append(&mut other.prims);
+    }
+    /// Whether both start with the same text or icon in the same colour, wherever it is.
+    pub fn starts_like(&self, other: &Scene) -> bool {
+        let (Some(a), Some(b)) = (self.prims.first(), other.prims.first()) else { return false };
+        a.opacity == b.opacity
+            && match (&a.kind, &b.kind) {
+                (PrimKind::Text { layout: a, color: x, .. }, PrimKind::Text { layout: b, color: y, .. }) => {
+                    x == y && a.looks_like(b)
+                }
+                (PrimKind::Icon { data: a, color: x, .. }, PrimKind::Icon { data: b, color: y, .. }) => {
+                    a == b && x == y
+                }
+                _ => false,
+            }
+    }
+    /// The smallest rectangle around everything in it.
+    pub fn bounds(&self) -> Rect {
+        let all = self.prims.iter().map(|p| p.kind.bounds());
+        all.reduce(|a, b| a.union(&b)).unwrap_or(Rect::ZERO)
+    }
     /// Draws everything in `other` as one picture, scaled around `anchor` and then moved by
     /// `offset`, all in window coordinates. For what has to be seen in a place, or for longer,
     /// than the views it was made from.
@@ -942,6 +1120,11 @@ impl Scene {
                 for r in c.rounds.iter_mut().filter(|r| r.radius > 0.0) {
                     *r = Round { rect: t.r(r.rect), radius: r.radius * scale };
                 }
+            }
+            if let Some(outer) = self.clips.last() {
+                let inner = p.clip.unwrap_or_else(|| Clip::new(outer.rect));
+                let all = outer.rounds().chain(inner.rounds()).fold(Clip::new(outer.rect), |c, r| c.within(*r));
+                p.clip = Some(all.within(Round { rect: inner.rect, radius: 0.0 }));
             }
             let (glass, rest) = self.both_opacities();
             p.opacity *= if matches!(p.kind, PrimKind::Glass(_)) { glass } else { rest };
@@ -994,15 +1177,23 @@ impl Scene {
                     ("icon", data.path.as_str().as_ptr() as usize as u64, *rect, 0.0, *color)
                 }
                 PrimKind::Image { image, rect, radii, .. } => ("image", image.0.id, *rect, radii.tl, Color::BLACK),
-                PrimKind::Glass(g) => {
-                    let first = &g.shapes[0];
-                    ("glass", g.shapes.len() as u64, g.bounds(), first.radii.tl, Color::BLACK.fade(g.opacity))
-                }
+                PrimKind::Glass(g) => ("glass", 0, g.bounds(), g.shapes[0].radii.tl, Color::BLACK.fade(g.opacity)),
                 PrimKind::EdgeBlur { rect, tint, .. } => ("blur", 0, *rect, 0.0, *tint),
             };
             Drawn { kind, id, rect, radius, alpha: color.a * p.opacity, color, clip: p.clip.map(|c| c.rect) }
         };
-        self.prims.iter().map(one).collect()
+        let mut all = Vec::with_capacity(self.prims.len());
+        for p in &self.prims {
+            let d = one(p);
+            match &p.kind {
+                // Drops flow together and part without a visible change.
+                PrimKind::Glass(g) => {
+                    all.extend(g.shapes.iter().map(|s| Drawn { rect: s.rect, radius: s.radii.tl, ..d.clone() }))
+                }
+                _ => all.push(d),
+            }
+        }
+        all
     }
 }
 
@@ -1032,6 +1223,71 @@ mod tests {
         draw(&mut direct);
         let all = |s: &Scene| s.prims.iter().map(|p| format!("{p:?}")).collect::<Vec<_>>();
         assert_eq!((picture.len(), all(&picture)), (7, all(&direct)));
+    }
+
+    #[test]
+    fn parts_can_be_taken_out_and_put_back() {
+        let mut s = Scene::new();
+        s.fill(rect(0.0, 0.0, 50.0, 50.0), 0.0, Color::BLACK);
+        s.push_opacity(0.5);
+        let plus = Icon { name: "plus", path: "M5 12h14M12 5v14", view_box: 24 };
+        let icon = |s: &mut Scene, x: f32, c| s.icon(plus, rect(x, 0.0, 20.0, 20.0), 2.0, c);
+        icon(&mut s, 0.0, Color::BLACK);
+        icon(&mut s, 30.0, Color::BLACK);
+        icon(&mut s, 30.0, Color::WHITE);
+        let before = s.drawn();
+        let mut parts = s.take(1..4);
+        assert_eq!((s.len(), parts.len()), (4, 3));
+        assert!(s.drawn()[1..].iter().all(|d| d.alpha == 0.0));
+        assert!(parts[0].starts_like(&parts[1]) && !parts[1].starts_like(&parts[2]));
+        assert_eq!(parts[1].bounds(), rect(30.0, 0.0, 20.0, 20.0));
+        parts.drain(..).for_each(|p| s.append(p));
+        assert_eq!(s.drawn()[4..], before[1..]);
+    }
+
+    #[test]
+    fn a_picture_stays_within_the_clip_around_it() {
+        let mut inner = Scene::new();
+        inner.fill(rect(0.0, 0.0, 50.0, 50.0), 0.0, Color::BLACK);
+        inner.push_clip(rect(10.0, 10.0, 60.0, 60.0), 0.0);
+        inner.fill(rect(0.0, 0.0, 50.0, 50.0), 0.0, Color::BLACK);
+        let mut s = Scene::new();
+        s.push_clip(rect(0.0, 0.0, 40.0, 40.0), 8.0);
+        s.picture(&inner, 1.0, Point::ZERO, Point::ZERO);
+        let clips: Vec<_> = s.prims.iter().map(|p| p.clip.unwrap().rect).collect();
+        assert_eq!(clips, [rect(0.0, 0.0, 40.0, 40.0), rect(10.0, 10.0, 30.0, 30.0)]);
+        assert_eq!(s.prims[0].clip.unwrap().rounds().next().unwrap().radius, 8.0);
+    }
+
+    #[test]
+    fn glass_is_lifted_with_what_is_on_it() {
+        let (r, next) = (rect(0.0, 0.0, 40.0, 40.0), rect(60.0, 0.0, 90.0, 40.0));
+        let on = rect(100.0, 5.0, 30.0, 30.0);
+        let far = Glass::new(rect(500.0, 0.0, 9.0, 9.0), 0.0, GlassStyle::LIGHT);
+        let draw = || {
+            let mut s = Scene::new();
+            let shape = |rect| GlassShape { rect, radii: Corners::all(9.0) };
+            s.fill(rect(0.0, 0.0, 200.0, 200.0), 0.0, Color::BLACK);
+            s.glass(Glass::merged(vec![shape(r), shape(next)], 10.0, GlassStyle::LIGHT));
+            s.fill(rect(65.0, 5.0, 30.0, 30.0), 2.0, Color::WHITE);
+            s.fill(on, 3.0, Color::WHITE);
+            s.fill(r, 4.0, Color::WHITE);
+            s
+        };
+        // Of two bodies only the one that the item lies on, and all that is on that.
+        let mut s = draw();
+        let (glass, rest) = s.lift(3..4, on, &far).unwrap();
+        assert_eq!((glass.shapes[0].rect, glass.shapes.len()), (next, 1));
+        assert_eq!(rest.drawn().iter().map(|d| d.radius).collect::<Vec<_>>(), [2.0, 3.0]);
+        let left: Vec<_> = s.drawn().iter().map(|d| (d.rect.w, d.alpha)).collect();
+        assert_eq!(left, [(200.0, 1.0), (40.0, 1.0), (0.0, 0.0), (0.0, 0.0), (40.0, 1.0)]);
+        let red = Glass { style: GlassStyle::LIGHT.tinted(Color::rgb(1.0, 0.0, 0.0), 0.9), ..far.clone() };
+        assert!(draw().lift(3..4, on, &red).is_none(), "it would change its colour");
+        assert!(draw().lift(3..4, on, &Glass::new(on, 0.0, GlassStyle::LIGHT)).is_none(), "it is covered");
+        assert!(draw().lift(0..1, on, &far).is_none(), "there is no glass beneath");
+        s.push_clip(rect(0.0, 0.0, 20.0, 40.0), 0.0);
+        s.glass(Glass::new(r, 9.0, GlassStyle::LIGHT));
+        assert!(s.lift(5..6, r, &far).is_none(), "a part of it is hidden");
     }
 
     #[test]

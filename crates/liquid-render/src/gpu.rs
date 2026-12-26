@@ -25,10 +25,14 @@ const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const LEVELS: u32 = 6;
 const RIM_LEVELS: u32 = 2;
 
+/// Why nothing can be drawn. Each comes with what the driver said.
 #[derive(Debug)]
 pub enum GpuError {
+    /// There is no graphics card or software in its place that can be used.
     NoAdapter(String),
+    /// There is one, but it could not be opened.
     NoDevice(String),
+    /// It cannot draw to this window.
     Surface(String),
 }
 impl std::fmt::Display for GpuError {
@@ -42,7 +46,9 @@ impl std::fmt::Display for GpuError {
 }
 impl std::error::Error for GpuError {}
 
-/// The graphics device, shared by all windows. Cloning is cheap.
+/// The graphics device, shared by all windows. Cloning is cheap. The fields are called as in
+/// [`wgpu`].
+#[allow(missing_docs)]
 #[derive(Clone)]
 pub struct Gpu {
     pub instance: wgpu::Instance,
@@ -235,15 +241,20 @@ struct Past {
 /// Pixels read back from the GPU: tightly packed, premultiplied RGBA.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pixels {
+    /// Width in device pixels.
     pub width: u32,
+    /// Height in device pixels.
     pub height: u32,
+    /// The rows from top to bottom, four bytes for each pixel.
     pub data: Vec<u8>,
 }
 impl Pixels {
+    /// Red, green, blue and alpha of one pixel.
     pub fn get(&self, x: u32, y: u32) -> [u8; 4] {
         let i = ((y * self.width + x) * 4) as usize;
         self.data[i..i + 4].try_into().unwrap_or_default()
     }
+    /// Writes the pixels to a PNG file.
     pub fn save_png(&self, path: impl AsRef<std::path::Path>) -> Result<(), image::ImageError> {
         if let Some(dir) = path.as_ref().parent() {
             std::fs::create_dir_all(dir).map_err(image::ImageError::IoError)?;
@@ -297,6 +308,7 @@ struct ShadowData {
 }
 
 impl WindowSurface {
+    /// Prepares a window for drawing. Its size is in device pixels.
     pub fn new(
         gpu: &Gpu,
         renderer: &Renderer,
@@ -348,6 +360,7 @@ impl WindowSurface {
             kept: false,
         })
     }
+    /// Follows the size of the window, in device pixels.
     pub fn resize(&mut self, width: u32, height: u32) {
         let (width, height) = (width.min(self.max), height.min(self.max));
         if width > 0 && height > 0 && (width, height) != (self.config.width, self.config.height) {
@@ -697,6 +710,7 @@ struct Look {
 }
 
 impl Renderer {
+    /// Compiles the shaders and creates empty caches.
     pub fn new(gpu: &Gpu) -> Self {
         let device = &gpu.device;
         let pipes = gpu.pipes();
@@ -739,6 +753,7 @@ impl Renderer {
             gpu: gpu.clone(),
         }
     }
+    /// The device it draws with.
     pub fn gpu(&self) -> &Gpu {
         &self.gpu
     }
@@ -1376,6 +1391,7 @@ impl Renderer {
             PrimKind::Glass(gl) => {
                 let (s, cover) = gl.style.emerging(gl.opacity * p.opacity);
                 let first = f.shapes.len() as u32;
+                let (center, magnify) = (gl.bounds().center(), gl.magnify.max(0.1));
                 f.shapes.extend(gl.shapes.iter().map(|s| {
                     let c = s.rect.center();
                     ShapeData {
@@ -1392,6 +1408,7 @@ impl Renderer {
                     b: [s.saturation, s.adapt, s.rim, s.edge],
                     c: [(s.shadow_blur * k).max(0.5), s.shadow_y * k, gl.merge * k, cover],
                     d: glow,
+                    f: [center.x * k, center.y * k, 1.0 / magnify, 0.0],
                     // Light glass still needs some to smooth what its rim squeezes together.
                     e: [first, gl.shapes.len() as u32, 0, (lod(s.blur * k).ceil() as u32).max(RIM_LEVELS)],
                     ..Zeroable::zeroed()
@@ -1423,14 +1440,17 @@ impl Renderer {
         let own = if edge { px(body) } else { px(body.expand(shadow + merge + 1.0)).expand(1.0) };
         let bounds = own.intersect(&clip.rect.expand(1.0));
         let seen = p.clip.map_or(body.expand(merge), |c| body.expand(merge).intersect(&c.rect));
-        // Refraction only ever looks inwards, so just the blur reaches outside.
-        let reach = px(seen).expand((blur * 3.0 + 2.0) * k).intersect(&window);
+        // Refraction only ever looks inwards, so just the blur reaches outside, and a lens that
+        // makes things smaller.
+        let less = if let PrimKind::Glass(g) = &p.kind { (1.0 / g.magnify.max(0.1) - 1.0).max(0.0) / 2.0 } else { 0.0 };
+        let wide = seen.expand_xy(body.w * less, body.h * less);
+        let reach = px(wide).expand((blur * 3.0 + 2.0) * k).intersect(&window);
         let mut backdrop = None;
         if let Some(c) = f.flat(&reach, clear) {
             data.a[0] = -1.0;
             data.flat = c;
         } else if !reach.is_empty() {
-            let core = body.expand(merge + blur);
+            let core = body.expand(merge + blur).expand_xy(body.w * less, body.h * less);
             let core = px(p.clip.map_or(core, |c| core.intersect(&c.rect)));
             // Align to blur texels so that partly covered ones are never sampled.
             let a = 32.0;
@@ -1601,7 +1621,7 @@ impl Renderer {
         let near = is_near(scale);
         let raster = if near || scale == 1.0 { k } else { k * 2f32.powf((scale.log2() * 4.0).round() / 4.0) };
         let stretch = total / raster;
-        let still = (stretch - 1.0).abs() < 1.0e-4;
+        let still = !near && (stretch - 1.0).abs() < 1.0e-4;
         for line in layout.lines() {
             let m = line.metrics();
             let top = (origin.y + m.block_min_coord * scale) * k;
@@ -2042,6 +2062,36 @@ mod tests {
                 assert!((0..3).all(|c| p[c].abs_diff(q[c]) < 100), "{p:?} turns into {q:?} at {x}, scale {k}");
             }
         }
+    }
+
+    #[test]
+    fn a_lens_changes_the_size_of_what_is_behind_it() {
+        let mut r = Renderer::new(&Gpu::headless().unwrap());
+        for k in [1.0, 2.0] {
+            let mut width = |magnify: f32| {
+                let mut s = Scene::new();
+                s.fill(rect(90.0, 0.0, 20.0, 100.0), 0.0, Color::BLACK);
+                let clear = GlassStyle { blur: 0.0, tint: Color::TRANSPARENT, ..GlassStyle::CLEAR };
+                let lens = Glass::new(rect(40.0, 10.0, 120.0, 80.0), 20.0, clear);
+                s.glass(lens.magnify(magnify));
+                let p = r.render_to_image(&s, (200.0 * k) as u32, (100.0 * k) as u32, k, Color::WHITE).unwrap();
+                let row = (60.0 * k) as u32..(140.0 * k) as u32;
+                row.filter(|x| p.get(*x, p.height / 2)[0] < 128).count() as f32 / k
+            };
+            assert_eq!((width(1.0), width(1.5), width(0.5)), (20.0, 30.0, 10.0));
+        }
+    }
+
+    #[test]
+    fn a_lens_sees_what_is_around_it() {
+        // Only where its own edges end is there anything, which it brings into view.
+        let mut r = Renderer::new(&Gpu::headless().unwrap());
+        let mut s = Scene::new();
+        s.fill(rect(20.0, 0.0, 15.0, 100.0), 0.0, Color::BLACK);
+        let clear = GlassStyle { blur: 0.0, thickness: 0.0, tint: Color::TRANSPARENT, ..GlassStyle::CLEAR };
+        s.glass(Glass::new(rect(40.0, 10.0, 120.0, 80.0), 20.0, clear).magnify(0.5));
+        let p = r.render_to_image(&s, 200, 100, 1.0, Color::WHITE).unwrap();
+        assert!(p.get(64, 50)[0] < 20 && p.get(75, 50)[0] > 200);
     }
 
     #[test]

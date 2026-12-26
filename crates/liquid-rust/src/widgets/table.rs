@@ -19,11 +19,14 @@ const SIDE: f32 = 6.0;
 /// The column a table is sorted by.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct TableSort {
+    /// The index of the column, as it was when the table was created.
     pub column: usize,
+    /// Whether the largest come first.
     pub descending: bool,
 }
 
 /// One column of a [`table`]. Create one with [`table_column`].
+#[must_use]
 pub struct TableColumn<S: 'static> {
     /// Which of the app's columns it is, wherever the user has moved it.
     index: usize,
@@ -102,6 +105,7 @@ impl<S: 'static> TableColumn<S> {
 }
 
 /// Rows of cells below a header that stays in view. Create one with [`table`].
+#[must_use]
 pub struct Table<S: 'static> {
     columns: Rc<Vec<TableColumn<S>>>,
     list: LazyList<S>,
@@ -181,8 +185,8 @@ impl<S: 'static> Table<S> {
     }
     /// Runs `f` with a column's index and new width after the user has resized it, for
     /// apps that want to remember it.
-    pub fn on_resize(mut self, f: impl Fn(&mut S, (usize, f32), &mut Cx) + 'static) -> Self {
-        self.on_resize = Some(Rc::new(f));
+    pub fn on_resize(mut self, f: impl Fn(&mut S, usize, f32, &mut Cx) + 'static) -> Self {
+        self.on_resize = Some(Rc::new(move |s, (column, width), cx| f(s, column, width, cx)));
         self
     }
     /// Gives every other row a background, which helps the eye in wide tables.
@@ -416,7 +420,7 @@ impl<S: 'static> Widget<S> for TableBox<S> {
     type State = Rc<Widths>;
 
     fn env(&self, env: &mut Env) {
-        env.font.get_or_insert_with(|| env.theme.type_.callout.clone());
+        env.font.get_or_insert_with(|| env.theme.typography.callout.clone());
     }
     fn build(&mut self, st: &mut Rc<Widths>, cx: &mut BuildCx<S>) {
         let Some(mut list) = self.list.take() else { return };
@@ -750,7 +754,7 @@ fn paint_bar<S: 'static>(cx: &mut PaintCx<S>, r: Rect, amount: f32) {
 }
 
 fn title_style(theme: &crate::Theme) -> TextStyle {
-    TextStyle { weight: 600.0, size: 11.5, ..theme.type_.caption.clone() }
+    TextStyle { weight: 600.0, size: 11.5, ..theme.typography.caption.clone() }
 }
 /// Room for the arrow next to a title.
 const ARROW: f32 = 12.0;

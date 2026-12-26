@@ -26,6 +26,7 @@ const MIN_CONTENT: f32 = 240.0;
 const COMPACT: f32 = 640.0;
 
 /// A sidebar next to content. Create one with [`split_view`].
+#[must_use]
 pub struct SplitView<S: 'static> {
     sidebar: Panel<S>,
     inspector: Option<Panel<S>>,
@@ -329,7 +330,7 @@ impl<S: 'static> Widget<S> for SplitBox<S> {
             }
             let target = if s.open { 1.0 } else { 0.0 };
             if !s.dragged {
-                cx.animate(&mut s.shown, target, Spring::new(0.4, 1.0));
+                cx.animate(&mut s.shown, target, Spring::PAGE);
             }
             s.yields &= !s.shown.is_settled() && !s.open;
             let wish = if p.width.set.is_some() { p.width.value } else { s.width.unwrap_or(p.width.value) };
@@ -652,6 +653,7 @@ impl<S: 'static> Widget<S> for Grip<S> {
 // ---- sidebar -----------------------------------------------------------------
 
 /// A row of a [`sidebar`]. Create one with [`sidebar_item`].
+#[must_use]
 pub struct SidebarItem<T> {
     value: T,
     face: RowFace,
@@ -677,6 +679,7 @@ pub fn sidebar_item<T>(value: T, label: impl Into<String>) -> SidebarItem<T> {
     SidebarItem { value, face: RowFace { label: label.into(), icon: None, badge: None } }
 }
 impl<T> SidebarItem<T> {
+    /// An icon before the label.
     pub fn icon(mut self, i: Icon) -> Self {
         self.face.icon = Some(i);
         self
@@ -689,6 +692,7 @@ impl<T> SidebarItem<T> {
 }
 
 /// Rows under a heading. Create one with [`sidebar_section`].
+#[must_use]
 pub struct SidebarSection<T> {
     title: String,
     items: Vec<SidebarItem<T>>,
@@ -712,6 +716,7 @@ pub fn sidebar_section<T>(
 }
 
 /// A list of places to go. Create one with [`sidebar`].
+#[must_use]
 pub struct Sidebar<S: 'static, T> {
     sections: Vec<SidebarSection<T>>,
     selection: Binding<S, T>,
@@ -891,7 +896,7 @@ impl<S: 'static> Widget<S> for Row<S> {
         cx.scene.fill(r, radius, fill);
 
         let fade = if env.disabled { 0.45 } else { 1.0 };
-        let font = env.theme.type_.body.clone().size(env.size.font_size());
+        let font = env.theme.typography.body.clone().size(env.size.font_size());
         let font = font.weight(if self.selected { 600.0 } else { 450.0 });
         let middle = r.center().y;
         let mut left = r.x + 10.0;
@@ -902,7 +907,7 @@ impl<S: 'static> Widget<S> for Row<S> {
             left += s + 9.0;
         }
         if let Some(b) = &self.face.badge {
-            let style = env.theme.type_.footnote.clone().weight(500.0).tabular();
+            let style = env.theme.typography.footnote.clone().weight(500.0).tabular();
             let l = cx.text(b, &style, TextOptions::single_line(r.w * 0.4));
             right -= l.size().w;
             cx.scene.text(&l, pt(right, middle - l.size().h / 2.0), colors.secondary_label.fade(fade));

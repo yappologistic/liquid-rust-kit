@@ -80,6 +80,7 @@ impl<S: 'static> Widget<S> for Presenter<S> {
 
 /// What [`View::sheet`] shows. An [`El`] can be used where one is expected; wrap views
 /// with [`sheet`] to change how they are presented.
+#[must_use]
 pub struct Sheet<S: 'static> {
     content: El<S>,
     title: Option<String>,
@@ -417,6 +418,7 @@ impl SheetPanel {
 
 /// What [`View::popover`] shows. An [`El`] can be used where one is expected; wrap views
 /// with [`popover`] to change how they are presented.
+#[must_use]
 pub struct Popover<S: 'static> {
     content: El<S>,
     side: Edge,
@@ -540,6 +542,7 @@ enum DialogRole {
 
 /// A question with a few buttons, for [`View::alert`] and [`View::action_sheet`].
 /// Create one with [`dialog`].
+#[must_use]
 pub struct Dialog<S: 'static> {
     title: String,
     message: String,
@@ -565,10 +568,12 @@ pub fn dialog<S: 'static>(title: impl Into<String>) -> Dialog<S> {
     Dialog { title: title.into(), message: String::new(), icon: None, content: None, buttons: Vec::new() }
 }
 impl<S: 'static> Dialog<S> {
+    /// Smaller text below the title.
     pub fn message(mut self, m: impl Into<String>) -> Self {
         self.message = m.into();
         self
     }
+    /// An icon above the title.
     pub fn icon(mut self, i: Icon) -> Self {
         self.icon = Some(i);
         self
@@ -582,6 +587,7 @@ impl<S: 'static> Dialog<S> {
         self.buttons.push((l.into(), role, a));
         self
     }
+    /// A button that runs `f`.
     pub fn action(self, label: impl Into<String>, f: impl Fn(&mut S, &mut Cx) + 'static) -> Self {
         self.button(label, DialogRole::Normal, Some(Rc::new(f)))
     }
@@ -874,7 +880,7 @@ struct Tip {
 impl_view!(Tip);
 impl Tip {
     fn font(env: &Env) -> TextStyle {
-        env.theme.type_.footnote.clone().weight(450.0)
+        env.theme.typography.footnote.clone().weight(450.0)
     }
     fn options(wrap: f32) -> TextOptions {
         TextOptions { balance: true, ..TextOptions::width(wrap) }

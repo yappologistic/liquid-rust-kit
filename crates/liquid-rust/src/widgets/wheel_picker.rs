@@ -20,6 +20,7 @@ const MAGNIFY: f32 = 1.12;
 const FRICTION: f32 = 3.4;
 
 /// Picks one of several options by turning a drum. Create one with [`wheel_picker`].
+#[must_use]
 pub struct WheelPicker<S: 'static> {
     count: usize,
     text: Rc<dyn Fn(usize) -> String>,
@@ -106,6 +107,7 @@ impl<S: 'static> View<S> for WheelPicker<S> {
 }
 
 /// Several drums that share one lens. Create one with [`wheel_group`].
+#[must_use]
 pub struct WheelGroup<S: 'static> {
     wheels: Vec<WheelPicker<S>>,
     rows: usize,
@@ -215,8 +217,6 @@ enum Motion {
     Glide(Animated<f32>),
 }
 
-/// Brings a row to the middle.
-const GLIDE: Spring = Spring::new(0.36, 0.92);
 /// How many rows a drum can be turned beyond its ends.
 const BEYOND: f32 = 2.0;
 
@@ -244,7 +244,7 @@ struct Wheel<S: 'static> {
 
 impl<S: 'static> Wheel<S> {
     fn font(&self, env: &crate::Env) -> TextStyle {
-        env.theme.type_.body.clone().size(env.size.font_size() * 1.2).weight(450.0).tabular()
+        env.theme.typography.body.clone().size(env.size.font_size() * 1.2).weight(450.0).tabular()
     }
     fn max(&self) -> f32 {
         self.w.count.saturating_sub(1) as f32
@@ -454,7 +454,7 @@ impl<S: 'static> Wheel<S> {
                     self.glide(st, to);
                     if let Motion::Glide(a) = &mut st.motion {
                         a.begin_at(now - (dt - until).max(0.0) as f64);
-                        st.pos = cx.animate(a, to, GLIDE);
+                        st.pos = cx.animate(a, to, Spring::SMOOTH);
                     }
                 }
                 st.last = now;
@@ -462,7 +462,7 @@ impl<S: 'static> Wheel<S> {
             }
             Motion::Glide(a) => {
                 let to = a.target().unwrap_or(st.pos);
-                st.pos = cx.animate(a, to, GLIDE);
+                st.pos = cx.animate(a, to, Spring::SMOOTH);
                 if a.is_settled() {
                     // Turning on and on must not wear out the precision.
                     st.pos = if self.w.looping { to.rem_euclid(self.w.count as f32) } else { to };
@@ -656,6 +656,7 @@ impl<S: 'static> Widget<S> for Wheel<S> {
 }
 
 /// Picks a time of day with drums. Create one with [`time_wheel`].
+#[must_use]
 pub struct TimeWheel<S: 'static> {
     value: Binding<S, Time>,
     locale: Rc<DateLocale>,
@@ -768,6 +769,7 @@ impl<S: 'static> View<S> for TimeWheel<S> {
 }
 
 /// Picks a length of time with drums. Create one with [`duration_wheel`].
+#[must_use]
 pub struct DurationWheel<S: 'static> {
     value: Binding<S, Duration>,
     max_hours: usize,

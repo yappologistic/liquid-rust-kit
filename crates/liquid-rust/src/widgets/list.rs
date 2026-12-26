@@ -3,6 +3,7 @@
 
 use std::any::Any;
 use std::cell::Cell;
+use std::fmt;
 use std::hash::Hash;
 use std::ops::Range;
 use std::rc::Rc;
@@ -36,6 +37,7 @@ const RADIUS: f32 = 8.0;
 
 /// A scrolling list that only creates the rows on screen, so that it works just as well
 /// with a million rows as with ten. Create one with [`lazy_list`].
+#[must_use]
 pub struct LazyList<S: 'static> {
     pub(crate) count: usize,
     /// Runs before the first layout after a rebuild, for lists whose rows depend on
@@ -449,6 +451,7 @@ impl<S: 'static> LazyList<S> {
         self.fades = (top, bottom);
         self
     }
+    /// Hides the scroll bar. The list can still be scrolled.
     pub fn hide_indicators(mut self) -> Self {
         self.indicators = false;
         self
@@ -477,6 +480,11 @@ pub struct ListHandle(Rc<HandleState>);
 struct HandleState {
     request: Cell<Option<(usize, Goal)>>,
     visible: Cell<(usize, usize)>,
+}
+impl fmt::Debug for ListHandle {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.debug_struct("ListHandle").field("visible", &self.visible()).finish()
+    }
 }
 impl ListHandle {
     /// Scrolls just far enough to show row `i`.
@@ -524,6 +532,7 @@ impl SwipeColor {
 }
 
 /// Something to do with a row, revealed by swiping. See [`LazyList::swipe_actions`].
+#[must_use]
 pub struct SwipeAction<S: 'static> {
     label: String,
     icon: Icon,
@@ -558,6 +567,7 @@ impl<S: 'static> SwipeAction<S> {
         self.color = SwipeColor::Destructive;
         self
     }
+    /// Runs `f` when the action is chosen.
     pub fn on_press(mut self, f: impl Fn(&mut S, &mut Cx) + 'static) -> Self {
         self.action = Some(Rc::new(f));
         self
@@ -1163,7 +1173,7 @@ impl<S: 'static> ListBox<S> {
     fn paint_gone(&self, st: &mut ListState, cx: &mut PaintCx<S>, at: f64, x: f32) {
         let r = cx.bounds();
         for g in &mut st.gone {
-            let t = cx.fade(&mut g.fade, 0.0, Spring::new(0.22, 1.0));
+            let t = cx.fade(&mut g.fade, 0.0, Spring::FADE);
             let Some(el) = g.el.downcast_mut::<El<S>>().filter(|_| t > 0.0) else { continue };
             let y = cx.to_pixels((g.top - at) as f32 + self.list.inset.top);
             cx.scene.push_opacity(t);
@@ -1760,7 +1770,7 @@ impl<S: 'static> ListBox<S> {
     }
     fn paint_title(&self, cx: &mut PaintCx<S>, title: &str, x: f32, y: f32) {
         let r = cx.bounds();
-        let style = cx.theme().type_.subheadline.clone().weight(650.0);
+        let style = cx.theme().typography.subheadline.clone().weight(650.0);
         let t = cx.text(title, &style, TextOptions::single_line((r.w - x - 28.0).max(0.0)));
         let at = pt(r.x + x + 14.0, r.y + y + ((TITLE - t.size().h) / 2.0).round() + 2.0);
         cx.scene.text(&t, at, cx.theme().colors.secondary_label);
@@ -1835,7 +1845,7 @@ impl<S: 'static> ListBox<S> {
             let icon_y = b.center().y - if tall { 7.0 } else { 0.0 };
             cx.scene.icon(a.icon, Rect::from_center_size(pt(b.center().x, icon_y), Size::square(17.0)), 2.1, ink);
             if tall {
-                let style = cx.theme().type_.caption.clone().size(10.0);
+                let style = cx.theme().typography.caption.clone().size(10.0);
                 let t = cx.text(&a.label, &style, TextOptions::single_line(b.w - 8.0));
                 cx.scene.text(&t, pt(b.center().x - t.size().w / 2.0, icon_y + 10.0), ink);
             }
@@ -1938,7 +1948,7 @@ impl<S: 'static> Widget<S> for ListBox<S> {
                 if goal == Goal::Jump || far {
                     // Glide over the last bit only; nobody can follow more than that.
                     let short = if goal == Goal::Jump { 0.0 } else { view as f64 * (to - at).signum() };
-                    st.scroll.scroll_to(st.scroll.offset, true);
+                    st.scroll.jump_to(st.scroll.offset);
                     at = to - short;
                     fixed = if goal == Goal::Jump { (i, st.heights.top(i)) } else { anchor(st, at) };
                     st.step = 0.0;
@@ -1974,7 +1984,11 @@ impl<S: 'static> Widget<S> for ListBox<S> {
             // Rows on the way may have changed where the goal is.
             let to = self.goal_position(st, cx.app(), g, own.h) - (st.scroll.position() - st.scroll.offset.y as f64);
             let to = pt(st.scroll.offset.x, to as f32);
-            st.scroll.scroll_to(to, cx.theme().reduce_motion);
+            if cx.theme().reduce_motion {
+                st.scroll.jump_to(to)
+            } else {
+                st.scroll.scroll_to(to)
+            }
             st.gliding = true;
         }
         if let Some(old) = old {

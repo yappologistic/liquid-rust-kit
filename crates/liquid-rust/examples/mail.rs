@@ -347,8 +347,8 @@ fn settings(app: &Mail, cx: &ViewCx) -> El<Mail> {
         .label("Theme")
         .on_change(|_: &mut Mail, v, cx: &mut Cx| cx.set_appearance(v));
     column((
-        section("Appearance", form_row("Theme", look), "Changes apply right away."),
-        section("Writing", form_row("Signature", text_field(bind!(app.signature)).label("Signature").width(200.0)), ()),
+        section("Appearance", form_row("Theme", look)).footer("Changes apply right away."),
+        section("Writing", form_row("Signature", text_field(bind!(app.signature)).label("Signature").width(200.0))),
     ))
     .gap(24.0)
     .items(Align::Stretch)

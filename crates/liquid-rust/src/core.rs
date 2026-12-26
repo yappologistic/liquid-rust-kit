@@ -22,6 +22,7 @@ use crate::{
 pub struct Settings {
     /// `None` follows the system.
     pub appearance: Option<Appearance>,
+    /// The colour of prominent controls and of what is selected. `None` is blue.
     pub accent: Option<Color>,
     /// The languages in which the app has its own text, the one for everybody else first.
     /// Only English if there are none. See [`App::languages`](crate::App::languages).
@@ -38,8 +39,11 @@ pub struct Settings {
     /// [`Harness`](crate::Harness) leaves it alone, since a larger zoom is the same as a
     /// smaller window.
     pub zoom: Option<f32>,
+    /// Replaces movement with changes that are instant or fade.
     pub reduce_motion: bool,
+    /// Replaces glass with solid surfaces.
     pub reduce_transparency: bool,
+    /// Makes text and lines stand out more.
     pub increase_contrast: bool,
 }
 impl Settings {
@@ -53,11 +57,14 @@ impl Settings {
         if let Some(c) = self.accent {
             t = t.accent(c);
         }
-        t.accessibility(
-            self.reduce_motion || system.reduce_motion,
-            self.reduce_transparency || system.reduce_transparency,
-            self.increase_contrast || system.increase_contrast,
-        )
+        t.reduce_motion = self.reduce_motion || system.reduce_motion;
+        if self.reduce_transparency || system.reduce_transparency {
+            t = t.reduce_transparency();
+        }
+        if self.increase_contrast || system.increase_contrast {
+            t = t.increase_contrast();
+        }
+        t
     }
 }
 
@@ -75,7 +82,9 @@ pub struct Work {
     pub shaped: usize,
     /// How long the view function ran, and everything that belongs to it.
     pub building: Duration,
+    /// How long finding out sizes and places took.
     pub laying_out: Duration,
+    /// How long painting took, up to a finished [`Scene`](crate::Scene).
     pub painting: Duration,
 }
 
@@ -107,9 +116,13 @@ pub(crate) struct Wishes {
 /// Requests to whatever hosts the interface: the window shell or a test harness.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
+    /// Closes the window. See [`Cx::close_window`].
     CloseWindow,
+    /// Hides the window in the taskbar or Dock.
     Minimize,
+    /// Fills the screen, or goes back to the size before.
     ToggleMaximize,
+    /// Hides everything but the window, or goes back.
     ToggleFullscreen,
     /// Lets the user move the window; valid while the primary button is pressed.
     DragWindow,
@@ -117,10 +130,13 @@ pub enum Command {
     ShowWindowMenu,
     /// Lets the user resize the window from an edge or corner.
     ResizeWindow(Option<Edge>, Option<Edge>),
+    /// Changes what the title bar says.
     SetTitle(String),
     /// Opens, or brings to the front, a window registered with the app.
     OpenWindow(String),
+    /// Changes the settings of the app in all windows.
     Settings(Settings),
+    /// Ends the app.
     Quit,
 }
 
@@ -211,6 +227,8 @@ pub(crate) struct Core {
     pub thrown: f32,
     /// A sheet that can become higher, which it does before what is in it scrolls on.
     pub grows: Option<Id>,
+    /// Elements of which it has to be known what they draw, and which part of the scene that is.
+    pub marks: Vec<(Id, std::ops::Range<usize>)>,
     /// Focus rings that can be seen, and whether they were drawn in this frame.
     pub rings: Vec<(Id, Animated<f32>, bool)>,
     /// Element key that should receive focus after the next layout.
@@ -258,6 +276,8 @@ pub(crate) struct Core {
     pub last_press: f64,
     /// How long the event that is being handled may have waited for its turn.
     pub waited: f64,
+    /// Seconds within which a second click makes a double click.
+    pub double_click: f64,
     pub cursor: Cursor,
     pub commands: Vec<Command>,
     pub timers: Vec<Timer>,
@@ -320,6 +340,7 @@ impl Core {
             overlay_shown: 1.0,
             thrown: 0.0,
             grows: None,
+            marks: Vec::new(),
             rings: Vec::new(),
             focus_key: None,
             announcement: (0, String::new()),
@@ -348,6 +369,7 @@ impl Core {
             point_again: None,
             last_press: f64::NEG_INFINITY,
             waited: 0.0,
+            double_click: 0.4,
             cursor: Cursor::Default,
             commands: Vec::new(),
             timers: Vec::new(),
@@ -477,7 +499,7 @@ impl Core {
             None => return 0.0,
         };
         let mut a = std::mem::take(&mut self.rings[i].1);
-        let spring = if on { Spring::new(0.24, 1.0) } else { Spring::new(0.16, 1.0) };
+        let spring = if on { Spring::FADE } else { Spring::QUICK };
         self.frame |= self.animate(&mut a, on as u8 as f32, spring, reduce);
         let t = a.value();
         self.rings[i] = (id, a, on || t > 0.0);
@@ -633,9 +655,11 @@ impl Cx<'_> {
     pub fn open_window(&mut self, name: impl Into<String>) {
         self.command(Command::OpenWindow(name.into()));
     }
+    /// Changes what the title bar and the taskbar show for this window.
     pub fn set_title(&mut self, t: impl Into<String>) {
         self.command(Command::SetTitle(t.into()));
     }
+    /// What the app has chosen, on top of what the system says.
     pub fn settings(&self) -> &Settings {
         &self.core.settings
     }
@@ -651,11 +675,13 @@ impl Cx<'_> {
         }
     }
     /// Forces light or dark, or follows the system with `None`.
-    pub fn set_appearance(&mut self, a: Option<Appearance>) {
-        self.update_settings(|s| s.appearance = a);
+    pub fn set_appearance(&mut self, a: impl Into<Option<Appearance>>) {
+        self.update_settings(|s| s.appearance = a.into());
     }
-    pub fn set_accent(&mut self, c: Option<Color>) {
-        self.update_settings(|s| s.accent = c);
+    /// Changes the colour of prominent controls and of what is selected, or goes back to blue
+    /// with `None`.
+    pub fn set_accent(&mut self, c: impl Into<Option<Color>>) {
+        self.update_settings(|s| s.accent = c.into());
     }
     /// Draws everything larger or smaller, for commands such as "Zoom in". See
     /// [`Settings::zoom`](field@Settings::zoom).
@@ -681,12 +707,14 @@ impl Cx<'_> {
     ///         .el()
     /// }
     /// ```
-    pub fn set_language(&mut self, tag: Option<&str>) {
-        self.update_settings(|s| s.language = tag.map(str::to_owned));
+    pub fn set_language<'a>(&mut self, tag: impl Into<Option<&'a str>>) {
+        self.update_settings(|s| s.language = tag.into().map(str::to_owned));
     }
+    /// The text in the clipboard, if there is any.
     pub fn clipboard(&mut self) -> Option<String> {
         self.core.clipboard.get()
     }
+    /// Puts a text into the clipboard.
     pub fn set_clipboard(&mut self, t: impl Into<String>) {
         self.core.clipboard.set(t.into());
     }
@@ -791,6 +819,11 @@ impl<S> Clone for Proxy<S> {
         Proxy { tx: self.tx.clone(), wake: self.wake.clone() }
     }
 }
+impl<S> std::fmt::Debug for Proxy<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.debug_struct("Proxy").finish_non_exhaustive()
+    }
+}
 impl<S> Proxy<S> {
     pub(crate) fn new(wake: Arc<dyn Fn() + Send + Sync>) -> (Self, Receiver<Job<S>>) {
         let (tx, rx) = channel();
@@ -804,7 +837,9 @@ impl<S> Proxy<S> {
     }
 }
 
-/// Raw input from the host.
+/// Raw input from the host, for [`Harness::input`](crate::Harness::input). Positions are in
+/// window coordinates.
+#[allow(missing_docs)]
 #[derive(Clone, Debug)]
 pub enum Input {
     PointerMoved(crate::Point),
@@ -824,6 +859,8 @@ pub enum Input {
     FilesDropped(Vec<PathBuf>),
     Access(accesskit::ActionRequest),
 }
+/// What a finger does. `Cancel` means that the system has taken it over.
+#[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TouchPhase {
     Down,

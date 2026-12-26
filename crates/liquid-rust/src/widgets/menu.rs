@@ -18,6 +18,7 @@ use crate::{
 // ---- data model ----------------------------------------------------------------
 
 /// The contents of a menu. Create one with [`menu`]. Cloning is cheap.
+#[must_use]
 pub struct Menu<S: 'static> {
     pub(super) items: Rc<[MenuItem<S>]>,
 }
@@ -60,6 +61,7 @@ pub(super) enum Mark {
 
 /// One line of a [`Menu`]. Create one with [`menu_item`], [`menu_header`] or
 /// [`menu_separator`].
+#[must_use]
 pub struct MenuItem<S: 'static> {
     pub(super) kind: Kind,
     pub(super) label: String,
@@ -127,6 +129,7 @@ impl<S: 'static> MenuItem<S> {
         self.action = Some(Rc::new(f));
         self
     }
+    /// An icon before the label.
     pub fn icon(mut self, i: Icon) -> Self {
         self.icon = Some(i);
         self
@@ -157,6 +160,7 @@ impl<S: 'static> MenuItem<S> {
         self.destructive = true;
         self
     }
+    /// Pales the item and keeps it from being chosen, also with its shortcut.
     pub fn disabled(mut self, d: bool) -> Self {
         self.disabled = d;
         self
@@ -230,7 +234,7 @@ impl Metrics {
     }
 }
 pub(super) fn item_font(env: &Env) -> TextStyle {
-    env.theme.type_.body.clone().size(env.size.font_size()).weight(450.0)
+    env.theme.typography.body.clone().size(env.size.font_size()).weight(450.0)
 }
 
 /// Whether the pointer, going from `a` to `p`, is on its way to `target` next to it.
@@ -561,7 +565,7 @@ impl<S: 'static> Widget<S> for Panel<S> {
             st.since = Some(cx.now());
             if let Start::Row(i) = self.start {
                 st.link.active.set(Some(i));
-                st.scroll.scroll_to(pt(0.0, start - own.h / 2.0), true);
+                st.scroll.jump_to(pt(0.0, start - own.h / 2.0));
             }
         }
         self.place(st.scroll.offset.y, &m, |i, at| cx.place_child(i, at));
@@ -724,7 +728,7 @@ impl<S: 'static> Row<S> {
     }
     fn style(&self, env: &Env) -> TextStyle {
         match self.item().kind {
-            Kind::Header => env.theme.type_.caption.clone().size(env.size.font_size() - 2.5).weight(600.0),
+            Kind::Header => env.theme.typography.caption.clone().size(env.size.font_size() - 2.5).weight(600.0),
             _ => item_font(env),
         }
     }
@@ -905,6 +909,7 @@ impl<S: 'static> From<Button<S>> for MenuLabel<S> {
 }
 
 /// A button that opens a menu. Create one with [`menu_button`].
+#[must_use]
 pub struct MenuButton<S: 'static> {
     button: Button<S>,
     menu: Menu<S>,
@@ -930,6 +935,7 @@ pub fn menu_button<S: 'static>(label: impl Into<MenuLabel<S>>, menu: Menu<S>) ->
 impl_view!(MenuButton<S>);
 
 /// Press feedback of a control together with the menu it has open.
+#[doc(hidden)]
 #[derive(Default)]
 pub struct MenuButtonState {
     press: PressState,
@@ -1191,6 +1197,7 @@ fn title_key(l: &Rc<BarLink>, i: usize) -> u64 {
 }
 
 /// The menus of a window. Create one with [`menu_bar`].
+#[must_use]
 pub struct MenuBar<S: 'static> {
     menus: Vec<(String, Menu<S>)>,
 }
@@ -1216,6 +1223,7 @@ pub fn menu_bar<S: 'static, T: Into<String>>(menus: impl IntoIterator<Item = (T,
 }
 impl_view!(MenuBar<S>);
 
+#[doc(hidden)]
 #[derive(Default)]
 pub struct MenuBarState {
     link: Rc<BarLink>,

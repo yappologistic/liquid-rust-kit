@@ -24,24 +24,32 @@ pub enum FontFace {
     System,
     /// Inter on every platform, for pixel-identical output.
     Inter,
+    /// Letters of equal width, as for code: the usual one of the system.
     Mono,
+    /// Letters with serifs, as in books: the usual one of the system.
     Serif,
+    /// A font that is installed or was added by the app, by the name of its family.
     Named(Arc<str>),
 }
 
 /// Character style. Sizes are logical pixels.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextStyle {
+    /// The typeface.
     pub face: FontFace,
+    /// Height of the letters in logical pixels.
     pub size: f32,
     /// 100 to 900, any value in between works with variable fonts.
     pub weight: f32,
+    /// Slanted letters.
     pub italic: bool,
     /// Multiple of the font size.
     pub line_height: f32,
     /// Extra space between letters in logical pixels.
     pub tracking: f32,
+    /// A line below the text.
     pub underline: bool,
+    /// A line through the text.
     pub strikethrough: bool,
     /// Gives all digits the same width, for values that change in place.
     pub tabular: bool,
@@ -52,6 +60,7 @@ impl Default for TextStyle {
     }
 }
 impl TextStyle {
+    /// A style with this size and weight. 400 is regular and 700 is bold.
     pub const fn new(size: f32, weight: f32) -> Self {
         TextStyle {
             face: FontFace::System,
@@ -65,33 +74,41 @@ impl TextStyle {
             tabular: false,
         }
     }
+    /// The same style in another size.
     pub fn size(mut self, v: f32) -> Self {
         self.size = v;
         self
     }
+    /// The same style in another weight, from 100 to 900.
     pub fn weight(mut self, v: f32) -> Self {
         self.weight = v;
         self
     }
+    /// The same style with other distances between lines, as a multiple of the size.
     pub fn line_height(mut self, v: f32) -> Self {
         self.line_height = v;
         self
     }
+    /// The same style with more space between letters, or less if negative.
     pub fn tracking(mut self, v: f32) -> Self {
         self.tracking = v;
         self
     }
+    /// The same style in another typeface.
     pub fn face(mut self, v: FontFace) -> Self {
         self.face = v;
         self
     }
+    /// The same style in letters of equal width, as for code.
     pub fn mono(self) -> Self {
         self.face(FontFace::Mono)
     }
+    /// The same style with slanted letters.
     pub fn italic(mut self) -> Self {
         self.italic = true;
         self
     }
+    /// The same style with digits of equal width.
     pub fn tabular(mut self) -> Self {
         self.tabular = true;
         self
@@ -105,14 +122,17 @@ impl TextStyle {
     }
 }
 
+/// Where lines go when there is space left.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum TextAlign {
     /// Left, or right in a right-to-left interface.
     #[default]
     Start,
+    /// In the middle.
     Center,
     /// Right, or left in a right-to-left interface.
     End,
+    /// Lines reach both sides, except for the last one.
     Justify,
 }
 
@@ -121,6 +141,7 @@ pub enum TextAlign {
 pub struct TextOptions {
     /// Wraps at this width.
     pub max_width: Option<f32>,
+    /// Where lines go when there is space left.
     pub align: TextAlign,
     /// Cuts the text with an ellipsis after this many lines.
     pub max_lines: Option<usize>,
@@ -139,6 +160,7 @@ pub struct TextOptions {
     pub natural: bool,
 }
 impl TextOptions {
+    /// Text that wraps at this width.
     pub fn width(w: f32) -> Self {
         TextOptions { max_width: Some(w), ..Default::default() }
     }
@@ -157,7 +179,9 @@ pub struct TextBrush(pub Option<Color>);
 pub struct TextSpan {
     /// Byte range within the text.
     pub range: Range<usize>,
+    /// The style of this part, in place of that of the text.
     pub style: TextStyle,
+    /// The colour of this part, or `None` for that of the text.
     pub color: Option<Color>,
 }
 
@@ -173,18 +197,35 @@ impl TextLayout {
         let size = size(layout.width(), layout.height());
         TextLayout { layout, size, truncated: false }
     }
+    /// What `parley` made of the text, with every line and letter.
     pub fn parley(&self) -> &Layout<TextBrush> {
         &self.layout
     }
+    /// How much space the text takes.
     pub fn size(&self) -> Size {
         self.size
     }
+    /// How many lines there are after wrapping.
     pub fn line_count(&self) -> usize {
         self.layout.len()
     }
     /// Distance from the top to the first baseline.
     pub fn baseline(&self) -> f32 {
         self.layout.first_baseline().unwrap_or(0.0)
+    }
+    /// Whether it has the same letters in the same places.
+    pub(crate) fn looks_like(&self, other: &TextLayout) -> bool {
+        fn glyphs(l: &TextLayout) -> impl Iterator<Item = (u32, f32, f32)> + '_ {
+            l.layout
+                .lines()
+                .flat_map(|l| l.items())
+                .filter_map(|i| match i {
+                    parley::PositionedLayoutItem::GlyphRun(r) => Some(r),
+                    _ => None,
+                })
+                .flat_map(|r| r.positioned_glyphs().map(|g| (g.id, g.x, g.y)).collect::<Vec<_>>())
+        }
+        std::ptr::eq(self, other) || self.size == other.size && glyphs(self).eq(glyphs(other))
     }
     /// Whether text was cut off by [`TextOptions::max_lines`].
     pub fn is_truncated(&self) -> bool {
@@ -199,7 +240,9 @@ impl std::fmt::Debug for TextLayout {
 
 /// Fonts, shaping scratch space and the layout cache.
 pub struct TextSystem {
+    /// The fonts that `parley` knows.
     pub fonts: FontContext,
+    /// What `parley` keeps from one text to the next.
     pub layouts: LayoutContext<TextBrush>,
     /// How often glyphs had to be found for a text so far, which is what takes long.
     pub shaped: usize,
@@ -225,6 +268,7 @@ impl Default for TextSystem {
 }
 
 impl TextSystem {
+    /// Finds the fonts of the system and adds the bundled ones.
     pub fn new() -> Self {
         let mut fonts = FontContext::new();
         fonts.collection.register_fonts(parley::fontique::Blob::new(Arc::new(INTER)), None);
@@ -282,6 +326,7 @@ impl TextSystem {
             all.set_generic_families(GenericFamily::Emoji, fonts.into_iter());
         }
     }
+    /// The language set last, or `None` if there is none.
     pub fn language(&self) -> Option<parley::Language> {
         self.language
     }
@@ -361,6 +406,7 @@ impl TextSystem {
         v
     }
 
+    /// Lays out a text in one style. The same text with the same options comes from the cache.
     pub fn layout(&mut self, text: &str, style: &TextStyle, opts: TextOptions) -> Arc<TextLayout> {
         self.layout_rich(text, style, &[], opts)
     }

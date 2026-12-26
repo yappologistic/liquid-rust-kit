@@ -25,7 +25,7 @@ take a binding (`bind!(app.field)`), or a plain value together with `.on_change(
 | `icon(icons::HEART)`, `label(icon, text)` | `.size(..)`, `.weight(..)`, `.filled()`, `.color(..)` |
 | `text_field(value)`, `secure_field(..)`, `search_field(..)` | `.placeholder(..)`, `.on_submit(..)`, `.error(..)`, `.max_length(..)`, and `.suggestions(options)` for a combo box |
 | `text_editor(value)` | `.min_lines(..)`, `.max_lines(..)`, `.spans(..)` to style parts of it |
-| Both of them | `.selection(bind!(app.selected))` to know and change what is selected, which also scrolls there, and `.highlights(ranges)` |
+| `text_field` and `text_editor` | `.selection(bind!(app.selected))` to know and change what is selected, which also scrolls there, and `.highlights(ranges)` |
 
 ## Layout
 
@@ -53,7 +53,7 @@ unfolded. `memo(data, view)` does not make a view again until the data changes.
 
 | Component | Options worth knowing |
 | --- | --- |
-| `form(sections)`, `section(header, rows, footer)`, `form_row(label, control)` | Settings and other forms |
+| `form(sections)`, `section(title, rows)` with a `.footer(..)`, `form_row(label, control)` | Settings and other forms |
 | `list_row(title)` | `.subtitle(..)`, `.detail(..)`, `.icon_tile(..)`, `.chevron()`, `.trailing(..)` |
 | `lazy_list(count, row)` | `.selection(..)`, `.selection_by_key(..)`, `.section_title(..)`, `.on_reorder(..)`, `.swipe_actions(..)` with `swipe_action(icon, label)`, `.on_end_reached(..)`, `.starts_at_end()` for conversations, `.on_refresh(..)`, `.type_to_select(..)` |
 | `table(columns, count)`, `table_column(title, cell)` | `.sort(..)`, `.selection_by_key(..)`, `.row_menu(..)`, `.zebra()`, `.order(..)`, `.on_resize(..)`. Columns that sort need `.sortable()` |
@@ -109,7 +109,7 @@ removed, so that the same things stay selected. An `outline` always works like t
 | Component | Options worth knowing |
 | --- | --- |
 | `progress_bar(0.4)`, `indeterminate_bar()`, `spinner()`, `progress_ring(..)` | `.label(..)`, `.show_percent()` |
-| `gauge(value, range)`, `goal_rings(goals)` | `.colors(..)` |
+| `gauge(range, value)`, `goal_rings(goals)` | `.colors(..)` |
 | `bar_chart(values)`, `line_chart(values)` | `.series(names)`, `.stacked()`, `.area()`, `.colors(..)`, `.format(..)` |
 | `donut_chart(parts)`, `sparkline(values)` | `.format(..)`, `.colors(..)` |
 | `badge(3)`, `badge_dot()`, `chip(label)`, `kbd("cmd+k")` | `.over(view)`, `.on_remove(..)` |

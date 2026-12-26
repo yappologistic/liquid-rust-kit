@@ -10,6 +10,7 @@ use crate::{
 };
 
 /// Makes content scrollable. Create one with [`scroll`].
+#[must_use]
 pub struct Scroll<S: 'static> {
     child: El<S>,
     x: bool,
@@ -108,6 +109,7 @@ impl<S: 'static> Scroll<S> {
         self.label = l.into();
         self
     }
+    /// Hides the scroll bars. The content can still be scrolled.
     pub fn hide_indicators(mut self) -> Self {
         self.indicators = false;
         self
@@ -179,8 +181,6 @@ const LINE: f32 = 40.0;
 const STOP: f32 = 12.0;
 /// Repeated flicks do not get faster than this.
 const MAX_SPEED: f32 = 16_000.0;
-/// Returns content from beyond an end.
-const BOUNCE: Spring = Spring::new(0.42, 1.0);
 
 /// Lets one axis coast for `t` seconds, off the ends at 0 and `max` if it gets there.
 /// Returns whether it still moves. Time is split exactly where it meets an end, so that the
@@ -208,14 +208,14 @@ fn coast(off: &mut f32, v: &mut f32, max: f32, mut t: f32) -> bool {
         };
         let x = *off - end;
         // Pushed back hard, it passes the end and coasts on.
-        let w = std::f32::consts::TAU / BOUNCE.response;
+        let w = std::f32::consts::TAU / Spring::PAGE.response;
         let b = *v + w * x;
         let back = -x / b;
         if x != 0.0 && back > 0.0 && back < t {
             (*off, *v, t) = (end, b * (-w * back).exp(), t - back);
             continue;
         }
-        let (x, nv) = BOUNCE.step(x, *v, t);
+        let (x, nv) = Spring::PAGE.step(x, *v, t);
         if x.abs() < 0.1 && nv.abs() < 5.0 {
             *off = end;
             break;
@@ -259,8 +259,11 @@ impl Trace {
 /// Offsets grow as content moves up and to the left.
 #[derive(Default)]
 pub struct ScrollState {
+    /// The point of the content that is at the top left of the viewport.
     pub offset: Point,
+    /// The size of what is visible.
     pub viewport: Size,
+    /// The size of everything.
     pub content: Size,
     /// Height of the content above and below the part described by `content`.
     beyond: (f64, f64),
@@ -344,13 +347,16 @@ impl Lock {
 }
 
 impl ScrollState {
+    /// The largest offset, which shows the end of the content.
     pub fn max_offset(&self) -> Point {
         pt((self.content.w - self.viewport.w).max(0.0), (self.content.h - self.viewport.h).max(0.0))
     }
+    /// The offset closest to `p` that does not go beyond the content.
     pub fn clamp(&self, p: Point) -> Point {
         let m = self.max_offset();
         pt(p.x.clamp(0.0, m.x), p.y.clamp(0.0, m.y))
     }
+    /// Whether it scrolls by itself or is held.
     pub fn is_moving(&self) -> bool {
         self.glide.is_some() || self.flinging || self.held
     }
@@ -368,19 +374,22 @@ impl ScrollState {
     pub(crate) fn is_held(&self) -> bool {
         self.held
     }
-    /// Scrolls to `to`, smoothly unless `jump` is set.
-    pub fn scroll_to(&mut self, to: Point, jump: bool) {
+    /// Scrolls smoothly until `to` is at the top left.
+    pub fn scroll_to(&mut self, to: Point) {
         let to = self.clamp(to);
         self.flinging = false;
-        if jump {
-            self.offset = to;
-            self.glide = None;
-        } else if to != self.offset {
+        if to != self.offset {
             self.pace = 0.3;
             let mut a = self.glide.take().unwrap_or_else(|| Animated::new(self.offset));
             a.set_target(to);
             self.glide = Some(a);
         }
+    }
+    /// Shows `to` at the top left right away.
+    pub fn jump_to(&mut self, to: Point) {
+        self.offset = self.clamp(to);
+        self.flinging = false;
+        self.glide = None;
     }
     /// Scrolls by keyboard. `covered` is the space that bars take up. Returns whether there
     /// was anything to scroll; if not, it is up to an outer scrollable.
@@ -408,7 +417,7 @@ impl ScrollState {
         if to == self.offset && !self.is_moving() {
             return false;
         }
-        self.scroll_to(to, false);
+        self.scroll_to(to);
         true
     }
     /// Scrolls just far enough to show `r`, given in content coordinates.
@@ -426,7 +435,7 @@ impl ScrollState {
             axis(self.offset.x, self.viewport.w, r.x, r.right()),
             axis(self.offset.y, self.viewport.h, r.y, r.bottom()),
         );
-        self.scroll_to(to, false);
+        self.scroll_to(to);
     }
     /// Moves the position without disturbing motion or a gesture, because content above
     /// what is visible became `dy` taller.
@@ -499,7 +508,7 @@ impl ScrollState {
         }
         let to = self.glide.as_ref().and_then(Animated::target);
         if let Some(to) = to.filter(|to| self.clamp(*to) != *to) {
-            self.scroll_to(to, false);
+            self.scroll_to(to);
         }
         if !self.is_moving() {
             self.offset = self.clamp(self.offset);
@@ -642,7 +651,7 @@ impl ScrollState {
                     self.glide.take_if(|_| back);
                     return back;
                 }
-                self.scroll_to(to, false);
+                self.scroll_to(to);
                 // Trackpads that pretend to be a wheel send many small steps, which should
                 // stay close to the fingers.
                 let size = d.x.abs().max(d.y.abs());
@@ -751,7 +760,7 @@ impl ScrollState {
         // Some of what was visible stays, to read on.
         let page = if v { self.viewport.h - inset.vertical() } else { self.viewport.w - inset.horizontal() } * 0.9;
         let d = page.max(20.0) * side as f32;
-        self.scroll_to(to + if v { pt(0.0, d) } else { pt(d, 0.0) }, false);
+        self.scroll_to(to + if v { pt(0.0, d) } else { pt(d, 0.0) });
     }
     /// Blurs content within these distances of the top and bottom of `view`. Call after
     /// painting the content.
@@ -759,7 +768,8 @@ impl ScrollState {
         let end = self.max_offset().y as f64 + self.beyond.0 + self.beyond.1;
         let at = self.position().clamp(0.0, end);
         cx.core.scrolled(cx.node.id, view, (at - self.gap as f64).max(0.0), self.shifted - self.gap as f64);
-        let tint = cx.theme().colors.background.alpha(0.55);
+        let t = cx.theme();
+        let tint = t.colors.background.alpha(if t.reduce_transparency { 1.0 } else { 0.78 });
         // The blur grows with the distance scrolled, so nothing changes abruptly.
         let top = (self.offset.y / 24.0).clamp(0.0, 1.0);
         let bottom = ((self.max_offset().y - self.offset.y) / 24.0).clamp(0.0, 1.0);
@@ -790,7 +800,7 @@ impl ScrollState {
         if visible && !self.held && wide.is_none() {
             cx.wake_after(self.active_until - now + 0.01);
         }
-        let a = cx.fade(&mut self.bar_alpha, if visible { 1.0 } else { 0.0 }, Spring::new(0.25, 1.0));
+        let a = cx.fade(&mut self.bar_alpha, if visible { 1.0 } else { 0.0 }, Spring::FADE);
         for v in [true, false] {
             let k = cx.animate(&mut self.bar_width[!v as usize], (wide == Some(v)) as u8 as f32, Spring::QUICK);
             let width = BAR + (WIDE_BAR - BAR) * k;
@@ -1065,7 +1075,7 @@ mod tests {
     fn content_growing_above_does_not_disturb_a_glide() {
         let (mut a, mut b) = (st(), st());
         for s in [&mut a, &mut b] {
-            s.scroll_to(pt(0.0, 400.0), false);
+            s.scroll_to(pt(0.0, 400.0));
             s.tick(0.0);
             s.tick(0.05);
         }

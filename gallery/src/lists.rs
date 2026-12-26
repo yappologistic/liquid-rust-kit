@@ -95,8 +95,8 @@ fn settings(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
                 picker([(0, "Small"), (1, "Medium"), (2, "Large")], bind!(app.lists.size)).label("Text size"),
             ),
         ),
-        "Rows, separators and headers line up by themselves.",
-    );
+    )
+    .footer("Rows, separators and headers line up by themselves.");
     let places = section(
         "Places",
         (
@@ -112,7 +112,6 @@ fn settings(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
                 .chevron(),
             list_row("Documents").icon_tile(icons::FILE_TEXT, k.blue).detail("2 GB").chevron(),
         ),
-        "",
     );
     let more = disclosure(
         "Advanced",

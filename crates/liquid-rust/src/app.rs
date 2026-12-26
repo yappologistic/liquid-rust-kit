@@ -21,11 +21,11 @@ use winit::window::{Fullscreen, ResizeDirection, Window, WindowId};
 use crate::core::{Clipboard, Command, Cx, Input, Proxy, TouchPhase, mistake};
 use crate::event::{ImeEvent, Key, KeyEvent, Modifiers, PointerButton, WheelPhase};
 use crate::places::{Place, Places};
-use crate::ui::{Ui, ViewCx, ViewFn};
+use crate::ui::{self, Ui, ViewCx, ViewFn};
 use crate::wheel::{self, Strokes};
 use crate::{
-    Appearance, Color, Edge, El, Gpu, GpuError, Image, Point, Rect, Renderer, Settings, Size, SystemSettings,
-    TextSystem, WindowSurface, pt,
+    Appearance, Color, Edge, Gpu, GpuError, Image, Point, Rect, Renderer, Settings, Size, SystemSettings, TextSystem,
+    View, WindowSurface, pt,
 };
 use liquid_render::wgpu;
 
@@ -62,13 +62,17 @@ pub enum Backdrop {
 /// ```
 #[derive(Clone, Debug)]
 pub struct WindowOptions {
+    /// What the title bar and the taskbar show.
     pub title: String,
     /// In logical pixels, without the system's title bar. 960 by 640 unless you say so.
     pub size: Size,
     /// The user cannot make it smaller than this.
     pub min_size: Size,
+    /// Whether the user can change the size.
     pub resizable: bool,
+    /// Who draws the title bar.
     pub title_bar: TitleBar,
+    /// What shows through where the app draws nothing.
     pub backdrop: Backdrop,
 }
 impl Default for WindowOptions {
@@ -134,6 +138,7 @@ type Quit<S> = Box<dyn FnOnce(&mut S)>;
 /// .run()
 /// .unwrap();
 /// ```
+#[must_use = "the app starts with `.run()`"]
 pub struct App<S: 'static> {
     state: S,
     main: (ViewFn<S>, WindowOptions),
@@ -151,7 +156,9 @@ pub struct App<S: 'static> {
 pub enum AppError {
     /// The window system is not available.
     EventLoop(winit::error::EventLoopError),
+    /// A window could not be opened.
     Window(String),
+    /// Nothing can be drawn on this computer.
     Gpu(GpuError),
 }
 /// The same as `Display`, because this is what people see when `main` returns the error.
@@ -176,10 +183,11 @@ impl std::fmt::Display for AppError {
 impl std::error::Error for AppError {}
 
 impl<S: 'static> App<S> {
-    pub fn new(state: S, view: impl Fn(&S, &ViewCx) -> El<S> + 'static) -> Self {
+    /// An app with its state, and the function that describes the interface for it.
+    pub fn new<V: View<S>>(state: S, view: impl Fn(&S, &ViewCx) -> V + 'static) -> Self {
         App {
             state,
-            main: (Rc::new(view), WindowOptions::default()),
+            main: (ui::erase(view), WindowOptions::default()),
             others: HashMap::new(),
             settings: Settings::default(),
             identity: Identity::default(),
@@ -190,6 +198,7 @@ impl<S: 'static> App<S> {
             places: None,
         }
     }
+    /// What the title bar and the taskbar show.
     pub fn title(mut self, t: impl Into<String>) -> Self {
         self.main.1.title = t.into();
         self
@@ -206,10 +215,12 @@ impl<S: 'static> App<S> {
         self.identity.id = Some(id.into());
         self
     }
+    /// How large the window is at first, in logical pixels.
     pub fn size(mut self, w: f32, h: f32) -> Self {
         self.main.1.size = Size::new(w, h);
         self
     }
+    /// The user cannot make the window smaller than this.
     pub fn min_size(mut self, w: f32, h: f32) -> Self {
         self.main.1.min_size = Size::new(w, h);
         self
@@ -219,6 +230,7 @@ impl<S: 'static> App<S> {
         self.main.1.title_bar = TitleBar::Integrated;
         self
     }
+    /// What shows through where the app draws nothing, such as the blurred desktop.
     pub fn backdrop(mut self, b: Backdrop) -> Self {
         self.main.1.backdrop = b;
         self
@@ -242,19 +254,22 @@ impl<S: 'static> App<S> {
     /// App::new(Notes, view).window("settings", WindowOptions::default(), settings)
     /// # ;
     /// ```
-    pub fn window(
+    pub fn window<V: View<S>>(
         mut self,
         name: impl Into<String>,
         options: WindowOptions,
-        view: impl Fn(&S, &ViewCx) -> El<S> + 'static,
+        view: impl Fn(&S, &ViewCx) -> V + 'static,
     ) -> Self {
-        self.others.insert(name.into(), (Rc::new(view), options));
+        self.others.insert(name.into(), (ui::erase(view), options));
         self
     }
+    /// What the app starts out with. See [`Cx::update_settings`](crate::Cx::update_settings)
+    /// to change it later.
     pub fn settings(mut self, s: Settings) -> Self {
         self.settings = s;
         self
     }
+    /// The colour of prominent controls and of what is selected, in place of blue.
     pub fn accent(mut self, c: Color) -> Self {
         self.settings.accent = Some(c);
         self
@@ -1528,6 +1543,7 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
                 // The user may just have been to the system's settings.
                 #[cfg(any(windows, target_os = "macos"))]
                 if a {
+                    w.ui.core.double_click = crate::system::double_click_time();
                     self.set_system(el, crate::system::read(self.system.appearance));
                 }
                 Input::WindowActive(a)
@@ -1866,21 +1882,22 @@ mod tests {
     }
 
     #[test]
-    fn a_slow_frame_does_not_break_a_double_click() {
+    fn slow_frames_and_slow_hands_can_double_click() {
         use crate::{Harness, View, button, pt};
-        let second_after = |pause: f64, waited: f64| {
+        let second_after = |pause: f64, waited: f64, allowed: f64| {
             let mut h = Harness::with_size((), 200.0, 100.0, |_: &(), _| button("Press").el());
             h.move_to(pt(100.0, 50.0));
             h.press();
             h.release();
             h.run(pause);
-            h.ui.core.waited = waited;
+            (h.ui.core.waited, h.ui.core.double_click) = (waited, allowed);
             h.press();
             h.ui.clicks()
         };
-        assert_eq!(second_after(0.1, 0.0), 2);
-        assert_eq!(second_after(0.6, 0.0), 1);
-        assert_eq!(second_after(0.6, 0.5), 2);
+        assert_eq!(second_after(0.1, 0.0, 0.4), 2);
+        assert_eq!(second_after(0.6, 0.0, 0.4), 1);
+        assert_eq!(second_after(0.6, 0.5, 0.4), 2);
+        assert_eq!(second_after(0.6, 0.0, 0.9), 2, "the user may want more time");
     }
 
     #[test]

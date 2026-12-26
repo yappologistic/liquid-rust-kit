@@ -2,6 +2,7 @@
 //! nothing about the operating system, which is what makes headless tests possible.
 
 mod drag;
+mod grow;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -16,13 +17,14 @@ use crate::wheel::{NOTCH, zoom};
 use crate::widgets::scroll::Trace;
 use crate::{
     Animated, Color, Edge, Env, LayoutDirection, Locale, Point, Rect, Scene, Settings, Size, Spring, SystemSettings,
-    TextSystem, Theme, pt, rect,
+    TextSystem, Theme, View, pt, rect,
 };
 
 /// What a view function can know about its surroundings. Rows of lists are built later, so
 /// clone it, or only `cx.theme`, into their closures if they need it.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct ViewCx {
+    /// Colours, text styles and materials for the appearance that is on.
     pub theme: Rc<Theme>,
     /// What the app has chosen, for showing it in the app's own preferences. See
     /// [`Cx::update_settings`](crate::Cx::update_settings).
@@ -33,7 +35,9 @@ pub struct ViewCx {
     pub direction: LayoutDirection,
     /// Size of the window in logical pixels.
     pub size: Size,
+    /// Whether the window fills the screen.
     pub maximized: bool,
+    /// Whether the window is the one that the user works in.
     pub active: bool,
 }
 impl ViewCx {
@@ -44,6 +48,9 @@ impl ViewCx {
 }
 
 pub(crate) type ViewFn<S> = Rc<dyn Fn(&S, &ViewCx) -> El<S>>;
+pub(crate) fn erase<S: 'static, V: View<S>>(view: impl Fn(&S, &ViewCx) -> V + 'static) -> ViewFn<S> {
+    Rc::new(move |app, cx| view(app, cx).el())
+}
 
 const ROOT: Id = Id(1);
 
@@ -475,9 +482,9 @@ impl<S: 'static> Ui<S> {
             let reopened = prev.as_ref().is_some_and(|p| p.leaving);
             let fresh = prev.is_none() || reopened;
             let opened = prev.as_ref().filter(|_| !fresh).map_or(newest + 1, |p| p.opened);
-            let (presence, restore_focus) = match prev {
-                Some(p) => (p.presence, p.restore_focus),
-                None => (Animated::new(0.0), None),
+            let (presence, flows, restore_focus) = match prev {
+                Some(p) => (p.presence, p.flows, p.restore_focus),
+                None => (Animated::new(0.0), None, None),
             };
             self.overlays.push(Entry {
                 id,
@@ -488,6 +495,8 @@ impl<S: 'static> Ui<S> {
                 leaving: false,
                 shown: 1.0,
                 pivot: Point::ZERO,
+                from: Rect::ZERO,
+                flows,
                 restore_focus,
                 fresh,
                 opened,
@@ -570,6 +579,7 @@ impl<S: 'static> Ui<S> {
     }
     fn place_overlay(&mut self, i: usize, anchor: Rect) {
         let win = self.core.window;
+        let owner = self.rect_of(self.overlays[i].owner);
         let o = &mut self.overlays[i];
         let placement = match o.spec.placement {
             Placement::Edge(Edge::Bottom, d) if o.spec.above_tabs => Placement::Edge(Edge::Bottom, d + self.core.tabs),
@@ -578,6 +588,12 @@ impl<S: 'static> Ui<S> {
         let mirrored = o.env.direction.is_rtl();
         let turn = |r: Rect| if mirrored { r.mirrored(win.w) } else { r };
         let (r, pivot) = overlay::place(placement, anchor, o.spec.content.node.size, win);
+        o.from = match overlay::source(placement, anchor, pivot).map(turn) {
+            // Such as the list of a picker, which covers it.
+            _ if o.spec.match_width => owner,
+            from => from,
+        }
+        .unwrap_or(Rect::ZERO);
         o.pivot = turn(Rect::from_origin_size(o.spec.grow_from.unwrap_or(pivot), Size::ZERO)).origin();
         o.spec.content.node.pos = turn(r).origin();
         o.spec.content.position(Point::ZERO);
@@ -684,6 +700,8 @@ impl<S: 'static> Ui<S> {
                 self.old_look = None;
             }
         }
+        self.core.marks.clear();
+        self.core.marks.extend(self.overlays.iter().filter(|o| o.grows()).map(|o| (o.owner, 0..0)));
         if let Some(r) = &mut self.root {
             r.do_paint(Point::ZERO, &mut self.core, &mut self.scene);
         }
@@ -710,9 +728,14 @@ impl<S: 'static> Ui<S> {
             if o.spec.scrim > 0.0 {
                 scene.fill(win, 0.0, Color::black(o.spec.scrim * fade * o.shown));
             }
+            if o.grows() {
+                grow::paint(o, core, scene, t);
+                continue;
+            }
+            o.flows = None;
             let r = o.spec.content.node.window_rect();
             let (scale, pivot, offset, alpha) = match transition {
-                Transition::Pop => (0.72 + 0.28 * t, o.pivot, Point::ZERO, (fade * 1.8).min(1.0)),
+                Transition::Pop => (1.0, Point::ZERO, Point::ZERO, 1.0),
                 Transition::Zoom => (1.12 - 0.12 * t, r.center(), Point::ZERO, (fade * 1.4).min(1.0)),
                 Transition::Fade => (1.0, Point::ZERO, Point::ZERO, fade),
                 Transition::None => (1.0, Point::ZERO, Point::ZERO, if o.leaving { 0.0 } else { 1.0 }),
@@ -1154,7 +1177,11 @@ impl<S: 'static> Ui<S> {
         let now = self.core.now;
         let clicks = match self.last_click {
             // A slow frame in between does not make the hand slower.
-            Some((t, q, b, n)) if now - self.core.waited - t < 0.4 && q.distance(p) < 6.0 && b == button => n + 1,
+            Some((t, q, b, n))
+                if now - self.core.waited - t < self.core.double_click && q.distance(p) < 6.0 && b == button =>
+            {
+                n + 1
+            }
             _ => 1,
         };
         self.last_click = Some((now, p, button, clicks));
