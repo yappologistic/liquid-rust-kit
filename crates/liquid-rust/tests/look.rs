@@ -1,0 +1,168 @@
+//! What controls look like, as far as it can be measured in their pictures.
+
+use liquid_rust::*;
+
+struct S {
+    pick: usize,
+    v: f32,
+    n: i32,
+    text: String,
+    date: Date,
+    open: bool,
+}
+const K: f32 = 2.0;
+
+fn harness(view: impl Fn(&S, &ViewCx) -> El<S> + 'static) -> Harness<S> {
+    let s = S { pick: 0, v: 0.5, n: 1, text: String::new(), date: Date::new(2027, 3, 18).unwrap(), open: false };
+    let mut h = Harness::with_size(s, 800.0, 200.0, view).scale(K);
+    h.settings(Settings { reduce_motion: true, ..Default::default() });
+    h
+}
+/// The colour at a point given in logical pixels.
+fn color(p: &Pixels, at: Point) -> Color {
+    let [r, g, b, _] = p.get((at.x * K) as u32, (at.y * K) as u32);
+    Color::hex(u32::from_be_bytes([0, r, g, b]))
+}
+fn on_white(v: impl View<S>) -> El<S> {
+    v.padding(20.0).position_in(Align::Start, Align::Start).background(Color::WHITE, 0.0).el()
+}
+/// Colours on the way from one point to another, one for each device pixel.
+fn along(p: &Pixels, from: Point, to: Point) -> Vec<Color> {
+    let n = ((to - from).length() * K) as usize;
+    (0..n).map(|i| color(p, from + (to - from) * (i as f32 / n as f32))).collect()
+}
+fn close(a: Color, b: Color) -> bool {
+    a.contrast(b) < 1.02
+}
+
+#[test]
+fn a_white_knob_has_an_edge_on_a_white_card() {
+    let mut h = harness(|s, _| on_white(slider(0.0..=1.0, bind!(s.v)).label("V").width(200.0)));
+    let r = h.get("V").rect;
+    let p = h.render();
+    let c = r.center();
+    let down = along(&p, c, pt(c.x, r.bottom() + 6.0));
+    let darkest = down.iter().map(|x| x.contrast(Color::WHITE)).fold(1.0, f32::max);
+    assert!(darkest > 1.5, "{darkest}");
+}
+
+#[test]
+fn white_glass_on_white_shows_the_pointer_and_the_press() {
+    let mut h = harness(|_, _| on_white(button("Glass")));
+    let r = h.get("Glass").rect;
+    let at = pt(r.x + 9.0, r.center().y);
+    let rest = color(&h.render(), at);
+    h.move_to(at);
+    h.settle();
+    let hovered = color(&h.render(), at);
+    h.press();
+    h.settle();
+    let pressed = color(&h.render(), at);
+    assert!(rest.contrast(hovered) > 1.02 && hovered.contrast(pressed) > 1.05, "{rest:?} {hovered:?} {pressed:?}");
+}
+
+#[test]
+fn labels_of_prominent_buttons_can_be_read_with_every_accent() {
+    for dark in [false, true] {
+        let theme = if dark { Theme::dark() } else { Theme::light() };
+        let k = theme.colors;
+        for accent in [k.blue, k.red, k.orange, k.yellow, k.green, k.teal, k.pink, k.purple, k.gray] {
+            let mut h = harness(|_, _| button("Go").prominent().position_in(Align::Center, Align::Center).el());
+            if dark {
+                h = h.dark();
+            }
+            h.settings(Settings { accent: Some(accent), reduce_motion: true, ..Default::default() });
+            let r = h.get("Go").rect;
+            let p = h.render();
+            let glass = color(&p, pt(r.x + 9.0, r.center().y));
+            let ink = along(&p, pt(r.x + 9.0, r.center().y), pt(r.right() - 9.0, r.center().y));
+            let best = ink.iter().map(|c| c.contrast(glass)).fold(1.0, f32::max);
+            assert!(best > 4.5, "{best} on {glass:?}, dark: {dark}");
+        }
+    }
+}
+
+#[test]
+fn the_rim_of_coloured_glass_keeps_its_colour() {
+    let mut h = harness(|_, _| on_white(button("Go").prominent()));
+    let r = h.get("Go").rect;
+    let p = h.render();
+    let x = r.x + r.h / 2.0;
+    let hue = |c: Color| c.to_hsv().0;
+    let inside = hue(color(&p, pt(x, r.center().y + 9.0)));
+    for c in along(&p, pt(x, r.y + 0.6), pt(x, r.y + 6.0)) {
+        assert!((hue(c) - inside).abs() < 6.0, "{c:?} is not a lighter {inside}");
+    }
+}
+
+#[test]
+fn controls_in_a_row_are_equally_high_in_every_size() {
+    for cs in [ControlSize::Small, ControlSize::Regular, ControlSize::Large, ControlSize::ExtraLarge] {
+        let h = harness(move |s, _| {
+            row((
+                button("Button"),
+                picker([(0, "Picker")], bind!(s.pick)).label("Sort"),
+                stepper(0..=9, bind!(s.n)).label("Number"),
+                text_field(bind!(s.text)).label("Field").width(100.0),
+                date_picker(bind!(s.date)).label("Date"),
+                segmented([(0, "One")], bind!(s.pick)).label("Choice"),
+            ))
+            .control_size(cs)
+            .el()
+        });
+        for name in ["Button", "Sort", "Number", "Field", "Date", "Choice"] {
+            assert_eq!(h.get(name).rect.h, cs.height(), "{name} {cs:?}");
+        }
+    }
+}
+
+#[test]
+fn pickers_are_as_round_as_buttons() {
+    let mut h = harness(|s, _| {
+        let sort = picker([(0, "Newest")], bind!(s.pick)).label("Sort");
+        on_white(column((button("Newest").bordered().fill_width(), sort)).gap(10.0).items(Align::Stretch))
+    });
+    let (a, b) = (h.get("Newest").rect, h.get("Sort").rect);
+    let p = h.render();
+    let corner = |r: Rect| along(&p, r.origin(), pt(r.x + r.h / 4.0, r.y + r.h / 4.0));
+    for (x, y) in corner(a).into_iter().zip(corner(b)) {
+        assert!(close(x, y), "{x:?} next to {y:?}");
+    }
+}
+
+#[test]
+fn a_menu_button_stays_where_it_is_while_its_menu_is_open() {
+    let mut h = harness(|_, _| on_white(menu_button("More", menu([menu_item("One").on_select(|_: &mut S, _| {})]))));
+    let at = |h: &Harness<S>| h.drawn().iter().find(|d| d.kind == "text").map(|d| d.rect);
+    let rest = at(&h).unwrap();
+    let r = h.get("More").rect;
+    h.click(pt(r.right() - 4.0, r.bottom() - 4.0));
+    h.settle();
+    assert!(h.exists("One"));
+    // It may grow a little, but not move to a side.
+    assert!((at(&h).unwrap().center() - rest.center()).length() < 0.2, "{:?} after {rest:?}", at(&h));
+}
+
+#[test]
+fn the_bump_of_a_popover_is_part_of_its_glass() {
+    for dark in [false, true] {
+        let mut h = harness(|s, _| {
+            let b = button("Info").popover(s.open, |s: &mut S, _| s.open = false, || spacer().size(160.0, 60.0));
+            b.padding(20.0).position_in(Align::Center, Align::Start).el()
+        });
+        if dark {
+            h = h.dark();
+        }
+        let r = h.get("Info").rect;
+        h.update(|s| s.open = true);
+        h.settle();
+        let p = h.render();
+        // Below the bright line of the edge there is nothing but the panel.
+        let (x, y) = (r.center().x, r.bottom() + 11.0);
+        for from in [y - 1.5, y + 2.0, y + 6.0, y + 10.0] {
+            for w in along(&p, pt(x, from), pt(x, from + 4.0)).windows(2) {
+                assert!(w[0].contrast(w[1]) < 1.03, "{:?} next to {:?}, dark: {dark}", w[0], w[1]);
+            }
+        }
+    }
+}
