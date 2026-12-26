@@ -35,7 +35,7 @@ fn pages_look_right() {
 
 /// The buttons of the window, which stay where the system has them, with what has to make
 /// room for them, and media controls.
-const NOT_MIRRORED: [&str; 16] = [
+const NOT_MIRRORED: [&str; 18] = [
     "Minimize",
     "Maximize",
     "Close",
@@ -53,6 +53,9 @@ const NOT_MIRRORED: [&str; 16] = [
     "Hour",
     "Minute",
     "AM or PM",
+    // Neither do the words of an English text change places.
+    "terms",
+    "privacy notice",
 ];
 
 /// A page in both directions, on which the same can be done.
@@ -261,6 +264,76 @@ fn a_card_is_dragged_across_the_board() {
     }
 }
 
+#[test]
+fn a_card_is_put_where_it_is_dropped() {
+    let mut h = open(Page::Lists, 1120.0, 760.0).scale(2.0);
+    h.click_label("Board");
+    h.settle();
+    let y = |h: &Harness<Gallery>, card: &str| h.get(card).rect.y;
+    let (from, to) = (h.get("Museum").rect.center(), h.get("Cooking class").rect.center() - pt(0.0, 12.0));
+    h.move_to(from);
+    h.press();
+    for i in 1..=10 {
+        h.move_to(from.lerp(to, i as f32 / 10.0));
+        h.run(1.0 / 60.0);
+    }
+    h.settle();
+    h.screenshot("gallery-board-between");
+    h.release();
+    h.settle();
+    assert!(y(&h, "Night train") < y(&h, "Museum") && y(&h, "Museum") < y(&h, "Cooking class"));
+    // The same from the menu, and back.
+    h.right_click(h.get("Museum").rect.center());
+    h.settle();
+    h.click_label("Down");
+    h.settle();
+    assert!(y(&h, "Museum") > y(&h, "Cooking class"));
+    h.shortcut("cmd+z");
+    h.shortcut("cmd+z");
+    h.settle();
+    assert!(h.get("Museum").rect.x > h.get("Night train").rect.right());
+}
+
+#[test]
+fn photos_are_sorted_out_without_a_mouse() {
+    let mut h = open(Page::Overlays, 1120.0, 760.0);
+    h.click_label("New album");
+    h.settle();
+    h.type_text("Alps");
+    h.key(NamedKey::Enter);
+    h.settle();
+    h.click_label("Slow light");
+    h.key(NamedKey::ArrowRight);
+    h.key(NamedKey::Space);
+    h.click_label("Move");
+    h.settle();
+    h.click_label("To Alps");
+    h.settle();
+    h.click_label("Details");
+    h.settle();
+    assert!(h.exists("Alps"));
+    h.key(NamedKey::Escape);
+    h.settle();
+    h.key(NamedKey::Delete);
+    h.settle();
+    h.click_label("Delete photo");
+    h.settle();
+    assert!(!h.exists("Blue hour"));
+    h.shortcut("cmd+z");
+    h.settle();
+    assert!(h.exists("Blue hour"));
+}
+
+#[test]
+fn delete_is_about_the_photo_with_the_focus() {
+    let mut h = open(Page::Overlays, 1120.0, 760.0);
+    h.click_label("Slow light");
+    h.key(NamedKey::ArrowRight);
+    h.key(NamedKey::Delete);
+    h.settle();
+    assert!(h.exists("Delete “Blue hour”?"), "not about the one that was chosen before");
+}
+
 /// With this setting glass is solid, which would hide the words and the hearts.
 #[test]
 fn pages_can_be_read_without_transparency() {
@@ -291,4 +364,35 @@ fn pages_can_be_read_without_transparency() {
     let badge = rect(768.0, 160.0, 32.0, 32.0);
     let heart = white(&mut h, badge);
     assert!((40..300).contains(&heart), "{heart} white pixels");
+}
+
+#[test]
+fn names_of_buttons_are_not_cut_off_on_a_phone() {
+    let widths = |w: f32| {
+        let mut h = open(Page::Overlays, w, 700.0);
+        h.settle();
+        ["Arrange", "Commands"].map(|name| h.get(name).rect.w)
+    };
+    let wide = widths(1120.0);
+    for w in [320.0, 360.0, 390.0, 430.0, 479.0, 480.0, 600.0] {
+        assert_eq!(widths(w), wide, "at {w}");
+    }
+}
+
+/// Words next to a control keep to one line in the narrowest window.
+#[test]
+fn names_of_settings_are_not_cut_in_two() {
+    let names = [
+        (Page::Pickers, "Reminder"),
+        (Page::Settings, "Reduce transparency"),
+        (Page::Settings, "Formats"),
+        (Page::Controls, "Price per night"),
+    ];
+    for (page, name) in names {
+        let mut h = open(page, 320.0, 2400.0);
+        h.settle();
+        let of_text = |n: &Found| n.value.as_deref() == Some(name) && n.role == Role::Label;
+        let text = h.nodes().into_iter().find(of_text).unwrap_or_else(|| panic!("{name} is not shown"));
+        assert!(text.rect.h < 24.0, "{name:?} takes {:?}", text.rect);
+    }
 }

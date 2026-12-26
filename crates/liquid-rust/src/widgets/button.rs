@@ -2,11 +2,13 @@
 
 use std::rc::Rc;
 
+use super::dialog::Tooltip;
 use super::scroll::rubber;
+use crate::view::wrap;
 use crate::{
-    AccessCx, Action, Animated, Color, Constraints, Corners, Cursor, Cx, Event, EventCx, Glass, GlassStyle, Icon,
-    LayoutCx, PaintCx, Point, PointerButton, Rect, Size, Spring, TextOptions, TextStyle, Widget, impl_view, pt, rect,
-    size,
+    AccessCx, Action, Animated, BuildCx, Color, Constraints, Corners, Cursor, Cx, El, Event, EventCx, Glass,
+    GlassStyle, Icon, Key, LayoutCx, Modifiers, NamedKey, PaintCx, Point, PointerButton, Rect, Shortcut, Size, Spring,
+    TextOptions, TextStyle, Widget, pt, rect, size,
 };
 
 /// How much a button stands out.
@@ -15,7 +17,8 @@ pub enum ButtonStyle {
     /// Clear glass with a label. Falls back to a plain fill when already on glass.
     #[default]
     Glass,
-    /// Tinted glass, for the main action.
+    /// Tinted glass, for the main action. In a sheet, the Enter key presses it, too, unless what
+    /// has the focus uses that itself.
     Prominent,
     /// A quiet fill, for use on solid surfaces.
     Bordered,
@@ -158,6 +161,7 @@ pub struct Button<S: 'static> {
     action: Option<Action<S>>,
     icon_only: bool,
     text_style: Option<TextStyle>,
+    hotkey: Option<Shortcut>,
 }
 
 /// A button on glass. [`prominent`](Button::prominent), [`bordered`](Button::bordered) and
@@ -183,9 +187,11 @@ pub fn button<S: 'static>(label: impl Into<String>) -> Button<S> {
         action: None,
         icon_only: false,
         text_style: None,
+        hotkey: None,
     }
 }
-/// A round button with only an icon. `label` is what screen readers say.
+/// A round button with only an icon. `label` is what screen readers say, and what appears
+/// when the pointer rests on it.
 ///
 /// ```
 /// # use liquid_rust::*;
@@ -245,6 +251,25 @@ impl<S: 'static> Button<S> {
         self.disabled = d;
         self
     }
+    /// Presses the button from anywhere in the window. The keys show up when the pointer rests
+    /// on it, and next to its name when a toolbar puts it into a menu.
+    ///
+    /// ```
+    /// # use liquid_rust::*;
+    /// # struct App;
+    /// # impl App { fn reply(&mut self) {} }
+    /// # fn view(app: &App) -> impl View<App> {
+    /// toolbar_button(icons::REPLY, "Reply").hotkey("cmd+r").on_press(|app: &mut App, _| app.reply())
+    /// # }
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// If the shortcut cannot be parsed. See [`Shortcut::parse`].
+    pub fn hotkey(mut self, s: &str) -> Self {
+        self.hotkey = Some(Shortcut::parse(s).unwrap_or_else(|| panic!("invalid shortcut {s:?}")));
+        self
+    }
     /// Corner radius. Buttons are capsules by default.
     pub fn radius(mut self, r: f32) -> Self {
         self.radius = Some(r);
@@ -259,7 +284,15 @@ impl<S: 'static> Button<S> {
         self.text_style.clone().unwrap_or(s)
     }
 }
-impl_view!(Button<S>);
+impl<S: 'static> crate::View<S> for Button<S> {
+    fn el(self) -> El<S> {
+        let words = if self.icon_only { self.label.clone() } else { String::new() };
+        let keys = self.hotkey.clone();
+        let button = El::new(self);
+        // Who sees only an icon wonders what it does.
+        if words.is_empty() && keys.is_none() { button } else { wrap(button, Tooltip::fallback(words, keys)) }
+    }
+}
 
 impl<S: 'static> Widget<S> for Button<S> {
     type State = PressState;
@@ -275,12 +308,23 @@ impl<S: 'static> Widget<S> for Button<S> {
         if self.destructive {
             item = item.destructive();
         }
+        item.shortcut = self.hotkey.clone();
         Some(match self.action.clone() {
             Some(a) => item.on_select(move |s: &mut S, cx: &mut Cx| a(s, cx)),
             None => item.disabled(true),
         })
     }
 
+    fn build(&mut self, _: &mut PressState, cx: &mut BuildCx<S>) {
+        let Some(a) = &self.action else { return };
+        if let Some(k) = &self.hotkey {
+            cx.shortcut(k.clone(), a.clone());
+        }
+        if cx.env().sheet && self.style == ButtonStyle::Prominent && !self.destructive {
+            let enter = Shortcut { key: Key::Named(NamedKey::Enter), mods: Modifiers::NONE };
+            cx.shortcut(enter, a.clone());
+        }
+    }
     fn layout(&mut self, _: &mut PressState, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         let cs = cx.env().size;
         let h = cs.height();
@@ -354,6 +398,9 @@ impl<S: 'static> Widget<S> for Button<S> {
     fn access(&self, _: &PressState, cx: &AccessCx) -> Option<accesskit::Node> {
         let mut n = cx.node(accesskit::Role::Button, self.label.clone());
         n.add_action(accesskit::Action::Click);
+        if let Some(k) = &self.hotkey {
+            n.set_keyboard_shortcut(k.label());
+        }
         Some(n)
     }
     fn hit_test(&self) -> bool {

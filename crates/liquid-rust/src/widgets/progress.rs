@@ -435,7 +435,11 @@ impl<S: 'static> Widget<S> for ProgressRing {
             }
         }
         if self.percent {
-            let font = TextStyle::new((d - w * 2.0) * 0.32, 620.0).tabular();
+            let inner = d - w * 2.0;
+            let mut font = TextStyle::new(inner * 0.32, 620.0).tabular();
+            // As large as the longest one allows, so that the size stays the same all the way.
+            let widest = cx.text(&percent(1.0), &font, TextOptions::default()).size().w;
+            font.size *= (inner * 0.76 / widest.max(1.0)).min(1.0);
             let l = cx.text(&percent(self.fraction), &font, TextOptions::default());
             let s = l.size();
             cx.scene.text(&l, r.center() - pt(s.w / 2.0, s.h / 2.0), env.label());

@@ -12,8 +12,9 @@ use crate::core::{Core, Cx, Wishes};
 use crate::event::{Cursor, Event, KeyEvent, Shortcut};
 use crate::overlay::{Overlay, key_of};
 use crate::widgets::drag::Part;
+use crate::widgets::menu::Menus;
 use crate::{
-    Animatable, Animated, Env, Point, Rect, Scene, Size, Spring, TextLayout, TextOptions, TextStyle, Theme, size,
+    Animatable, Animated, Color, Env, Point, Rect, Scene, Size, Spring, TextLayout, TextOptions, TextStyle, Theme, size,
 };
 
 /// A callback that may change the app's state. The interface is rebuilt afterwards.
@@ -154,6 +155,11 @@ pub trait Widget<S: 'static>: 'static {
     fn pane(&self, i: usize) -> bool {
         false
     }
+    /// Whether the arrow keys go through results here. The Down key in a search field before
+    /// it then goes on with the first one, as in lists.
+    fn follows_search(&self) -> bool {
+        false
+    }
     /// The cursor to show over the widget.
     fn cursor(&self, st: &Self::State) -> Option<Cursor> {
         None
@@ -166,6 +172,11 @@ pub trait Widget<S: 'static>: 'static {
     }
     /// What stands for the widget in a menu, for toolbars that have no room for it.
     fn menu_item(&self) -> Option<crate::MenuItem<S>> {
+        None
+    }
+    /// The menus of the app, for the bar at the top of the screen on macOS.
+    #[doc(hidden)]
+    fn menus(&self) -> Option<Rc<Menus<S>>> {
         None
     }
 }
@@ -188,9 +199,11 @@ pub(crate) trait AnyWidget<S: 'static> {
     fn inert(&self) -> bool;
     fn first_read(&self) -> usize;
     fn pane(&self, i: usize) -> bool;
+    fn follows_search(&self) -> bool;
     fn cursor(&self) -> Option<Cursor>;
     fn is_coasting(&self) -> bool;
     fn menu_item(&self) -> Option<crate::MenuItem<S>>;
+    fn menus(&self) -> Option<Rc<Menus<S>>>;
 }
 struct Holder<S: 'static, W: Widget<S>> {
     w: W,
@@ -249,8 +262,14 @@ impl<S: 'static, W: Widget<S>> AnyWidget<S> for Holder<S, W> {
     fn pane(&self, i: usize) -> bool {
         self.w.pane(i)
     }
+    fn follows_search(&self) -> bool {
+        self.w.follows_search()
+    }
     fn menu_item(&self) -> Option<crate::MenuItem<S>> {
         self.w.menu_item()
+    }
+    fn menus(&self) -> Option<Rc<Menus<S>>> {
+        self.w.menus()
     }
     fn cursor(&self) -> Option<Cursor> {
         self.w.cursor(&self.st)
@@ -351,6 +370,8 @@ pub struct El<S: 'static> {
     pub(crate) absent: bool,
     /// Adds something to its only child, rather than being a place for children.
     pub(crate) wraps: bool,
+    /// Arrow keys bring the focus here from its siblings, and the Tab key passes it by.
+    pub(crate) passed: bool,
     /// What it does when views are dragged to others.
     pub(crate) part: Option<Part<S>>,
     /// Its corners, if it has an edge that can be seen.
@@ -393,6 +414,7 @@ impl<S: 'static> El<S> {
             keep: Keep::No,
             absent: false,
             wraps: false,
+            passed: false,
             part: None,
             shape: None,
             node: Node {
@@ -622,7 +644,7 @@ impl<S: 'static> El<S> {
     /// any more.
     pub(crate) fn focus_order(&self, now: Option<Id>, out: &mut Vec<Id>) {
         let before = out.len();
-        if self.w.focusable() && !self.node.env.disabled || now == Some(self.node.id) {
+        if self.w.focusable() && !self.passed && !self.node.env.disabled || now == Some(self.node.id) {
             out.push(self.node.id);
         }
         if !self.w.inert() {
@@ -685,6 +707,10 @@ pub(crate) fn same_env(a: &Env, b: &Env) -> bool {
         && a.safe_area == b.safe_area
         && a.direction == b.direction
         && a.row == b.row
+        && a.pickers.as_ref().map(Rc::as_ptr) == b.pickers.as_ref().map(Rc::as_ptr)
+        && a.explained == b.explained
+        && a.sheet == b.sheet
+        && a.grid == b.grid
         && a.area.as_ref().map(Rc::as_ptr) == b.area.as_ref().map(Rc::as_ptr)
 }
 
@@ -879,6 +905,11 @@ impl<'a, S: 'static> LayoutCx<'a, S> {
         self.core.uses_app.set(true);
         self.app
     }
+    /// Changes the app's state after this layout, but before anyone sees it.
+    pub(crate) fn before_paint(&mut self, f: impl FnOnce(&mut S, &mut crate::Cx) + 'static) {
+        crate::Cx { core: self.core }.after(0.0, f);
+        self.core.before_paint = true;
+    }
     /// Whether anything inside has asked for a new layout.
     pub(crate) fn is_stirred(&self) -> bool {
         self.children.iter().any(|c| c.has_any(&self.core.stirred))
@@ -900,7 +931,8 @@ impl<'a, S: 'static> LayoutCx<'a, S> {
     }
     /// Whether child `i` is `None` or `()` and should not even get a gap.
     pub fn child_absent(&self, i: usize) -> bool {
-        self.children[i].absent && self.children[i].flex == 0.0
+        let c = &self.children[i];
+        (c.absent || self.core.system_menus && c.w.menus().is_some()) && c.flex == 0.0
     }
     /// The share of free space child `i` asked for with `flex`.
     pub fn child_flex(&self, i: usize) -> f32 {
@@ -1055,9 +1087,17 @@ impl<S: 'static> PaintCx<'_, S> {
         if t > 0.0 {
             let c = self.node.env.ring();
             let away = 4.0 + if self.reduces_motion() { 0.0 } else { 5.0 * (1.0 - t) };
-            self.scene.stroke(r.expand(away), radius + away, 2.5, c.fade(t));
+            stroke_ring(self.scene, &self.node.env.theme, r.expand(away), radius + away, 2.5, c.fade(t));
         }
     }
+}
+
+/// A ring just inside `r`. On a photo or a colour like its own it is seen by the lines along it.
+pub(crate) fn stroke_ring(scene: &mut Scene, theme: &Theme, r: Rect, radius: f32, width: f32, c: Color) {
+    let line = if theme.is_dark() { Color::black(0.7) } else { Color::white(0.9) };
+    let line = if theme.increase_contrast { line.alpha(1.0) } else { line };
+    scene.stroke(r.expand(1.0), radius + 1.0, width + 2.0, line.fade(c.a));
+    scene.stroke(r, radius, width, c);
 }
 
 /// Passed to [`Widget::event`].
@@ -1073,6 +1113,21 @@ impl<S: 'static> EventCx<'_, S> {
     /// in a right-to-left interface, which is wrong for shortcuts and within text.
     pub fn real_key(&self, k: &KeyEvent) -> KeyEvent {
         if self.node.mirror.is_some() { k.mirrored() } else { k.clone() }
+    }
+    /// The child that has the focus itself or inside.
+    pub(crate) fn focused_child(&self) -> Option<usize> {
+        let f = self.core.focus?;
+        self.children.iter().position(|c| c.find(f).is_some())
+    }
+    /// Sends the focus to the first place for it in a child. Returns whether there is one.
+    pub(crate) fn enter_child(&mut self, i: usize) -> bool {
+        let mut order = Vec::new();
+        self.children[i].focus_order(None, &mut order);
+        let first = order.first().copied();
+        if first.is_some() {
+            self.core.set_focus(first, true);
+        }
+        first.is_some()
     }
     /// Marks the event as handled, so that ancestors do not see it.
     pub fn stop(&mut self) {
@@ -1111,6 +1166,12 @@ impl<S: 'static> EventCx<'_, S> {
             self.core.capture = None;
             self.core.capture_locked = false;
         }
+    }
+    /// Whether the Tab key finds nothing inside.
+    pub(crate) fn holds_no_stops(&self) -> bool {
+        let mut inside = Vec::new();
+        self.children.iter().for_each(|c| c.focus_order(None, &mut inside));
+        inside.is_empty()
     }
     /// Takes keyboard focus.
     pub fn focus(&mut self) {

@@ -3,6 +3,7 @@
 
 mod drag;
 mod grow;
+mod menus;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -14,6 +15,7 @@ use crate::el::{Constraints, El, Id, Shared};
 use crate::event::*;
 use crate::overlay::{self, Entry, Placement, Transition};
 use crate::wheel::{NOTCH, zoom};
+use crate::widgets::editing::Edits;
 use crate::widgets::scroll::Trace;
 use crate::{
     Animated, Color, Edge, Env, LayoutDirection, Locale, Point, Rect, Scene, Settings, Size, Spring, SystemSettings,
@@ -90,7 +92,10 @@ pub(crate) fn is_aimed(way: Point) -> bool {
     let (x, y) = (way.x.abs(), way.y.abs());
     x.max(y) >= 6.0 || x.max(y) >= 2.0 && x.max(y) >= 2.0 * x.min(y)
 }
-type Circumstances = ((Option<Id>, bool, Option<Id>, Option<Id>, Option<Id>), (bool, bool, bool, f32));
+type Circumstances = (
+    (Option<Id>, bool, Option<Id>, Option<Id>, Option<Id>, Option<crate::widgets::drag::Place>),
+    (bool, bool, bool, f32),
+);
 
 /// Elements that went away while they were in use. If they come back as they were, as the page
 /// of a tab does, they hear how that ended.
@@ -158,6 +163,8 @@ pub(crate) struct Ui<S: 'static> {
     kept: Option<String>,
     offer: Option<drag::Offer>,
     drag: Option<drag::Drag>,
+    /// What had the focus before a menu took it. It is not told, since it gets the focus back.
+    lender: Option<Id>,
     /// Alt is held and nothing else has been pressed since.
     alt_tap: bool,
     theme: Rc<Theme>,
@@ -170,6 +177,8 @@ pub(crate) struct Ui<S: 'static> {
     clicked: Option<(Id, Rect, f64)>,
     /// Everything the last frame was painted for that no element is told about.
     painted_in: Option<Circumstances>,
+    /// Panes of the window that F6 has left, and what had the focus in them.
+    left_panes: Vec<(Id, Id)>,
 }
 
 impl<S: 'static> Ui<S> {
@@ -198,12 +207,14 @@ impl<S: 'static> Ui<S> {
             kept: None,
             offer: None,
             drag: None,
+            lender: None,
             alt_tap: false,
             theme: Rc::new(Theme::light()),
             chosen_by: None,
             old_look: None,
             clicked: None,
             painted_in: None,
+            left_panes: Vec::new(),
         }
     }
     pub fn needs_frame(&self) -> bool {
@@ -293,6 +304,10 @@ impl<S: 'static> Ui<S> {
             if rebuilt {
                 self.tell_lost(app);
             }
+            self.run_edit(app);
+            if std::mem::take(&mut self.core.before_paint) {
+                self.run_timers(app);
+            }
         }
         if let Some((id, r)) = self.core.reveal.take()
             && let Some(n) = self.find(id).map(|e| &e.node)
@@ -367,6 +382,7 @@ impl<S: 'static> Ui<S> {
     fn rebuild(&mut self, app: &S) {
         self.core.rebuild = false;
         self.core.relayout = true;
+        self.core.menus_changed = true;
         self.core.tabs = 0.0;
         self.core.fold.enabled = false;
         self.rebuilt = true;
@@ -450,6 +466,7 @@ impl<S: 'static> Ui<S> {
         self.dismiss_overlays(old);
         self.shared.states.clear();
         self.shared.old_shortcuts.clear();
+        self.note_own_edits();
         // Those that were added in the meantime are for the next layout.
         self.core.stirred.drain(..stirred);
     }
@@ -687,7 +704,7 @@ impl<S: 'static> Ui<S> {
         (self.core.frame, self.core.endless) = (false, false);
         let c = &self.core;
         let circumstances = (
-            (c.focus, c.focus_visible, c.capture, c.dragged, c.drop_target),
+            (c.focus, c.focus_visible, c.capture, c.dragged, c.drop_target, c.drop_place),
             (c.window_active, c.files_over, c.pointer_is_touch, c.scale),
         );
         self.core.repaint |= self.painted_in.replace(circumstances) != Some(circumstances);
@@ -704,6 +721,10 @@ impl<S: 'static> Ui<S> {
             } else {
                 self.old_look = None;
             }
+        }
+        let edits = self.core.edits;
+        if self.lender.is_none() {
+            self.core.edits = Edits::default();
         }
         self.core.marks.clear();
         self.core.marks.extend(self.overlays.iter().filter(|o| o.grows()).map(|o| (o.owner, 0..0)));
@@ -771,6 +792,7 @@ impl<S: 'static> Ui<S> {
         }
         self.paint_drag();
         self.core.rings.retain(|r| r.2);
+        self.core.menus_changed |= self.core.edits != edits;
         self.core.thrown = 0.0;
         self.core.repaint = false;
         if removed {
@@ -924,11 +946,11 @@ impl<S: 'static> Ui<S> {
                 break;
             }
             for (old, new) in changes {
-                if let Some(o) = old {
-                    self.send(app, o, &Event::FocusOut, false);
-                }
+                let back = self.lend(app, old, new);
                 if let Some(n) = new.filter(|n| self.core.focus == Some(*n)) {
-                    self.send(app, n, &Event::FocusIn, false);
+                    if !back {
+                        self.send(app, n, &Event::FocusIn, false);
+                    }
                     if let Some(r) = self.rect_of(n) {
                         self.send(app, n, &Event::ScrollIntoView(r), true);
                     }
@@ -1623,7 +1645,7 @@ impl<S: 'static> Ui<S> {
         let alt = e.is(NamedKey::Alt);
         if pressed {
             self.alt_tap = alt;
-            self.core.key_taken = false;
+            (self.core.key_taken, self.core.leaves_search) = (false, false);
             self.core.last_press = self.core.now;
             self.core.frame = true;
             let focus = self.core.focus.filter(|_| e.is_activation());
@@ -1664,38 +1686,60 @@ impl<S: 'static> Ui<S> {
         if e.is(NamedKey::F6) && !e.mods.ctrl && !e.mods.alt && !e.mods.meta {
             return self.next_pane(e.mods.shift);
         }
+        if self.core.leaves_search && self.enter_list(app, &e) {
+            return;
+        }
         // A sheet has to be answered first.
         let command = window_command(&e).filter(|c| *c != Command::CloseWindow || self.modal().is_none());
         if cfg!(target_os = "macos") && command.is_some() {
             self.core.commands.extend(command);
-        } else if !self.core.key_taken {
-            self.scroll_by_key(app, &e);
+        } else if !self.core.key_taken
+            && !self.scroll_by_key(app, &e)
+            && self.core.focus.is_none()
+            && (e.is(NamedKey::ArrowDown) || e.is(NamedKey::ArrowUp))
+        {
+            // Such as in a window that has just opened.
+            self.enter_list(app, &e);
         }
+    }
+
+    /// Uses a key in the first list after what has the focus, such as a search field.
+    fn enter_list(&mut self, app: &mut S, e: &KeyEvent) -> bool {
+        let order = self.tab_order();
+        let from = order.iter().position(|id| self.core.focus == Some(*id)).map_or(0, |i| i + 1);
+        // Without a place to go on from, the one in the middle is more likely meant than others.
+        let middles = if from == 0 { self.middles() } else { Vec::new() };
+        let is_list = |id: &Id| self.find(*id).is_some_and(|el| el.w.follows_search());
+        let mut all = order[from..].iter().copied().filter(is_list);
+        let is_middle = |id: &Id| middles.iter().any(|at| self.along(at).iter().any(|el| el.node.id == *id));
+        let Some(list) = all.clone().find(is_middle).or_else(|| all.next()) else { return false };
+        self.core.set_focus(Some(list), true);
+        e.is(NamedKey::Escape) || self.send(app, list, &Event::KeyDown(e.clone()), false)
     }
 
     /// Scrolls what is around the focus or, if there is no such thing, what is in the middle
     /// of the window or of the panel in front.
-    fn scroll_by_key(&mut self, app: &mut S, e: &KeyEvent) {
-        let Some(step) = ScrollStep::of(e, cfg!(target_os = "macos")) else { return };
+    fn scroll_by_key(&mut self, app: &mut S, e: &KeyEvent) -> bool {
+        let Some(step) = ScrollStep::of(e, cfg!(target_os = "macos")) else { return false };
         let e = Event::Scroll(step);
         if let Some(at) = self.core.focus.and_then(|f| self.locate(f))
             && self.dispatch(app, &at, &e, true)
         {
-            return;
+            return true;
         }
+        self.middles().iter().any(|at| self.dispatch(app, at, &e, true))
+    }
+    /// What is in the middle of the window, or of the panel in front.
+    fn middles(&mut self) -> Vec<(Layer, Vec<usize>)> {
         let touch = std::mem::replace(&mut self.core.pointer_is_touch, false);
-        let middles: Vec<_> = self
+        let middles = self
             .reachable()
             .into_iter()
             .filter_map(|l| Some((l, self.tree(l)?.node.window_rect().center())))
             .flat_map(|(l, p)| self.hits(p).into_iter().filter(move |h| h.0 == l))
             .collect();
         self.core.pointer_is_touch = touch;
-        for at in middles {
-            if self.dispatch(app, &at, &e, true) {
-                break;
-            }
-        }
+        middles
     }
 
     /// How often a button was pressed in a row.
@@ -1716,6 +1760,10 @@ impl<S: 'static> Ui<S> {
             (Some(_), None) => false,
             (Some(m), Some(id)) => self.overlays[m..].iter().any(|o| o.id == *id),
         };
+        // An Enter that is still held down has opened the sheet, and is not the answer to it.
+        if e.repeat && e.is(NamedKey::Enter) {
+            return false;
+        }
         // Rows that were scrolled away are gone, and so are their shortcuts.
         let hit = self.shortcuts.iter().find(|(l, id, s, _)| allowed(l) && s.matches(e) && self.find(*id).is_some());
         let Some(a) = hit.map(|s| s.3.clone()) else { return false };
@@ -1755,25 +1803,38 @@ impl<S: 'static> Ui<S> {
 
     /// Moves the focus to the next sidebar, toolbar or page, past all that is in this one.
     fn next_pane(&mut self, back: bool) {
-        // Where each stop of the Tab key is, without the ones between panes.
-        let stops: Vec<_> = self.tab_order().into_iter().filter_map(|id| Some((self.pane_of(id)?, id))).collect();
+        let order = self.tab_order();
+        let from = self.core.focus.or(self.tab_from);
+        // The first stop of the Tab key in each, how many come before it, and where in between
+        // the focus is.
         let mut panes: Vec<(Id, Id)> = Vec::new();
-        for s in stops {
-            if panes.iter().all(|p| p.0 != s.0) {
-                panes.push(s);
+        let mut before = 0;
+        for id in &order {
+            if Some(*id) == from {
+                before = panes.len();
+            }
+            if let Some(pane) = self.pane_of(*id).filter(|pane| panes.iter().all(|p| p.0 != *pane)) {
+                panes.push((pane, *id));
             }
         }
         let n = panes.len();
-        let now = self.core.focus.or(self.tab_from).and_then(|f| self.pane_of(f));
-        let next = match now.and_then(|now| panes.iter().position(|p| p.0 == now)) {
+        let now = from.and_then(|f| Some((self.pane_of(f)?, f)));
+        let next = match now.and_then(|now| panes.iter().position(|p| p.0 == now.0)) {
+            _ if n == 0 => return,
             Some(i) if back => (i + n - 1) % n,
             Some(i) => (i + 1) % n,
-            None if back => n.saturating_sub(1),
-            None => 0,
+            // At what separates two of them, such as the handle of a sidebar.
+            None if back => (before + n - 1) % n,
+            None => before % n,
         };
-        if let Some((_, stop)) = panes.get(next) {
-            self.core.set_focus(Some(*stop), true);
+        if let Some(now) = now {
+            self.left_panes.retain(|p| p.0 != now.0);
+            self.left_panes.push(now);
         }
+        // It goes on where it was.
+        let (pane, first) = panes[next];
+        let last = self.left_panes.iter().find(|p| p.0 == pane && order.contains(&p.1));
+        self.core.set_focus(Some(last.map_or(first, |p| p.1)), true);
     }
     fn pane_of(&self, id: Id) -> Option<Id> {
         let (layer, path) = self.locate(id)?;
@@ -2031,11 +2092,9 @@ fn stands_alone<S: 'static>(el: &El<S>, n: &accesskit::Node) -> bool {
 /// The control that a label is put on, with nothing in between that has room for others.
 fn labelled<S: 'static>(el: &El<S>, core: &Core) -> Option<accesskit::NodeId> {
     let inner = el.children.first()?;
-    match inner.w.access(&crate::el::AccessCx::new(core, &inner.node)) {
-        Some(n) => {
-            let control = does_something(&n) || inner.w.focusable();
-            (control && stands_alone(inner, &n)).then_some(accesskit::NodeId(inner.node.id.0 as _))
-        }
+    let node = inner.w.access(&crate::el::AccessCx::new(core, &inner.node));
+    match node.filter(|n| stands_alone(inner, n)) {
+        Some(n) => (does_something(&n) || inner.w.focusable()).then_some(accesskit::NodeId(inner.node.id.0 as _)),
         None if inner.wraps && !inner.w.inert() => labelled(inner, core),
         None => None,
     }

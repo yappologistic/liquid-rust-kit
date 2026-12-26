@@ -811,10 +811,13 @@ fn a_link_that_wraps_is_one_box_a_line() {
                 |y: u32, is: fn([u8; 4]) -> bool| -> Vec<u32> { (0..400).filter(|x| is(img.get(*x, y))).collect() };
             // Above the letters is the mark: one box, however many styles there are.
             let mark = row(y + 1, |p| p[0] > 230 && p[2] < 200);
-            assert_eq!(mark.len() as u32, mark[mark.len() - 1] - mark[0] + 1, "{mark:?}");
+            // In some fonts a tall letter covers a bit of it.
+            let (from, to) = (mark[0], mark[mark.len() - 1]);
+            let gaps = row(y + 1, |p| p[0] > 230 && p[2] > 230);
+            assert!(!gaps.iter().any(|x| (from..to).contains(x)), "{mark:?}");
             // One straight line below the letters is as long as the mark.
-            let lines = (y + 12..y + 19).map(|y| row(y, |p| p[2] > 180 && p[0] < 100).len());
-            assert!(lines.max().unwrap().abs_diff(mark.len()) <= 2, "{} {y}", mark.len());
+            let lines = (y + 12..y + 19).map(|y| row(y, |p| p[2] > 180 && p[0] < 100).len() as u32);
+            assert!(lines.max().unwrap().abs_diff(to - from + 1) <= 2, "{from} to {to} {y}");
         }
     }
     h.key(NamedKey::Tab);
