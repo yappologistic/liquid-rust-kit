@@ -397,7 +397,7 @@ impl<S: 'static> Widget<S> for SplitBox<S> {
                     let r = cx.child_bounds(at + SCRIM);
                     cx.scene.fill(r, 0.0, Color::black(if dark { 0.45 } else { 0.22 } * t.min(1.0)));
                 }
-                cx.scene.push_opacity(alpha);
+                cx.scene.push_appearance(alpha);
                 cx.paint_child(at + PANEL);
                 cx.paint_child(at + HANDLE);
                 cx.scene.pop_opacity();

@@ -167,32 +167,44 @@ fn the_bump_of_a_popover_is_part_of_its_glass() {
     }
 }
 
+/// Follows the last glass drawn while it appears and goes away.
+fn labels_follow_their_glass<T>(mut h: Harness<T>, open: impl Fn(&mut Harness<T>), close: impl Fn(&mut Harness<T>)) {
+    let count = |h: &Harness<T>| h.drawn().iter().filter(|d| d.kind == "glass").count();
+    let before = count(&h);
+    let mut most = 0f32;
+    let mut film = |h: &mut Harness<T>| {
+        for _ in 0..40 {
+            h.step(1.0 / 60.0);
+            if count(h) == before {
+                continue;
+            }
+            let drawn = h.drawn();
+            let at = drawn.iter().rposition(|d| d.kind == "glass").unwrap();
+            let glass = drawn[at].alpha;
+            let label = drawn[at..].iter().filter(|d| d.kind == "text").map(|d| d.alpha).fold(0.0, f32::max);
+            assert!(label < 0.02 || glass > 0.3, "text at {label} on glass at {glass}");
+            most = most.max(label);
+        }
+    };
+    open(&mut h);
+    film(&mut h);
+    close(&mut h);
+    film(&mut h);
+    assert!(most > 0.9, "the labels were never seen");
+}
+
 #[test]
 fn text_on_glass_is_seen_only_while_the_glass_hides_what_is_behind_it() {
-    let mut h = Harness::with_size((), 400.0, 300.0, |_, _| {
+    let menus = Harness::with_size((), 400.0, 300.0, |_, _| {
         let m = menu([menu_item("One").on_select(|_: &mut (), _| {})]);
         column((menu_button("More", m), text("Beneath the menu"))).gap(20.0).el()
     });
-    // The glass of the menu comes last, after that of the button, and its text after it.
-    let check = |h: &Harness<()>| {
-        let drawn = h.drawn();
-        let glass: Vec<_> = drawn.iter().enumerate().filter(|(_, d)| d.kind == "glass").collect();
-        let [_, (i, menu)] = glass[..] else { return 0.0 };
-        let glass = menu.alpha;
-        let label = drawn[i..].iter().filter(|d| d.kind == "text").map(|d| d.alpha).fold(0.0, f32::max);
-        assert!(label < 0.02 || glass > 0.3, "text at {label} on glass at {glass}");
-        label
-    };
-    h.click_label("More");
-    let mut most = 0f32;
-    for _ in 0..40 {
-        h.step(1.0 / 60.0);
-        most = most.max(check(&h));
-    }
-    assert!(most > 0.9);
-    h.key(NamedKey::Escape);
-    for _ in 0..40 {
-        h.step(1.0 / 60.0);
-        check(&h);
-    }
+    labels_follow_their_glass(menus, |h| h.click_label("More"), |h| h.key(NamedKey::Escape));
+
+    // Without motion, a drawer fades in where it is.
+    let mut drawer = Harness::with_size((false,), 400.0, 300.0, |app: &(bool,), _| {
+        split_view(text("Places"), text("Beneath the drawer")).shown(bind!(app.0)).el()
+    });
+    drawer.settings(Settings { reduce_motion: true, ..Default::default() });
+    labels_follow_their_glass(drawer, |h| h.update(|app| app.0 = true), |h| h.update(|app| app.0 = false));
 }
