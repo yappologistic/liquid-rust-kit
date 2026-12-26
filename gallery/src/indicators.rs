@@ -7,10 +7,20 @@ pub struct State {
     page: usize,
     tags: Vec<&'static str>,
     quiet: bool,
+    stacked: bool,
+    /// Which of the two weeks the charts show.
+    earlier: bool,
 }
 impl Default for State {
     fn default() -> Self {
-        State { progress: 0.62, page: 1, tags: vec!["Design", "Rust", "Glass"], quiet: false }
+        State {
+            progress: 0.62,
+            page: 1,
+            tags: vec!["Design", "Rust", "Glass"],
+            quiet: false,
+            stacked: false,
+            earlier: false,
+        }
     }
 }
 
@@ -48,16 +58,54 @@ pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
         .gap(24.0)
         .el(),
     );
-    let week = [("Mon", 4.2), ("Tue", 6.1), ("Wed", 3.4), ("Thu", 7.8), ("Fri", 5.0), ("Sat", 9.1), ("Sun", 2.6)];
-    let charts = card(
-        "Charts",
+    let days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    let (rides, walks) = if s.earlier {
+        ([6.4, 3.0, 7.2, 2.1, 8.8, 4.6, 10.3], [2.6, 3.8, 1.2, 4.4, 1.9, 5.1, 3.3])
+    } else {
+        ([4.2, 6.1, 3.4, 7.8, 5.0, 9.1, 2.6], [1.8, 2.4, 3.1, 1.2, 2.9, 4.0, 4.6])
+    };
+    let week = days.into_iter().zip(rides.into_iter().zip(walks).map(|(a, b)| [a, b]));
+    let bars = bar_chart(week)
+        .series(["Rides", "Walks"])
+        .label("Distance per day")
+        .format(|v| format!("{} km", (v * 10.0).round() / 10.0));
+    let bars = if s.stacked { bars.stacked() } else { bars };
+    let other = if s.earlier { "This week" } else { "Last week" };
+    let distance = card(
+        "Distance",
         column((
-            bar_chart(week).label("Kilometres per day").format(|v| format!("{v} km")).height(130.0),
-            line_chart(week).label("Trend").format(|v| format!("{v} km")).height(90.0),
+            row((
+                segmented([(false, "Side by side"), (true, "Stacked")], bind!(app.indicators.stacked)).label("Bars"),
+                spacer(),
+                button(other).on_press(|a: &mut Gallery, _| a.indicators.earlier ^= true),
+            )),
+            bars.height(190.0),
         ))
-        .gap(14.0)
+        .gap(16.0)
         .items(Align::Stretch)
         .el(),
+    );
+    let hours = (0..24).map(|h| {
+        let t = (h as f32 - 14.0) / 24.0 * std::f32::consts::TAU;
+        let shift = if s.earlier { 3.0 } else { 0.0 };
+        (format!("{h}:00"), [6.0 - shift + 7.0 * t.cos(), 1.0 + shift + 4.0 * (t + 0.4).cos()])
+    });
+    let weather = card(
+        "Temperature",
+        line_chart(hours)
+            .series(["Kyoto", "Oslo"])
+            .area()
+            .label("Temperature")
+            .format(|v| format!("{v:.0}°"))
+            .height(180.0)
+            .el(),
+    );
+    let storage = card(
+        "Storage",
+        donut_chart([("Photos", 48.0), ("Apps", 21.0), ("Music", 9.0), ("Mail", 4.5)])
+            .label("Storage")
+            .format(|v| format!("{v} GB"))
+            .el(),
     );
     let chips = s.tags.iter().map(|t| {
         let tag = *t;
@@ -99,5 +147,5 @@ pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
             .action(button("Look again").prominent())
             .el(),
     );
-    cards(vec![progress, rings, charts, small, empty, loading])
+    cards(vec![progress, distance, rings, weather, storage, small, empty, loading])
 }

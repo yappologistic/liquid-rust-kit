@@ -201,6 +201,25 @@ fn sliders_grow_to_the_left() {
 }
 
 #[test]
+fn charts_run_from_right_to_left() {
+    let mut h = harness(400.0, 200.0, S::default(), |_, _| {
+        bar_chart([("first", [1.0, 5.0]), ("last", [5.0, 1.0])]).series(["x", "y"]).label("chart").el()
+    });
+    assert!(h.get("first").rect.x > h.get("last").rect.x);
+    h.key(NamedKey::Tab);
+    h.key(NamedKey::ArrowLeft);
+    h.key(NamedKey::ArrowLeft);
+    assert_eq!(h.get("chart").value.as_deref(), Some("last: x 5, y 1"), "onwards is to the left");
+    h.key(NamedKey::ArrowRight);
+    assert_eq!(h.get("chart").value.as_deref(), Some("first: x 1, y 5"));
+    let p = center(&h, "last");
+    h.move_to(p);
+    h.settle();
+    let panel = h.drawn().into_iter().find(|d| d.kind == "shadow").unwrap().rect;
+    assert!(panel.x >= 0.0 && panel.right() < center(&h, "last").x, "beside the bars it is about: {panel:?}");
+}
+
+#[test]
 fn arrow_keys_follow_what_is_seen() {
     let mut h = harness(600.0, 500.0, S { date: Date::new(2027, 3, 10).unwrap(), ..S::default() }, |s, _| {
         column((

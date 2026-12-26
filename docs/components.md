@@ -89,8 +89,14 @@ removed, so that the same things stay selected. An `outline` always works like t
 | --- | --- |
 | `progress_bar(0.4)`, `indeterminate_bar()`, `spinner()`, `progress_ring(..)` | `.label(..)`, `.show_percent()` |
 | `gauge(value, range)`, `goal_rings(goals)` | `.colors(..)` |
-| `bar_chart(values)`, `line_chart(values)`, `sparkline(values)` | One series. Values show on hover and with the arrow keys |
+| `bar_chart(values)`, `line_chart(values)` | `.series(names)`, `.stacked()`, `.area()`, `.colors(..)`, `.format(..)` |
+| `donut_chart(parts)`, `sparkline(values)` | `.format(..)`, `.colors(..)` |
 | `badge(3)`, `badge_dot()`, `chip(label)`, `kbd("cmd+k")` | `.over(view)`, `.on_remove(..)` |
 | `avatar(name)`, `avatar_stack(..)`, `image(..)` | `.image(..)`, `.status(..)`, `.aspect_ratio(..)` |
 | `empty_state(icon, title)`, `skeleton()`, `skeleton_text(3)` | `.message(..)`, `.action(..)` |
 | `page_dots(count, index)` | |
+
+Charts take a name and a number for each bar or point, or an array of numbers for several
+series: `bar_chart([("Mon", [3.0, 1.0]), ("Tue", [5.0, 2.0])]).series(["Done", "Added"])`. NaN
+leaves a gap. Values show when pointing, with a finger or with the arrow keys, and new ones move
+into place.

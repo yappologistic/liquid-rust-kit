@@ -8,8 +8,10 @@
 //! which does not keep the interface busy.
 
 mod chart;
+mod donut;
 
-pub use chart::{Chart, ChartState, Sparkline, bar_chart, line_chart, sparkline};
+pub use chart::{Chart, ChartState, ChartValues, Sparkline, bar_chart, line_chart, sparkline};
+pub use donut::{DonutChart, DonutState, donut_chart};
 
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use std::ops::RangeInclusive;

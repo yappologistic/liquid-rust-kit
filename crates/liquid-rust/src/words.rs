@@ -40,6 +40,7 @@ pub const BUILT_IN_WORDS: &[&str] = &[
     "Show",
     "Sidebar",
     "Swatches",
+    "Total",
     "Undo",
 ];
 

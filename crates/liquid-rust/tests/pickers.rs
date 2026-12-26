@@ -929,6 +929,223 @@ fn charts_are_read_with_pointer_and_keys() {
     assert_eq!(h.get("Work").value.as_deref(), Some("Mon 3 h"));
 }
 
+type Rows = Vec<(&'static str, [f32; 2])>;
+const BLUE: Color = Color::rgb(0.1, 0.2, 0.9);
+const RED: Color = Color::rgb(0.9, 0.2, 0.1);
+/// Everything filled in one colour, from left to right.
+fn filled<T: 'static>(h: &Harness<T>, c: Color) -> Vec<Rect> {
+    // The first eight pixels are the spot in the legend.
+    let mine = |d: &Drawn| d.kind == "fill" && d.color == c && d.rect.size() != Size::square(8.0);
+    let mut all: Vec<_> = h.drawn().into_iter().filter(mine).map(|d| d.rect).collect();
+    all.sort_by(|a, b| a.x.total_cmp(&b.x));
+    all
+}
+fn two(rows: Rows, f: impl Fn(Chart) -> Chart + 'static) -> Harness<Rows> {
+    let mut h = Harness::with_size(rows, 400.0, 240.0, move |rows: &Rows, _| {
+        f(bar_chart(rows.clone()).series(["In", "Out"]).colors([BLUE, RED]).label("Flow")).height(200.0)
+    });
+    h.settle();
+    h
+}
+
+#[test]
+fn bars_of_several_series_are_grouped_or_stacked() {
+    let rows = vec![("a", [40.0, 20.0]), ("b", [10.0, -20.0])];
+    let h = two(rows.clone(), |c| c);
+    let (blue, red) = (filled(&h, BLUE), filled(&h, RED));
+    assert_eq!((blue.len(), red.len()), (2, 2));
+    assert!(red[0].x - blue[0].right() > 1.0 && red[0].x - blue[0].right() < 3.0, "next to each other with a gap");
+    assert_eq!(blue[0].bottom(), red[0].bottom(), "on the same line");
+    assert!((blue[0].h / red[0].h - 2.0).abs() < 0.01);
+    assert!((red[1].y - blue[1].bottom()).abs() < 0.01, "negative values go down from zero");
+
+    let h = two(rows, Chart::stacked);
+    let (blue, red) = (filled(&h, BLUE), filled(&h, RED));
+    assert_eq!(blue[0].x, red[0].x);
+    assert!(red[0].bottom() < blue[0].y + 2.0 && red[0].bottom() >= blue[0].y - 2.0, "on top of each other");
+    assert!((1.0..2.5).contains(&(red[1].y - blue[1].bottom())), "above and below zero");
+}
+
+#[test]
+fn charts_move_from_old_values_to_new_ones() {
+    let mut h = two(vec![("a", [40.0, 20.0]), ("b", [40.0, 40.0])], |c| c);
+    let height = |h: &Harness<Rows>| filled(h, BLUE)[0].h;
+    let before = height(&h);
+    h.update(|rows| rows[0].1[0] = 10.0);
+    assert!((height(&h) - before).abs() < 0.5, "{} {before}", height(&h));
+    h.run(0.1);
+    let between = height(&h);
+    assert!(between < before - 2.0 && between > before / 4.0 + 2.0, "{between} of {before}");
+    h.settle();
+    assert!((height(&h) - before / 4.0).abs() < 0.01);
+    // Another row makes room for itself and grows.
+    h.update(|rows| rows.push(("c", [40.0, 40.0])));
+    assert!(filled(&h, BLUE).get(2).is_none_or(|r| r.h < 1.0));
+    h.settle();
+    assert!((filled(&h, BLUE)[2].h - before).abs() < 0.01);
+    h.settings(Settings { reduce_motion: true, ..Settings::default() });
+    h.update(|rows| rows[0].1[0] = 40.0);
+    assert!((height(&h) - before).abs() < 0.01, "at once with reduced motion");
+    assert!(!h.is_animating());
+    h.update(Vec::clear);
+    h.settle();
+    assert!(filled(&h, BLUE).is_empty());
+}
+
+#[test]
+fn every_value_of_a_chart_can_be_read() {
+    let rows = vec![("Mon", [3.0, 1.5]), ("Tue", [f32::NAN, 2.0]), ("Wed", [4.0, 0.0])];
+    let mut h = two(rows, |c| c.stacked().format(|v| format!("{v} km")));
+    assert_eq!(h.get("Flow").value.unwrap(), "Mon: In 3 km, Out 1.5 km; Tue: In –, Out 2 km; Wed: In 4 km, Out 0 km");
+    // Each group is an element of its own, at its place.
+    let (mon, wed) = (h.get("Mon"), h.get("Wed"));
+    assert_eq!(mon.value.as_deref(), Some("In 3 km, Out 1.5 km"));
+    assert!(mon.rect.right() < wed.rect.x && h.get("Flow").rect.contains_rect(&wed.rect));
+    h.key(NamedKey::Tab);
+    h.key(NamedKey::End);
+    assert_eq!(h.get("Flow").value.as_deref(), Some("Wed: In 4 km, Out 0 km"));
+    h.key(NamedKey::ArrowLeft);
+    assert_eq!(h.get("Flow").value.as_deref(), Some("Tue: In –, Out 2 km"));
+    h.key(NamedKey::Escape);
+    assert!(h.get("Flow").value.unwrap().starts_with("Mon"), "back to the whole");
+
+    // Long ones are read with the keys.
+    let mut h = one((), |_, _| line_chart((0..5000).map(|i| (i.to_string(), i as f32))).label("Long").el());
+    h.key(NamedKey::Tab);
+    h.key(NamedKey::Home);
+    h.key(NamedKey::PageDown);
+    assert_eq!(h.get("Long").value.as_deref(), Some("500 500"));
+    h.key(NamedKey::End);
+    assert_eq!(h.get("Long").value.as_deref(), Some("4999 4999"));
+}
+
+#[test]
+fn a_finger_reads_a_chart_or_scrolls_past_it() {
+    let mut h = Harness::with_size((), 300.0, 300.0, |_, _| {
+        let chart = line_chart([("a", 1.0), ("b", 2.0), ("c", 3.0)]).label("Line");
+        scroll(column((chart, gap(800.0)))).el()
+    });
+    h.settle();
+    // The panel with the value is the only thing with a shadow.
+    let shown = |h: &Harness<()>| h.drawn().iter().find(|d| d.kind == "shadow").map(|d| d.rect.center().x);
+    let y = |h: &Harness<()>| h.get("Line").rect.y;
+    let (r, top) = (h.get("Line").rect, y(&h));
+    let touch = |h: &mut Harness<()>, phase, x: f32, y: f32| {
+        h.input(Input::Touch { id: 1, phase, pos: pt(x, y) });
+        h.run(0.05);
+    };
+    touch(&mut h, TouchPhase::Down, r.x + 20.0, 80.0);
+    let first = shown(&h).unwrap();
+    touch(&mut h, TouchPhase::Move, r.x + 60.0, 82.0);
+    touch(&mut h, TouchPhase::Move, r.x + 200.0, 140.0);
+    assert!(shown(&h).unwrap() > first + 50.0);
+    assert_eq!(y(&h), top, "it does not scroll");
+    touch(&mut h, TouchPhase::Up, r.x + 200.0, 140.0);
+    h.settle();
+    assert_eq!(shown(&h), None);
+    touch(&mut h, TouchPhase::Down, 150.0, 80.0);
+    touch(&mut h, TouchPhase::Move, 152.0, 50.0);
+    touch(&mut h, TouchPhase::Move, 152.0, 20.0);
+    assert!(y(&h) < top, "up and down still scrolls");
+    assert_eq!(shown(&h), None);
+}
+
+#[test]
+fn a_donut_shows_shares() {
+    let view = |v: &Vec<(&'static str, f32)>, _: &ViewCx| {
+        donut_chart(v.clone()).label("Storage").format(|v| format!("{v} GB")).el()
+    };
+    let mut h = Harness::with_size(vec![("Photos", 75.0), ("Music", 25.0), ("Odd", f32::NAN)], 400.0, 200.0, view);
+    h.settle();
+    assert_eq!(h.get("Storage").value.unwrap(), "Photos 75 GB, 75%; Music 25 GB, 25%; Odd 0 GB, 0%");
+    assert_eq!(h.get("Music").value.as_deref(), Some("25 GB, 25%"));
+    h.key(NamedKey::Tab);
+    h.key(NamedKey::ArrowRight);
+    h.key(NamedKey::ArrowRight);
+    assert_eq!(h.get("Storage").value.as_deref(), Some("Music 25 GB, 25%"));
+    // Without space for values next to it, the parts are found in the ring itself.
+    h.resize(200.0, 200.0);
+    h.settle();
+    h.key(NamedKey::Escape);
+    let there = h.get("Music").rect;
+    assert!(there.w < 30.0 && there.center().x < 100.0 && there.center().y < 100.0, "{there:?}");
+    let texts = |h: &Harness<_>| h.drawn().iter().filter(|d| d.kind == "text").count();
+    let before = texts(&h);
+    h.move_to(there.center());
+    h.settle();
+    assert_eq!(texts(&h), before, "the part is in the middle instead of the sum");
+    // Little space, nothing in it, and nothing at all.
+    for (w, rows) in
+        [(120.0, vec![("a", 1.0), ("b", 2.0)]), (300.0, vec![("a", 0.0)]), (300.0, vec![]), (0.0, vec![("a", 1.0)])]
+    {
+        h.resize(w, w);
+        h.update(|v| *v = rows);
+        h.settle();
+        h.render();
+    }
+}
+
+/// Several series in all their forms, for looking at.
+#[test]
+fn looks_series() {
+    let quarters = ["Q1", "Q2", "Q3", "Q4"];
+    let view = move |_: &(), _: &ViewCx| {
+        let three = [[42.0, 30.0, 12.0], [55.0, 28.0, 18.0], [38.0, 41.0, 9.0], [61.0, 35.0, 24.0]];
+        let mixed = [[12.0, -4.0, 5.0], [9.0, -7.5, 3.0], [-3.0, -2.0, 6.0], [14.0, -5.0, 2.0]];
+        let names = ["Europe", "Asia", "Americas"];
+        let hours = |k: f32| {
+            (0..48).map(move |i| {
+                (format!("{i}"), [0.0, 1.0, 2.0].map(|s| ((i as f32 + s * 9.0) * 0.16).sin() * k + 8.0 - s * 2.0))
+            })
+        };
+        let money = |v: f32| format!("€{v:.0}");
+        grid_columns(
+            3,
+            16.0,
+            (
+                card(bar_chart(quarters.into_iter().zip(three)).series(names).label("Grouped").format(money)),
+                card(bar_chart(quarters.into_iter().zip(three)).series(names).stacked().label("Stacked").format(money)),
+                card(bar_chart(quarters.into_iter().zip(mixed)).series(names).stacked().label("Above and below")),
+                card(line_chart(hours(3.0)).series(names).label("Lines").format(|v| format!("{v:.1}°"))),
+                card(line_chart(hours(6.0)).series(names).area().label("Areas")),
+                card(line_chart(hours(1.5)).series(names).stacked().label("Stacked areas")),
+                card(
+                    donut_chart([("Photos", 48.0), ("Apps", 21.0), ("Music", 9.0), ("Mail", 4.5), ("Other", 1.0)])
+                        .label("Donut")
+                        .format(|v| format!("{v} GB")),
+                ),
+                card(donut_chart([("Rent", 900.0), ("Food", 410.0), ("Fun", 160.0)]).label("Narrow").width(170.0)),
+                card(
+                    line_chart((2015..2027).map(|y| (y.to_string(), 980.0 + ((y * 7) % 11) as f32 * 4.0)))
+                        .label("Not from zero"),
+                ),
+            ),
+        )
+        .padding(24.0)
+    };
+    for (name, dark, direction, at) in [
+        ("series-light", false, LayoutDirection::LeftToRight, Some("Grouped")),
+        ("series-dark", true, LayoutDirection::LeftToRight, Some("Stacked")),
+        ("series-lines", false, LayoutDirection::LeftToRight, Some("Lines")),
+        ("series-narrow", false, LayoutDirection::RightToLeft, Some("Food")),
+        ("series-donut", true, LayoutDirection::LeftToRight, Some("Apps")),
+        ("series-rtl", false, LayoutDirection::RightToLeft, Some("Areas")),
+    ] {
+        let mut h = Harness::with_size((), 1080.0, 780.0, view).scale(2.0);
+        if dark {
+            h = h.dark();
+        }
+        let appearance = if dark { Some(Appearance::Dark) } else { None };
+        h.settings(Settings { direction, appearance, ..Settings::default() });
+        h.settle();
+        if let Some(at) = at {
+            h.move_to(h.get(at).rect.center() - pt(if ["Apps", "Food"].contains(&at) { 0.0 } else { 20.0 }, 0.0));
+        }
+        h.settle();
+        h.screenshot(name);
+    }
+}
+
 // ---- small components --------------------------------------------------------
 
 #[test]
