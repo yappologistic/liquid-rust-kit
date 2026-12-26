@@ -818,7 +818,7 @@ impl<S: 'static> Widget<S> for Tip {
     fn paint(&mut self, wrap: &mut f32, cx: &mut PaintCx<S>) {
         let env = cx.env().clone();
         let r = cx.bounds();
-        cx.scene.glass(Glass::new(r, 10f32.min(r.h / 2.0), env.theme.glass_panel));
+        cx.scene.glass(Glass::new(r, 10f32.min(r.h / 2.0), env.theme.glass_bubble()));
         let l = cx.text(&self.0, &Self::font(&env), TextOptions::width(*wrap));
         cx.scene.text(&l, pt(r.x + 10.0, r.center().y - l.size().h / 2.0), env.label());
     }

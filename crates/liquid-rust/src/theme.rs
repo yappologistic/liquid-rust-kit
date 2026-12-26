@@ -117,6 +117,14 @@ impl Theme {
     pub(crate) fn mark_color(&self, c: Color) -> Color {
         c.legible_on(self.colors.surface, if self.increase_contrast { 4.5 } else { 3.0 })
     }
+    /// Panel glass for something small. The shadow of a large panel would soil what is next
+    /// to it.
+    pub(crate) fn glass_bubble(&self) -> GlassStyle {
+        let mut glass = self.glass_panel;
+        (glass.shadow_blur, glass.shadow_y) = (12.0, 4.0);
+        glass.shadow = glass.shadow.fade(0.75);
+        glass
+    }
     fn text_contrast(&self) -> f32 {
         if self.increase_contrast { 7.0 } else { 4.5 }
     }

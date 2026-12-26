@@ -239,3 +239,15 @@ fn every_page_dot_can_be_seen() {
     let seen: Vec<bool> = row.iter().map(|c| c.contrast(Color::WHITE) > 3.0).collect();
     assert_eq!(seen.windows(2).filter(|w| w[1] && !w[0]).count(), 5);
 }
+
+#[test]
+fn a_tooltip_casts_a_small_shadow() {
+    let mut h = harness(|_, _| on_white(button("Help").tooltip("More about this")));
+    let at = h.get("Help").rect.center();
+    h.move_to(at);
+    h.run(2.0);
+    let r = h.drawn().into_iter().rfind(|d| d.kind == "glass").unwrap().rect;
+    let p = h.render();
+    let shade = |below: f32| color(&p, pt(r.center().x, r.bottom() + below)).contrast(Color::WHITE);
+    assert!(shade(2.0) > 1.02 && shade(24.0) < 1.02, "{} {}", shade(2.0), shade(24.0));
+}
