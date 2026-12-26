@@ -224,7 +224,8 @@ pub(crate) struct RowSpec<S: 'static> {
 ///
 /// The list fills the height it is given, or is as tall as its rows if there are few.
 /// In a column, let it take the remaining space with [`flex`](View::flex). Rows may
-/// have different heights, which need not be known in advance.
+/// have different heights, which need not be known in advance. A list shows a billion rows
+/// at most.
 ///
 /// # State of rows
 ///
@@ -235,6 +236,9 @@ pub(crate) struct RowSpec<S: 'static> {
 pub fn lazy_list<S: 'static, V: View<S>>(count: usize, row: impl Fn(&S, usize) -> V + 'static) -> LazyList<S> {
     LazyList::from_spec(count, move |app, i| RowSpec::item(row(app, i).el()))
 }
+
+/// Beyond that, finding a row would take longer than a frame.
+const MOST_ROWS: usize = 1_000_000_000;
 
 impl<S: 'static> RowSpec<S> {
     fn item(el: El<S>) -> Self {
@@ -438,7 +442,7 @@ impl<S: 'static> LazyList<S> {
     /// Empty space around the rows that scrolls with them, like
     /// [`Scroll::content_inset`](crate::Scroll::content_inset).
     pub fn content_inset(mut self, i: impl Into<Insets>) -> Self {
-        self.inset = i.into();
+        self.inset = super::stack::insets(i);
         self
     }
     /// Blurs rows close to the top and bottom, like
@@ -883,6 +887,7 @@ impl<S: 'static> ListBox<S> {
         if let Some(p) = &self.list.prepare {
             self.list.count = p(app);
         }
+        self.list.count = self.list.count.min(MOST_ROWS);
         let n = self.list.count;
         st.heights.set_estimate(self.list.estimate);
         let at = st.scroll.position();

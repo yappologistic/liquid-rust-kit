@@ -50,7 +50,8 @@ pub(crate) struct Scale {
 }
 impl Scale {
     pub fn new(a: f64, b: f64, step: f64) -> Self {
-        let (lo, hi) = if a.is_finite() && b.is_finite() { (a.min(b), a.max(b)) } else { (0.0, 1.0) };
+        // The distance has to be finite too.
+        let (lo, hi) = if (b - a).is_finite() { (a.min(b), a.max(b)) } else { (0.0, 1.0) };
         Scale { lo, hi, step: if step.is_finite() { step.abs() } else { 0.0 }, fit: |v| v }
     }
     fn of<T: NumericValue>(range: &RangeInclusive<T>, step: Option<T>) -> Self {

@@ -306,6 +306,14 @@ impl Node {
     }
 }
 
+/// No element is larger or farther away than this. A size that comes from a division by zero must
+/// not make the places of everything else useless, and with them what screen readers are told.
+const FAR: f32 = 1.0e9;
+/// Makes a coordinate of whatever an app has calculated.
+pub(crate) fn within_reach(v: f32) -> f32 {
+    if v.is_nan() { 0.0 } else { v.clamp(-FAR, FAR) }
+}
+
 /// A node of the interface: a widget and its children.
 ///
 /// Elements are cheap descriptions that are thrown away and recreated whenever the
@@ -448,7 +456,7 @@ impl<S: 'static> El<S> {
         (self.node.baseline, self.node.text_inset) = (None, None);
         let mut cx = LayoutCx { app, core, node: &mut self.node, children: &mut self.children, shared };
         let s = self.w.layout(&mut cx, c);
-        self.node.size = size(s.w.max(0.0), s.h.max(0.0));
+        self.node.size = size(s.w.clamp(0.0, FAR).max(0.0), s.h.clamp(0.0, FAR).max(0.0));
         self.node.size
     }
     /// Recomputes window positions of the subtree.
@@ -819,7 +827,7 @@ impl<'a, S: 'static> LayoutCx<'a, S> {
     }
     /// Positions child `i` relative to this element.
     pub fn place_child(&mut self, i: usize, at: Point) {
-        self.children[i].node.pos = at;
+        self.children[i].node.pos = Point::new(within_reach(at.x), within_reach(at.y));
     }
     /// Reports where this element's first text baseline is.
     pub fn set_baseline(&mut self, b: Option<f32>) {
@@ -906,7 +914,7 @@ impl<S: 'static> PaintCx<'_, S> {
     }
     /// Moves child `i` without running layout, which is how scrolling stays cheap.
     pub fn place_child(&mut self, i: usize, at: Point) {
-        self.children[i].node.pos = at;
+        self.children[i].node.pos = Point::new(within_reach(at.x), within_reach(at.y));
     }
     /// Moves `a` towards `target` and returns its current value. Frames are drawn for
     /// as long as it moves. The first call jumps straight to the target.

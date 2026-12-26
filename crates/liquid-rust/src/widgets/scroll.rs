@@ -72,7 +72,7 @@ impl<S: 'static> Scroll<S> {
     /// Empty space around the content that scrolls with it. Lets content start below
     /// a floating bar and still scroll beneath it.
     pub fn content_inset(mut self, i: impl Into<Insets>) -> Self {
-        self.inset = i.into();
+        self.inset = super::stack::insets(i);
         self
     }
     /// Blurs content that has scrolled within this distance of the top or bottom, as

@@ -38,7 +38,7 @@ impl Heights {
     pub fn set_estimate(&mut self, e: Option<f32>) {
         self.fixed = e.is_some();
         if let Some(e) = e.filter(|e| e.is_finite()) {
-            self.estimate = e.max(1.0);
+            self.estimate = e.clamp(1.0, 1.0e9);
         }
     }
     /// Forgets all measurements but keeps the estimate, which is still a good guess.
@@ -82,7 +82,8 @@ impl Heights {
         }
     }
     pub fn set(&mut self, i: usize, h: f32) {
-        self.put(i, if h.is_finite() { h.max(0.0) } else { self.estimate });
+        // Next to one of even more, sums would lose the height of all others.
+        self.put(i, if h.is_finite() { h.clamp(0.0, 1.0e9) } else { self.estimate });
     }
     /// Lets the estimate follow what has been measured so far.
     pub fn update_estimate(&mut self) {
@@ -132,6 +133,16 @@ impl Heights {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_row_of_absurd_height_does_not_disturb_the_others() {
+        let mut h = Heights::default();
+        h.reset(100);
+        (0..100).for_each(|i| h.set(i, 10.5));
+        h.set(5, f32::MAX);
+        h.set(5, 10.5);
+        assert_eq!(h.total(), 1050.0);
+    }
 
     #[test]
     fn positions_and_rows_match_each_other() {

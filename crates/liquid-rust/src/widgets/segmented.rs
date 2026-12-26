@@ -457,7 +457,7 @@ impl<S: 'static> Rating<S> {
         self
     }
     pub fn stars(mut self, n: usize) -> Self {
-        self.stars = n;
+        self.stars = n.min(100);
         self
     }
     pub fn half_steps(mut self) -> Self {
