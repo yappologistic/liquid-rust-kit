@@ -633,10 +633,10 @@ impl<S: 'static> Dialog<S> {
         if let Some(i) = self.icon {
             head = head.child(icon(i).size(30.0).weight(1.8).el().padding((0.0, 0.0, 6.0, 0.0)));
         }
-        head = head.child(text(self.title.clone()).headline());
+        head = head.child(text(self.title.clone()).headline().balanced());
         if !self.message.is_empty() {
             // Scrolls only if the window is too small for all of it.
-            head = head.child(scroll(text(self.message.clone()).callout().secondary()));
+            head = head.child(scroll(text(self.message.clone()).callout().secondary().balanced()));
         }
         let mut body = column((head.padding((4.0, 6.0, 0.0, 6.0)),));
         if let Some(c) = self.content {
@@ -848,6 +848,9 @@ impl Tip {
     fn font(env: &Env) -> TextStyle {
         env.theme.type_.footnote.clone().weight(450.0)
     }
+    fn options(wrap: f32) -> TextOptions {
+        TextOptions { balance: true, ..TextOptions::width(wrap) }
+    }
 }
 impl<S: 'static> Widget<S> for Tip {
     type State = f32;
@@ -857,14 +860,14 @@ impl<S: 'static> Widget<S> for Tip {
     fn layout(&mut self, wrap: &mut f32, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         *wrap = (c.max.w - 20.0).clamp(0.0, 260.0);
         let font = Self::font(cx.env());
-        let s = cx.text(&self.0, &font, TextOptions::width(*wrap)).size();
+        let s = cx.text(&self.0, &font, Self::options(*wrap)).size();
         c.clamp(size(s.w.ceil() + 20.0, s.h.ceil() + 11.0))
     }
     fn paint(&mut self, wrap: &mut f32, cx: &mut PaintCx<S>) {
         let env = cx.env().clone();
         let r = cx.bounds();
         cx.scene.glass(Glass::new(r, 10f32.min(r.h / 2.0), env.theme.glass_bubble()));
-        let l = cx.text(&self.0, &Self::font(&env), TextOptions::width(*wrap));
+        let l = cx.text(&self.0, &Self::font(&env), Self::options(*wrap));
         cx.scene.text(&l, pt(r.x + 10.0, r.center().y - l.size().h / 2.0), env.label());
     }
     fn access(&self, _: &f32, cx: &AccessCx) -> Option<accesskit::Node> {

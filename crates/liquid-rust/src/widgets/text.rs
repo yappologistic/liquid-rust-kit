@@ -1,9 +1,14 @@
 //! Text and icons.
 
-use super::editing::{EditState, Editable};
+use std::ops::Range;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use super::editing::{EditState, Editable, Look, range_rects};
 use crate::{
-    AccessCx, Binding, BuildCx, Color, Constraints, Cursor, El, Env, Event, EventCx, Icon, LayoutCx, PaintCx, Size,
-    TextAlign, TextOptions, TextSpan, TextStyle, Theme, View, Widget, impl_view, size,
+    AccessCx, Action, Binding, BuildCx, Color, Constraints, Cursor, Cx, El, Env, Event, EventCx, Icon, LayoutCx,
+    PaintCx, Point, PointerButton, Rect, Size, TextAlign, TextLayout, TextOptions, TextSpan, TextStyle, Theme, View,
+    Widget, impl_view, size,
 };
 
 /// A step in the type scale.
@@ -86,6 +91,9 @@ pub struct Text {
     align: TextAlign,
     max_lines: Option<usize>,
     spans: Vec<TextSpan>,
+    highlights: Vec<Range<usize>>,
+    balanced: bool,
+    cut_middle: bool,
     selectable: bool,
     heading: bool,
 }
@@ -117,6 +125,9 @@ pub fn text(t: impl Into<String>) -> Text {
         align: TextAlign::Start,
         max_lines: None,
         spans: Vec::new(),
+        highlights: Vec::new(),
+        balanced: false,
+        cut_middle: false,
         selectable: false,
         heading: false,
     }
@@ -199,6 +210,49 @@ impl Text {
     pub fn single_line(self) -> Self {
         self.max_lines(1)
     }
+    /// Puts the ellipsis of a text that is too long in the middle, so that names of files keep
+    /// their ending. Use it together with [`single_line`](Text::single_line).
+    pub fn truncate_middle(mut self) -> Self {
+        self.cut_middle = true;
+        self
+    }
+    /// Makes all lines of a short text about equally long, so that no word is left over for the
+    /// last one. For titles and messages of up to five lines; dialogs and empty states do it by
+    /// themselves.
+    pub fn balanced(mut self) -> Self {
+        self.balanced = true;
+        self
+    }
+    /// Marks parts of the text, such as everything that a search has found. Ranges are in bytes.
+    ///
+    /// ```
+    /// # use liquid_rust::*;
+    /// # struct App { query: String }
+    /// # fn view(app: &App) -> impl View<App> {
+    /// let title = "Notes from the lighthouse";
+    /// text(title).highlights(title.match_indices(&app.query).map(|(i, m)| i..i + m.len()))
+    /// # }
+    /// ```
+    pub fn highlights(mut self, ranges: impl IntoIterator<Item = Range<usize>>) -> Self {
+        self.highlights = ranges.into_iter().filter(|r| !r.is_empty()).collect();
+        self
+    }
+    /// Makes a link out of a part of the text, given in bytes. It can be clicked, the Tab key
+    /// stops at it, and screen readers know what it is. More links can be added to the result.
+    ///
+    /// ```
+    /// # use liquid_rust::*;
+    /// # struct App { page: u32 }
+    /// # fn view(app: &App) -> impl View<App> {
+    /// text("Read the terms and the privacy notice.")
+    ///     .footnote()
+    ///     .link(9..14, |app: &mut App, _| app.page = 1)
+    ///     .link(23..37, |app, _| app.page = 2)
+    /// # }
+    /// ```
+    pub fn link<S: 'static>(self, range: Range<usize>, f: impl Fn(&mut S, &mut Cx) + 'static) -> LinkedText<S> {
+        LinkedText { text: self, links: Vec::new() }.link(range, f)
+    }
     /// Overrides style and colour for parts of the text.
     pub fn spans(mut self, s: Vec<TextSpan>) -> Self {
         self.spans = s;
@@ -245,6 +299,16 @@ impl Text {
         s.strikethrough |= self.strikethrough;
         s
     }
+    fn options(&self, max_width: Option<f32>, env: &Env) -> TextOptions {
+        TextOptions {
+            max_width,
+            max_lines: self.max_lines,
+            direction: Some(env.direction),
+            balance: self.balanced,
+            cut_middle: self.cut_middle,
+            ..Default::default()
+        }
+    }
     fn ink(&self, env: &Env) -> Color {
         let c = self.color.unwrap_or_else(|| self.emphasis.color(env));
         if env.disabled { c.fade(0.45) } else { c }
@@ -258,14 +322,13 @@ impl<S: 'static> View<S> for Text {
 
 /// The width text was last wrapped at.
 #[derive(Default)]
-pub struct Wrapped(Option<f32>);
+pub struct Wrapped(Option<f32>, Option<Arc<TextLayout>>);
 impl<S: 'static> Widget<S> for Text {
     type State = Wrapped;
     fn layout(&mut self, st: &mut Wrapped, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         let style = self.resolve(cx.env());
         let max_width = c.max.w.is_finite().then_some(c.max.w);
-        let direction = Some(cx.env().direction);
-        let mut opts = TextOptions { max_width, max_lines: self.max_lines, direction, ..Default::default() };
+        let mut opts = self.options(max_width, cx.env());
         // A width that is given does not have to be found out first.
         let given = max_width == Some(c.min.w);
         if given {
@@ -281,16 +344,33 @@ impl<S: 'static> Widget<S> for Text {
             opts = TextOptions { max_width: Some(w), align: self.align, ..opts };
             l = sys.borrow_mut().layout_rich(&self.text, &style, &self.spans, opts);
         }
+        if let Some(area) = &cx.env().area {
+            let TextOptions { max_width: wrap, align, max_lines, balance, .. } = opts;
+            let (spans, direction) = (self.spans.clone(), cx.env().direction);
+            let look = Look { style, wrap, align, max_lines, balance, spans, direction, ..Look::verbatim() };
+            area.put(cx.id(), &self.text, look);
+        }
         st.0 = opts.max_width;
         cx.set_baseline(Some(l.baseline()));
-        c.clamp(size(w, l.size().h.ceil()))
+        let h = l.size().h.ceil();
+        st.1 = Some(l);
+        c.clamp(size(w, h))
     }
     fn paint(&mut self, st: &mut Wrapped, cx: &mut PaintCx<S>) {
         let style = self.resolve(cx.env());
-        let (max_lines, direction) = (self.max_lines, Some(cx.env().direction));
-        let opts = TextOptions { max_width: st.0, align: self.align, max_lines, direction, ..Default::default() };
+        let opts = TextOptions { align: self.align, ..self.options(st.0, cx.env()) };
         let l = cx.text_system().borrow_mut().layout_rich(&self.text, &style, &self.spans, opts);
         let at = cx.bounds().origin();
+        let marked = cx.theme().highlight();
+        for r in &self.highlights {
+            mark(cx, &l, r, 3.0, marked);
+        }
+        if let Some(r) = cx.env().area.as_ref().and_then(|a| a.selected(cx.id())) {
+            let t = cx.theme();
+            let selected = cx.env().tint.alpha(if t.is_dark() { 0.42 } else { 0.24 });
+            let c = if cx.is_window_active() { selected } else { t.colors.fill };
+            mark(cx, &l, &r, 2.0, c);
+        }
         let color = self.ink(cx.env());
         cx.scene.text(&l, at, color);
     }
@@ -307,6 +387,176 @@ impl<S: 'static> Widget<S> for Text {
     }
 }
 
+/// Fills what is behind a part of a text that is drawn at the place of its element.
+fn mark<S: 'static>(cx: &mut PaintCx<S>, l: &TextLayout, range: &Range<usize>, radius: f32, c: Color) {
+    let end = range.end.min(l.parley().text_len());
+    if range.start < end {
+        let box_ = Rect::from_origin_size(cx.bounds().origin(), l.size());
+        // Text runs the way its script does in any interface.
+        let (to, mirror) = (cx.node.to_window(box_).origin(), cx.scene.set_mirror(None));
+        let widths = (l.size().w, l.size().w);
+        range_rects(l.parley(), range.start..end, false, widths, |r| cx.scene.fill(r.translate(to), radius, c));
+        cx.scene.set_mirror(mirror);
+    }
+}
+
+/// Text with links in it. Create one with [`Text::link`].
+pub struct LinkedText<S: 'static> {
+    text: Text,
+    links: Vec<(Range<usize>, Action<S>)>,
+}
+impl_view!(LinkedText<S>);
+impl<S: 'static> LinkedText<S> {
+    /// Adds another link. See [`Text::link`].
+    pub fn link(mut self, range: Range<usize>, f: impl Fn(&mut S, &mut Cx) + 'static) -> Self {
+        if self.text.text.get(range.clone()).is_some_and(|t| !t.is_empty()) {
+            self.links.push((range, Rc::new(f)));
+        }
+        self
+    }
+}
+#[derive(Default)]
+pub struct LinkedState {
+    wrapped: Wrapped,
+    /// Where the lines of each link are, relative to the text.
+    places: Vec<Vec<Rect>>,
+    hover: Option<usize>,
+    pressed: Option<usize>,
+}
+impl LinkedState {
+    fn link_at(&self, p: Point) -> Option<usize> {
+        self.places.iter().position(|rects| rects.iter().any(|r| r.contains(p)))
+    }
+}
+impl<S: 'static> Widget<S> for LinkedText<S> {
+    type State = LinkedState;
+    fn build(&mut self, _: &mut LinkedState, cx: &mut BuildCx<S>) {
+        let env = &cx.env().clone();
+        // On a colour, only the line tells it apart.
+        let color = env.foreground.is_none().then(|| env.theme.text_color(env.tint));
+        let color = color.map(|c| if env.disabled { c.fade(0.45) } else { c });
+        for (range, action) in &self.links {
+            let around = self.text.spans.iter().rfind(|s| s.range.contains(&range.start));
+            let mut style = around.map_or_else(|| self.text.resolve(env), |s| s.style.clone());
+            style.underline = true;
+            self.text.spans.push(TextSpan { range: range.clone(), style, color });
+            let label = self.text.text[range.clone()].to_owned();
+            cx.children.push(El::new(LinkPart { label, action: action.clone() }));
+        }
+    }
+    fn layout(&mut self, st: &mut LinkedState, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
+        let s = Widget::<S>::layout(&mut self.text, &mut st.wrapped, cx, c);
+        let Some(l) = st.wrapped.1.clone() else { return s };
+        let (w, end, rtl) = (l.size().w, l.parley().text_len(), cx.env().direction.is_rtl());
+        st.places.clear();
+        for (i, (range, _)) in self.links.iter().enumerate() {
+            let mut lines = Vec::new();
+            for line in l.parley().lines().map(|l| l.text_range()) {
+                let part = range.start.max(line.start)..range.end.min(line.end).min(end);
+                // The space at the end of a line is not part of it.
+                let shown = self.text.text.get(part.clone()).map_or(0, |t| t.trim_end().len());
+                if shown > 0 {
+                    range_rects(l.parley(), part.start..part.start + shown, false, (0.0, w), |r| {
+                        lines.push(if rtl { r.mirrored(w) } else { r });
+                    });
+                }
+            }
+            let all = lines.iter().copied().reduce(|a, b| a.union(&b)).unwrap_or_default();
+            cx.layout_child(i, Constraints::tight(all.size()));
+            cx.place_child(i, all.origin());
+            st.places.push(lines);
+        }
+        s
+    }
+    fn paint(&mut self, st: &mut LinkedState, cx: &mut PaintCx<S>) {
+        let (o, c) = (cx.bounds().origin(), cx.env().tint.alpha(0.18));
+        for r in st.pressed.filter(|p| st.hover == Some(*p)).and_then(|i| st.places.get(i)).into_iter().flatten() {
+            cx.scene.fill(r.translate(o).expand_xy(2.0, 0.0), 4.0, c);
+        }
+        Widget::<S>::paint(&mut self.text, &mut st.wrapped, cx);
+        for (i, lines) in st.places.iter().enumerate() {
+            let child = cx.children[i].node.id;
+            let on = cx.core.focus_visible && cx.core.focus == Some(child);
+            let t = cx.core.ring(child, on, cx.reduces_motion());
+            for r in lines.iter().filter(|_| t > 0.0) {
+                cx.scene.stroke(r.translate(o).expand_xy(3.0, 0.0), 5.0, 2.0, cx.env().ring().fade(t));
+            }
+        }
+    }
+    fn event(&mut self, st: &mut LinkedState, cx: &mut EventCx<S>, e: &Event) {
+        let o = cx.bounds().origin();
+        match e {
+            _ if cx.is_disabled() => (st.hover, st.pressed) = (None, None),
+            Event::PointerMove(p) => {
+                let over = st.link_at(p.pos - o);
+                if over != st.hover {
+                    st.hover = over;
+                    cx.request_frame();
+                }
+            }
+            Event::PointerLeave => st.hover = None,
+            Event::PointerDown(p) if p.button == PointerButton::Primary => {
+                st.pressed = st.link_at(p.pos - o);
+                st.hover = st.pressed;
+                if st.pressed.is_some() {
+                    cx.capture_pointer();
+                    cx.stop();
+                    cx.request_frame();
+                }
+            }
+            Event::PointerUp(p) => {
+                let on = st.link_at(p.pos - o);
+                if let Some(i) = st.pressed.take().filter(|i| on == Some(*i)) {
+                    cx.emit(&self.links[i].1);
+                }
+                cx.request_frame();
+            }
+            Event::PointerCancel => st.pressed = None,
+            _ => {}
+        }
+    }
+    fn access(&self, st: &LinkedState, cx: &AccessCx) -> Option<accesskit::Node> {
+        // A link that is all there is speaks for itself.
+        let whole = self.links.iter().any(|l| l.0 == (0..self.text.text.len()));
+        if whole { None } else { Widget::<S>::access(&self.text, &st.wrapped, cx) }
+    }
+    fn hit_test(&self) -> bool {
+        true
+    }
+    fn cursor(&self, st: &LinkedState) -> Option<Cursor> {
+        st.hover.map(|_| Cursor::Pointer)
+    }
+}
+/// A link as the keyboard and screen readers see it. The text draws it and handles the pointer.
+struct LinkPart<S: 'static> {
+    label: String,
+    action: Action<S>,
+}
+impl<S: 'static> Widget<S> for LinkPart<S> {
+    type State = ();
+    fn event(&mut self, _: &mut (), cx: &mut EventCx<S>, e: &Event) {
+        match e {
+            _ if cx.is_disabled() => {}
+            Event::KeyDown(k) if k.is_activation() => {
+                cx.stop();
+                if !k.repeat {
+                    cx.emit(&self.action);
+                }
+            }
+            Event::Activate => cx.emit(&self.action),
+            _ => {}
+        }
+    }
+    fn access(&self, _: &(), cx: &AccessCx) -> Option<accesskit::Node> {
+        let mut n = cx.node(accesskit::Role::Link, self.label.clone());
+        n.add_action(accesskit::Action::Click);
+        Some(n)
+    }
+    fn focusable(&self) -> bool {
+        true
+    }
+}
+
 /// Behind [`Text::selectable`]: a document that can only be read, laid out by the text it
 /// stands for.
 struct Selectable<S: 'static> {
@@ -316,7 +566,10 @@ struct Selectable<S: 'static> {
 impl<S: 'static> Selectable<S> {
     fn new(text: Text) -> Self {
         let value = Binding { value: String::new(), set: None };
-        Selectable { text, ed: Editable { display: true, ..Editable::new(value, true) } }
+        let highlights = text.highlights.clone();
+        // What the ellipsis stands for is only known at the end.
+        let text = Text { cut_middle: false, ..text };
+        Selectable { text, ed: Editable { display: true, highlights, ..Editable::new(value, true) } }
     }
 }
 #[derive(Default)]
@@ -333,9 +586,7 @@ impl<S: 'static> Widget<S> for Selectable<S> {
     fn layout(&mut self, st: &mut SelectableState, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         let t = &mut self.text;
         let s = Widget::<S>::layout(t, &mut st.wrapped, cx, c);
-        let direction = Some(cx.env().direction);
-        let (max_width, align, max_lines) = (st.wrapped.0, t.align, t.max_lines);
-        let opts = TextOptions { max_width, align, max_lines, direction, ..Default::default() };
+        let opts = TextOptions { align: t.align, ..t.options(st.wrapped.0, cx.env()) };
         st.edit.display(t.resolve(cx.env()), &t.spans, opts);
         s
     }

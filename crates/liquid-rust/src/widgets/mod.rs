@@ -15,6 +15,7 @@ pub mod outline;
 pub mod progress;
 pub mod scroll;
 pub mod segmented;
+pub mod selection_area;
 pub mod slider;
 pub mod split;
 pub mod stack;

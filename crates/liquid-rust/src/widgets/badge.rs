@@ -1082,12 +1082,12 @@ impl<S: 'static> View<S> for EmptyState<S> {
     fn el(self) -> El<S> {
         let mut c = column((
             icon(self.icon).size(44.0).weight(1.5).emphasis(Emphasis::Tertiary).padding((0.0, 0.0, 8.0, 0.0)),
-            text(self.title).title3().text_align(TextAlign::Center),
+            text(self.title).title3().balanced().text_align(TextAlign::Center),
         ))
         .gap(6.0)
         .items(Align::Center);
         if let Some(m) = self.message {
-            c = c.child(text(m).callout().secondary().text_align(TextAlign::Center));
+            c = c.child(text(m).callout().secondary().balanced().text_align(TextAlign::Center));
         }
         if let Some(a) = self.action {
             c = c.child(a.padding((10.0, 0.0, 0.0, 0.0)));

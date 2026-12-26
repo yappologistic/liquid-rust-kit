@@ -840,6 +840,18 @@ fn the_example_works() {
     h.type_text("eggs");
     assert!(!h.exists("Reading list") && h.exists("Pancakes"));
     h.key(NamedKey::Escape);
+    // Enter goes from match to match, without leaving the search.
+    h.type_text("the");
+    let found: Vec<_> = (0..4)
+        .map(|_| {
+            h.key(NamedKey::Enter);
+            h.settle();
+            h.state.notes[0].body[h.state.selected.clone()].to_owned() + &h.state.selected.start.to_string()
+        })
+        .collect();
+    h.screenshot("notes-search");
+    assert_eq!(found, ["the5", "the48", "the103", "The130"]);
+    h.key(NamedKey::Escape);
     h.click_label("Reading list");
     assert_eq!(h.state.open, 1);
     h.click_label("Title");
@@ -1219,4 +1231,137 @@ fn a_selection_is_copied_or_put_back() {
     h.press();
     h.release();
     assert_eq!(selected(&mut h), "");
+}
+
+struct Doc {
+    text: String,
+    selected: std::ops::Range<usize>,
+    reports: usize,
+}
+fn doc(text: &str) -> Harness<Doc> {
+    let doc = Doc { text: text.into(), selected: 0..0, reports: 0 };
+    Harness::with_size(doc, 300.0, 200.0, |s, _| {
+        let selected = bind!(s.selected).and_then(|s, _| s.reports += 1);
+        let matches = s.text.match_indices("dog").map(|(i, m)| i..i + m.len());
+        let editor = text_editor(bind!(s.text)).label("editor").highlights(matches).selection(selected);
+        column((button("Find"), editor.flex(1.0))).items(Align::Stretch).padding(10.0)
+    })
+}
+
+#[test]
+fn the_app_knows_and_changes_what_is_selected() {
+    let mut h = doc("The quick brown fox");
+    assert_eq!((h.state.selected.clone(), h.state.reports), (0..0, 0), "nothing has happened yet");
+    h.key(NamedKey::Tab);
+    h.key(NamedKey::Tab);
+    h.key_with(NamedKey::ArrowRight, Modifiers::SHIFT);
+    h.key_with(NamedKey::ArrowRight, Modifiers::SHIFT);
+    assert_eq!((h.state.selected.clone(), h.state.reports), (0..2, 2));
+    h.key(NamedKey::ArrowRight);
+    h.type_text("é");
+    assert_eq!((h.state.text.as_str(), h.state.selected.clone()), ("Thée quick brown fox", 4..4));
+    // What the app selects is what typing replaces.
+    h.update(|s| s.selected = 6..11);
+    h.type_text("slow");
+    assert_eq!((h.state.text.as_str(), h.state.selected.clone()), ("Thée slow brown fox", 10..10));
+    // Text and selection can change together, as when a button makes something bold.
+    h.update(|s| {
+        s.text.insert_str(6, "**");
+        s.selected = 8..12;
+    });
+    h.type_text("x");
+    assert_eq!(h.state.text, "Thée **x brown fox");
+    // Places inside of a character or beyond the end do no harm.
+    h.update(|s| s.selected = 3..900);
+    h.key(NamedKey::Backspace);
+    assert_eq!((h.state.text.as_str(), h.state.selected.clone()), ("Th", 2..2));
+}
+
+#[test]
+fn a_match_is_scrolled_into_view_while_the_focus_is_elsewhere() {
+    let text: String = (0..600).map(|i| format!("Line {i} {}\n", if i == 400 { "dog" } else { "cat" })).collect();
+    let mut h = doc(&text);
+    h.key(NamedKey::Tab);
+    let at = text.find("dog").unwrap();
+    h.update(|s| s.selected = at..at + 3);
+    h.settle();
+    assert_eq!(h.focused().unwrap().label, "Find");
+    h.screenshot("editor-match");
+    // The runs of text on screen are what a screen reader can point at.
+    let line = |h: &Harness<Doc>, text: &str| {
+        let runs = h.access_tree().nodes.into_iter().map(|n| n.1).filter(|n| n.role() == accesskit::Role::TextRun);
+        let b = runs.into_iter().find(|n| n.value().is_some_and(|v| v.trim_end() == text)).and_then(|n| n.bounds());
+        b.map(|b| (b.y0 + b.y1) / 2.0)
+    };
+    let seen = h.get("editor").rect;
+    let y = line(&h, "Line 400 dog").expect("it is there") as f32;
+    assert!(y > seen.y + 30.0 && y < seen.bottom() - 30.0, "{y} is not well inside of {seen:?}");
+    // The user can go on from there.
+    h.wheel(seen.center(), 2000.0);
+    h.key(NamedKey::Tab);
+    h.type_text("bird");
+    assert!(h.state.text.contains("Line 400 bird\n"));
+}
+
+#[test]
+fn a_field_can_start_with_a_part_selected() {
+    let start = (String::new(), 0..0usize);
+    let mut h = Harness::with_size(start, 300.0, 100.0, |s: &(String, std::ops::Range<usize>), _| {
+        let rename = button("Rename").on_press(|s: &mut (String, _), cx| {
+            *s = ("Report.pdf".into(), 0..6);
+            cx.focus("name");
+        });
+        let name = text_field(bind!(s.0)).label("Name").selection(bind!(s.1)).key("name");
+        column((rename, name)).el()
+    });
+    h.click_label("Rename");
+    h.type_text("Letter");
+    assert_eq!(h.state.0, "Letter.pdf");
+    // Coming back with the Tab key selects everything, as in any field.
+    h.key_with(NamedKey::Tab, Modifiers::SHIFT);
+    h.key(NamedKey::Tab);
+    h.type_text("x");
+    assert_eq!(h.state.0, "x");
+}
+
+#[test]
+fn styles_in_an_editor_follow_the_text() {
+    let mut h = Harness::with_size(with("# Big\nsmall\n# Big too"), 300.0, 260.0, |s: &S, cx| {
+        let (mut at, mut spans) = (0, Vec::new());
+        for line in s.text.split_inclusive('\n') {
+            if line.starts_with('#') {
+                let style = cx.theme.type_.title.clone();
+                spans.push(TextSpan {
+                    range: at..at + line.trim_end().len(),
+                    style,
+                    color: Some(cx.theme.colors.blue),
+                });
+            }
+            at += line.len();
+        }
+        text_editor(bind!(s.text)).label("editor").spans(spans).el()
+    });
+    let heights = |h: &Harness<S>| -> Vec<i32> {
+        let runs = h.access_tree().nodes.into_iter().map(|n| n.1).filter(|n| n.role() == accesskit::Role::TextRun);
+        let mut all: Vec<_> =
+            runs.filter_map(|n| n.bounds()).map(|b| (b.y0 as i32, b.y1 as i32 - b.y0 as i32)).collect();
+        all.sort();
+        all.into_iter().map(|b| b.1).collect()
+    };
+    h.settle();
+    h.screenshot("editor-spans");
+    let now = heights(&h);
+    assert!(now.len() == 3 && now[0] > now[1] + 5 && now[0] == now[2], "{now:?}");
+    // Typing moves them along, and what is composed looks like what is around it.
+    h.key(NamedKey::Tab);
+    h.shortcut(if cfg!(target_os = "macos") { "cmd+up" } else { "ctrl+home" });
+    h.type_text("x");
+    h.settle();
+    assert!(heights(&h)[0] < now[0] && heights(&h)[2] == now[2]);
+    h.key(NamedKey::Backspace);
+    h.input(Input::Ime(ImeEvent::Preedit("に".into(), None)));
+    h.settle();
+    h.input(Input::Ime(ImeEvent::Commit("".into())));
+    h.settle();
+    assert_eq!(heights(&h), now);
 }

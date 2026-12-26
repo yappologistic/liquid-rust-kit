@@ -88,6 +88,7 @@ pub use widgets::outline::*;
 pub use widgets::progress::*;
 pub use widgets::scroll::*;
 pub use widgets::segmented::*;
+pub use widgets::selection_area::*;
 pub use widgets::slider::*;
 pub use widgets::split::*;
 pub use widgets::stack::*;

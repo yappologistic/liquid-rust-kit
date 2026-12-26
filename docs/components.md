@@ -20,10 +20,12 @@ take a binding (`bind!(app.field)`), or a plain value together with `.on_change(
 
 | Component | Options worth knowing |
 | --- | --- |
-| `text(..)` | `.large_title()` to `.caption()`, `.bold()`, `.secondary()`, `.max_lines(..)`, `.spans(..)`, `.selectable()` to let people copy it, `.as_heading()` for screen readers |
+| `text(..)` | `.large_title()` to `.caption()`, `.bold()`, `.secondary()`, `.max_lines(..)`, `.truncate_middle()` for names of files, `.balanced()` for titles, `.spans(..)`, `.link(range, ..)`, `.highlights(ranges)` for what a search has found, `.selectable()` to let people copy it, `.as_heading()` for screen readers |
+| `selection_area(content)` | Lets people select across several texts, such as a whole article |
 | `icon(icons::HEART)`, `label(icon, text)` | `.size(..)`, `.weight(..)`, `.filled()`, `.color(..)` |
 | `text_field(value)`, `secure_field(..)`, `search_field(..)` | `.placeholder(..)`, `.on_submit(..)`, `.error(..)`, `.max_length(..)`, and `.suggestions(options)` for a combo box |
-| `text_editor(value)` | `.min_lines(..)`, `.max_lines(..)` |
+| `text_editor(value)` | `.min_lines(..)`, `.max_lines(..)`, `.spans(..)` to style parts of it |
+| Both of them | `.selection(bind!(app.selected))` to know and change what is selected, which also scrolls there, and `.highlights(ranges)` |
 
 ## Layout
 

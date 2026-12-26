@@ -1,7 +1,9 @@
-//! A small notebook: a search field, a title, a text that fills the window and a field
-//! that checks what is typed.
+//! A small notebook: a search that marks what it finds and goes from match to match, a text
+//! with headings that fills the window and a field that checks what is typed.
 //!
 //! `cargo run -p liquid-rust --example notes`
+
+use std::ops::Range;
 
 use liquid_rust::*;
 
@@ -14,6 +16,8 @@ pub struct Notes {
     pub notes: Vec<Note>,
     pub open: usize,
     pub query: String,
+    /// In the open note.
+    pub selected: Range<usize>,
     pub email: String,
     pub error: Option<String>,
     pub sent: Vec<String>,
@@ -25,8 +29,8 @@ impl Default for Notes {
             notes: vec![
                 note(
                     "Weekend in the mountains",
-                    "Take the early train on Friday and walk up from the valley.\n\nPack:\n– rain jacket\n– head \
-                     torch\n– the good chocolate 🍫\n\nThe hut is open until the end of the month. Breakfast is at \
+                    "Take the early train on Friday and walk up from the valley.\n\n# Pack\n– rain jacket\n– head \
+                     torch\n– the good chocolate 🍫\n\n# The hut\nIt is open until the end of the month. Breakfast is at \
                      seven, so nobody gets to sleep in.",
                 ),
                 note("Reading list", "The Dispossessed\nA Pattern Language\nPiranesi"),
@@ -34,6 +38,7 @@ impl Default for Notes {
             ],
             open: 0,
             query: String::new(),
+            selected: 0..0,
             email: String::new(),
             error: None,
             sent: Vec::new(),
@@ -41,7 +46,29 @@ impl Default for Notes {
     }
 }
 
+/// Where the query is in a text, in any case.
+fn matches(text: &str, query: &str) -> Vec<Range<usize>> {
+    let (text, query) = (text.to_ascii_lowercase(), query.to_ascii_lowercase());
+    let found = text.match_indices(&query).map(|(i, m)| i..i + m.len());
+    found.filter(|r| !r.is_empty()).collect()
+}
+
 impl Notes {
+    fn found(&self) -> Vec<usize> {
+        let has = |n: &Note| [&n.title, &n.body].iter().any(|t| !matches(t, &self.query).is_empty());
+        let all = self.notes.iter().enumerate();
+        all.filter(|(_, n)| self.query.is_empty() || has(n)).map(|(i, _)| i).collect()
+    }
+    fn show(&mut self, i: usize) {
+        self.open = i;
+        self.selected = 0..0;
+    }
+    /// Selects the next match in the open note. The editor scrolls there by itself.
+    fn find_next(&mut self) {
+        let all = matches(&self.notes[self.open].body, &self.query);
+        let next = all.iter().find(|r| r.start >= self.selected.end).or(all.first());
+        self.selected = next.cloned().unwrap_or(self.selected.clone());
+    }
     fn share(&mut self) {
         let valid = self.email.split_once('@').is_some_and(|(name, host)| !name.is_empty() && host.contains('.'));
         if valid {
@@ -52,38 +79,47 @@ impl Notes {
     }
 }
 
-pub fn view(app: &Notes, cx: &ViewCx) -> El<Notes> {
-    row((sidebar(app, cx).width(230.0), divider().vertical(), note(app).flex(1.0)))
+pub fn view(app: &Notes, _: &ViewCx) -> El<Notes> {
+    row((sidebar(app).width(230.0), divider().vertical(), note(app).flex(1.0)))
         .gap(0.0)
         .items(Align::Stretch)
         .fill()
+        .shortcut("cmd+f", |_, cx| cx.focus("search"))
 }
 
-fn sidebar(app: &Notes, cx: &ViewCx) -> El<Notes> {
-    let query = app.query.to_lowercase();
-    let found = app.notes.iter().enumerate().filter(|(_, n)| {
-        query.is_empty() || n.title.to_lowercase().contains(&query) || n.body.to_lowercase().contains(&query)
-    });
-    let list: Vec<_> = found
-        .map(|(i, n)| {
-            let fill = if i == app.open { cx.theme.colors.fill } else { Color::TRANSPARENT };
-            entry(n, i).background(fill, 9.0)
-        })
-        .collect();
-    let empty = list.is_empty().then(|| text("Nothing found").callout().secondary().padding(12.0));
-    column((search_field(bind!(app.query)).placeholder("Search notes"), column(list).gap(2.0), empty))
-        .gap(12.0)
-        .items(Align::Stretch)
-        .padding(14.0)
+fn sidebar(app: &Notes) -> El<Notes> {
+    let search = search_field(bind!(app.query))
+        .placeholder("Search notes")
+        .on_submit(|app: &mut Notes, _| app.find_next())
+        .key("search");
+    let found = std::rc::Rc::new(app.found());
+    if found.is_empty() {
+        return column((search, text("Nothing found").callout().secondary().padding(12.0))).gap(12.0).padding(14.0);
+    }
+    let (n, id) = (found.len(), found.clone());
+    let open =
+        Binding::new(Some(app.open), |app: &mut Notes, i: Option<usize>, _| i.into_iter().for_each(|i| app.show(i)));
+    let list = lazy_list(n, move |app: &Notes, i| entry(&app.notes[found[i]], &app.query))
+        .label("Notes")
+        .selection_by_key(move |_, i| id[i], open);
+    column((search.padding((14.0, 14.0, 0.0, 14.0)), list.flex(1.0))).gap(6.0).items(Align::Stretch).el()
 }
 
-fn entry(n: &Note, i: usize) -> El<Notes> {
+fn entry(n: &Note, query: &str) -> El<Notes> {
     let title = if n.title.is_empty() { "Untitled" } else { &n.title };
     let first = n.body.lines().next().unwrap_or("No text");
-    let label = column((text(title).headline().single_line(), text(first).footnote().secondary().single_line()));
-    label.gap(2.0).padding((10.0, 8.0)).fill_width().on_tap(move |app: &mut Notes, _| {
-        app.open = i;
-    })
+    let marked = |t: &str| text(t).highlights(matches(t, query)).single_line();
+    column((marked(title).headline(), marked(first).footnote().secondary())).gap(2.0).padding((18.0, 8.0))
+}
+
+/// Lines that start with a `#` are headings.
+fn headings(body: &str) -> Vec<TextSpan> {
+    let style = TextStyle::new(18.0, 650.0).line_height(1.6);
+    let lines = body.split_inclusive('\n').scan(0, |at, line| {
+        *at += line.len();
+        Some((*at - line.len()..*at, line.starts_with('#')))
+    });
+    lines.filter(|l| l.1).map(|(range, _)| TextSpan { range, style: style.clone(), color: None }).collect()
 }
 
 fn note(app: &Notes) -> El<Notes> {
@@ -104,6 +140,9 @@ fn note(app: &Notes) -> El<Notes> {
         .text_style(TextStyle::new(15.0, 400.0).line_height(1.5))
         .tab_inserts("\t")
         .content_padding((28.0, 4.0))
+        .spans(headings(&n.body))
+        .highlights(matches(&n.body, &app.query))
+        .selection(bind!(app.selected))
         .plain();
     let words = n.body.split_whitespace().count();
     let share = row((

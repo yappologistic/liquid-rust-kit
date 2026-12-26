@@ -284,6 +284,7 @@ impl<S: 'static> Widget<S> for Field<S> {
 
     fn build(&mut self, st: &mut FieldState, cx: &mut BuildCx<S>) {
         st.edit.sync(&self.0.ed.value, st.cleared.take(), cx.now());
+        st.edit.adopt(&self.0.ed);
         st.edit.show_overlays(cx, &self.0.ed);
         let owner = cx.id();
         if let Some(s) = self.0.suggestions.as_ref().filter(|_| self.0.ed.is_editable()) {

@@ -65,9 +65,16 @@ pub(crate) struct Look {
     /// Lays out the whole text in one piece and without any changes, exactly like a
     /// [`Text`](crate::Text) does.
     pub verbatim: bool,
-    /// Only for verbatim text.
+    /// Only for verbatim text. For what is being edited there is `set_spans`.
     pub spans: Vec<TextSpan>,
     pub max_lines: Option<usize>,
+    pub balance: bool,
+}
+
+impl Look {
+    pub fn verbatim() -> Self {
+        Look { verbatim: true, single_line: true, ..Default::default() }
+    }
 }
 
 /// Text from an input method that is not part of the document yet.
@@ -92,13 +99,15 @@ struct Para {
     h: f32,
     exact: bool,
     layout: Option<Arc<TextLayout>>,
+    /// Styles within the paragraph, by offsets from its start.
+    spans: Vec<TextSpan>,
     /// Made when assistive technology asks.
     runs: OnceCell<Rc<[Run]>>,
 }
 impl Para {
     fn new(start: usize, len: usize, brk: usize) -> Self {
         let runs = OnceCell::new();
-        Para { serial: 0, start, len, brk, y: 0.0, h: 0.0, exact: false, layout: None, runs }
+        Para { serial: 0, start, len, brk, y: 0.0, h: 0.0, exact: false, layout: None, spans: Vec::new(), runs }
     }
     fn end(&self) -> usize {
         self.start + self.len
@@ -153,7 +162,7 @@ impl Document {
         i - (c.upstream && !composing && self.goes_on(i, c.at)) as usize
     }
     /// The paragraph's text range, without its line break.
-    fn para_range(&self, i: usize) -> Range<usize> {
+    pub fn para_range(&self, i: usize) -> Range<usize> {
         self.paras[i].start..self.paras[i].end()
     }
     /// Whether the piece `i` begins at `at`, in the middle of a paragraph.
@@ -204,6 +213,29 @@ impl Document {
         self.mask.take();
         self.live = 0;
         self.stack_from(0);
+    }
+
+    /// Styles parts of the text, in order. Only the paragraphs in which something is different
+    /// now are laid out again.
+    pub fn set_spans(&mut self, spans: &[TextSpan]) {
+        let (mut from, mut changed) = (0, None);
+        for (i, p) in self.paras.iter_mut().enumerate() {
+            from += spans[from..].iter().take_while(|s| s.range.end <= p.start).count();
+            let within = |s: &TextSpan| {
+                let (a, b) = (s.range.start.max(p.start), s.range.end.min(p.end()));
+                (a < b).then(|| TextSpan { range: a - p.start..b - p.start, ..s.clone() })
+            };
+            let own = spans[from..].iter().take_while(|s| s.range.start < p.end()).filter_map(within);
+            if !own.clone().eq(p.spans.iter().cloned()) {
+                p.spans = own.collect();
+                (p.layout, p.exact) = (None, false);
+                p.runs.take();
+                changed = changed.or(Some(i));
+            }
+        }
+        if let Some(i) = changed {
+            self.stack_from(i);
+        }
     }
 
     /// Replaces a range, which must lie on character boundaries.
@@ -332,6 +364,8 @@ impl Document {
             max_lines: look.max_lines,
             direction: (look.verbatim || look.wrap.is_some()).then_some(look.direction),
             natural: !look.verbatim,
+            balance: look.balance,
+            ..Default::default()
         };
         if self.look.verbatim {
             return sys.layout_rich(&self.text, style, &self.look.spans, opts);
@@ -342,10 +376,15 @@ impl Document {
             return sys.layout(&bullets, style, opts);
         }
         let mut shown = self.shown(i);
-        let mut spans = Vec::new();
+        let mut spans = self.paras[i].spans.clone();
         if let Some(p) = self.preedit.as_ref().filter(|p| self.para_at(p.at) == i) {
-            let at = p.at - r.start;
-            let style = TextStyle { underline: true, ..style.clone() };
+            let (at, n) = (p.at - r.start, p.text.len());
+            for s in &mut spans {
+                s.range.start += if s.range.start >= at { n } else { 0 };
+                s.range.end += if s.range.end >= at { n } else { 0 };
+            }
+            let around = spans.iter().rfind(|s| s.range.contains(&at)).map_or(style, |s| &s.style);
+            let style = TextStyle { underline: true, ..around.clone() };
             spans.push(TextSpan { range: at..at + p.text.len(), style, color: None });
         }
         if shown.contains(is_break_or_control) {
@@ -544,40 +583,12 @@ impl Document {
             return;
         }
         let l = self.layout(sys, i);
-        let p = l.parley();
         let y = self.paras[i].y;
         // Right-to-left lines can stick out by a fraction of a pixel.
         let limit = if self.look.single_line && !self.look.verbatim { f32::INFINITY } else { width };
         let part = sel.start.max(own.start)..sel.end.min(own.end);
-        let (a, b) = (self.to_layout(i, part.start), self.to_layout(i, part.end));
-        let at = |k| Cursor::from_byte_index(p, k, Affinity::Downstream);
-        let mut found = Vec::new();
-        Selection::new(at(a), at(b)).geometry_with(p, |b, line| {
-            let (x0, x1) = (b.x0 as f32, (b.x1 as f32).min(limit));
-            found.push((rect(x0, y + b.y0 as f32, (x1 - x0).max(0.0), (b.y1 - b.y0) as f32), line));
-        });
-        let last = p.len().saturating_sub(1);
-        for (n, line) in p.lines().enumerate() {
-            let text = line.text_range();
-            let continues = if n == last { sel.end > own.end } else { b > text.end };
-            let mut mine: Vec<Rect> = found.iter().filter(|(_, k)| *k == n).map(|(r, _)| *r).collect();
-            if continues && a <= text.end && b >= text.start {
-                let m = line.metrics();
-                let (x0, x1) = if p.is_rtl() { (0.0, m.offset) } else { (m.offset + m.advance, width) };
-                let (top, h) = (y + m.block_min_coord, m.block_max_coord - m.block_min_coord);
-                mine.push(rect(x0, top, (x1 - x0).max(0.0), h));
-            }
-            // Text in both directions can be selected in several places on a line.
-            mine.sort_by(|a, b| a.x.total_cmp(&b.x));
-            mine.dedup_by(|next, r| {
-                let touch = next.x <= r.right() + 0.5;
-                if touch {
-                    r.w = next.right().max(r.right()) - r.x;
-                }
-                touch
-            });
-            mine.into_iter().for_each(&mut f);
-        }
+        let part = self.to_layout(i, part.start)..self.to_layout(i, part.end);
+        range_rects(l.parley(), part, sel.end > own.end, (width, limit), |r| f(r.translate(pt(0.0, y))));
     }
     /// The rectangles of the part of the preedit that is being converted.
     pub fn preedit_rects(&mut self, sys: &mut TextSystem, mut f: impl FnMut(Rect)) {
@@ -768,6 +779,46 @@ impl Document {
         let l = self.layout(sys, i);
         let c = Cluster::from_byte_index(l.parley(), self.to_layout(i, at));
         at..c.map_or(at, |c| self.position_in_text(i, c.text_range().end))
+    }
+}
+
+/// Calls `f` with the rectangles of a range of a layout. Lines from which it continues are
+/// filled up to the width, also the last one if it goes `on` in what follows. Nothing
+/// reaches beyond the limit.
+pub(crate) fn range_rects(
+    p: &Parley,
+    range: Range<usize>,
+    on: bool,
+    (width, limit): (f32, f32),
+    mut f: impl FnMut(Rect),
+) {
+    let (a, b) = (range.start, range.end);
+    let at = |k| Cursor::from_byte_index(p, k, Affinity::Downstream);
+    let mut found = Vec::new();
+    Selection::new(at(a), at(b)).geometry_with(p, |b, line| {
+        let (x0, x1) = (b.x0 as f32, (b.x1 as f32).min(limit));
+        found.push((rect(x0, b.y0 as f32, (x1 - x0).max(0.0), (b.y1 - b.y0) as f32), line));
+    });
+    let last = p.len().saturating_sub(1);
+    for (n, line) in p.lines().enumerate() {
+        let text = line.text_range();
+        let continues = if n == last { on } else { b > text.end };
+        let mut mine: Vec<Rect> = found.iter().filter(|(_, k)| *k == n).map(|(r, _)| *r).collect();
+        if continues && a <= text.end && b >= text.start {
+            let m = line.metrics();
+            let (x0, x1) = if p.is_rtl() { (0.0, m.offset) } else { (m.offset + m.advance, width) };
+            mine.push(rect(x0, m.block_min_coord, (x1 - x0).max(0.0), m.block_max_coord - m.block_min_coord));
+        }
+        // Text in both directions can be selected in several places on a line.
+        mine.sort_by(|a, b| a.x.total_cmp(&b.x));
+        mine.dedup_by(|next, r| {
+            let touch = next.x <= r.right() + 0.5;
+            if touch {
+                r.w = next.right().max(r.right()) - r.x;
+            }
+            touch
+        });
+        mine.into_iter().for_each(&mut f);
     }
 }
 

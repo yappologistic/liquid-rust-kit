@@ -698,6 +698,7 @@ pub(crate) fn on_new_surface(env: &mut Env) {
     env.font = None;
     env.on_glass = true;
     env.safe_area = Insets::ZERO;
+    env.area = None;
 }
 
 /// One line of an open menu. The panel around it handles input.

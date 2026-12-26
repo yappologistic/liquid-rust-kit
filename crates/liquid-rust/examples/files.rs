@@ -4,6 +4,7 @@
 //! `cargo run -p liquid-rust --example files`
 
 use std::collections::HashSet;
+use std::ops::Range;
 
 use liquid_rust::*;
 
@@ -17,6 +18,8 @@ pub enum Page {
 /// Names are made from the number when they are needed, because there can be a million.
 pub struct File {
     pub id: u32,
+    /// What the user called it.
+    pub own_name: Option<String>,
     pub kind: usize,
     pub bytes: u64,
     pub days_ago: u32,
@@ -29,6 +32,9 @@ const KINDS: [(&str, &str, Icon); 4] = [
 ];
 impl File {
     pub fn name(&self) -> String {
+        if let Some(name) = &self.own_name {
+            return name.clone();
+        }
         let (kind, extension, _) = KINDS[self.kind];
         format!("{kind} {}.{extension}", self.id)
     }
@@ -61,6 +67,13 @@ const FOLDERS: [Folder; 9] = [
     Folder("Invoices", &[], 48),
 ];
 
+/// A new name while it is typed.
+pub struct Rename {
+    id: u32,
+    pub name: String,
+    pub selected: Range<usize>,
+}
+
 pub struct Files {
     pub page: Page,
     pub folder: Option<usize>,
@@ -68,6 +81,7 @@ pub struct Files {
     pub files: Vec<File>,
     /// By id, so that sorting and deleting do not select something else.
     pub selected: HashSet<u32>,
+    pub rename: Option<Rename>,
     pub sort: Option<TableSort>,
     pub list: ListHandle,
     pub zebra: bool,
@@ -82,6 +96,7 @@ impl Default for Files {
             open: HashSet::from([0, 1]),
             files: Vec::new(),
             selected: HashSet::new(),
+            rename: None,
             sort: None,
             list: ListHandle::default(),
             zebra: false,
@@ -99,7 +114,13 @@ impl Files {
             .map(|id| {
                 // Any numbers that look random will do.
                 let n = id.wrapping_mul(2_654_435_761) >> 8;
-                File { id, kind: n as usize % 4, bytes: 4000 + (n as u64 % 5000).pow(2), days_ago: n % 90 }
+                File {
+                    id,
+                    own_name: None,
+                    kind: n as usize % 4,
+                    bytes: 4000 + (n as u64 % 5000).pow(2),
+                    days_ago: n % 90,
+                }
             })
             .collect();
         self.selected.clear();
@@ -120,6 +141,20 @@ impl Files {
     pub fn delete_selected(&mut self) {
         self.files.retain(|f| !self.selected.contains(&f.id));
         self.selected.clear();
+    }
+    fn start_rename(&mut self, id: u32, cx: &mut Cx) {
+        let Some(name) = self.files.iter().find(|f| f.id == id).map(File::name) else { return };
+        self.selected = HashSet::from([id]);
+        // Only the name is selected, because the ending seldom changes.
+        let selected = 0..name.rfind('.').unwrap_or(name.len());
+        self.rename = Some(Rename { id, name, selected });
+        cx.focus("rename");
+    }
+    fn finish_rename(&mut self) {
+        let Some(r) = self.rename.take().filter(|r| !r.name.trim().is_empty()) else { return };
+        if let Some(f) = self.files.iter_mut().find(|f| f.id == r.id) {
+            f.own_name = Some(r.name.trim().to_owned());
+        }
     }
     fn reorder(&mut self, r: Reorder) {
         r.apply(&mut self.files);
@@ -147,13 +182,38 @@ fn sidebar(app: &Files) -> El<Files> {
     .el()
 }
 
+fn rename_field(app: &Files) -> El<Files> {
+    text_field(bind!(app.rename?.name))
+        .label("New name")
+        .selection(bind!(app.rename?.selected))
+        .on_submit(|app: &mut Files, cx| {
+            app.finish_rename();
+            cx.focus("files");
+        })
+        .on_focus_change(|app, focused, _| {
+            if !focused {
+                app.finish_rename();
+            }
+        })
+        .control_size(ControlSize::Small)
+        .shortcut("escape", |app: &mut Files, cx| {
+            app.rename = None;
+            cx.focus("files");
+        })
+        .key("rename")
+}
+
 fn file_table(app: &Files) -> El<Files> {
     let quiet = |t: String| text(t).secondary().tabular().single_line();
     let t = table(
         [
             table_column("Name", |app: &Files, i| {
                 let f = &app.files[i];
-                row((icon(KINDS[f.kind].2).size(15.0).secondary(), text(f.name()).single_line()))
+                let name = match &app.rename {
+                    Some(r) if r.id == f.id => rename_field(app).flex(1.0),
+                    _ => text(f.name()).truncate_middle().single_line().el(),
+                };
+                row((icon(KINDS[f.kind].2).size(15.0).secondary(), name))
             })
             .flex(2.0)
             .min_width(150.0)
@@ -171,8 +231,17 @@ fn file_table(app: &Files) -> El<Files> {
     .selection_by_key(|app: &Files, i| app.files[i].id, bind!(app.selected))
     .type_to_select(|app: &Files, i| app.files[i].name())
     .handle(&app.list)
+    .row_menu(|app: &Files, i| {
+        let id = app.files[i].id;
+        menu([menu_item("Rename").shortcut("f2").on_select(move |app: &mut Files, cx| app.start_rename(id, cx))])
+    })
     .rows(|l| l.on_delete(|app: &mut Files, _| app.delete_selected()));
-    if app.zebra { t.zebra().el() } else { t.el() }
+    let t = if app.zebra { t.zebra().el() } else { t.el() };
+    t.key("files").shortcut("f2", |app: &mut Files, cx| {
+        if let Some(id) = app.selected.iter().next().copied() {
+            app.start_rename(id, cx);
+        }
+    })
 }
 
 fn file_list(app: &Files) -> El<Files> {
