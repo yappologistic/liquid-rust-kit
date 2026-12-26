@@ -132,7 +132,7 @@ impl<S: 'static> Ui<S> {
             if !self.core.relayout {
                 break;
             }
-            self.layout();
+            self.layout(app);
             self.after_layout(app);
         }
         self.paint();
@@ -194,11 +194,11 @@ impl<S: 'static> Ui<S> {
         self.shortcuts.extend(self.shared.shortcuts.drain(..).map(|(s, a)| (layer, s, a)));
     }
 
-    fn layout(&mut self) {
+    fn layout(&mut self, app: &S) {
         self.core.relayout = false;
         let win = self.core.window;
         if let Some(root) = &mut self.root {
-            root.do_layout(Constraints::tight(win), &mut self.core, &mut self.shared);
+            root.do_layout(Constraints::tight(win), app, &mut self.core, &mut self.shared);
             root.position(Point::ZERO);
         }
         self.take_shortcuts(None);
@@ -207,7 +207,7 @@ impl<S: 'static> Ui<S> {
             if self.overlays[i].leaving {
                 continue;
             }
-            self.layout_overlay(i);
+            self.layout_overlay(i, app);
         }
         self.shared.states.clear();
     }
@@ -267,7 +267,7 @@ impl<S: 'static> Ui<S> {
         }
     }
 
-    fn layout_overlay(&mut self, i: usize) {
+    fn layout_overlay(&mut self, i: usize, app: &S) {
         let win = self.core.window;
         let owner = self.overlays[i].owner;
         let anchor = match self.overlays[i].spec.placement {
@@ -281,7 +281,7 @@ impl<S: 'static> Ui<S> {
             _ if o.spec.match_width => Size::new(anchor.w.min(max.w), 0.0),
             _ => Size::ZERO,
         };
-        let s = o.spec.content.do_layout(Constraints::new(min, max), &mut self.core, &mut self.shared);
+        let s = o.spec.content.do_layout(Constraints::new(min, max), app, &mut self.core, &mut self.shared);
         let (r, pivot) = overlay::place(o.spec.placement, anchor, s, win);
         o.pivot = pivot;
         o.spec.content.node.pos = r.origin();
@@ -911,9 +911,11 @@ fn access_nodes<S: 'static>(
     nodes: &mut Vec<(accesskit::NodeId, accesskit::Node)>,
     parent: &mut Vec<accesskit::NodeId>,
 ) {
+    use accesskit::Role;
     let cx = crate::el::AccessCx { env: &el.node.env };
     let own = el.w.access(&cx);
     let mut kids = Vec::new();
+    let first = nodes.len();
     if !el.w.inert() {
         for c in &el.children {
             access_nodes(c, scale, nodes, if own.is_some() { &mut kids } else { &mut *parent });
@@ -928,6 +930,16 @@ fn access_nodes<S: 'static>(
             x1: r.right() as f64 * k,
             y1: r.bottom() as f64 * k,
         });
+        if n.label().is_none() && matches!(n.role(), Role::ListItem | Role::TreeItem | Role::Row | Role::Cell) {
+            // Rows are announced as a whole, but only know their content as children.
+            let parts: Vec<_> = nodes[first..]
+                .iter()
+                .filter(|(id, k)| kids.contains(id) && k.role() != Role::DisclosureTriangle)
+                .filter_map(|(_, k)| k.label().or(k.value()))
+                .collect();
+            let label = parts.join(", ");
+            n.set_label(label);
+        }
         if !kids.is_empty() {
             n.set_children(kids);
         }

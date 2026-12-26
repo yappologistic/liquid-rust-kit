@@ -222,6 +222,7 @@ pub(crate) struct Node {
     pub origin: Point,
     pub size: Size,
     pub baseline: Option<f32>,
+    pub text_inset: Option<f32>,
 }
 impl Node {
     pub fn rect(&self) -> Rect {
@@ -264,6 +265,7 @@ impl<S: 'static> El<S> {
                 origin: Point::ZERO,
                 size: Size::ZERO,
                 baseline: None,
+                text_inset: None,
             },
         }
     }
@@ -302,9 +304,9 @@ impl<S: 'static> El<S> {
             c.attach(self.node.id, i, &self.node.env, core, shared);
         }
     }
-    pub(crate) fn do_layout(&mut self, c: Constraints, core: &mut Core, shared: &mut Shared<S>) -> Size {
-        self.node.baseline = None;
-        let mut cx = LayoutCx { core, node: &mut self.node, children: &mut self.children, shared };
+    pub(crate) fn do_layout(&mut self, c: Constraints, app: &S, core: &mut Core, shared: &mut Shared<S>) -> Size {
+        (self.node.baseline, self.node.text_inset) = (None, None);
+        let mut cx = LayoutCx { app, core, node: &mut self.node, children: &mut self.children, shared };
         let s = self.w.layout(&mut cx, c);
         self.node.size = size(s.w.max(0.0), s.h.max(0.0));
         self.node.size
@@ -528,12 +530,17 @@ impl<S: 'static> BuildCx<'_, S> {
 
 /// Passed to [`Widget::layout`].
 pub struct LayoutCx<'a, S: 'static> {
+    pub(crate) app: &'a S,
     pub(crate) core: &'a mut Core,
     pub(crate) node: &'a mut Node,
     pub(crate) children: &'a mut Vec<El<S>>,
     pub(crate) shared: &'a mut Shared<S>,
 }
-impl<S: 'static> LayoutCx<'_, S> {
+impl<'a, S: 'static> LayoutCx<'a, S> {
+    /// The app's state, for widgets that create children while they are laid out.
+    pub fn app(&self) -> &'a S {
+        self.app
+    }
     pub fn child_count(&self) -> usize {
         self.children.len()
     }
@@ -545,7 +552,7 @@ impl<S: 'static> LayoutCx<'_, S> {
         self.children[i].align
     }
     pub fn layout_child(&mut self, i: usize, c: Constraints) -> Size {
-        self.children[i].do_layout(c, self.core, self.shared)
+        self.children[i].do_layout(c, self.app, self.core, self.shared)
     }
     /// Distance from the top of child `i` to its first text baseline.
     pub fn child_baseline(&self, i: usize) -> Option<f32> {
@@ -562,6 +569,15 @@ impl<S: 'static> LayoutCx<'_, S> {
     pub fn set_baseline(&mut self, b: Option<f32>) {
         self.node.baseline = b;
     }
+    /// Distance from the left of child `i` to its text, if it reports one.
+    pub fn child_text_inset(&self, i: usize) -> Option<f32> {
+        self.children[i].node.text_inset
+    }
+    /// Reports where this element's text starts, so that lists can align their
+    /// separators with it.
+    pub fn set_text_inset(&mut self, x: Option<f32>) {
+        self.node.text_inset = x;
+    }
     /// Gives every child the same space, one above the other, at the top left.
     pub fn layout_stacked(&mut self, c: Constraints) -> Size {
         let mut s = c.min;
@@ -571,19 +587,30 @@ impl<S: 'static> LayoutCx<'_, S> {
         }
         if self.children.len() == 1 {
             self.node.baseline = self.children[0].node.baseline;
+            self.node.text_inset = self.children[0].node.text_inset;
         }
         c.clamp(s)
     }
     /// Replaces the children during layout, for lists that only create visible rows.
     /// Give rows a key so that they keep their state while scrolling.
-    pub fn set_children(&mut self, mut children: Vec<El<S>>) {
-        for c in self.children.iter_mut() {
+    pub fn set_children(&mut self, children: Vec<El<S>>) {
+        self.splice_children(0..self.children.len(), children);
+    }
+    /// Replaces some of the children during layout and leaves the others alone, so that
+    /// rows which stay visible need not be created again. All of them need a key,
+    /// because their positions change.
+    ///
+    /// # Panics
+    ///
+    /// If the range is out of bounds.
+    pub fn splice_children(&mut self, range: std::ops::Range<usize>, mut children: Vec<El<S>>) {
+        for c in &mut self.children[range.clone()] {
             c.collect_states(&mut self.shared.states);
         }
         for (i, c) in children.iter_mut().enumerate() {
-            c.attach(self.node.id, i, &self.node.env, self.core, self.shared);
+            c.attach(self.node.id, range.start + i, &self.node.env, self.core, self.shared);
         }
-        *self.children = children;
+        self.children.splice(range, children);
     }
     /// Like [`PaintCx::animate`], for values that affect layout.
     pub fn animate<T: Animatable>(&mut self, a: &mut Animated<T>, target: T, spring: Spring) -> T {
@@ -729,5 +756,82 @@ impl AccessCx<'_> {
             n.set_disabled();
         }
         n
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use accesskit::Role;
+
+    use crate::*;
+
+    /// Shows one item per child, creating them during layout: first all items, then one
+    /// more each time the state grows.
+    struct Items;
+    struct Item;
+    fn item(app: &[&'static str], i: usize) -> El<Vec<&'static str>> {
+        let counted = with_state(
+            || 0,
+            |n: &Local<i32>| {
+                *n.borrow_mut() += 1;
+                text(format!("built {}", n.get()))
+            },
+        );
+        El::with_children(Item, vec![text(app[i]).el(), counted.el()]).key(app[i])
+    }
+    impl Widget<Vec<&'static str>> for Items {
+        type State = ();
+        fn layout(&mut self, _: &mut (), cx: &mut LayoutCx<Vec<&'static str>>, c: Constraints) -> Size {
+            let app = cx.app();
+            cx.set_children((1..app.len()).map(|i| item(app, i)).collect());
+            // The first item joins the others, which stay.
+            cx.splice_children(0..0, vec![item(app, 0)]);
+            for i in 0..cx.child_count() {
+                cx.layout_child(i, c);
+                cx.place_child(i, pt(0.0, i as f32 * 40.0));
+            }
+            c.max
+        }
+    }
+    impl Widget<Vec<&'static str>> for Item {
+        type State = ();
+        fn access(&self, _: &(), cx: &AccessCx) -> Option<accesskit::Node> {
+            Some(cx.node(Role::ListItem, ""))
+        }
+    }
+
+    #[test]
+    fn children_created_during_layout_use_the_app_and_keep_their_state() {
+        let mut h = Harness::with_size(vec!["a", "b"], 200.0, 200.0, |_, _| El::new(Items));
+        let rows = |h: &Harness<Vec<&'static str>>| -> Vec<_> {
+            h.nodes().into_iter().filter(|n| n.role == Role::ListItem).map(|n| (n.label, n.rect.y)).collect()
+        };
+        assert_eq!(rows(&h), [("a, built 1".into(), 0.0), ("b, built 1".into(), 40.0)]);
+        h.state.insert(0, "c");
+        h.input(Input::WindowActive(true));
+        let labels: Vec<_> = rows(&h).into_iter().map(|r| r.0).collect();
+        assert!(labels[0].starts_with("c, built 1") && labels[1].starts_with("a, built 2"), "{labels:?}");
+    }
+
+    #[test]
+    fn text_insets_pass_through_modifiers() {
+        struct Probe;
+        impl Widget<f32> for Probe {
+            type State = ();
+            fn layout(&mut self, _: &mut (), cx: &mut LayoutCx<f32>, c: Constraints) -> Size {
+                let s = cx.layout_child(0, c);
+                assert_eq!(cx.child_text_inset(0), Some(12.0));
+                s
+            }
+        }
+        struct Inset;
+        impl Widget<f32> for Inset {
+            type State = ();
+            fn layout(&mut self, _: &mut (), cx: &mut LayoutCx<f32>, _: Constraints) -> Size {
+                cx.set_text_inset(Some(12.0));
+                Size::ZERO
+            }
+        }
+        Harness::new(0.0, |_, _| El::with_children(Probe, vec![El::new(Inset).decor(Decor::new(4.0))]));
     }
 }

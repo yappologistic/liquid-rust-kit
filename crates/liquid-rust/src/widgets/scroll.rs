@@ -80,6 +80,8 @@ pub struct ScrollState {
     pub offset: Point,
     pub viewport: Size,
     pub content: Size,
+    /// Height of the content above and below the part described by `content`.
+    beyond: (f64, f64),
     /// Where a notched wheel or a programmatic scroll is heading.
     glide: Option<Animated<Point>>,
     velocity: Point,
@@ -134,6 +136,29 @@ impl ScrollState {
             axis(self.offset.y, self.viewport.h, r.y, r.bottom()),
         );
         self.scroll_to(to, false);
+    }
+    /// Moves the position without disturbing motion or a gesture, because content above
+    /// what is visible became `dy` taller.
+    pub fn shift(&mut self, dy: f32) {
+        self.offset.y += dy;
+        if let Some(g) = &mut self.glide {
+            g.shift(pt(0.0, dy));
+        }
+    }
+    /// Declares content above and below the part that `offset` and `content` describe.
+    /// `f32` cannot place pixels in content that is millions of pixels tall, so long
+    /// lists describe a part around the current position and move it along when needed.
+    pub fn set_beyond(&mut self, above: f64, below: f64) {
+        self.beyond = (above, below);
+    }
+    /// The vertical position within the whole content.
+    pub fn position(&self) -> f64 {
+        self.beyond.0 + self.offset.y as f64
+    }
+    /// The vertical position that a programmatic scroll or wheel is heading for.
+    pub(crate) fn destination(&self) -> f64 {
+        let to = self.glide.as_ref().and_then(Animated::target).unwrap_or(self.offset);
+        self.beyond.0 + to.y as f64
     }
     /// Keeps the position valid after the content or viewport changed size.
     pub fn set_sizes(&mut self, viewport: Size, content: Size) {
@@ -260,7 +285,9 @@ impl ScrollState {
     fn bar(&self, view: Rect, vertical: bool, inset: Insets, width: f32) -> Option<Rect> {
         let m = self.max_offset();
         let (track, len, content, off, max) = if vertical {
-            (view.h - inset.vertical() - 6.0, self.viewport.h, self.content.h, self.offset.y, m.y)
+            let beyond = (self.beyond.0 + self.beyond.1) as f32;
+            let (content, max) = (self.content.h + beyond, m.y + beyond);
+            (view.h - inset.vertical() - 6.0, self.viewport.h, content, self.position() as f32, max)
         } else {
             (view.w - inset.horizontal() - 6.0, self.viewport.w, self.content.w, self.offset.x, m.x)
         };
@@ -276,6 +303,21 @@ impl ScrollState {
         } else {
             rect(view.x + inset.left + 3.0 + at, view.bottom() - width - 3.0, bar, width)
         })
+    }
+    /// Blurs content within these distances of the top and bottom of `view`. Call after
+    /// painting the content.
+    pub fn paint_fades<S: 'static>(&self, cx: &mut PaintCx<S>, view: Rect, (top_h, bottom_h): (f32, f32)) {
+        let tint = cx.theme().colors.background.alpha(0.55);
+        // The blur grows with the distance scrolled, so nothing changes abruptly.
+        let top = (self.offset.y / 24.0).clamp(0.0, 1.0);
+        let bottom = ((self.max_offset().y - self.offset.y) / 24.0).clamp(0.0, 1.0);
+        if top_h > 0.0 && top > 0.0 {
+            cx.scene.edge_blur(rect(view.x, view.y, view.w, top_h), Edge::Top, 6.0 * top, tint.fade(top));
+        }
+        if bottom_h > 0.0 && bottom > 0.0 {
+            let f = rect(view.x, view.bottom() - bottom_h, view.w, bottom_h);
+            cx.scene.edge_blur(f, Edge::Bottom, 6.0 * bottom, tint.fade(bottom));
+        }
     }
     /// Draws the scroll indicators over `view`. Call from
     /// [`Widget::paint`](crate::Widget::paint) after the content.
@@ -330,7 +372,8 @@ impl ScrollState {
                         if v {
                             let track = view.h - inset.vertical() - 6.0 - r.h;
                             let t = (p.pos.y - grab - view.y - inset.top - 3.0) / track.max(1.0);
-                            self.offset.y = t.clamp(0.0, 1.0) * m.y;
+                            let max = self.beyond.0 + m.y as f64 + self.beyond.1;
+                            self.offset.y = (t.clamp(0.0, 1.0) as f64 * max - self.beyond.0) as f32;
                         } else {
                             let track = view.w - inset.horizontal() - 6.0 - r.w;
                             let t = (p.pos.x - grab - view.x - inset.left - 3.0) / track.max(1.0);
@@ -382,13 +425,17 @@ impl<S: 'static> Widget<S> for ScrollBox {
         let s = cx.layout_child(0, inner);
         let content = size(s.w + iw, s.h + ih);
         let own = c.clamp(content);
-        st.set_sizes(own, content);
+        // Stacks measure with unlimited space first. The position must survive that, so it
+        // is only made valid once the final size is known, in `paint`.
+        (st.viewport, st.content) = (own, content);
         cx.place_child(0, self.place::<S>(st));
         own
     }
     fn paint(&mut self, st: &mut ScrollState, cx: &mut PaintCx<S>) {
         if st.tick(cx.now()) {
             cx.request_frame();
+        } else if !st.is_moving() {
+            st.offset = st.clamp(st.offset);
         }
         let r = cx.bounds();
         // Whole device pixels keep text sharp while it rests.
@@ -398,18 +445,7 @@ impl<S: 'static> Widget<S> for ScrollBox {
         cx.scene.push_clip(r, 0.0);
         cx.paint_children();
         cx.scene.pop_clip();
-        let tint = cx.theme().colors.background.alpha(0.55);
-        let m = st.max_offset();
-        // The blur grows with the distance scrolled, so nothing changes abruptly.
-        let top = (st.offset.y / 24.0).clamp(0.0, 1.0);
-        let bottom = ((m.y - st.offset.y) / 24.0).clamp(0.0, 1.0);
-        if self.fades.0 > 0.0 && top > 0.0 {
-            cx.scene.edge_blur(rect(r.x, r.y, r.w, self.fades.0), Edge::Top, 6.0 * top, tint.fade(top));
-        }
-        if self.fades.1 > 0.0 && bottom > 0.0 {
-            let f = rect(r.x, r.bottom() - self.fades.1, r.w, self.fades.1);
-            cx.scene.edge_blur(f, Edge::Bottom, 6.0 * bottom, tint.fade(bottom));
-        }
+        st.paint_fades(cx, r, self.fades);
         if self.indicators {
             st.paint_bars(cx, r, self.inset);
         }
@@ -487,6 +523,51 @@ mod tests {
         assert_eq!(settle(&mut s, 5.0), 900.0);
         // At the end the event is left for an outer scrollable.
         assert!(!s.wheel(&ev(-50.0, false, WheelPhase::Moved), false, true, 9.0));
+    }
+
+    #[test]
+    fn content_growing_above_does_not_disturb_a_glide() {
+        let (mut a, mut b) = (st(), st());
+        for s in [&mut a, &mut b] {
+            s.scroll_to(pt(0.0, 400.0), false);
+            s.tick(0.0);
+            s.tick(0.05);
+        }
+        b.set_sizes(b.viewport, size(100.0, 1030.0));
+        b.shift(30.0);
+        for i in 0..100 {
+            a.tick(0.06 + i as f64 * 0.016);
+            b.tick(0.06 + i as f64 * 0.016);
+            assert!((b.offset.y - a.offset.y - 30.0).abs() < 0.1);
+        }
+        assert_eq!(b.offset.y, 430.0);
+    }
+
+    #[test]
+    fn the_indicator_covers_content_beyond_the_described_part() {
+        let mut s = st();
+        s.set_beyond(1.0e8, 1.0e8);
+        s.offset.y = 450.0;
+        let r = s.bar(rect(0.0, 0.0, 100.0, 106.0), true, Insets::ZERO, 6.0).unwrap();
+        assert_eq!(r.h, 24.0, "a tiny part is visible");
+        assert!((r.center().y - 53.0).abs() < 0.5, "{r:?}");
+        assert_eq!(s.position(), 1.0e8 + 450.0);
+    }
+
+    #[test]
+    fn a_scroll_view_that_shrinks_to_fit_a_stack_keeps_its_position() {
+        use crate::*;
+        let mut h = Harness::with_size(20, 200.0, 200.0, |n: &usize, _| {
+            let rows: Vec<_> = (0..*n).map(|i| text("row").access_label(format!("row {i}")).height(30.0)).collect();
+            column((text("title").height(40.0), scroll(column(rows).gap(0.0)))).gap(0.0).el()
+        });
+        h.wheel(h.get("row 1").rect.center(), -90.0);
+        assert_eq!(h.get("row 3").rect.y, 40.0);
+        h.input(Input::WindowActive(true));
+        assert_eq!(h.get("row 3").rect.y, 40.0, "a rebuild keeps the position");
+        h.state = 6;
+        h.input(Input::WindowActive(true));
+        assert_eq!(h.get("row 5").rect.bottom(), 200.0, "but it stays within the content");
     }
 
     #[test]
