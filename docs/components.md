@@ -38,7 +38,7 @@ take a binding (`bind!(app.field)`), or a plain value together with `.on_change(
 | `form(sections)`, `section(header, rows, footer)`, `form_row(label, control)` | Settings and other forms |
 | `list_row(title)` | `.subtitle(..)`, `.detail(..)`, `.icon_tile(..)`, `.chevron()`, `.trailing(..)` |
 | `lazy_list(count, row)` | `.selection(..)`, `.selection_by_key(..)`, `.section_title(..)`, `.on_reorder(..)`, `.swipe_actions(..)`, `.on_end_reached(..)`, `.starts_at_end()` for conversations, `.on_refresh(..)`, `.type_to_select(..)` |
-| `table(columns, count)`, `table_column(title, cell)` | `.sort(..)`, `.selection_by_key(..)`, `.zebra()`, `.on_resize(..)` |
+| `table(columns, count)`, `table_column(title, cell)` | `.sort(..)`, `.selection_by_key(..)`, `.zebra()`, `.order(..)`, `.on_resize(..)` |
 | `outline(roots, children, row)` | A tree. `.expanded(..)`, `.selection(..)`, `.type_to_select(..)` |
 | `disclosure(title, open, content)` | Folds away |
 

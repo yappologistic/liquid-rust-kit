@@ -77,6 +77,8 @@ struct Lists {
     open: std::collections::HashSet<u32>,
     branch: Option<u32>,
     loading: bool,
+    sort: Option<TableSort>,
+    order: Vec<usize>,
 }
 fn lists(app: &Lists, _: &ViewCx) -> El<Lists> {
     let name = |i: u32| format!("{} {i}", ["Ant", "bee", "Cat"][i as usize % 3]);
@@ -115,6 +117,14 @@ fn lists(app: &Lists, _: &ViewCx) -> El<Lists> {
             return list_page("Talk", talk).pinned(button("Say").on_press(|app: &mut Lists, _| {
                 app.items.push(app.items.iter().max().map_or(0, |i| i + 1));
             }));
+        }
+        if n % 5 == 0 {
+            let columns = (1..7).map(|c| {
+                let cell = move |app: &Lists, i: usize| text((app.items[i] * c).to_string());
+                table_column(format!("Times {c}"), cell).min_width(70.0).sortable()
+            });
+            let table = table(columns, app.items.len()).row_key(|app: &Lists, i| app.items[i]);
+            return fixed_page("Sums", table.sort(bind!(app.sort)).order(bind!(app.order)));
         }
         if n % 2 == 0 {
             return scroll_page("Short", text("Nothing to scroll")).on_refresh(false, |_, _| {});

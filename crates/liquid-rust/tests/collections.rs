@@ -29,6 +29,7 @@ struct S {
     keys: HashSet<u32>,
     flag: bool,
     log: Vec<String>,
+    order: Vec<usize>,
 }
 fn items(n: u32) -> S {
     S { items: (0..n).collect(), ..S::default() }
@@ -944,6 +945,131 @@ fn columns_are_resized_and_scroll_sideways_when_they_do_not_fit() {
     }
     h.key_with(NamedKey::ArrowLeft, Modifiers::SHIFT);
     assert_eq!(h.get("Twice").rect.w, 264.0);
+}
+
+fn movable_table(app: &S) -> El<S> {
+    sample_table(app).order(bind!(app.order)).el()
+}
+/// The titles of the columns from left to right, and where they begin.
+fn shown_columns(h: &Harness<S>) -> Vec<(String, f32)> {
+    let mut heads: Vec<_> = h.nodes().into_iter().filter(|n| n.role == Role::ColumnHeader).collect();
+    heads.sort_by_key(|n| n.node.column_index());
+    heads.into_iter().map(|n| (n.label, n.rect.x)).collect()
+}
+fn titles_in_order(h: &Harness<S>) -> Vec<String> {
+    shown_columns(h).into_iter().map(|c| c.0).collect()
+}
+
+#[test]
+fn columns_are_moved_by_dragging_their_titles() {
+    let mut h = harness(items(500), |s, _| movable_table(s));
+    let before = shown_columns(&h);
+    let (from, w) = (h.get("Name").rect.center(), h.get("Name").rect.w);
+    h.move_to(from);
+    h.press();
+    h.move_to(from + pt(3.0, 0.0));
+    assert_eq!(h.get("Name").rect.center(), from, "it could still be a click");
+    // The title stays under the pointer, and the others make way softly.
+    let mut last = h.get("Twice").rect.x;
+    for i in 1..=30 {
+        h.move_to(from + pt(3.0 + 2.0 * i as f32, 0.0));
+        assert!((h.get("Name").rect.center().x - from.x - 3.0 - 2.0 * i as f32).abs() < 0.6);
+        let now = h.get("Twice").rect.x;
+        assert!(now <= last && last - now < 40.0, "{last} {now}");
+        last = now;
+    }
+    assert!(h.state.order.is_empty(), "the app hears of it at the end");
+    h.release();
+    h.settle();
+    assert_eq!((h.state.order.as_slice(), h.state.sort), (&[1, 0, 2][..], None));
+    assert_eq!(shown_columns(&h), [("Twice".into(), 6.0), ("Name".into(), 86.0), before[2].clone()]);
+    // Cells are below their title, and are read in the order in which they are seen.
+    let r = row_of(&h, "8");
+    assert_eq!((h.get("item 4").rect.x, r.label.as_str()), (94.0, "8, item 4, 2"));
+
+    // Everything else goes on with the same columns.
+    h.click_label("Twice");
+    assert_eq!(h.state.sort, Some(TableSort { column: 1, descending: false }));
+    assert!(h.get("Twice").node.sort_direction().is_some());
+    let e = h.get("Name").rect.right();
+    h.drag(pt(e, 15.0), pt(e - 20.0, 15.0));
+    assert_eq!(h.state.log, [format!("0: {}", w - 20.0)]);
+    h.update(|s| s.order = vec![2, 0]);
+    h.settle();
+    assert_eq!(titles_in_order(&h), ["Half", "Name", "Twice"]);
+    assert_eq!(h.get("Name").rect.w, w - 20.0, "it keeps its width");
+
+    // With the keyboard, and the focus goes along.
+    while h.focused().is_none_or(|f| f.label != "Name") {
+        h.key(NamedKey::Tab);
+    }
+    let alt = Modifiers { alt: true, ..Modifiers::NONE };
+    h.key_with(NamedKey::ArrowLeft, alt);
+    h.key_with(NamedKey::ArrowLeft, alt);
+    h.settle();
+    assert_eq!((h.state.order.as_slice(), h.focused().unwrap().label.as_str()), (&[0, 2, 1][..], "Name"));
+}
+
+#[test]
+fn columns_are_moved_by_finger_and_across_a_wide_table() {
+    let mut h = harness(S { order: vec![9, 0, 0], ..items(50) }, |s, _| {
+        let columns = (0..8).map(|c| table_column(format!("C{c}"), move |_: &S, i| format!("{c} {i}")).width(90.0));
+        table(columns, s.items.len()).order(bind!(s.order)).el()
+    });
+    let c0 = h.get("C0").rect.center();
+    // A finger that moves at once does not pick it up.
+    h.swipe(c0, c0 + pt(120.0, 0.0), 0.2);
+    h.settle();
+    assert_eq!(h.state.order, [9, 0, 0]);
+    h.input(Input::Touch { id: 1, phase: TouchPhase::Down, pos: c0 });
+    h.run(0.5);
+    h.input(Input::Touch { id: 1, phase: TouchPhase::Move, pos: pt(290.0, 15.0) });
+    // At the edge, the table scrolls on beneath it.
+    h.run(3.0);
+    h.input(Input::Touch { id: 1, phase: TouchPhase::Up, pos: pt(290.0, 15.0) });
+    h.settle();
+    assert_eq!(h.state.order, [1, 2, 3, 4, 5, 6, 7, 0]);
+    let r = h.get("C0").rect;
+    assert!(r.right() <= 300.0 && (r.x + 8.0 - h.get("0 3").rect.x).abs() < 0.6, "{r:?}");
+
+    // A touch that the system takes away puts the title back.
+    let c7 = h.get("C7").rect.center();
+    h.input(Input::Touch { id: 2, phase: TouchPhase::Down, pos: c7 });
+    h.run(0.5);
+    h.input(Input::Touch { id: 2, phase: TouchPhase::Move, pos: c7 - pt(150.0, 0.0) });
+    h.run(0.3);
+    assert_ne!(titles_in_order(&h)[6], "C7");
+    h.input(Input::Touch { id: 2, phase: TouchPhase::Cancel, pos: c7 });
+    h.settle();
+    assert_eq!((h.state.order[7], titles_in_order(&h)[6].as_str()), (0, "C7"));
+}
+
+#[test]
+fn a_column_on_the_move_looks_right() {
+    for (name, dark, rtl) in [("column_moved", false, false), ("column_moved_dark_rtl", true, true)] {
+        let s = S { sort: Some(TableSort::default()), many: Selection::from_iter([2]), ..items(60) };
+        let mut h =
+            Harness::with_size(s, 420.0, 260.0, |s: &S, _: &ViewCx| sample_table(s).order(bind!(s.order)).zebra().el());
+        h.settings(Settings {
+            appearance: Some(if dark { Appearance::Dark } else { Appearance::Light }),
+            direction: if rtl { LayoutDirection::RightToLeft } else { LayoutDirection::LeftToRight },
+            ..Default::default()
+        });
+        h.wheel(pt(100.0, 150.0), -50.0);
+        h.settle();
+        let at = h.get("Name").rect.center();
+        h.move_to(at);
+        h.press();
+        for i in 1..=12 {
+            h.move_to(at + pt(if rtl { -9.0 } else { 9.0 } * i as f32, 0.0));
+            h.step(1.0 / 60.0);
+        }
+        h.screenshot(name);
+        h.release();
+        h.settle();
+        assert_eq!(h.state.order, [1, 0, 2]);
+        h.screenshot(&format!("{name}_after"));
+    }
 }
 
 #[test]

@@ -174,6 +174,8 @@ pub(crate) struct Wide {
     pub fit: Rc<dyn Fn(f32) -> f32>,
     /// Receives the scroll position for whatever moves along.
     pub offset: Rc<Cell<Point>>,
+    /// Scrolls sideways, in pixels per second.
+    pub push: Rc<Cell<f32>>,
 }
 /// Sees key presses before the list, together with the current row.
 pub(crate) type KeyHook<S> = Rc<dyn Fn(&mut S, usize, &KeyEvent, &mut Cx) -> KeyReply>;
@@ -696,7 +698,7 @@ impl TypeAhead {
     }
 }
 /// How far a mouse has to move to pick a row up.
-const LIFT: f32 = 4.0;
+pub(crate) const LIFT: f32 = 4.0;
 struct Press {
     index: usize,
     at: PointerEvent,
@@ -1943,6 +1945,9 @@ impl<S: 'static> Widget<S> for ListBox<S> {
             }
         }
         self.auto_scroll(st, cx, dt);
+        if let Some(w) = self.list.wide.as_ref().filter(|w| w.push.get() != 0.0) {
+            st.scroll.offset = st.scroll.clamp(st.scroll.offset + pt(w.push.get() * dt, 0.0));
+        }
 
         let (r, inset, k) = (cx.bounds(), self.list.inset, cx.scale_factor());
         let at = st.scroll.position();
