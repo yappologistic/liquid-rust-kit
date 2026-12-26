@@ -819,7 +819,11 @@ impl<S: 'static> Widget<S> for Field<S> {
     type State = FieldState;
 
     fn build(&mut self, st: &mut FieldState, cx: &mut BuildCx<S>) {
-        st.open &= !cx.is_disabled();
+        if cx.is_disabled() {
+            // What was only half typed cannot be finished.
+            st.open = false;
+            st.typed.clear();
+        }
         if let Some(content) = self.popover.take().filter(|_| st.open) {
             let panel = content().decor(Decor::new(22.0).glass(GlassKind::Panel));
             let panel = wrap(panel, EnvMod(Rc::new(on_new_surface)));

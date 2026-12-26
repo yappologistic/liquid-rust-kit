@@ -16,6 +16,7 @@ pub enum Key {
     AltGr,
     Meta,
     Escape,
+    F4,
 }
 
 /// A window as the system describes it.

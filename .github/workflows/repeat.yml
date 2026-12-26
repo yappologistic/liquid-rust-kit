@@ -1,0 +1,62 @@
+# Temporary: how reliable the test on the desktop is, and whether crashes are caught.
+name: Repeat
+
+on: push
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  repeat:
+    strategy:
+      fail-fast: false
+      matrix:
+        # Minutes on macOS cost most.
+        include:
+          - { os: windows-latest, runs: 8, minutes: 20 }
+          - { os: macos-latest, runs: 6, minutes: 15 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ matrix.minutes }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - if: runner.os == 'Windows'
+        run: .github/crashes.ps1 -Keep
+      - if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          echo 'fn main() { std::thread::spawn(|| unsafe { *(8 as *mut u8) = 1 }).join().unwrap() }' > crashes.rs
+          rustc -C debuginfo=0 crashes.rs
+          ./crashes.exe || echo "ended with $?"
+      - if: runner.os == 'Windows'
+        run: .github/crashes.ps1
+      - shell: bash
+        run: |
+          export LIQUID_DESKTOP_TEST=1 RUST_BACKTRACE=1
+          test="cargo test --locked -q -p liquid-rust --test desktop"
+          $test --no-run
+          mkdir -p failures
+          for i in $(seq ${{ matrix.runs }}); do
+            echo "######## run $i"
+            $test > log 2>&1 && ended=0 || ended=$?
+            grep -A1 "^FAILED\|steps failed\|panicked" log || cat log
+            if [ $ended != 0 ]; then
+              cat log
+              cp out/desktop* failures/ || true
+              break
+            fi
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: failures-${{ matrix.os }}
+          path: failures/*.png
+          if-no-files-found: ignore
+          retention-days: 3

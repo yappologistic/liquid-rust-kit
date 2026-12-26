@@ -424,7 +424,7 @@ impl<S: 'static> Widget<S> for Pile<S> {
                     cx.lock_pointer();
                 }
             }
-            Event::PointerMove(p) => self.pull(st, cx, |_| p.pos),
+            Event::PointerMove(p) if cx.has_pointer() => self.pull(st, cx, |_| p.pos),
             Event::PointerUp(_) => self.let_go(st, cx, true),
             Event::PointerCancel => self.let_go(st, cx, false),
             // Two fingers on a trackpad push a toast aside. Up and down scrolls what is behind.

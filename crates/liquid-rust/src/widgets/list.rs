@@ -507,6 +507,8 @@ enum Goal {
     Nearest,
     Top,
     Bottom,
+    /// The end of the list, even if the last row is taller than the view.
+    End,
     Jump,
 }
 
@@ -608,12 +610,16 @@ struct ListState {
     /// Distance scrolled in the last frame.
     step: f32,
     goal: Option<(usize, Goal)>,
+    /// Which row that is, to follow it when others arrive or go.
+    goal_key: Option<(usize, u64)>,
     /// The goal has been turned into motion.
     gliding: bool,
     /// The row that the keyboard acts on, and the other end of a range selection.
     cursor: Option<usize>,
     pivot: Option<usize>,
     cursor_key: Option<u64>,
+    /// The key of row `pivot`, as long as that is this index.
+    pivot_key: Option<(usize, u64)>,
     /// The current row has been moved without selecting it.
     roams: bool,
     /// What took the place of the current row when that was removed. The keyboard goes on
@@ -625,6 +631,8 @@ struct ListState {
     /// The pointer selects all rows that it passes. This is where it is, from the top of the
     /// list.
     sweep: Option<f32>,
+    /// The row it has reached.
+    reached: Option<usize>,
     /// The row that shows press feedback.
     glow: Option<u64>,
     glow_alpha: Animated<f32>,
@@ -906,13 +914,20 @@ impl<S: 'static> ListBox<S> {
         if let Some((i, key)) = st.cursor.zip(st.cursor_key) {
             let new = find(i, &|i| self.key(app, i) == key);
             if new != st.cursor {
-                (st.cursor, st.pivot) = (new, new);
+                let pivot = st.pivot_key.filter(|p| st.pivot == Some(p.0));
+                let pivot = pivot.and_then(|(i, key)| find(i, &|i| self.key(app, i) == key));
+                (st.cursor, st.pivot) = (new, new.and(pivot).or(new));
             }
             if new.is_none() {
                 let after = st.rows.iter().skip((i + 1).saturating_sub(st.start));
                 let next = after.into_iter().find_map(|r| find(i, &|i| self.key(app, i) == r.key));
                 st.resume = Some(next.unwrap_or(n));
             }
+        }
+        if let Some((g, (i, key))) = st.goal.as_mut().zip(st.goal_key).filter(|(g, k)| g.0 == k.0)
+            && let Some(new) = find(i, &|i| self.key(app, i) == key)
+        {
+            g.0 = new;
         }
         if st.heights.len() != n {
             st.heights.resize(n);
@@ -1081,9 +1096,17 @@ impl<S: 'static> ListBox<S> {
         let highest = top - self.covered(app, i) as f64;
         let to = match goal {
             Goal::Bottom => (top + (st.heights.get(i) - room) as f64).min(highest),
+            Goal::End => f64::INFINITY,
             _ => highest,
         };
         to.clamp(0.0, self.max_position(st, view))
+    }
+    /// Follows the end of the list from the position `at`. A new row that is taller than the
+    /// view stops with its beginning at the top, but whoever has read on stays at the end.
+    fn follow(&self, st: &mut ListState, app: &S, at: f64, view: f32) {
+        let last = self.list.count - 1;
+        let read = at > self.goal_position(st, app, (last, Goal::Top), view) + 1.0;
+        (st.goal, st.gliding) = (Some((last, if read { Goal::End } else { Goal::Bottom })), false);
     }
     /// Height of the title that covers row `i` when that is at the top.
     fn covered(&self, app: &S, i: usize) -> f32 {
@@ -1234,14 +1257,6 @@ impl<S: 'static> ListBox<S> {
         let below = st.rows.iter().rposition(|r| shown(r) && r.drawn <= y);
         Some((st.start + below.unwrap_or(first)).min(last))
     }
-    /// Goes on selecting while the list scrolls beneath the pointer.
-    fn sweep(&self, st: &mut ListState, cx: &mut PaintCx<S>) {
-        let Some(i) = self.swept(st).filter(|i| st.cursor != Some(*i)) else { return };
-        let Some(set) = self.list.picker.as_ref().and_then(|p| p.set.clone()) else { return };
-        (st.cursor, st.cursor_key) = (Some(i), None);
-        let from = *st.pivot.get_or_insert(i);
-        cx.cx().after(0.0, move |s: &mut S, cx| set(s, Pick::Rows((from.min(i)..from.max(i) + 1).into()), cx));
-    }
     fn activate(&self, cx: &mut EventCx<S>, i: usize) {
         if let Some(f) = &self.list.on_activate {
             cx.change(f, i);
@@ -1303,7 +1318,7 @@ impl<S: 'static> ListBox<S> {
             cx.request_frame();
         } else if let Some(press) = &mut st.press {
             press.y = y;
-            if p.touch || press.at.pos.distance(p.pos) <= LIFT {
+            if p.touch || st.sweep.is_none() && press.at.pos.distance(p.pos) <= LIFT {
                 return;
             }
             if self.list.on_reorder.is_some() {
@@ -1315,7 +1330,8 @@ impl<S: 'static> ListBox<S> {
                     st.pivot = Some(press.index);
                 }
                 press.collapse = false;
-                if let Some(i) = self.swept(st) {
+                st.reached = self.swept(st);
+                if let Some(i) = st.reached {
                     self.go_to(st, cx, i, true);
                 }
                 cx.request_frame();
@@ -1755,7 +1771,11 @@ impl<S: 'static> ListBox<S> {
         self.list.section.as_ref()?;
         let top = self.pin();
         let at = |r: &Row| base + r.top + r.dy.value();
-        let k = st.rows.iter().position(|r| at(r) + r.h > top).filter(|k| at(&st.rows[*k]) < top)?;
+        // Between two rows of a section as well, whichever side rounding puts them on.
+        let k = st.rows.iter().position(|r| at(r) + r.h > top + 0.01)?;
+        if st.rows[k].title().is_some() && at(&st.rows[k]) > top - 0.01 {
+            return None;
+        }
         // The next title pushes this one out.
         let next = st.rows[k + 1..].iter().find(|r| r.title().is_some());
         Some((k, next.map_or(top, |r| top.min(at(r) - TITLE))))
@@ -1868,7 +1888,8 @@ impl<S: 'static> Widget<S> for ListBox<S> {
                 (st.goal, st.gliding) = (Some(r), false);
             }
             let view = height(st).h;
-            let follows = self.list.from_end && st.at_end && !st.scroll.is_held();
+            let leaves = st.goal.is_some() && !st.gliding;
+            let follows = self.list.from_end && st.at_end && !leaves && !st.scroll.is_held();
             if self.list.from_end && old_count == 0 {
                 (st.goal, st.gliding) = (Some((n - 1, Goal::Jump)), false);
             } else if follows {
@@ -1876,8 +1897,8 @@ impl<S: 'static> Widget<S> for ListBox<S> {
                 if st.scroll.viewport.h != view && st.goal.is_none() {
                     at = end;
                     fixed = anchor(st, at);
-                } else if end > at + 0.5 && st.goal.is_none_or(|g| g.0 != n - 1) {
-                    (st.goal, st.gliding) = (Some((n - 1, Goal::Bottom)), false);
+                } else if end > at + 1.0 && st.goal.is_none_or(|g| g.0 != n - 1) {
+                    self.follow(st, cx.app(), at, view);
                 }
             }
             // There may be fewer rows than when it was set.
@@ -1914,9 +1935,9 @@ impl<S: 'static> Widget<S> for ListBox<S> {
                 let fixed = anchor(st, to);
                 at = self.cover(st, cx, rc, view, to, fixed);
             }
-            if follows && st.goal.is_none() && self.max_position(st, view) > at + 0.5 {
+            if follows && st.goal.is_none() && self.max_position(st, view) > at + 1.0 {
                 // The last rows have become taller.
-                (st.goal, st.gliding) = (Some((n - 1, Goal::Bottom)), false);
+                self.follow(st, cx.app(), at, view);
             }
         } else {
             cx.set_children(Vec::new());
@@ -1965,7 +1986,14 @@ impl<S: 'static> Widget<S> for ListBox<S> {
             st.pivot = st.cursor;
         }
         st.cursor_key = st.cursor.map(|i| self.key(cx.app(), i));
+        st.pivot_key = st.pivot.map(|i| (i, self.key(cx.app(), i)));
+        st.goal_key = st.goal.map(|g| (g.0, self.key(cx.app(), g.0)));
         st.active = st.cursor.filter(|i| st.range().contains(i)).map(|i| cx.children[i - st.start].node.id);
+        // Drawing places the rows again, but the pointer looks for them before that.
+        let base = (st.first_top + inset.top as f64 - st.scroll.position()) as f32;
+        for (k, r) in st.rows.iter().enumerate() {
+            cx.place_child(k, pt(inset.left - st.scroll.offset.x, base + r.top + r.dy.value() + r.lead()));
+        }
 
         own
     }
@@ -1991,7 +2019,12 @@ impl<S: 'static> Widget<S> for ListBox<S> {
         }
         self.auto_scroll(st, cx, dt);
         if let Some(w) = self.list.wide.as_ref().filter(|w| w.push.get() != 0.0) {
-            st.scroll.offset = st.scroll.clamp(st.scroll.offset + pt(w.push.get() * dt, 0.0));
+            let to = st.scroll.clamp(st.scroll.offset + pt(w.push.get() * dt, 0.0));
+            // Without time passed, it is only about to move.
+            if to != st.scroll.offset || dt == 0.0 {
+                st.scroll.offset = to;
+                cx.request_frame();
+            }
         }
 
         let (r, inset, k) = (cx.bounds(), self.list.inset, cx.scale_factor());
@@ -2002,8 +2035,9 @@ impl<S: 'static> Widget<S> for ListBox<S> {
         if fast || st.needs_layout(self.list.count, inset, st.margin(r.h)) {
             cx.request_layout();
         }
-        // Whole device pixels keep text sharp while it rests.
-        let snap = |v: f32| (v * k).round() / k;
+        // Whole device pixels keep text sharp while it rests. Positions are often halfway
+        // between two, and must not go to the other one with the next rounding error.
+        let snap = |v: f32| (v * k + 0.01).round() / k;
         let base = (st.first_top + inset.top as f64 - at) as f32;
         let x = snap(inset.left - st.scroll.offset.x);
         if let Some(w) = &self.list.wide {
@@ -2070,7 +2104,10 @@ impl<S: 'static> Widget<S> for ListBox<S> {
             self.paint_row(st, cx, k, x, lift);
         }
         self.paint_titles(st, cx, base, x);
-        self.sweep(st, cx);
+        if st.sweep.is_some() && self.swept(st) != st.reached {
+            // The rows have moved beneath the pointer that selects them.
+            cx.core.point_again = Some(cx.node.id);
+        }
         cx.scene.pop_clip();
 
         if let Some(f) = &self.list.on_end
@@ -2089,7 +2126,9 @@ impl<S: 'static> Widget<S> for ListBox<S> {
             let f = f.clone();
             cx.cx().after(0.0, move |s: &mut S, cx| f(s, cx));
         }
-        st.at_end = at + 1.0 >= self.max_position(st, r.h) || st.at_end && st.goal.is_some();
+        // On its way to another row, it leaves the end.
+        let to_end = st.goal.is_none_or(|g| g.0 + 1 == self.list.count);
+        st.at_end = to_end && (at + 1.0 >= self.max_position(st, r.h) || st.at_end && st.goal.is_some());
         let first = first.unwrap_or(last);
         let key = |i: usize| st.row(i).map(|r| r.key);
         st.anchor = key(first).map(|k| (first, k, key(first + 1)));
@@ -2138,6 +2177,8 @@ impl<S: 'static> Widget<S> for ListBox<S> {
                     self.show(st, cx, row);
                 }
             }
+            // Rows look different while the list has the focus.
+            Event::FocusIn | Event::FocusOut => cx.request_rebuild(),
             _ if cx.is_disabled() => {}
             _ if self.list.indicators && st.scroll.bar_event(cx, e, r, self.bar_inset()) => {
                 st.goal = None;
@@ -2168,8 +2209,6 @@ impl<S: 'static> Widget<S> for ListBox<S> {
                 cx.request_frame();
             }
             Event::KeyDown(k) => self.key_down(st, cx, k),
-            // Rows look different while the list has the focus.
-            Event::FocusIn | Event::FocusOut => cx.request_rebuild(),
             _ => {}
         }
         if st.needs_layout(self.list.count, inset, 0.0) {
@@ -2189,6 +2228,12 @@ impl<S: 'static> Widget<S> for ListBox<S> {
         n.set_scroll_y(st.scroll.position());
         n.set_scroll_y_min(0.0);
         n.set_scroll_y_max(self.max_position(st, st.scroll.viewport.h));
+        let wide = st.scroll.max_offset().x;
+        if wide > 0.0 {
+            n.set_scroll_x(st.scroll.offset.x as f64);
+            n.set_scroll_x_min(0.0);
+            n.set_scroll_x_max(wide as f64);
+        }
         if self.list.refresh.as_ref().is_some_and(|r| r.active) {
             n.set_busy();
         }

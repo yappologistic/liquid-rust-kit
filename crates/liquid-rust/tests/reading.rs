@@ -22,7 +22,7 @@ fn sections_have_headings_and_end_with_their_footer() {
     assert_eq!(names, [(Heading, "Sound"), (Group, "Volume"), (Group, "Alerts"), (Label, "For all apps.")]);
     assert_eq!(group.labelled_by(), [group.children()[0]]);
 
-    assert_eq!(read(|_, _| section((), list_row("Only"))), ["Group Only", "Group "]);
+    assert_eq!(read(|_, _| section((), list_row("Only")).el()), ["Group Only", "Group "]);
 }
 
 #[test]

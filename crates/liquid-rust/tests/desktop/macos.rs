@@ -75,6 +75,10 @@ impl Desktop {
         self.button(b, true);
         self.button(b, false);
     }
+    /// Whether nothing but the app gets the input.
+    pub fn is_free(&self) -> bool {
+        true
+    }
     /// Longer than the pause within a double click.
     pub fn pause_between_clicks(&self) {
         std::thread::sleep(Duration::from_millis(600));
@@ -130,6 +134,7 @@ impl Desktop {
             Key::AltGr => 61,
             Key::Meta => 55,
             Key::Escape => 53,
+            Key::F4 => 118,
         };
         self.held.retain(|h| *h != k);
         if down {
@@ -198,9 +203,6 @@ impl Desktop {
     pub fn restore(&mut self, app: &mut Running) {
         app.tell("restore");
     }
-    pub fn close_by_keyboard(&mut self) {
-        self.press(&[Key::Meta, Key::Char('w')]);
-    }
     pub fn has_menus(&self) -> bool {
         false
     }
@@ -239,12 +241,12 @@ pub fn tell_windows() {
     for w in windows() {
         let Some(view) = w.contentView().filter(|_| w.isVisible() || w.isMiniaturized()) else { continue };
         let r = w.convertRectToScreen(view.convertRect_toView(view.bounds(), None));
-        let is = [
-            w.isKeyWindow(),
-            w.isMiniaturized(),
-            w.isZoomed() && !w.styleMask().contains(NSWindowStyleMask::FullScreen),
-            w.styleMask().contains(NSWindowStyleMask::FullScreen),
-        ];
+        // The style already changes when the animation begins with which a window leaves the full
+        // screen. Until it ends macOS drops keys, and windows that open are lost. The main window
+        // has a toolbar, which makes its title bar tall, whenever none of this is going on.
+        let changes = w.title().to_string() == crate::app::TITLE && w.toolbar().is_none();
+        let full = changes || w.styleMask().contains(NSWindowStyleMask::FullScreen);
+        let is = [w.isKeyWindow(), w.isMiniaturized(), w.isZoomed() && !full, full];
         let [a, b, c, d] = is.map(|b| b as u8);
         let top = height - r.origin.y - r.size.height;
         println!("window {} {top} {} {} {a} {b} {c} {d} {}", r.origin.x, r.size.width, r.size.height, w.title());

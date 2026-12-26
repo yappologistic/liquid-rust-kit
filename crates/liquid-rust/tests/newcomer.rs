@@ -426,7 +426,7 @@ fn what_an_app_keeps_can_be_printed_and_copied() {
     app.history.record(&"before".to_string());
     app.selected.insert(2);
     let said = format!("{:?}", app.clone());
-    assert!(said.contains("Saved") && said.contains("visible: 0..0"), "{said}");
+    assert!(said.contains("Saved") && app.list.visible().is_empty(), "{said}");
 }
 
 #[test]

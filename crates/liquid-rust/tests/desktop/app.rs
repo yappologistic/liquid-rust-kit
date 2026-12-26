@@ -51,8 +51,14 @@ impl<S: 'static> Widget<S> for Spot {
             // Sent up from an element that gets the focus.
             Event::ScrollIntoView(_) => tell("focus", self.0),
             Event::PointerEnter => tell("pointer", self.0),
+            Event::PointerLeave if TOLD.with_borrow(|t| t.get("pointer").is_some_and(|p| p == self.0)) => {
+                tell("pointer", "elsewhere");
+            }
             _ => {}
         }
+    }
+    fn hit_test(&self) -> bool {
+        true
     }
 }
 fn spot<S: 'static>(name: &'static str, v: impl View<S>) -> El<S> {
@@ -89,10 +95,11 @@ impl<S: 'static> Widget<S> for Probe {
         match e {
             Event::PointerDown(p) => {
                 tell("focus", "probe");
-                tell("pressed", format_args!("{:?} {}", p.button, p.clicks));
+                println!("pressed {:?} {}", p.button, p.clicks);
                 cx.focus();
                 cx.stop();
             }
+            Event::PointerUp(p) => println!("released {:?}", p.button),
             // Together with the time, since the same may happen again.
             Event::Wheel(w) => {
                 // Adding nothing turns -0 into 0.
@@ -157,9 +164,20 @@ fn view(app: &State, cx: &ViewCx) -> El<State> {
 }
 impl_view!(Probe);
 
+/// Says which keys arrive in the other window.
+struct Ear;
+impl<S: 'static> Widget<S> for Ear {
+    type State = ();
+    fn event(&mut self, _: &mut (), _: &mut EventCx<S>, e: &Event) {
+        if let Event::KeyDown(k) = e {
+            println!("heard {:?} {:?}", k.key, k.mods);
+        }
+    }
+}
+
 fn other(app: &State, cx: &ViewCx) -> El<State> {
     tell("other active", cx.active);
-    text(format!("{} clicks", app.clicks)).center()
+    El::with_children(Ear, vec![text(format!("{} clicks", app.clicks)).center()])
 }
 
 /// Does what the test asks for.

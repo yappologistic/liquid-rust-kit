@@ -265,6 +265,8 @@ pub struct ScrollState {
     pub content: Size,
     /// Height of the content above and below the part described by `content`.
     beyond: (f64, f64),
+    /// How much of the position came about because the content above it changed.
+    shifted: f64,
     /// Where a notched wheel or a programmatic scroll is heading.
     glide: Option<Animated<Point>>,
     /// The response of the spring that moves it there.
@@ -434,6 +436,7 @@ impl ScrollState {
     /// what is visible became `dy` taller.
     pub fn shift(&mut self, dy: f32) {
         self.offset.y += dy;
+        self.shifted += dy as f64;
         if let Some(g) = &mut self.glide {
             g.shift(pt(0.0, dy));
         }
@@ -442,6 +445,7 @@ impl ScrollState {
     /// `f32` cannot place pixels in content that is millions of pixels tall, so long
     /// lists describe a part around the current position and move it along when needed.
     pub fn set_beyond(&mut self, above: f64, below: f64) {
+        self.shifted += above - self.beyond.0;
         self.beyond = (above, below);
     }
     /// The vertical position within the whole content.
@@ -757,7 +761,8 @@ impl ScrollState {
     /// painting the content.
     pub fn paint_fades<S: 'static>(&self, cx: &mut PaintCx<S>, view: Rect, (top_h, bottom_h): (f32, f32)) {
         let end = self.max_offset().y as f64 + self.beyond.0 + self.beyond.1;
-        cx.core.scrolled(cx.node.id, view, self.position().clamp(0.0, end));
+        let at = self.position().clamp(0.0, end);
+        cx.core.scrolled(cx.node.id, view, (at - self.gap as f64).max(0.0), self.shifted - self.gap as f64);
         let tint = cx.theme().colors.background.alpha(0.55);
         // The blur grows with the distance scrolled, so nothing changes abruptly.
         let top = (self.offset.y / 24.0).clamp(0.0, 1.0);
@@ -961,9 +966,16 @@ impl<S: 'static> Widget<S> for ScrollBox<S> {
     fn access(&self, st: &ScrollState, cx: &AccessCx) -> Option<accesskit::Node> {
         let mut n = cx.node(accesskit::Role::ScrollView, self.label.clone());
         let m = st.max_offset();
-        n.set_scroll_y(st.offset.y as f64);
-        n.set_scroll_y_min(0.0);
-        n.set_scroll_y_max(m.y as f64);
+        if self.y {
+            n.set_scroll_y(st.offset.y as f64);
+            n.set_scroll_y_min(0.0);
+            n.set_scroll_y_max(m.y as f64);
+        }
+        if self.x {
+            n.set_scroll_x(st.offset.x as f64);
+            n.set_scroll_x_min(0.0);
+            n.set_scroll_x_max(m.x as f64);
+        }
         if self.refresh.as_ref().is_some_and(|r| r.active) {
             n.set_busy();
         }
