@@ -149,22 +149,36 @@ Anything that floats above the interface, such as a menu or a sheet, is an overl
 by a widget. It exists as long as the widget declares it in `build`, and animates in and
 out by itself.
 
-```rust,ignore
-fn build(&mut self, open: &mut bool, cx: &mut BuildCx<S>) {
-    if *open {
-        cx.overlay(
-            Overlay::new(content)
-                .placement(Placement::Anchored { side: Edge::Bottom, align: AnchorAlign::Start, gap: 6.0 })
-                .menu(),
-        );
+```rust
+use liquid_rust::*;
+
+/// A line of text that explains itself when clicked.
+struct Explained;
+impl_view!(Explained);
+
+impl<S: 'static> Widget<S> for Explained {
+    type State = bool; // whether the explanation is open
+
+    fn build(&mut self, open: &mut bool, cx: &mut BuildCx<S>) {
+        cx.children.push(text("What is this?").el());
+        if *open {
+            cx.overlay(
+                Overlay::new(text("A widget with an overlay.").padding(12.0).glass(14.0))
+                    .placement(Placement::Anchored { side: Edge::Bottom, align: AnchorAlign::Start, gap: 6.0 })
+                    .menu(),
+            );
+        }
     }
-}
-fn event(&mut self, open: &mut bool, cx: &mut EventCx<S>, e: &Event) {
-    // Sent for a click outside, Escape or cx.dismiss_overlay() from inside.
-    if let Event::OverlayDismissed(_) = e {
-        *open = false;
+    fn event(&mut self, open: &mut bool, cx: &mut EventCx<S>, e: &Event) {
+        *open = match e {
+            Event::PointerDown(_) => true,
+            // Sent for a click outside, Escape or cx.dismiss_overlay() from inside.
+            Event::OverlayDismissed(_) => false,
+            _ => return,
+        };
         cx.request_rebuild();
     }
+    fn hit_test(&self) -> bool { true }
 }
 ```
 
@@ -173,11 +187,13 @@ fn event(&mut self, open: &mut bool, cx: &mut EventCx<S>, e: &Event) {
 `Harness` runs an interface without a window. Time only moves when told to, and elements
 are found by what a screen reader would say, which also proves that they are accessible.
 
-```rust,ignore
+```rust,no_run
+use liquid_rust::*;
+
 let mut h = Harness::with_size(false, 200.0, 100.0, |on: &bool, _| {
-    dot("Power", *on).on_change(|s, v, _| *s = v).el()
+    checkbox("Power", *on).on_change(|s, v, _| *s = v).el()
 });
 h.click_label("Power");
 assert!(h.state);
-h.scale(2.0).dark().screenshot("dot"); // out/dot.png
+h.scale(2.0).dark().screenshot("power"); // out/power.png
 ```
