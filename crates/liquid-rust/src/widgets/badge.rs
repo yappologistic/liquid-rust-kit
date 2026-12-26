@@ -406,7 +406,7 @@ impl<S: 'static> Widget<S> for ChipRemove<S> {
         let (press, hover) = st.animate(cx);
         let env = cx.env().clone();
         let r = cx.bounds();
-        let ink = if self.on { env.tint.on_color() } else { env.label() };
+        let ink = if self.on { env.on_tint() } else { env.label() };
         let c = Rect::from_center_size(r.center(), Size::square(r.h * 0.62));
         cx.scene.fill(c, Corners::CAPSULE, ink.alpha(0.1 * hover + 0.1 * press));
         let i = Rect::from_center_size(r.center(), Size::square(r.h * 0.43));

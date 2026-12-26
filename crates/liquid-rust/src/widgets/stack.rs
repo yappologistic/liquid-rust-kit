@@ -1,7 +1,8 @@
 //! Layout containers.
 
 use crate::{
-    Align, Children, Color, Constraints, El, Insets, LayoutCx, PaintCx, Point, Rect, Size, View, Widget, pt, rect, size,
+    Align, Animated, Children, Color, Constraints, El, Insets, LayoutCx, PaintCx, Point, Rect, Size, Spring, View,
+    Widget, pt, rect, size,
 };
 
 /// How children are spread along a row or column.
@@ -365,14 +366,50 @@ impl From<(f32, f32)> for Gaps {
         Gaps { columns, lines }
     }
 }
+/// Lets the children glide to their new places when the number of columns changes, such as
+/// when a sidebar opens. Otherwise they stay where the layout has put them.
+#[derive(Default)]
+struct Reflow {
+    columns: usize,
+    /// Where the children were when that happened, and where they belong.
+    from: Vec<Point>,
+    to: Vec<Point>,
+    way: Animated<f32>,
+}
+impl Reflow {
+    fn at(&self, i: usize) -> Point {
+        self.from.get(i).map_or(self.to[i], |from| from.lerp(self.to[i], self.way.value()))
+    }
+    fn layout(&mut self, columns: usize, to: Vec<Point>) {
+        if self.columns != columns && self.to.len() == to.len() {
+            self.from = (0..to.len()).map(|i| self.at(i)).collect();
+            self.way.snap(0.0);
+        } else if self.to.len() != to.len() {
+            self.from.clear();
+        }
+        (self.columns, self.to) = (columns, to);
+    }
+    fn paint<S: 'static>(&mut self, cx: &mut PaintCx<S>) {
+        if !self.from.is_empty() {
+            if cx.animate(&mut self.way, 1.0, Spring::SMOOTH) == 1.0 {
+                self.from.clear();
+            }
+            for i in 0..self.to.len() {
+                cx.place_child(i, self.at(i));
+            }
+        }
+        cx.paint_children();
+    }
+}
+
 struct Grid {
     min_width: f32,
     gap: Gaps,
     columns: Option<usize>,
 }
 impl<S: 'static> Widget<S> for Grid {
-    type State = ();
-    fn layout(&mut self, _: &mut (), cx: &mut LayoutCx<S>, c: Constraints) -> Size {
+    type State = Reflow;
+    fn layout(&mut self, st: &mut Reflow, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         let cells: Vec<usize> = (0..cx.child_count()).filter(|i| !cx.child_absent(*i)).collect();
         let n = cells.len();
         let (g, between) = (self.gap.columns, self.gap.lines);
@@ -380,7 +417,7 @@ impl<S: 'static> Widget<S> for Grid {
         let fit = ((w + g) / (self.min_width + g).max(1.0)).floor().max(1.0) as usize;
         let cols = self.columns.unwrap_or(fit);
         let cell = ((w - g * (cols - 1) as f32) / cols as f32).max(0.0);
-        let mut y = 0.0;
+        let (mut y, mut at) = (0.0, vec![Point::ZERO; cx.child_count()]);
         for line in cells.chunks(cols) {
             let mut h = 0f32;
             for &i in line {
@@ -391,11 +428,16 @@ impl<S: 'static> Widget<S> for Grid {
                 if cx.child_size(i).h != h {
                     cx.layout_child(i, Constraints::tight(size(cell, h)));
                 }
-                cx.place_child(i, pt(column as f32 * (cell + g), y));
+                at[i] = pt(column as f32 * (cell + g), y);
+                cx.place_child(i, at[i]);
             }
             y += h + between;
         }
+        st.layout(cols, at);
         c.clamp(size(w.max(0.0), (y - between).max(0.0)))
+    }
+    fn paint(&mut self, st: &mut Reflow, cx: &mut PaintCx<S>) {
+        st.paint(cx);
     }
 }
 
@@ -418,24 +460,29 @@ struct Masonry {
     gap: Gaps,
 }
 impl<S: 'static> Widget<S> for Masonry {
-    type State = ();
-    fn layout(&mut self, _: &mut (), cx: &mut LayoutCx<S>, c: Constraints) -> Size {
+    type State = Reflow;
+    fn layout(&mut self, st: &mut Reflow, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         let cells: Vec<usize> = (0..cx.child_count()).filter(|i| !cx.child_absent(*i)).collect();
         let (g, lines) = (self.gap.columns, self.gap.lines);
         let w = if c.max.w.is_finite() { c.max.w } else { (self.min_width.max(80.0) + g) * cells.len() as f32 - g };
         let fit = ((w + g) / (self.min_width + g).max(1.0)).floor().max(1.0) as usize;
         let cols = fit.min(cells.len()).max(1);
         let cell = ((w - g * (cols - 1) as f32) / cols as f32).max(0.0);
-        let mut ends = vec![0f32; cols];
+        let (mut ends, mut at) = (vec![0f32; cols], vec![Point::ZERO; cx.child_count()]);
         for i in cells {
             let h = cx.layout_child(i, Constraints::new(size(cell, 0.0), size(cell, f32::INFINITY))).h;
             // Ties go to the first column, so that the first children form the first line.
             let column = (0..cols).fold(0, |best, k| if ends[k] < ends[best] - 0.5 { k } else { best });
-            cx.place_child(i, pt(column as f32 * (cell + g), ends[column]));
+            at[i] = pt(column as f32 * (cell + g), ends[column]);
+            cx.place_child(i, at[i]);
             ends[column] += h + lines;
         }
         let h = ends.iter().fold(0f32, |a, b| a.max(*b)) - lines;
+        st.layout(cols, at);
         c.clamp(size(w.max(0.0), h.max(0.0)))
+    }
+    fn paint(&mut self, st: &mut Reflow, cx: &mut PaintCx<S>) {
+        st.paint(cx);
     }
 }
 

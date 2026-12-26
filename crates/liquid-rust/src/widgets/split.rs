@@ -887,7 +887,7 @@ impl<S: 'static> Widget<S> for Row<S> {
         let mut right = r.right() - 10.0;
         if let Some(i) = self.face.icon {
             let s = env.size.icon_size() + 1.0;
-            cx.scene.icon(i, rect(left, middle - s / 2.0, s, s), 2.0, env.tint.fade(fade));
+            cx.scene.icon(i, rect(left, middle - s / 2.0, s, s), 2.0, env.tint_ink().fade(fade));
             left += s + 9.0;
         }
         if let Some(b) = &self.face.badge {

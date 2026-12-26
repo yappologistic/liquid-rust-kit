@@ -2218,7 +2218,7 @@ impl<S: 'static> Widget<S> for Shell<S> {
     fn env(&self, env: &mut Env) {
         env.row = true;
         if self.focused && self.selected == Some(true) {
-            env.foreground = Some(env.theme.fill_color(env.tint).1);
+            env.foreground = Some(env.on_tint());
         }
     }
     fn event(&mut self, _: &mut (), cx: &mut EventCx<S>, e: &Event) {
