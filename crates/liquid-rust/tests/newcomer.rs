@@ -390,3 +390,13 @@ fn lines_and_columns_can_have_gaps_of_their_own() {
     assert_eq!((at("b1") - at("b0"), at("b2") - at("b0")), (pt(50.0, 0.0), pt(0.0, 50.0)));
     assert_eq!((at("b4") - at("b3"), at("b5") - at("b3")), (pt(60.0, 0.0), pt(0.0, 25.0)));
 }
+
+#[test]
+fn one_child_needs_no_tuple() {
+    let h = Harness::new(0.5f32, |v: &f32, _| {
+        let volume = Binding::new(*v, |s: &mut f32, v, _| *s = v);
+        let rows = section("Sound", slider(0.0..=1.0, volume).label("Volume"), "");
+        column((column(text("alone")), row("words"), row((*v > 1.0).then(|| text("loud"))), form(rows))).el()
+    });
+    assert!(h.exists("alone") && h.exists("words") && h.exists("Volume") && !h.exists("loud"));
+}

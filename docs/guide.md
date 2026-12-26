@@ -68,13 +68,13 @@ fn main() -> Result<(), AppError> {
 | type annotations needed for `&mut _` | Write the type in the callback: `\|app: &mut App, _\|` |
 | `if` and `else` have incompatible types | Write `.el()` after both, or use `cond.then(..)` if there is no `else` |
 | no method named `gap` found for struct `El` | It belongs to the component. Call it before `.padding(..)` and the like |
-| `..` is not a list of views | A single child needs a comma: `column((child,))` |
+| `..` is not a list of views | More than sixteen children, or things that are not views. Nest them, or use a `Vec` |
 | borrowed data escapes outside of function | A callback uses something of the view. Clone it or copy its id, and write `move` |
 
 ## Layout
 
-`row`, `column` and `layers` take a tuple, an array, a `Vec` or a mapped iterator. Each child
-can be an `Option`, which takes no space when it is `None`.
+`row`, `column` and `layers` take a tuple, an array, a `Vec`, a mapped iterator or one
+component. Each child can be an `Option`, which takes no space when it is `None`.
 
 ```rust
 use liquid_rust::*;
@@ -248,7 +248,7 @@ fn editor(app: &Notes, _: &ViewCx) -> El<Notes> {
 }
 
 fn settings(app: &Notes, _: &ViewCx) -> El<Notes> {
-    form([section("", (toggle("Lock the text", bind!(app.locked)),), "")]).el()
+    form([section("", toggle("Lock the text", bind!(app.locked)), "")]).el()
 }
 
 fn main() -> Result<(), AppError> {

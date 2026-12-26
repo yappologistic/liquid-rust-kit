@@ -8,13 +8,10 @@ use std::rc::Rc;
 use crate::el::{Action, Align, El, OnChange};
 use crate::overlay::key_of;
 use crate::widgets::dialog::{Modal, Presenter, Tooltip};
-use crate::widgets::menu::ContextMenu;
+use crate::widgets::menu::{ContextMenu, Picker};
 use crate::widgets::modifiers::*;
 use crate::widgets::navigation::BottomBar;
-use crate::{
-    Color, ControlSize, Corners, Cx, Dialog, Edge, GlassStyle, Insets, Menu, Paint, Point, Popover, Sheet, Shortcut,
-    TextStyle,
-};
+use crate::*;
 
 /// Anything that can appear in an interface.
 ///
@@ -435,11 +432,21 @@ macro_rules! impl_view {
                 $crate::El::new(self)
             }
         }
+        impl<S: 'static> $crate::Children<S> for $t<S> {
+            fn into_children(self) -> Vec<$crate::El<S>> {
+                vec![$crate::El::new(self)]
+            }
+        }
     };
     ($t:ident for $s:ty) => {
         impl $crate::View<$s> for $t {
             fn el(self) -> $crate::El<$s> {
                 $crate::El::new(self)
+            }
+        }
+        impl $crate::Children<$s> for $t {
+            fn into_children(self) -> Vec<$crate::El<$s>> {
+                vec![$crate::El::new(self)]
             }
         }
     };
@@ -449,15 +456,20 @@ macro_rules! impl_view {
                 $crate::El::new(self)
             }
         }
+        impl<S: 'static> $crate::Children<S> for $t {
+            fn into_children(self) -> Vec<$crate::El<S>> {
+                vec![$crate::El::new(self)]
+            }
+        }
     };
 }
 
 /// A list of views: a tuple of up to sixteen, a `Vec`, an array, what `map` and
-/// `filter_map` of an iterator return, or a single view in a one-element tuple.
+/// `filter_map` of an iterator return, or a single component.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a list of views",
     label = "expected several views",
-    note = "a single child needs a comma to become a list: `(child,)`",
+    note = "what only implements `View` becomes a list with a comma: `(child,)`",
     note = "more than sixteen children go into nested tuples or a `Vec`: `vec![a.el(), b.el()]`"
 )]
 pub trait Children<S: 'static> {
@@ -482,6 +494,30 @@ impl<S: 'static, V: View<S>, I: Iterator, F: FnMut(I::Item) -> Option<V>> Childr
     fn into_children(self) -> Vec<El<S>> {
         self.map(View::el).collect()
     }
+}
+/// Lets a component be the only child without a tuple around it. What uses [`impl_view!`]
+/// can already.
+macro_rules! only_child {
+    ($([$($bounds:tt)*] $t:ty,)+) => {
+        $(impl<S: 'static, $($bounds)*> Children<S> for $t {
+            fn into_children(self) -> Vec<El<S>> {
+                vec![self.el()]
+            }
+        })+
+    };
+}
+only_child! {
+    [] El<S>, [] &str, [] String, [] &String, [V: View<S>] Option<V>,
+    [] AvatarStack, [] Card<S>, [] Chip<S>, [] ColorPanel<S>, [] ColorWell<S>, [] Disclosure<S>, [] Divider,
+    [] DurationWheel<S>, [] EmptyState<S>, [] Label, [] LazyList<S>, [] ListDetail<S>, [] ListRow<S>, [] PageView<S>,
+    [] Scroll<S>, [] SplitView<S>, [] Stack<S>, [] Table<S>, [] Text, [] TextEditor<S>, [] TextField<S>, [] TimeWheel<S>,
+    [] Toolbar<S>, [] WheelGroup<S>, [] WheelPicker<S>, [] WindowFrame<S>,
+    [T: NumericValue] Slider<S, T>, [T: NumericValue] RangeSlider<S, T>, [T: NumericValue] Stepper<S, T>,
+    [T: Clone + PartialEq + 'static] Picker<S, T>, [T: Clone + PartialEq + 'static] RadioGroup<S, T>,
+    [T: Clone + PartialEq + 'static] Segmented<S, T>, [T: Clone + PartialEq + 'static] Sidebar<S, T>,
+    [T: Clone + PartialEq + 'static] TabBar<S, T>, [T: Clone + PartialEq + 'static] TabView<S, T>,
+    [T: Clone + Eq + Hash + 'static] Outline<S, T>, [P: Clone + 'static] NavigationStack<S, P>,
+    [V: DateValue] Calendar<S, V>, [V: PickerValue<Date>] DatePicker<S, V>, [V: PickerValue<Time>] TimePicker<S, V>,
 }
 macro_rules! tuples {
     ($($n:ident)+) => {
