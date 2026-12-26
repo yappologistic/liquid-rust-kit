@@ -19,6 +19,7 @@ use crate::ui::{Ui, ViewCx, ViewFn};
 use crate::{
     Appearance, Color, Edge, El, Gpu, GpuError, Rect, Renderer, Settings, Size, TextSystem, WindowSurface, pt,
 };
+use liquid_render::wgpu;
 
 /// Who draws the title bar.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -272,8 +273,6 @@ struct Shell<S: 'static> {
     exit_after: Option<f64>,
 }
 
-use liquid_render::wgpu;
-
 impl<S: 'static> Shell<S> {
     fn now(&self) -> f64 {
         self.epoch.elapsed().as_secs_f64()
@@ -308,6 +307,7 @@ impl<S: 'static> Shell<S> {
         if options.title_bar == TitleBar::Integrated {
             attrs = integrated(attrs);
         }
+        attrs = material(attrs, options.backdrop);
         let window = Arc::new(el.create_window(attrs).map_err(|e| AppError::Window(e.to_string()))?);
         let access = accesskit_winit::Adapter::with_event_loop_proxy(el, &window, self.wake.clone());
 
@@ -350,14 +350,14 @@ impl<S: 'static> Shell<S> {
         window: &Arc<Window>,
         transparent: bool,
     ) -> Result<(WindowSurface, Renderer), AppError> {
-        let instance = self
-            .instance
-            .get_or_insert_with(|| {
-                wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(
-                    el.owned_display_handle(),
-                )))
-            })
-            .clone();
+        let instance = match &self.instance {
+            Some(i) => i.clone(),
+            None => {
+                let see_through =
+                    std::iter::once(&self.main).chain(self.others.values()).any(|(_, o)| o.backdrop != Backdrop::Solid);
+                self.instance.insert(instance(el, see_through)).clone()
+            }
+        };
         let surface = instance.create_surface(window.clone()).map_err(|e| AppError::Window(e.to_string()))?;
         let gpu = match &self.gpu {
             Some(g) => g.clone(),
@@ -409,7 +409,9 @@ impl<S: 'static> Shell<S> {
         w.ui.frame(&mut self.state, now);
         let clear = match w.options.backdrop {
             Backdrop::Solid => w.ui.background(),
-            Backdrop::Blurred => w.ui.background().alpha(0.62),
+            // Without blur, a clearly visible desktop makes text hard to read, and on
+            // Linux there is no way to know.
+            Backdrop::Blurred => w.ui.background().alpha(if cfg!(target_os = "linux") { 0.88 } else { 0.66 }),
             Backdrop::Transparent => Color::TRANSPARENT,
         };
         let scale = w.ui.core.scale;
@@ -735,4 +737,28 @@ fn integrated(a: winit::window::WindowAttributes) -> winit::window::WindowAttrib
 #[cfg(not(any(target_os = "macos", windows)))]
 fn integrated(a: winit::window::WindowAttributes) -> winit::window::WindowAttributes {
     a.with_decorations(false)
+}
+
+fn instance(el: &ActiveEventLoop, see_through: bool) -> wgpu::Instance {
+    let mut d = wgpu::InstanceDescriptor::new_with_display_handle(Box::new(el.owned_display_handle()));
+    if cfg!(windows) && see_through {
+        // The only combination that reliably shows what is behind a window.
+        d.backends = wgpu::Backends::DX12;
+        d.backend_options.dx12.presentation_system = wgpu::Dx12SwapchainKind::DxgiFromVisual;
+    }
+    wgpu::Instance::new(d.with_env())
+}
+#[cfg(windows)]
+fn material(a: winit::window::WindowAttributes, b: Backdrop) -> winit::window::WindowAttributes {
+    use winit::platform::windows::{BackdropType, WindowAttributesExtWindows};
+    match b {
+        Backdrop::Solid => a,
+        Backdrop::Blurred => a.with_no_redirection_bitmap(true).with_system_backdrop(BackdropType::TransientWindow),
+        Backdrop::Transparent => a.with_no_redirection_bitmap(true),
+    }
+}
+/// Elsewhere the options that winit has for all platforms are enough.
+#[cfg(not(windows))]
+fn material(a: winit::window::WindowAttributes, _: Backdrop) -> winit::window::WindowAttributes {
+    a
 }

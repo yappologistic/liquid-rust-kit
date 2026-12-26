@@ -361,7 +361,7 @@ impl ScrollState {
 }
 
 impl ScrollBox {
-    fn place<S: 'static>(&self, st: &ScrollState) -> Point {
+    fn place(&self, st: &ScrollState) -> Point {
         pt(self.inset.left - st.offset.x, self.inset.top - st.offset.y)
     }
 }
@@ -383,7 +383,7 @@ impl<S: 'static> Widget<S> for ScrollBox {
         let content = size(s.w + iw, s.h + ih);
         let own = c.clamp(content);
         st.set_sizes(own, content);
-        cx.place_child(0, self.place::<S>(st));
+        cx.place_child(0, self.place(st));
         own
     }
     fn paint(&mut self, st: &mut ScrollState, cx: &mut PaintCx<S>) {
@@ -393,7 +393,7 @@ impl<S: 'static> Widget<S> for ScrollBox {
         let r = cx.bounds();
         // Whole device pixels keep text sharp while it rests.
         let k = cx.scale_factor();
-        let p = self.place::<S>(st);
+        let p = self.place(st);
         cx.place_child(0, pt((p.x * k).round() / k, (p.y * k).round() / k));
         cx.scene.push_clip(r, 0.0);
         cx.paint_children();

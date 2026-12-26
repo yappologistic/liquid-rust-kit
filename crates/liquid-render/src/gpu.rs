@@ -1037,7 +1037,7 @@ impl Renderer {
                 let r = Rect::from_center_size(*center, crate::Size::square(side));
                 let mut q = shaped(r, Corners::ZERO);
                 q.misc[0] = 6.0;
-                q.params = [radius * k, width * k, start + sweep / 2.0, (sweep.abs() / 2.0).min(3.1416)];
+                q.params = [radius * k, width * k, start + sweep / 2.0, (sweep.abs() / 2.0).min(std::f32::consts::PI)];
                 self.set_paint(&mut q, paint);
                 self.frame.push_quad(q, None);
             }
@@ -1220,7 +1220,9 @@ fn upload_image(gpu: &Gpu, pipes: &Pipes, data: &Arc<ImageData>) -> CachedImage 
     // Filtering needs premultiplied colour, or transparent texels bleed into edges.
     let mut level: Vec<u8> = data
         .rgba
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .flat_map(|p| {
             let a = p[3] as u32;
             let m = |c: u8| ((c as u32 * a + 127) / 255) as u8;

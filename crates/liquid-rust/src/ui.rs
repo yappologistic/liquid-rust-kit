@@ -854,7 +854,7 @@ impl<S: 'static> Ui<S> {
 
     fn access_action(&mut self, app: &mut S, r: accesskit::ActionRequest) {
         use accesskit::{Action, ActionData};
-        let id = Id(r.target_node.0 as u64);
+        let id = Id(r.target_node.0);
         let e = match (r.action, r.data) {
             (Action::Focus, _) => {
                 self.core.set_focus(Some(id), true);
@@ -893,7 +893,7 @@ impl<S: 'static> Ui<S> {
         let mut root = Node::new(Role::Window);
         root.set_label(title);
         root.set_children(top);
-        let known = |id: Id| nodes.iter().any(|(n, _): &(NodeId, Node)| n.0 as u64 == id.0);
+        let known = |id: Id| nodes.iter().any(|(n, _): &(NodeId, Node)| n.0 == id.0);
         let focus = self.core.focus.filter(|f| known(*f)).unwrap_or(ROOT);
         nodes.push((NodeId(ROOT.0 as _), root));
         TreeUpdate {

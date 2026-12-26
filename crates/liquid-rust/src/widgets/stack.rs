@@ -173,10 +173,10 @@ impl<S: 'static> Widget<S> for Line {
         }
         cross = cross.min(max.h);
         if !tight_cross {
-            for i in 0..n {
-                if stretch(cx, i) && sizes[i].h != cross {
-                    let w = sizes[i].w;
-                    sizes[i] = self.s(cx.layout_child(i, self.con(size(w, cross), size(w, cross))));
+            for (i, s) in sizes.iter_mut().enumerate() {
+                if stretch(cx, i) && s.h != cross {
+                    let w = s.w;
+                    *s = self.s(cx.layout_child(i, self.con(size(w, cross), size(w, cross))));
                 }
             }
         }
