@@ -347,7 +347,7 @@ impl<S: 'static> Ui<S> {
             }
         }
         if let Some(f) = self.core.focus
-            && self.find(f).is_none()
+            && !self.trees().any(|t| t.reaches(f))
         {
             // The element is gone, so nothing can be told to end its text input.
             self.core.focus = None;
@@ -467,7 +467,7 @@ impl<S: 'static> Ui<S> {
         for l in self.reachable() {
             if let Some(t) = self.tree(l) {
                 let mut paths = Vec::new();
-                t.hits(p, &mut Vec::new(), &mut paths);
+                t.hits(p, self.pointer_is_touch, &mut Vec::new(), &mut paths);
                 out.extend(paths.into_iter().map(|p| (l, p)));
             }
         }
@@ -800,27 +800,26 @@ impl<S: 'static> Ui<S> {
                 let dt = (now - t.last_time).max(0.001) as f32;
                 t.velocity = t.velocity.lerp(delta / dt, 0.4);
                 (t.last, t.last_time) = (pos, now);
-                let moved = t.start.distance(pos) > 9.0;
-                if moved {
+                let far = t.start.distance(pos) > 9.0;
+                if far {
                     t.hold_at = None;
                 }
-                let (panning, held) = (t.panning, t.button == PointerButton::Secondary);
-                if !panning {
-                    // What was pressed sees the move first, so that a slider can claim even
-                    // a fast swipe, which gets far in a single event.
+                if !t.panning {
+                    // A long press has already been answered.
+                    let held = t.button == PointerButton::Secondary;
+                    // The pressed widget sees every movement first and may claim it, even
+                    // if the finger went far at once.
                     self.pointer_moved(app);
-                }
-                let begin = moved && !panning && !held && !self.core.capture_locked;
-                if begin {
-                    if let Some(t) = &mut self.touch {
-                        t.panning = true;
+                    if !far || held || self.core.capture_locked {
+                        return;
                     }
                     self.cancel_press(app);
                     self.wheel(app, wheel(Point::ZERO, WheelPhase::Began, self.mods));
                 }
-                if panning || begin {
-                    self.wheel(app, wheel(delta, WheelPhase::Moved, self.mods));
+                if let Some(t) = &mut self.touch {
+                    t.panning = true;
                 }
+                self.wheel(app, wheel(delta, WheelPhase::Moved, self.mods));
             }
             TouchPhase::Up | TouchPhase::Cancel => {
                 let Some(t) = self.touch.take() else { return };
@@ -1007,7 +1006,7 @@ fn access_nodes<S: 'static>(
     let own = el.w.access(&cx);
     let mut kids = Vec::new();
     if !el.w.inert() {
-        for c in &el.children {
+        for c in el.reading_order() {
             access_nodes(c, scale, nodes, if own.is_some() { &mut kids } else { &mut *parent });
         }
     }

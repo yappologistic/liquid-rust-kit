@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use crate::{Color, GlassStyle, TextStyle};
+use crate::{Color, GlassStyle, Insets, TextStyle};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Appearance {
@@ -294,6 +294,9 @@ pub struct Env {
     pub disabled: bool,
     /// Set inside glass containers. Controls use this to avoid stacking glass on glass.
     pub on_glass: bool,
+    /// Space at the edges that floating bars cover. Content may extend beneath them but
+    /// should not come to rest there. See [`safe_area`](crate::safe_area()).
+    pub safe_area: Insets,
 }
 impl Env {
     pub fn new(theme: Rc<Theme>) -> Self {
@@ -305,6 +308,7 @@ impl Env {
             size: ControlSize::Regular,
             disabled: false,
             on_glass: false,
+            safe_area: Insets::ZERO,
         }
     }
     pub fn label(&self) -> Color {

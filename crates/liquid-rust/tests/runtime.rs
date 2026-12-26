@@ -453,3 +453,94 @@ fn alt_counts_as_a_shortcut_only_on_its_own() {
     h.input(key(Key::Named(NamedKey::Alt), false));
     assert_eq!(h.state.n, 1);
 }
+
+#[test]
+fn views_that_ignore_input_lose_shortcuts_and_focus() {
+    let mut h = harness(|s, _| {
+        let inner = add().shortcut("cmd+k", |s: &mut S, _| s.n += 10);
+        // The same elements in both cases, so that they keep their identity.
+        if s.open { inner.ignore_pointer() } else { inner }
+    });
+    h.key(NamedKey::Tab);
+    h.shortcut("cmd+k");
+    assert_eq!(h.state.n, 10);
+    h.state.open = true;
+    h.resize(401.0, 300.0);
+    h.shortcut("cmd+k");
+    h.key(NamedKey::Enter);
+    h.key(NamedKey::Tab);
+    assert_eq!(h.state.n, 10);
+    assert!(h.focused().is_none());
+}
+
+/// An area for swiping sideways that the mouse does not notice.
+struct Swipe;
+impl_view!(Swipe for S);
+impl Widget<S> for Swipe {
+    type State = Point;
+    fn layout(&mut self, _: &mut Point, _: &mut LayoutCx<S>, c: Constraints) -> Size {
+        c.max
+    }
+    fn event(&mut self, from: &mut Point, cx: &mut EventCx<S>, e: &Event) {
+        match e {
+            Event::PointerDown(p) => {
+                *from = p.pos;
+                cx.capture_pointer();
+                cx.stop();
+            }
+            Event::PointerMove(p) if (p.pos.x - from.x).abs() > (p.pos.y - from.y).abs() => {
+                cx.lock_pointer();
+                cx.emit(&action(|s: &mut S, _| s.n += 1));
+            }
+            _ => {}
+        }
+    }
+    fn hit_test_touch(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn touch_areas_claim_swipes_and_leave_the_rest() {
+    let offset = Rc::new(std::cell::Cell::new(Point::ZERO));
+    let o = offset.clone();
+    let mut h = harness(move |_, _| {
+        let lines = column((0..40).map(|_| add()).collect::<Vec<_>>());
+        layers((scroll(lines).offset_into(o.clone()), Swipe))
+    });
+    // The first movement is large, as in a quick flick.
+    h.swipe(pt(200.0, 100.0), pt(150.0, 105.0), 0.01);
+    assert_eq!((h.state.n, offset.get()), (1, Point::ZERO));
+    h.swipe(pt(200.0, 200.0), pt(205.0, 100.0), 0.2);
+    h.settle();
+    assert_eq!(h.state.n, 1);
+    assert!(offset.get().y > 90.0, "{offset:?}");
+    // The mouse reaches the button beneath.
+    let visible = h.nodes().into_iter().find(|n| n.label == "Add" && n.rect.y > 50.0).unwrap();
+    h.click(visible.rect.center());
+    assert_eq!(h.state.n, 2);
+}
+
+/// Two children, of which the second is read first.
+struct Backwards;
+impl Widget<S> for Backwards {
+    type State = ();
+    fn layout(&mut self, _: &mut (), cx: &mut LayoutCx<S>, c: Constraints) -> Size {
+        for i in 0..cx.child_count() {
+            cx.layout_child(i, c.loose());
+        }
+        c.max
+    }
+    fn first_read(&self) -> usize {
+        1
+    }
+}
+
+#[test]
+fn reading_can_start_at_a_later_child() {
+    let mut h = harness(|_, _| El::with_children(Backwards, vec![button("Content").el(), button("Bar").el()]));
+    let labels: Vec<String> = h.nodes().into_iter().map(|n| n.label).filter(|l| !l.is_empty()).collect();
+    assert_eq!(labels, ["Bar", "Content"]);
+    h.key(NamedKey::Tab);
+    assert_eq!(h.focused().unwrap().label, "Bar");
+}

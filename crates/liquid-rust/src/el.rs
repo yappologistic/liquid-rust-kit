@@ -112,6 +112,11 @@ pub trait Widget<S: 'static>: 'static {
     fn hit_test(&self) -> bool {
         false
     }
+    /// Like [`hit_test`](Widget::hit_test), but for fingers. Lets areas that only exist
+    /// for swiping stay out of the way of the mouse.
+    fn hit_test_touch(&self) -> bool {
+        self.hit_test()
+    }
     /// Whether the Tab key can move focus here. Disabled widgets are always skipped.
     fn focusable(&self) -> bool {
         false
@@ -123,6 +128,11 @@ pub trait Widget<S: 'static>: 'static {
     /// Whether children are hidden from input and assistive technology.
     fn inert(&self) -> bool {
         false
+    }
+    /// The child where reading and the Tab key start, going round to the ones before it at
+    /// the end. For bars that are painted above the content but come first in reading.
+    fn first_read(&self) -> usize {
+        0
     }
     fn cursor(&self, st: &Self::State) -> Option<Cursor> {
         None
@@ -140,10 +150,11 @@ pub(crate) trait AnyWidget<S: 'static> {
     fn paint(&mut self, cx: &mut PaintCx<'_, S>);
     fn event(&mut self, cx: &mut EventCx<'_, S>, e: &Event);
     fn access(&self, cx: &AccessCx<'_>) -> Option<accesskit::Node>;
-    fn hit_test(&self) -> bool;
+    fn hit_test(&self, touch: bool) -> bool;
     fn focusable(&self) -> bool;
     fn clips(&self) -> bool;
     fn inert(&self) -> bool;
+    fn first_read(&self) -> usize;
     fn cursor(&self) -> Option<Cursor>;
 }
 struct Holder<S: 'static, W: Widget<S>> {
@@ -182,8 +193,8 @@ impl<S: 'static, W: Widget<S>> AnyWidget<S> for Holder<S, W> {
     fn access(&self, cx: &AccessCx<'_>) -> Option<accesskit::Node> {
         self.w.access(&self.st, cx)
     }
-    fn hit_test(&self) -> bool {
-        self.w.hit_test()
+    fn hit_test(&self, touch: bool) -> bool {
+        if touch { self.w.hit_test_touch() } else { self.w.hit_test() }
     }
     fn focusable(&self) -> bool {
         self.w.focusable()
@@ -193,6 +204,9 @@ impl<S: 'static, W: Widget<S>> AnyWidget<S> for Holder<S, W> {
     }
     fn inert(&self) -> bool {
         self.w.inert()
+    }
+    fn first_read(&self) -> usize {
+        self.w.first_read()
     }
     fn cursor(&self) -> Option<Cursor> {
         self.w.cursor(&self.st)
@@ -239,8 +253,14 @@ pub struct El<S: 'static> {
     pub(crate) key: Option<u64>,
     pub(crate) flex: f32,
     pub(crate) align: Option<Align>,
+    /// Hands the children to the next element with this identity, which can then show
+    /// what the app no longer describes. See [`BuildCx::take_previous`].
+    pub(crate) keep: bool,
     pub(crate) node: Node,
 }
+
+/// Where [`States`] holds the children of an element that keeps them.
+const KEPT: &str = "kept children";
 
 thread_local! {
     static BLANK: Rc<Env> = Rc::new(Env::new(Rc::new(Theme::light())));
@@ -257,6 +277,7 @@ impl<S: 'static> El<S> {
             key: None,
             flex: 0.0,
             align: None,
+            keep: false,
             node: Node {
                 id: Id(0),
                 env: BLANK.with(Rc::clone),
@@ -275,11 +296,19 @@ impl<S: 'static> El<S> {
         for c in &mut self.children {
             c.collect_states(out);
         }
+        if self.keep {
+            out.insert(self.node.id.child(KEPT), Box::new(std::mem::take(&mut self.children)));
+        }
     }
     /// Undoes [`El::collect_states`] for a subtree that stays on screen after all.
     pub(crate) fn restore_states(&mut self, from: &mut States) {
         if let Some(s) = from.remove(&self.node.id) {
             self.w.set_state(Some(s));
+        }
+        if self.keep
+            && let Some(c) = from.remove(&self.node.id.child(KEPT)).and_then(|c| c.downcast().ok())
+        {
+            self.children = *c;
         }
         for c in &mut self.children {
             c.restore_states(from);
@@ -298,8 +327,12 @@ impl<S: 'static> El<S> {
         self.w.set_state(shared.states.remove(&self.node.id));
         let mut cx = BuildCx { core, node: &self.node, children: &mut self.children, shared };
         self.w.build(&mut cx);
+        let shortcuts = shared.shortcuts.len();
         for (i, c) in self.children.iter_mut().enumerate() {
             c.attach(self.node.id, i, &self.node.env, core, shared);
+        }
+        if self.w.inert() {
+            shared.shortcuts.truncate(shortcuts);
         }
     }
     pub(crate) fn do_layout(&mut self, c: Constraints, core: &mut Core, shared: &mut Shared<S>) -> Size {
@@ -327,6 +360,10 @@ impl<S: 'static> El<S> {
         }
         self.children.iter().find_map(|c| c.find(id))
     }
+    /// Whether `id` is in this subtree and can receive input.
+    pub(crate) fn reaches(&self, id: Id) -> bool {
+        self.node.id == id || (!self.w.inert() && self.children.iter().any(|c| c.reaches(id)))
+    }
     /// Child indices leading to `id`.
     pub(crate) fn path_to(&self, id: Id, path: &mut Vec<usize>) -> bool {
         if self.node.id == id {
@@ -342,7 +379,7 @@ impl<S: 'static> El<S> {
         false
     }
     /// Collects the paths of everything at `p`, topmost first.
-    pub(crate) fn hits(&self, p: Point, path: &mut Vec<usize>, out: &mut Vec<Vec<usize>>) {
+    pub(crate) fn hits(&self, p: Point, touch: bool, path: &mut Vec<usize>, out: &mut Vec<Vec<usize>>) {
         let inside = self.node.rect().contains(p);
         if self.w.clips() && !inside {
             return;
@@ -350,11 +387,11 @@ impl<S: 'static> El<S> {
         if !self.w.inert() {
             for (i, c) in self.children.iter().enumerate().rev() {
                 path.push(i);
-                c.hits(p, path, out);
+                c.hits(p, touch, path, out);
                 path.pop();
             }
         }
-        if inside && self.w.hit_test() {
+        if inside && self.w.hit_test(touch) {
             out.push(path.clone());
         }
     }
@@ -385,10 +422,14 @@ impl<S: 'static> El<S> {
             out.push(self.node.id);
         }
         if !self.w.inert() {
-            for c in &self.children {
+            for c in self.reading_order() {
                 c.focus_order(out);
             }
         }
+    }
+    pub(crate) fn reading_order(&self) -> impl Iterator<Item = &El<S>> {
+        let (before, first) = self.children.split_at(self.w.first_read().min(self.children.len()));
+        first.iter().chain(before)
     }
 }
 
@@ -400,6 +441,7 @@ fn same_env(a: &Env, b: &Env) -> bool {
         && a.size == b.size
         && a.disabled == b.disabled
         && a.on_glass == b.on_glass
+        && a.safe_area == b.safe_area
 }
 
 pub(crate) type States = HashMap<Id, Box<dyn Any>>;
@@ -523,6 +565,12 @@ impl<S: 'static> BuildCx<'_, S> {
     /// every build. Its disappearance is animated by the framework.
     pub fn overlay(&mut self, o: Overlay<S>) {
         self.shared.overlays.push((self.node.id, self.node.env.clone(), o));
+    }
+    /// The children from before the rebuild, for an element with [`El::keep`] set. Their
+    /// state has been collected already.
+    pub(crate) fn take_previous(&mut self) -> Vec<El<S>> {
+        let old = self.shared.states.remove(&self.node.id.child(KEPT));
+        old.and_then(|c| c.downcast().ok()).map_or_else(Vec::new, |c| *c)
     }
     /// Runs `action` when the shortcut is pressed anywhere in the window.
     pub fn shortcut(&mut self, s: Shortcut, action: Action<S>) {
