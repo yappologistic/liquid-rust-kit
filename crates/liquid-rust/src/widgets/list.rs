@@ -2233,7 +2233,9 @@ impl<S: 'static> Widget<S> for ListBox<S> {
                 _ => Point::ZERO,
             };
             let row = &mut st.rows[k];
-            cx.animate(&mut row.dx, aside.x, Spring::SNAPPY);
+            if self.list.cells.is_some() {
+                cx.animate(&mut row.dx, aside.x, Spring::SNAPPY);
+            }
             cx.animate(&mut row.dy, aside.y, Spring::SNAPPY);
             cx.fade(&mut row.fade, 1.0, Spring::SMOOTH);
             row.drawn = snap(base + row.top + row.dy.value());
