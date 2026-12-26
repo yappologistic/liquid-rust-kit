@@ -124,7 +124,8 @@ pub enum Event {
     PointerEnter,
     PointerLeave,
     Wheel(WheelEvent),
-    /// Relative zoom from a pinch, where 0.1 means 10 percent larger.
+    /// Relative zoom from a pinch, or from the wheel while Control is held on Windows and
+    /// Linux. 0.1 means 10 percent larger. The wheel scrolls if nothing stops this event.
     Pinch(Point, f32),
     KeyDown(KeyEvent),
     KeyUp(KeyEvent),

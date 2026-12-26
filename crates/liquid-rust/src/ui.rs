@@ -9,6 +9,7 @@ use crate::core::{Clipboard, Command, Core, Cx, Input, LocalJob, Proxy, TouchPha
 use crate::el::{Constraints, El, Id, Shared};
 use crate::event::*;
 use crate::overlay::{self, Entry, Placement, Transition};
+use crate::wheel::{NOTCH, zoom};
 use crate::widgets::scroll::Trace;
 use crate::{Animated, Color, Edge, Env, Point, Rect, Scene, Settings, Size, Spring, TextSystem, Theme, pt, rect};
 
@@ -68,7 +69,7 @@ struct Gesture {
     left: Option<f64>,
 }
 /// Whether fingers that moved this far are clearly going somewhere.
-fn is_aimed(way: Point) -> bool {
+pub(crate) fn is_aimed(way: Point) -> bool {
     let (x, y) = (way.x.abs(), way.y.abs());
     x.max(y) >= 6.0 || x.max(y) >= 2.0 && x.max(y) >= 2.0 * x.min(y)
 }
@@ -728,11 +729,7 @@ impl<S: 'static> Ui<S> {
             }
             Input::Pinch(k) => {
                 if let Some(p) = self.pointer {
-                    for at in self.hits(p) {
-                        if self.dispatch(app, &at, &Event::Pinch(p, k), true) {
-                            break;
-                        }
-                    }
+                    self.pinch(app, p, k);
                 }
             }
             Input::Touch { id, phase, pos } => self.touch(app, id, phase, pos),
@@ -964,7 +961,11 @@ impl<S: 'static> Ui<S> {
         // Momentum begins when the fingers have just left. No hand is that quick.
         let coasts = left.is_some_and(|t| e.phase != WheelPhase::Began || e.delta != Point::ZERO && now - t < 0.07);
         if !e.precise {
-            self.notch(app, e);
+            // On macOS, Control and the wheel enlarge the whole screen.
+            let zooms = e.mods.ctrl && !cfg!(target_os = "macos");
+            if !(zooms && self.pinch(app, e.pos, zoom(e.delta.y / NOTCH))) {
+                self.notch(app, e);
+            }
         } else if coasts {
             let phase = if e.phase == WheelPhase::Began { WheelPhase::Moved } else { e.phase };
             self.scroll(app, WheelEvent { phase, ..e });
@@ -982,6 +983,10 @@ impl<S: 'static> Ui<S> {
             self.follow(app, e);
         }
         self.update_hover(app);
+    }
+    /// Returns whether something could be enlarged.
+    fn pinch(&mut self, app: &mut S, p: Point, k: f32) -> bool {
+        self.hits(p).iter().any(|at| self.dispatch(app, at, &Event::Pinch(p, k), true))
     }
     /// Starts a gesture whose direction is not known yet.
     fn begin(&mut self, app: &mut S, pos: Point) {

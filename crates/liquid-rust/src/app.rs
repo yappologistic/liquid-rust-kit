@@ -20,6 +20,7 @@ use crate::core::{Clipboard, Command, Cx, Input, Proxy, TouchPhase};
 use crate::event::{ImeEvent, Key, KeyEvent, Modifiers, PointerButton, WheelPhase};
 use crate::places::{Place, Places};
 use crate::ui::{Ui, ViewCx, ViewFn};
+use crate::wheel::{self, Strokes};
 use crate::{
     Appearance, Color, Edge, El, Gpu, GpuError, Image, Rect, Renderer, Settings, Size, SystemSettings, TextSystem,
     WindowSurface, pt,
@@ -334,7 +335,10 @@ impl<S: 'static> App<S> {
     /// For smoke tests, set the environment variable `LIQUID_EXIT_AFTER` to a number of
     /// seconds. The app then quits by itself, with an error if it could not show anything.
     pub fn run(self) -> Result<(), AppError> {
-        let event_loop = EventLoop::<UserEvent>::with_user_event().build().map_err(AppError::EventLoop)?;
+        let mut event_loop = EventLoop::<UserEvent>::with_user_event();
+        #[cfg(windows)]
+        crate::windows::look_for_pinches(&mut event_loop);
+        let event_loop = event_loop.build().map_err(AppError::EventLoop)?;
         let wake = event_loop.create_proxy();
         let (proxy, jobs) = Proxy::new(Arc::new({
             let wake = wake.clone();
@@ -373,6 +377,8 @@ impl<S: 'static> App<S> {
             frames: 0,
             #[cfg(not(any(windows, target_os = "macos")))]
             x11: None,
+            #[cfg(not(any(windows, target_os = "macos")))]
+            buttons: Default::default(),
             #[cfg(not(any(windows, target_os = "macos")))]
             wayland: None,
             composited: true,
@@ -421,6 +427,7 @@ struct Win<S: 'static> {
     cursor: crate::Cursor,
     mods: Modifiers,
     touches: usize,
+    strokes: Strokes,
     /// Files that are over the window, and those that were let go. They come one by one.
     hovered_files: Vec<PathBuf>,
     dropped_files: Vec<PathBuf>,
@@ -532,6 +539,8 @@ struct Shell<S: 'static> {
     exit_after: Option<f64>,
     #[cfg(not(any(windows, target_os = "macos")))]
     x11: Option<crate::x11::X11>,
+    #[cfg(not(any(windows, target_os = "macos")))]
+    buttons: wheel::Buttons,
     #[cfg(not(any(windows, target_os = "macos")))]
     wayland: Option<crate::wayland::Wayland>,
     /// Whether what is behind a window can show through, as far as is known.
@@ -649,6 +658,7 @@ impl<S: 'static> Shell<S> {
                 cursor: Default::default(),
                 mods: Modifiers::NONE,
                 touches: 0,
+                strokes: Strokes::default(),
                 hovered_files: Vec::new(),
                 dropped_files: Vec::new(),
                 shown: false,
@@ -1102,6 +1112,50 @@ impl<S: 'static> Shell<S> {
         }
     }
 
+    /// What it means that something scrolled by some lines, as `winit` calls what is a notch of
+    /// a wheel, and on some systems also a small movement on a trackpad.
+    #[cfg(target_os = "macos")]
+    fn lines(&mut self, _: WindowId, x: f32, y: f32) -> Vec<Input> {
+        vec![wheel::turned(x, y)]
+    }
+    #[cfg(windows)]
+    fn lines(&mut self, id: WindowId, x: f32, y: f32) -> Vec<Input> {
+        let now = self.now();
+        let Some(w) = self.windows.get_mut(&id) else { return Vec::new() };
+        if crate::windows::pinches() {
+            return vec![Input::Pinch(wheel::zoom(y))];
+        }
+        let (across, down) = crate::windows::notch(w.ui.core.window);
+        let (x, y) = (x * across, y * down);
+        if crate::windows::is_trackpad(x) {
+            return w.strokes.moved(pt(x, y) * wheel::NOTCH, wheel::End::Coasting, now);
+        }
+        vec![wheel::turned(x, y)]
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    fn lines(&mut self, id: WindowId, x: f32, y: f32) -> Vec<Input> {
+        use crate::x11::Scroller;
+        let now = self.now();
+        let Some(w) = self.windows.get_mut(&id) else { return Vec::new() };
+        match self.x11.as_mut().map_or(Scroller::Wheel, |d| d.scroller(now)) {
+            Scroller::Trackpad(_) if x == 0.0 && y == 0.0 => w.strokes.end().into_iter().collect(),
+            Scroller::Trackpad(end) => w.strokes.moved(pt(x, y) * wheel::NOTCH, end, now),
+            Scroller::Buttons if !self.buttons.counts(x, y, now) => Vec::new(),
+            Scroller::Buttons | Scroller::Wheel => vec![wheel::turned(x, y)],
+        }
+    }
+    /// Ends gestures of which nothing has been heard for a while.
+    fn end_strokes(&mut self, el: &ActiveEventLoop) {
+        let now = self.now();
+        let over = |w: &Win<S>| w.strokes.ends_at().is_some_and(|t| t <= now + 0.001);
+        let ids: Vec<_> = self.windows.iter().filter(|(_, w)| over(w)).map(|(id, _)| *id).collect();
+        for id in ids {
+            if let Some(end) = self.windows.get_mut(&id).and_then(|w| w.strokes.end()) {
+                self.input(el, id, end);
+            }
+        }
+    }
+
     fn input(&mut self, el: &ActiveEventLoop, id: WindowId, i: Input) {
         let now = self.now();
         let Some(w) = self.windows.get_mut(&id) else { return };
@@ -1132,6 +1186,7 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
         if !matches!(cause, StartCause::ResumeTimeReached { .. }) {
             return;
         }
+        self.end_strokes(el);
         let now = self.now();
         let due = |w: &Win<S>| w.next_wake().is_some_and(|t| t <= now + 0.001);
         let ids: Vec<_> = self.windows.iter().filter(|(_, w)| due(w)).map(|(id, _)| *id).collect();
@@ -1171,7 +1226,9 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
             }
             self.input(el, id, Input::FilesDropped(files));
         }
-        let next = self.windows.values().filter_map(Win::next_wake).chain(self.exit_after).reduce(f64::min);
+        let windows = self.windows.values();
+        let next = windows.flat_map(|w| [w.next_wake(), w.strokes.ends_at()]).flatten().chain(self.exit_after);
+        let next = next.reduce(f64::min);
         el.set_control_flow(match next {
             Some(t) => wait_until(self.epoch, t),
             None => ControlFlow::Wait,
@@ -1255,7 +1312,13 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
                 }
                 Input::PointerMoved(inside(position))
             }
-            WindowEvent::CursorLeft { .. } => Input::PointerLeft,
+            WindowEvent::CursorLeft { .. } => {
+                // The rest of a gesture goes to another window.
+                if let Some(end) = w.strokes.end() {
+                    self.input(el, id, end);
+                }
+                Input::PointerLeft
+            }
             WindowEvent::MouseInput { state, button, .. } => {
                 let button = match button {
                     MouseButton::Left => PointerButton::Primary,
@@ -1267,19 +1330,20 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
                 };
                 Input::PointerButton { button, pressed: state == ElementState::Pressed }
             }
-            WindowEvent::MouseWheel { delta, phase, .. } => {
+            WindowEvent::MouseWheel { delta: MouseScrollDelta::LineDelta(x, y), .. } => {
+                for i in self.lines(id, x, y) {
+                    self.input(el, id, i);
+                }
+                return;
+            }
+            WindowEvent::MouseWheel { delta: MouseScrollDelta::PixelDelta(p), phase, .. } => {
                 use winit::event::TouchPhase as T;
                 let phase = match phase {
                     T::Started => WheelPhase::Began,
                     T::Moved => WheelPhase::Moved,
                     T::Ended | T::Cancelled => WheelPhase::Ended,
                 };
-                match delta {
-                    MouseScrollDelta::LineDelta(x, y) => {
-                        Input::Wheel { delta: pt(x * 60.0, y * 60.0), precise: false, phase: WheelPhase::Moved }
-                    }
-                    MouseScrollDelta::PixelDelta(p) => Input::Wheel { delta: logical(p), precise: true, phase },
-                }
+                Input::Wheel { delta: logical(p), precise: true, phase }
             }
             WindowEvent::PinchGesture { delta, .. } => Input::Pinch(delta as f32),
             WindowEvent::Touch(t) => {
