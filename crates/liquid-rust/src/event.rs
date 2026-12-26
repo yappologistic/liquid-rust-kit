@@ -171,7 +171,7 @@ impl Shortcut {
         let same = match (&self.key, &e.key) {
             (Key::Character(a), Key::Character(b)) => {
                 // Whether a symbol such as `+` needs Shift depends on the keyboard layout.
-                if !a.chars().any(char::is_alphabetic) {
+                if !a.chars().any(char::is_alphanumeric) {
                     mods.shift = self.mods.shift;
                 }
                 a.to_lowercase() == b.to_lowercase()

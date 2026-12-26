@@ -12,6 +12,7 @@ use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition};
 use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::PhysicalKey;
+use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 use winit::window::{Fullscreen, ResizeDirection, Window, WindowId};
 
 use crate::core::{Clipboard, Command, Cx, Input, Proxy, TouchPhase};
@@ -824,12 +825,9 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
                 if is_synthetic {
                     return;
                 }
-                let e = KeyEvent {
-                    key: shortcut_key(event.logical_key, event.physical_key, w.mods),
-                    text: event.text.map(|t| t.to_string()),
-                    mods: w.mods,
-                    repeat: event.repeat,
-                };
+                let plain = event.key_without_modifiers();
+                let (key, mods) = shortcut_key(event.logical_key, plain, event.physical_key, w.mods);
+                let e = KeyEvent { key, text: event.text.map(|t| t.to_string()), mods, repeat: event.repeat };
                 Input::Key { event: e, pressed: event.state == ElementState::Pressed }
             }
             WindowEvent::Ime(Ime::Preedit(t, c)) => Input::Ime(ImeEvent::Preedit(t, c)),
@@ -845,17 +843,27 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
     }
 }
 
-/// Lets shortcuts work with keyboard layouts that have no Latin letters: with Ctrl or
-/// Command held, such a key counts as the letter in the same place on a US keyboard.
-fn shortcut_key(key: Key, physical: PhysicalKey, mods: Modifiers) -> Key {
+/// Lets shortcuts work with every keyboard layout. `plain` is what the key gives without
+/// modifiers.
+fn shortcut_key(key: Key, plain: Key, physical: PhysicalKey, mods: Modifiers) -> (Key, Modifiers) {
+    if !(mods.meta || mods.ctrl && !mods.alt) {
+        return (key, mods);
+    }
+    // Where there are no Latin letters, the letter in the same place on a US keyboard counts.
     let foreign = matches!(&key, Key::Character(c) if !c.is_ascii());
-    let command = mods.meta || mods.ctrl && !mods.alt;
-    if let (true, true, PhysicalKey::Code(code)) = (foreign, command, physical)
+    if let (true, PhysicalKey::Code(code)) = (foreign, physical)
         && let Some(letter) = format!("{code:?}").strip_prefix("Key")
     {
-        return Key::Character(letter.to_lowercase().into());
+        return (Key::Character(letter.to_lowercase().into()), mods);
     }
-    key
+    let digit = |k: &Key| matches!(k, Key::Character(c) if c.len() == 1 && c.as_bytes()[0].is_ascii_digit());
+    match (digit(&key), digit(&plain)) {
+        // With Shift, most keyboards give a symbol here, and which one differs.
+        (false, true) if mods.shift => (plain, mods),
+        // French ones need Shift for the digit itself, so it says nothing more.
+        (true, false) => (key, Modifiers { shift: false, ..mods }),
+        _ => (key, mods),
+    }
 }
 
 /// `t` is in seconds after `epoch`. Timers may be set to a time that never comes.
@@ -1007,7 +1015,10 @@ mod tests {
 
     #[test]
     fn shortcuts_work_on_every_keyboard_layout() {
-        let press = |c: &str, code, mods| shortcut_key(Key::Character(c.into()), PhysicalKey::Code(code), mods);
+        let press = |c: &str, code, mods| {
+            let key = Key::Character(c.into());
+            shortcut_key(key.clone(), key, PhysicalKey::Code(code), mods).0
+        };
         let ctrl = Modifiers { ctrl: true, ..Modifiers::NONE };
         let latin = |c: &str| Key::Character(c.into());
         assert_eq!(press("с", KeyCode::KeyC, ctrl), latin("c"), "Russian");
@@ -1015,5 +1026,12 @@ mod tests {
         // Latin layouts go by what is printed on the key, wherever it is.
         assert_eq!(press("a", KeyCode::KeyQ, ctrl), latin("a"), "French");
         assert_eq!(press("с", KeyCode::KeyC, Modifiers::NONE), latin("с"), "typing");
+
+        let both = Modifiers { shift: true, ..ctrl };
+        let digit =
+            |c: &str, plain: &str, mods| shortcut_key(latin(c), latin(plain), PhysicalKey::Code(KeyCode::Digit1), mods);
+        assert_eq!(digit("!", "1", both), (latin("1"), both), "American");
+        assert_eq!(digit("1", "&", both), (latin("1"), ctrl), "French");
+        assert_eq!(digit("+", "=", both), (latin("+"), both));
     }
 }
