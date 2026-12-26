@@ -2,21 +2,27 @@
 //! input methods, undo and drawing the text itself.
 
 mod document;
+mod handles;
 mod history;
+mod runs;
 
 use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
 
 use super::menu::ContextMenuState;
+use crate::core::Clipboard;
 use crate::words::tr;
 use crate::{
-    Action, Animated, BuildCx, Corners, Env, Event, EventCx, Glass, Icon, ImeEvent, Insets, Key, KeyEvent, Menu,
-    Modifiers, NamedKey, OnChange, PaintCx, Point, PointerButton, PointerEvent, Rect, ScrollState, Spring, TextAlign,
-    TextOptions, TextStyle, TextSystem, WheelEvent, icons, menu, menu_item, menu_separator, pt, rect, size,
+    AccessCx, Action, Animated, BuildCx, Color, Corners, Env, Event, EventCx, Glass, Icon, ImeEvent, Insets, Key,
+    KeyEvent, Menu, Modifiers, NamedKey, OnChange, PaintCx, Point, PointerButton, PointerEvent, Rect, ScrollState,
+    Spring, TextAlign, TextOptions, TextSpan, TextStyle, TextSystem, WheelEvent, icons, menu, menu_item,
+    menu_separator, pt, rect, size,
 };
 use document::{Caret, Document, Look, Preedit, diff};
+use handles::{Handles, Pull, Side, Spot};
 use history::{Edit, History, Kind};
+use runs::Run;
 
 /// The surface a text field or text editor is drawn on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -54,6 +60,9 @@ pub(crate) struct Editable<S: 'static> {
     pub read_only: bool,
     /// Shows bullets, and never lets the text out.
     pub secure: bool,
+    /// Text that is there to be read, without a caret and without a place in the order of
+    /// the Tab key.
+    pub display: bool,
     pub max_length: Option<usize>,
     /// What the Tab key inserts. `None` lets it move focus.
     pub indent: Option<String>,
@@ -75,6 +84,7 @@ impl<S: 'static> Editable<S> {
             multiline,
             read_only: false,
             secure: false,
+            display: false,
             max_length: None,
             indent: None,
             label: String::new(),
@@ -106,6 +116,7 @@ impl<S: 'static> Editable<S> {
         }
         if self.is_editable() {
             n.add_action(accesskit::Action::SetValue);
+            n.add_action(accesskit::Action::ReplaceSelectedText);
         } else {
             n.set_read_only();
         }
@@ -206,6 +217,7 @@ enum Motion {
     Start,
     End,
 }
+const ALL: Do = Do::Command(EditCommand::SelectAll);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Do {
     Command(EditCommand),
@@ -298,10 +310,12 @@ enum Unit {
     Word,
     Paragraph,
 }
-/// A selection being made with the mouse.
+/// A selection being made with the mouse or a handle.
 #[derive(Clone, Debug)]
 struct Drag {
     unit: Unit,
+    /// What a finger moves.
+    handle: Option<Side>,
     /// What the press selected, which stays selected whatever the direction.
     from: Range<usize>,
     pointer: Point,
@@ -335,6 +349,18 @@ pub(crate) struct EditState {
     view: Rect,
     origin: Point,
     menu: ContextMenuState,
+    handles: Rc<Handles>,
+    /// The caret or selection was last placed with a finger, so it has handles.
+    by_touch: bool,
+    /// The first handle moves the caret, or the anchor if this is set. Changes while the
+    /// second handle is held, so that a finger can take its end past the other one.
+    swapped: bool,
+    /// From the finger to the middle of the line it moves.
+    grab: Point,
+    /// When the handle of a lone caret goes away.
+    handle_until: f64,
+    /// Showing all of the text would move away from what was pressed.
+    stay: bool,
     /// Chosen from the menu, to be run once that has closed.
     chosen: Rc<Cell<Option<EditCommand>>>,
 }
@@ -343,6 +369,15 @@ const BLINK: f64 = 0.53;
 /// Stop blinking after this long, so that an abandoned window does not keep waking up.
 const BLINK_FOR: f64 = 20.0;
 const CARET_WIDTH: f32 = 2.0;
+/// How long a lone caret has a handle.
+const HANDLE_FOR: f64 = 4.0;
+
+/// Assistive technology gets to see a long text in part: blocks of this many paragraphs,
+/// the one with the caret and its neighbours. That is several screens in both directions,
+/// and the part does not change with every line the caret moves.
+const BLOCK: usize = 128;
+/// And no more than about this many runs, for paragraphs that are very long.
+const MOST_RUNS: usize = 768;
 
 impl EditState {
     pub fn doc_mut(&mut self) -> &mut Document {
@@ -359,14 +394,21 @@ impl EditState {
         let y = self.scroll.offset.y;
         let i = self.doc.para_at_y(y);
         let before = (self.doc.para_y(i), self.doc.height());
-        self.doc.set_look(Look { style, wrap: Some(w), align, masked: false, single_line: false });
+        self.doc.set_look(Look { style, wrap: Some(w), align, ..Default::default() });
         if y > 0.0 && before != (self.doc.para_y(i), self.doc.height()) {
             self.scroll.shift(self.doc.para_y(i) - before.0);
         }
     }
     /// Lays out on one line.
     pub fn one_line(&mut self, style: TextStyle, masked: bool) {
-        self.doc.set_look(Look { style, wrap: None, align: TextAlign::Start, masked, single_line: true });
+        self.doc.set_look(Look { style, masked, single_line: true, ..Default::default() });
+    }
+    /// Lays out in one piece, the way text that cannot be selected is.
+    pub fn display(&mut self, style: TextStyle, spans: &[TextSpan], opts: TextOptions) {
+        let TextOptions { max_width: wrap, align, max_lines } = opts;
+        let spans = spans.to_vec();
+        let look = Look { style, wrap, align, spans, max_lines, verbatim: true, single_line: true, masked: false };
+        self.doc.set_look(look);
     }
     fn selection(&self) -> Range<usize> {
         self.anchor.min(self.caret.at)..self.anchor.max(self.caret.at)
@@ -420,6 +462,10 @@ impl EditState {
         self.history.close();
         self.goal_x = None;
         self.touch(now);
+    }
+    /// Selects nothing, and leaves the caret where it is.
+    fn deselect(&mut self) {
+        self.place(self.caret.at, self.caret);
     }
     /// Shows a steady caret and keeps it in view.
     fn touch(&mut self, now: f64) {
@@ -569,8 +615,15 @@ impl EditState {
         true
     }
 
-    /// Shows the menu if it is open. Called while the owner is built.
-    pub fn show_menu<S: 'static>(&mut self, cx: &mut BuildCx<S>, o: &Editable<S>) {
+    /// Shows the menu and the handles, if there are any. Called while the owner is built.
+    pub fn show_overlays<S: 'static>(&mut self, cx: &mut BuildCx<S>, o: &Editable<S>) {
+        self.show_menu(cx, o);
+        // Above the menu, so that they can be moved without closing it first.
+        if self.by_touch {
+            self.handles.show(cx);
+        }
+    }
+    fn show_menu<S: 'static>(&mut self, cx: &mut BuildCx<S>, o: &Editable<S>) {
         if !self.menu.is_open() {
             return;
         }
@@ -643,6 +696,7 @@ impl EditState {
                 self.goal_x = None;
                 self.place(0, Caret { at: self.doc.end(), upstream: true });
                 self.blink_from = now;
+                self.offer_primary(&cx.core.clipboard, o);
                 false
             }
             EditCommand::Undo | EditCommand::Redo => {
@@ -661,9 +715,19 @@ impl EditState {
         };
         self.finish(cx, o, changed);
     }
+    /// Makes what is selected available to the middle mouse button.
+    fn offer_primary<S>(&self, c: &Clipboard, o: &Editable<S>) {
+        if Clipboard::PRIMARY && !o.secure && self.anchor != self.caret.at {
+            c.set_primary(&self.doc.text()[self.selection()]);
+        }
+    }
+
     /// Reports a change to the app and makes sure that the result will be seen.
     fn finish<S: 'static>(&mut self, cx: &mut EventCx<S>, o: &Editable<S>, changed: bool) {
         cx.request_frame();
+        if changed {
+            self.hide_handles(cx);
+        }
         if changed && let Some(set) = &o.set {
             self.awaiting = true;
             cx.change(set, self.doc.text().to_owned());
@@ -682,6 +746,17 @@ impl EditState {
         }
         cx.scroll_into_view(rect(at.x, at.y, 1.0, at.h).translate(-cx.bounds().origin()));
     }
+    /// Scrolls to something inside the text, in window coordinates.
+    pub fn reveal(&mut self, r: Rect) -> bool {
+        let to = r.translate(self.scroll.offset - self.view.origin());
+        let seen = |y| self.view.contains(pt(self.view.x, y));
+        // It is on its way to the caret already, and may be what asked for this.
+        if self.follow || seen(r.y) && seen(r.bottom()) {
+            return false;
+        }
+        self.scroll.reveal(rect(0.0, to.y, 0.0, to.h), 4.0);
+        self.scroll.is_moving()
+    }
     fn caret_rect(&mut self, sys: &mut TextSystem) -> Rect {
         self.doc.caret_rect(sys, self.caret)
     }
@@ -696,10 +771,16 @@ impl EditState {
         if let Event::PointerDown(p) = e
             && p.button == PointerButton::Secondary
         {
-            self.secondary_press(cx, p.pos);
+            self.secondary_press(cx, p, o);
         }
         let caret = self.caret_rect(&mut cx.text_system().borrow_mut()).translate(self.origin);
         if self.menu.event(cx, e, |_| caret) {
+            if let Event::PointerDown(p) = e
+                && p.touch
+            {
+                let around = self.selection_bounds(&mut cx.text_system().borrow_mut());
+                self.menu.stay_clear_of(around);
+            }
             if matches!(e, Event::OverlayDismissed(_)) {
                 cx.focus();
                 if let Some(c) = self.chosen.take() {
@@ -712,6 +793,11 @@ impl EditState {
             return;
         }
         match e {
+            // A tap goes to what is around text that is only there to be read, such as the
+            // row of a list, unless it is about a selection.
+            Event::PointerDown(p) | Event::PointerUp(p)
+                if o.display && p.touch && p.clicks < 2 && self.selection().is_empty() => {}
+            Event::PointerDown(p) if p.button == PointerButton::Middle => self.middle_press(cx, p, o),
             Event::PointerDown(p) if p.button == PointerButton::Primary => {
                 cx.capture_pointer();
                 cx.stop();
@@ -725,13 +811,23 @@ impl EditState {
                     d.pointer = p.pos;
                     self.drag_to(&mut cx.text_system().borrow_mut(), now);
                     cx.request_frame();
+                    if o.display && !self.selection().is_empty() {
+                        // It cannot scroll by itself.
+                        self.reveal_caret(cx);
+                    }
                 }
             }
             Event::PointerUp(p) => {
                 if p.touch && self.view.expand(12.0).contains(p.pos) {
                     self.press(cx, p, o);
+                    self.touched(cx, o);
                 }
-                self.drag = None;
+                if self.drag.take().is_some() {
+                    self.offer_primary(&cx.core.clipboard, o);
+                    if o.display && !p.touch && p.clicks < 2 && !p.mods.shift && self.selection().is_empty() {
+                        cx.pass_click(p);
+                    }
+                }
             }
             Event::PointerCancel => self.drag = None,
             Event::KeyDown(k) => self.key(cx, k, o),
@@ -746,7 +842,9 @@ impl EditState {
                 self.focused = true;
                 self.tab_free = false;
                 self.touch(now);
-                if !std::mem::take(&mut self.pressed_focus) && !o.multiline {
+                let pressed = std::mem::take(&mut self.pressed_focus);
+                self.stay = pressed && o.display;
+                if !pressed && !o.multiline {
                     self.place(0, Caret { at: self.doc.end(), upstream: true });
                 }
                 if let Some(f) = &o.on_focus {
@@ -763,6 +861,10 @@ impl EditState {
                 self.focused = false;
                 self.drag = None;
                 self.history.close();
+                self.hide_handles(cx);
+                if o.display {
+                    self.deselect();
+                }
                 cx.set_ime_area(None);
                 if let Some(f) = &o.on_focus {
                     cx.change(f, false);
@@ -774,23 +876,169 @@ impl EditState {
                 let changed = self.insert(o, v, Kind::Single, now);
                 self.finish(cx, o, changed);
             }
+            Event::ReplaceSelection(v) if o.is_editable() => {
+                let changed = self.insert(o, v, Kind::Single, now);
+                self.finish(cx, o, changed);
+            }
+            Event::SelectText(s) => {
+                if let (Some(anchor), Some(caret)) = (self.place_of(cx, s.anchor), self.place_of(cx, s.focus)) {
+                    self.history.close();
+                    self.goal_x = None;
+                    self.place(anchor.at, caret);
+                    self.touch(now);
+                    self.hide_handles(cx);
+                    if o.display {
+                        self.focus(cx);
+                    }
+                    self.finish(cx, o, false);
+                }
+            }
+            Event::ScrollIntoView(_) if std::mem::take(&mut self.stay) => cx.stop(),
             _ => {}
         }
     }
 
+    /// Inserts the primary selection where the middle button was pressed.
+    fn middle_press<S: 'static>(&mut self, cx: &mut EventCx<S>, p: &PointerEvent, o: &Editable<S>) {
+        if !o.is_editable() {
+            return;
+        }
+        let Some(t) = cx.core.clipboard.primary() else { return };
+        cx.stop();
+        self.hide_handles(cx);
+        let hit = self.doc.hit(&mut cx.text_system().borrow_mut(), p.pos - self.origin);
+        self.move_to(hit, false, cx.now());
+        self.focus(cx);
+        let changed = self.insert(o, &t, Kind::Single, cx.now());
+        self.finish(cx, o, changed);
+    }
+
+    // ---- fingers ---------------------------------------------------------------
+
+    /// Shows handles after a finger placed the caret or selected something.
+    fn touched<S: 'static>(&mut self, cx: &mut EventCx<S>, o: &Editable<S>) {
+        let lone = self.selection().is_empty();
+        if lone && (o.display || !o.is_editable() || self.doc.end() == 0) {
+            return self.hide_handles(cx);
+        }
+        (self.by_touch, self.swapped) = (true, false);
+        self.handle_until = cx.now() + HANDLE_FOR;
+        cx.request_rebuild();
+    }
+    fn hide_handles<S: 'static>(&mut self, cx: &mut EventCx<S>) {
+        if std::mem::take(&mut self.by_touch) {
+            self.handles.hide();
+            cx.request_rebuild();
+        }
+    }
+    /// The part of the selection that can be seen, in window coordinates.
+    fn selection_bounds(&mut self, sys: &mut TextSystem) -> Rect {
+        let a = self.doc.caret_rect(sys, Caret::new(self.anchor));
+        let r = a.union(&self.caret_rect(sys)).translate(self.origin);
+        Rect::from_points(
+            pt(r.x.clamp(self.view.x, self.view.right()), r.y.clamp(self.view.y, self.view.bottom())),
+            pt(r.right().clamp(self.view.x, self.view.right()), r.bottom().clamp(self.view.y, self.view.bottom())),
+        )
+    }
+
+    /// Follows a finger that holds a handle. Runs while painting, after which the handles
+    /// are drawn in their new places.
+    fn follow_finger<S: 'static>(&mut self, cx: &mut PaintCx<S>, sys: &mut TextSystem, o: &Editable<S>) {
+        let Some(Pull { handle, from, to, ended }) = self.handles.pull.get() else { return };
+        let now = cx.now();
+        if self.drag.as_ref().is_none_or(|d| d.handle.is_none()) {
+            let Some(spot) = self.handles.spots[handle].get() else { return self.handles.pull.set(None) };
+            if spot.side != Side::Caret && (handle == 0) == self.swapped {
+                // Moves the end that stayed put until now.
+                self.swapped = !self.swapped;
+                let (anchor, at) = (self.caret.at, self.anchor);
+                self.place(anchor, Caret { at, upstream: at > anchor });
+            }
+            // The finger is beside the line it is about.
+            self.grab = spot.line.center() - from;
+            let (unit, from) = (Unit::Character, self.anchor..self.anchor);
+            self.drag = Some(Drag { unit, handle: Some(spot.side), from, pointer: spot.line.center(), last: now });
+            if self.menu.is_open() {
+                self.menu.close();
+                cx.request_rebuild();
+            }
+        }
+        let to_line = to + self.grab;
+        if let Some(d) = &mut self.drag
+            && d.pointer.distance(to_line) > 0.01
+        {
+            d.pointer = to_line;
+            self.drag_to(sys, now);
+        }
+        self.handle_until = now + HANDLE_FOR;
+        if ended {
+            (self.drag, self.follow) = (None, false);
+            self.handles.pull.set(None);
+            self.history.close();
+            self.offer_primary(&cx.core.clipboard, o);
+            // What the fingers selected is probably about to be copied. A tap on the handle
+            // of the caret asks for the menu.
+            if !self.selection().is_empty() || from.distance(to) < 4.0 {
+                let at = self.selection_bounds(sys);
+                self.menu.open_for_touch(cx, at);
+                cx.request_rebuild();
+            }
+        }
+    }
+    /// Tells the handles where they belong. Called while the text is clipped to what can
+    /// be seen of it.
+    fn place_handles<S: 'static>(&mut self, cx: &mut PaintCx<S>, sys: &mut TextSystem) {
+        if !self.by_touch {
+            return;
+        }
+        let now = cx.now();
+        let sel = self.selection();
+        let held = self.drag.as_ref().is_some_and(|d| d.handle.is_some());
+        if sel.is_empty() && !held && !self.menu.is_open() {
+            if now >= self.handle_until {
+                self.by_touch = false;
+                self.handles.hide();
+                return cx.request_rebuild();
+            }
+            cx.wake_after(self.handle_until - now + 0.001);
+        }
+        let clip = cx.scene.clip_bounds().map_or(self.view, |c| c.intersect(&self.view.expand_xy(CARET_WIDTH, 0.0)));
+        let mut spot = |c: Caret, side| {
+            let line = self.doc.caret_rect(sys, c).translate(self.origin);
+            let seen = clip.expand(1.0).contains(line.center());
+            seen.then_some(Spot { line, side })
+        };
+        let (caret, anchor) = if sel.is_empty() {
+            (spot(self.caret, Side::Caret), None)
+        } else {
+            let start = spot(Caret::new(sel.start), Side::Start);
+            let end = spot(Caret { at: sel.end, upstream: true }, Side::End);
+            if self.caret.at == sel.start { (start, end) } else { (end, start) }
+        };
+        let (first, second) = if self.swapped && !sel.is_empty() { (anchor, caret) } else { (caret, anchor) };
+        self.handles.spots[0].set(first);
+        self.handles.spots[1].set(second);
+    }
+
     /// Selects what the menu will be about.
-    fn secondary_press<S: 'static>(&mut self, cx: &mut EventCx<S>, pos: Point) {
+    fn secondary_press<S: 'static>(&mut self, cx: &mut EventCx<S>, p: &PointerEvent, o: &Editable<S>) {
         let sys = cx.text_system();
         let sys = &mut *sys.borrow_mut();
-        let at = pos - self.origin;
+        let at = p.pos - self.origin;
         let hit = self.doc.hit(sys, at);
         let sel = self.selection();
         if sel.is_empty() || !(sel.start..=sel.end).contains(&hit.at) {
             self.move_to(hit, false, cx.now());
-            if cfg!(target_os = "macos") {
+            if cfg!(target_os = "macos") || p.touch {
                 let w = self.doc.word_at(sys, at);
-                self.place(w.start, Caret::new(w.end));
+                self.place(w.start, Caret { at: w.end, upstream: true });
+                self.offer_primary(&cx.core.clipboard, o);
             }
+        }
+        if p.touch {
+            self.touched(cx, o);
+        } else {
+            self.hide_handles(cx);
         }
         self.focus(cx);
     }
@@ -811,11 +1059,15 @@ impl EditState {
             2 => Unit::Word,
             _ => Unit::Paragraph,
         };
+        if !p.touch {
+            self.hide_handles(cx);
+        }
         let from = self.unit_at(sys, unit, at);
         let below = o.multiline && at.y > self.doc.height();
         if p.mods.shift && unit == Unit::Character {
             // Goes on from where the selection started.
-            self.drag = Some(Drag { unit, from: self.anchor..self.anchor, pointer: p.pos, last: now });
+            let from = self.anchor..self.anchor;
+            self.drag = Some(Drag { unit, handle: None, from, pointer: p.pos, last: now });
             self.drag_to(sys, now);
         } else {
             let caret = match unit {
@@ -828,7 +1080,7 @@ impl EditState {
                 self.anchor = from.start;
             }
             let from = self.selection();
-            self.drag = Some(Drag { unit, from, pointer: p.pos, last: now });
+            self.drag = Some(Drag { unit, handle: None, from, pointer: p.pos, last: now });
         }
         self.focus(cx);
     }
@@ -839,7 +1091,7 @@ impl EditState {
                 at..at
             }
             Unit::Word => self.doc.word_at(sys, p),
-            Unit::Paragraph => self.doc.full_para_range(self.doc.para_at_y(p.y)),
+            Unit::Paragraph => self.doc.paragraph_at(sys, p),
         }
     }
     /// Extends the selection to the pointer, by whole words after a double click.
@@ -853,6 +1105,12 @@ impl EditState {
             (d.from.start, self.doc.hit(sys, p))
         } else {
             (d.from.start, Caret { at: to.end.max(d.from.end), upstream: true })
+        };
+        let anchor = match d.handle {
+            Some(Side::Caret) => caret.at,
+            // Without a selection the handles would be gone.
+            Some(_) if anchor == caret.at => return,
+            _ => anchor,
         };
         if (anchor, caret) != (self.anchor, self.caret) {
             self.place(anchor, caret);
@@ -870,6 +1128,15 @@ impl EditState {
         let KeyEvent { mods, .. } = *k;
         let bare = !mods.ctrl && !mods.alt && !mods.meta;
         let edit = o.is_editable();
+        let mac = cfg!(target_os = "macos");
+        if o.display {
+            // Everything else, such as scrolling with the arrow keys, is not for text that
+            // is only there to be read.
+            let extends = |d: &Do| matches!(d, Do::Command(_) | Do::Move(_, true));
+            if !binding(k, mac).is_some_and(|d| extends(&d) && self.anchor != self.caret.at || d == ALL) {
+                return;
+            }
+        }
         if k.is(NamedKey::Enter) {
             if o.multiline && edit && bare {
                 cx.stop();
@@ -906,7 +1173,6 @@ impl EditState {
             return;
         }
         self.tab_free = false;
-        let mac = cfg!(target_os = "macos");
         match binding(k, mac) {
             Some(Do::Command(c)) => {
                 // What cannot be done here is left for the app, for example to undo
@@ -922,6 +1188,10 @@ impl EditState {
                 if o.multiline || !matches!(m, Motion::Up | Motion::Down | Motion::PageUp | Motion::PageDown) {
                     cx.stop();
                 }
+                if extend {
+                    self.offer_primary(&cx.core.clipboard, o);
+                }
+                self.hide_handles(cx);
                 self.finish(cx, o, false);
             }
             Some(Do::Delete(m)) if edit => {
@@ -980,6 +1250,7 @@ impl EditState {
         let sys = cx.text_system();
         let sys = &mut *sys.borrow_mut();
         self.view = view;
+        self.follow_finger(cx, sys, o);
         self.autoscroll(cx, sys, view, o.multiline);
         let shift = if o.multiline { inset.left } else { self.scroll_line(sys, view, o.align) };
         let visible = if o.multiline { self.scroll_lines(cx, sys, view, inset) } else { 0..1 };
@@ -1009,27 +1280,7 @@ impl EditState {
             cx.scene.text(&l, pt(x, origin.y), c);
         }
 
-        let sel = self.selection();
-        if self.focused && !sel.is_empty() {
-            let width = (view.w - inset.horizontal()).max(0.0);
-            let mut rects: Vec<Rect> = Vec::new();
-            for i in visible.clone() {
-                self.doc.selection_rects(sys, i, &sel, width, |r| {
-                    let r = r.translate(origin);
-                    let (top, bottom) = (snap(r.y), snap(r.bottom()));
-                    rects.push(rect(r.x, top, r.w, bottom - top));
-                });
-            }
-            let c = if cx.is_window_active() {
-                env.tint.alpha(if env.theme.is_dark() { 0.42 } else { 0.24 })
-            } else {
-                env.theme.colors.fill
-            };
-            for (i, r) in rects.iter().enumerate() {
-                let near = &rects[i.saturating_sub(4)..(i + 5).min(rects.len())];
-                cx.scene.fill(*r, joined_corners(*r, near, 4.0), c);
-            }
-        }
+        self.paint_selection(cx, sys, visible.clone(), (view.w - inset.horizontal()).max(0.0));
         self.doc.preedit_rects(sys, |r| cx.scene.fill(r.translate(origin), 3.0, env.tint.alpha(0.18)));
         for i in visible.clone() {
             let mut l = self.doc.layout(sys, i);
@@ -1043,7 +1294,54 @@ impl EditState {
         if self.focused {
             self.paint_caret(cx, sys, o, now);
         }
+        self.place_handles(cx, sys);
         cx.scene.pop_clip();
+    }
+
+    /// Draws text that is only there to be read, at the place of its element.
+    pub fn paint_display<S: 'static>(&mut self, cx: &mut PaintCx<S>, o: &Editable<S>, color: Color) {
+        let r = cx.bounds();
+        let sys = cx.text_system();
+        let sys = &mut *sys.borrow_mut();
+        (self.view, self.origin, self.follow) = (r, r.origin(), false);
+        self.follow_finger(cx, sys, o);
+        self.paint_selection(cx, sys, 0..1, r.w);
+        let l = self.doc.layout(sys, 0);
+        cx.scene.text(&l, r.origin(), color);
+        self.place_handles(cx, sys);
+    }
+
+    fn paint_selection<S: 'static>(
+        &mut self,
+        cx: &mut PaintCx<S>,
+        sys: &mut TextSystem,
+        visible: Range<usize>,
+        width: f32,
+    ) {
+        let sel = self.selection();
+        if !self.focused || sel.is_empty() {
+            return;
+        }
+        let k = cx.scale_factor();
+        let snap = |v: f32| (v * k).round() / k;
+        let (env, origin) = (cx.env().clone(), self.origin);
+        let mut rects: Vec<Rect> = Vec::new();
+        for i in visible {
+            self.doc.selection_rects(sys, i, &sel, width, |r| {
+                let r = r.translate(origin);
+                let (top, bottom) = (snap(r.y), snap(r.bottom()));
+                rects.push(rect(r.x, top, r.w, bottom - top));
+            });
+        }
+        let c = if cx.is_window_active() {
+            env.tint.alpha(if env.theme.is_dark() { 0.42 } else { 0.24 })
+        } else {
+            env.theme.colors.fill
+        };
+        for (i, r) in rects.iter().enumerate() {
+            let near = &rects[i.saturating_sub(4)..(i + 5).min(rects.len())];
+            cx.scene.fill(*r, joined_corners(*r, near, 4.0), c);
+        }
     }
 
     fn paint_caret<S: 'static>(&mut self, cx: &mut PaintCx<S>, sys: &mut TextSystem, o: &Editable<S>, now: f64) {
@@ -1176,6 +1474,135 @@ impl EditState {
         if end != from {
             cx.request_frame();
         }
+    }
+}
+
+// ---- accessibility -------------------------------------------------------------
+
+/// Runs of one paragraph, and which of them are told about.
+type Part = (usize, Rc<[Run]>, Range<usize>);
+
+impl EditState {
+    /// Describes the text, the caret and the selection. The value of the node is the text
+    /// that the runs contain, because some systems count characters in one and look them
+    /// up in the other.
+    pub fn access<S>(&self, cx: &AccessCx, o: &Editable<S>, n: &mut accesskit::Node) {
+        let sys = cx.core.text.clone();
+        let parts = self.parts(&mut sys.borrow_mut(), o);
+        let k = cx.scale_factor();
+        let id = |i: usize, run: usize| cx.child_id((self.doc.serial(i), run));
+        let mut value = String::new();
+        for (i, runs, shown) in &parts {
+            let at = self.origin + pt(0.0, self.doc.para_y(*i));
+            for (j, run) in runs[shown.clone()].iter().enumerate().map(|(j, r)| (shown.start + j, r)) {
+                let mut r = accesskit::Node::new(accesskit::Role::TextRun);
+                value.push_str(&run.text);
+                r.set_value(run.text.clone());
+                r.set_character_lengths(run.lengths.clone());
+                r.set_word_starts(run.words.clone());
+                let scaled = |v: &[f32]| v.iter().map(|v| v * k).collect::<Vec<_>>();
+                r.set_character_positions(scaled(&run.places));
+                r.set_character_widths(scaled(&run.widths));
+                r.set_text_direction(match run.rtl {
+                    true => accesskit::TextDirection::RightToLeft,
+                    false => accesskit::TextDirection::LeftToRight,
+                });
+                r.set_bounds(crate::ui::access_rect(run.rect.translate(at), k));
+                if run.joined && j > shown.start {
+                    r.set_previous_on_line(id(*i, j - 1));
+                }
+                if j + 1 < shown.end && runs[j + 1].joined {
+                    r.set_next_on_line(id(*i, j + 1));
+                }
+                cx.child((self.doc.serial(*i), j), r);
+            }
+        }
+        n.set_value(value);
+        n.add_action(accesskit::Action::SetTextSelection);
+        if o.display && !self.focused {
+            return;
+        }
+        let position = |c: Caret| {
+            let (i, run, character_index) = self.run_of(&parts, c)?;
+            Some(accesskit::TextPosition { node: id(i, run), character_index })
+        };
+        let anchor = Caret { at: self.anchor, upstream: self.anchor > self.caret.at };
+        let anchor = if self.anchor == self.caret.at { self.caret } else { anchor };
+        if let (Some(anchor), Some(focus)) = (position(anchor), position(self.caret)) {
+            n.set_text_selection(accesskit::TextSelection { anchor, focus });
+        }
+    }
+
+    /// The part of the text that assistive technology is told about, which is all of it
+    /// unless it is long. Screen readers follow the caret, so that is where the part is.
+    fn parts<S>(&self, sys: &mut TextSystem, o: &Editable<S>) -> Vec<Part> {
+        let d = &self.doc;
+        let middle = if self.focused { d.para_at(self.caret.at) } else { d.para_at_y(self.scroll.offset.y) };
+        let first = (middle / BLOCK).saturating_sub(1) * BLOCK;
+        let end = ((middle / BLOCK + 2) * BLOCK).min(d.para_count());
+        let own = d.runs(sys, middle, o.secure);
+        let mut shown = 0..own.len();
+        if own.len() > MOST_RUNS {
+            let k = if self.focused { d.to_layout(middle, self.caret.at) } else { 0 };
+            let at = own.partition_point(|r| r.stops.last().is_some_and(|e| *e < k));
+            // Moves in steps, too.
+            let from = (at / BLOCK).saturating_sub(1) * BLOCK;
+            shown = from..(from + MOST_RUNS).min(own.len());
+        }
+        let mut count = shown.len();
+        let mut parts = std::collections::VecDeque::from([(middle, own, shown)]);
+        let (mut lo, mut hi) = (middle, middle + 1);
+        while count < MOST_RUNS && (lo > first || hi < end) {
+            for i in [(hi < end).then_some(hi), (lo > first).then(|| lo - 1)].into_iter().flatten() {
+                let runs = d.runs(sys, i, o.secure);
+                let all = 0..runs.len();
+                count += all.len();
+                if i >= hi {
+                    parts.push_back((i, runs, all));
+                    hi += 1;
+                } else {
+                    parts.push_front((i, runs, all));
+                    lo -= 1;
+                }
+            }
+        }
+        parts.into()
+    }
+
+    /// Paragraph, run and character of a place in the text. Places outside of `parts` are
+    /// moved to the nearest end, unless nobody is using the text.
+    fn run_of(&self, parts: &[Part], c: Caret) -> Option<(usize, usize, usize)> {
+        let i = self.doc.para_at(c.at);
+        let k = self.doc.to_layout(i, c.at);
+        let (first, last) = (parts.first()?, parts.last()?);
+        let end = |r: &Run| r.stops.last().copied().unwrap_or(0);
+        let before = i < first.0 || i == first.0 && first.1[first.2.start].stops[0] > k;
+        let after = i > last.0 || i == last.0 && end(&last.1[last.2.end - 1]) < k;
+        if (before || after) && !self.focused {
+            return None;
+        }
+        if before {
+            return Some((first.0, first.2.start, 0));
+        }
+        if after {
+            let run = last.2.end - 1;
+            return Some((last.0, run, last.1[run].lengths.len()));
+        }
+        let (_, runs, shown) = parts.iter().find(|p| p.0 == i)?;
+        let has = |j: &usize| runs[*j].stops[0] <= k && k <= end(&runs[*j]);
+        let run = if c.upstream { shown.clone().find(has) } else { shown.clone().rev().find(has) }?;
+        let stops = &runs[run].stops;
+        Some((i, run, stops.partition_point(|s| *s < k).min(stops.len() - 1)))
+    }
+
+    /// The place in the text that assistive technology means.
+    fn place_of<S: 'static>(&self, cx: &EventCx<S>, p: accesskit::TextPosition) -> Option<Caret> {
+        let id = |serial: u64, run: usize| accesskit::NodeId(cx.id().child((serial, run)).0 as _);
+        let (i, runs, run) = self.doc.find_run(|serial, run| id(serial, run) == p.node)?;
+        let r = &runs[run];
+        let k = p.character_index.min(r.lengths.len());
+        let upstream = k == r.lengths.len() && k > 0 && !r.broken;
+        Some(Caret { at: self.doc.position_in_text(i, r.stops[k]), upstream })
     }
 }
 

@@ -589,6 +589,7 @@ fn sidebar_rows_are_chosen_with_pointer_and_arrows() {
 
 // ---- window ------------------------------------------------------------------
 
+#[cfg(not(target_os = "macos"))]
 fn window(_: &S, _: &ViewCx) -> El<S> {
     let bar = title_bar("Document").trailing(button("Share").on_press(|s: &mut S, _| s.pressed.push("share".into())));
     window_frame(column((bar, lines("doc").flex(1.0))).items(Align::Stretch)).el()

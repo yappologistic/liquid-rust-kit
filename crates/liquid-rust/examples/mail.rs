@@ -284,7 +284,7 @@ fn message_page(m: &Message, cx: &ViewCx) -> PageView<Mail> {
                 app.toasts.push("Opening Route.pdf");
             })
     });
-    let body = column((head.gap(12.0), divider(), text(&m.body), attachment));
+    let body = column((head.gap(12.0), divider(), text(&m.body).selectable(), attachment));
     scroll_page(bar, body.gap(18.0).items(Align::Stretch).max_width(680.0).padding((0.0, 12.0)))
 }
 
