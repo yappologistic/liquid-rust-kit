@@ -11,10 +11,11 @@ use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalPosition, LogicalSize};
 use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::keyboard::PhysicalKey;
 use winit::window::{Fullscreen, ResizeDirection, Window, WindowId};
 
 use crate::core::{Clipboard, Command, Cx, Input, Proxy, TouchPhase};
-use crate::event::{ImeEvent, KeyEvent, Modifiers, PointerButton, WheelPhase};
+use crate::event::{ImeEvent, Key, KeyEvent, Modifiers, PointerButton, WheelPhase};
 use crate::ui::{Ui, ViewCx, ViewFn};
 use crate::{
     Appearance, Color, Edge, El, Gpu, GpuError, Rect, Renderer, Settings, Size, TextSystem, WindowSurface, pt,
@@ -683,7 +684,7 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
                     return;
                 }
                 let e = KeyEvent {
-                    key: event.logical_key,
+                    key: shortcut_key(event.logical_key, event.physical_key, w.mods),
                     text: event.text.map(|t| t.to_string()),
                     mods: w.mods,
                     repeat: event.repeat,
@@ -699,6 +700,19 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
         };
         self.input(el, id, input);
     }
+}
+
+/// Lets shortcuts work with keyboard layouts that have no Latin letters: with Ctrl or
+/// Command held, such a key counts as the letter in the same place on a US keyboard.
+fn shortcut_key(key: Key, physical: PhysicalKey, mods: Modifiers) -> Key {
+    let foreign = matches!(&key, Key::Character(c) if !c.is_ascii());
+    let command = mods.meta || mods.ctrl && !mods.alt;
+    if let (true, true, PhysicalKey::Code(code)) = (foreign, command, physical)
+        && let Some(letter) = format!("{code:?}").strip_prefix("Key")
+    {
+        return Key::Character(letter.to_lowercase().into());
+    }
+    key
 }
 
 fn log_err<E: std::fmt::Display>(r: Result<(), E>) {
@@ -763,4 +777,22 @@ fn material(a: winit::window::WindowAttributes, b: Backdrop) -> winit::window::W
 #[cfg(not(windows))]
 fn material(a: winit::window::WindowAttributes, _: Backdrop) -> winit::window::WindowAttributes {
     a
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use winit::keyboard::KeyCode;
+
+    #[test]
+    fn shortcuts_work_on_every_keyboard_layout() {
+        let press = |c: &str, code, mods| shortcut_key(Key::Character(c.into()), PhysicalKey::Code(code), mods);
+        let ctrl = Modifiers { ctrl: true, ..Modifiers::NONE };
+        let latin = |c: &str| Key::Character(c.into());
+        assert_eq!(press("с", KeyCode::KeyC, ctrl), latin("c"), "Russian");
+        assert_eq!(press("ز", KeyCode::KeyC, ctrl), latin("c"), "Persian");
+        // Latin layouts go by what is printed on the key, wherever it is.
+        assert_eq!(press("a", KeyCode::KeyQ, ctrl), latin("a"), "French");
+        assert_eq!(press("с", KeyCode::KeyC, Modifiers::NONE), latin("с"), "typing");
+    }
 }
