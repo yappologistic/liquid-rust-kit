@@ -1758,6 +1758,10 @@ impl<S: 'static> Widget<S> for TabBox<S> {
             paint_tab(cx, &self.tabs[i], st.tiles[i].translate(o), st.widths[i], &font, st.compact, fold, color);
             cx.scene.pop_opacity();
         };
+        // Readable on the tile, which is darker than the bar in light mode and lighter in dark
+        // mode. Dark glass is a little lighter than any background.
+        let bar = if env.theme.is_dark() { colors.raised.lighten(0.05) } else { colors.background };
+        let chosen = env.tint.legible_on(colors.secondary_fill.over(bar), env.theme.text_contrast());
         // Tabs lie beneath the lens, which bends them at its rim, and once more on it, where
         // they are sharp and have the colour of the selection.
         let lit = |i: usize| {
@@ -1767,7 +1771,7 @@ impl<S: 'static> Widget<S> for TabBox<S> {
         for i in 0..self.tabs.len() {
             // Twice in the same place would look bold, unless there is glass in between.
             let inside = (lit(i) * 2.0 - 1.0).max(0.0);
-            tab(cx, i, env.label().mix(env.tint_ink(), inside), 1.0 - inside * (1.0 - lift * 4.0).max(0.0));
+            tab(cx, i, env.label().mix(chosen, inside), 1.0 - inside * (1.0 - lift * 4.0).max(0.0));
         }
         if let Some(b) = lens {
             let scale = if clear { 1.0 + (LENS - 1.0) * lift } else { 1.0 };
@@ -1787,7 +1791,7 @@ impl<S: 'static> Widget<S> for TabBox<S> {
             cx.scene.push_clip(flat, flat.h.min(flat.w) / 2.0);
             cx.scene.push_transform(scale, b.center(), Point::ZERO);
             for i in (0..self.tabs.len()).filter(|i| lit(*i) > 0.0) {
-                tab(cx, i, env.tint_ink(), 1.0);
+                tab(cx, i, chosen, 1.0);
             }
             cx.scene.pop_transform();
             cx.scene.pop_clip();

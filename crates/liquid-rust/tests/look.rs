@@ -515,6 +515,34 @@ fn the_badge_of_a_tab_stays_whole_and_on_its_tab() {
 }
 
 #[test]
+fn the_label_of_the_selected_tab_can_be_read() {
+    for dark in [false, true] {
+        for more in [false, true] {
+            for w in [390.0, 800.0] {
+                let mut h = harness(move |s, cx| {
+                    let tabs = [tab(0, icons::INBOX, "HHHHHH"), tab(1, icons::SEND, "Sent")];
+                    layers((
+                        ().el().fill().background(cx.theme.colors.surface, 0.0),
+                        tab_bar(tabs, bind!(s.pick)).center(),
+                    ))
+                });
+                h.settings(Settings { reduce_motion: true, increase_contrast: more, ..Default::default() });
+                h = if dark { h.dark() } else { h };
+                h.resize(w, 200.0);
+                h.settle();
+                let (p, r) = (h.render(), h.get("HHHHHH").rect);
+                // Along the label on a phone, through icon and label in a wide window.
+                let y = if w < 640.0 { r.bottom() - 11.5 } else { r.center().y - 2.0 };
+                let row = along(&p, pt(r.x + 14.0, y), pt(r.right() - 14.0, y));
+                let seen = row.iter().map(|c| c.contrast(row[0])).fold(1.0, f32::max);
+                let least = if more { 7.0 } else { 4.5 };
+                assert!(seen >= least, "{seen} at {w}, dark {dark}, more contrast {more}");
+            }
+        }
+    }
+}
+
+#[test]
 fn the_selected_part_of_a_time_leaves_the_colon_visible() {
     let mut h = harness(|_, _| on_white(time_picker(Binding::new(Time::hm(9, 41), |_, _, _| {})).label("Time")));
     h.key(NamedKey::Tab);
