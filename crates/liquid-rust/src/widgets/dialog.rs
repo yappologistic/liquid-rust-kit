@@ -15,7 +15,7 @@ use crate::words::tr;
 use crate::{
     AccessCx, Action, AnchorAlign, Animated, BuildCx, Constraints, ControlSize, Corners, Cx, Edge, El, Env, Event,
     EventCx, Glass, GlassShape, Icon, Insets, LayoutCx, NamedKey, Overlay, PaintCx, Placement, Point, PointerButton,
-    Rect, Size, Spring, TextOptions, TextStyle, Transition, View, WheelPhase, Widget, button, column, icon,
+    Rect, Shortcut, Size, Spring, TextOptions, TextStyle, Transition, View, WheelPhase, Widget, button, column, icon,
     icon_button, icons, impl_view, pt, rect, scroll, size, text,
 };
 
@@ -275,6 +275,7 @@ impl<S: 'static> Widget<S> for SheetPanel {
     fn env(&self, env: &mut Env) {
         on_new_surface(env);
         env.size = ControlSize::Regular;
+        env.sheet = true;
     }
     fn layout(&mut self, st: &mut SheetState, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         let head = self.header();
@@ -788,7 +789,21 @@ thread_local! {
 }
 
 /// Behind [`View::tooltip`].
-pub(crate) struct Tooltip(pub String);
+pub(crate) struct Tooltip {
+    text: String,
+    shortcut: Option<Shortcut>,
+    /// It comes with a control, and the app may have said something better around that.
+    fallback: bool,
+}
+impl Tooltip {
+    pub fn new(text: String) -> Self {
+        Tooltip { text, shortcut: None, fallback: false }
+    }
+    /// What a control says about itself.
+    pub fn fallback(text: String, shortcut: Option<Shortcut>) -> Self {
+        Tooltip { text, shortcut, fallback: true }
+    }
+}
 #[derive(Default)]
 pub(crate) struct TooltipState {
     entered: f64,
@@ -797,10 +812,16 @@ pub(crate) struct TooltipState {
 }
 impl<S: 'static> Widget<S> for Tooltip {
     type State = TooltipState;
+    fn env(&self, env: &mut Env) {
+        env.explained |= !self.fallback;
+    }
     fn build(&mut self, st: &mut TooltipState, cx: &mut BuildCx<S>) {
-        if st.shown && !self.0.is_empty() {
+        let silent = self.fallback && cx.env().explained || self.text.is_empty() && self.shortcut.is_none();
+        if st.shown && !silent {
+            let tip =
+                Tip { text: self.text.clone(), keys: self.shortcut.as_ref().map_or(String::new(), Shortcut::label) };
             let below = Placement::Anchored { side: Edge::Bottom, align: AnchorAlign::Center, gap: 7.0 };
-            let o = Overlay::new(Tip(self.0.clone()).el()).placement(below).transition(Transition::Fade);
+            let o = Overlay::new(tip.el()).placement(below).transition(Transition::Fade);
             cx.overlay(o.modal(false).dismissable(false).take_focus(false));
         }
     }
@@ -842,7 +863,7 @@ impl<S: 'static> Widget<S> for Tooltip {
         }
     }
     fn access(&self, _: &TooltipState, cx: &AccessCx) -> Option<accesskit::Node> {
-        cx.describe(&self.0);
+        cx.describe(&self.text);
         None
     }
     fn hit_test(&self) -> bool {
@@ -851,7 +872,11 @@ impl<S: 'static> Widget<S> for Tooltip {
 }
 
 /// The bubble. It is not hit by the pointer and cannot take focus.
-struct Tip(String);
+struct Tip {
+    text: String,
+    /// The keys that do the same.
+    keys: String,
+}
 impl_view!(Tip);
 impl Tip {
     fn font(env: &Env) -> TextStyle {
@@ -869,17 +894,26 @@ impl<S: 'static> Widget<S> for Tip {
     fn layout(&mut self, wrap: &mut f32, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         *wrap = (c.max.w - 20.0).clamp(0.0, 260.0);
         let font = Self::font(cx.env());
-        let s = cx.text(&self.0, &font, Self::options(*wrap)).size();
-        c.clamp(size(s.w.ceil() + 20.0, s.h.ceil() + 11.0))
+        let keys = cx.text(&self.keys, &font, TextOptions::default()).size();
+        let s = cx.text(&self.text, &font, Self::options(*wrap)).size();
+        let gap = if self.text.is_empty() || self.keys.is_empty() { 0.0 } else { 10.0 };
+        c.clamp(size(s.w.ceil() + gap + keys.w.ceil() + 20.0, s.h.max(keys.h).ceil() + 11.0))
     }
     fn paint(&mut self, wrap: &mut f32, cx: &mut PaintCx<S>) {
         let env = cx.env().clone();
         let r = cx.bounds();
         cx.scene.glass(Glass::new(r, 10f32.min(r.h / 2.0), env.theme.glass_bubble()));
-        let l = cx.text(&self.0, &Self::font(&env), Self::options(*wrap));
+        let l = cx.text(&self.text, &Self::font(&env), Self::options(*wrap));
         cx.scene.text(&l, pt(r.x + 10.0, r.center().y - l.size().h / 2.0), env.label());
+        let keys = cx.text(&self.keys, &Self::font(&env), TextOptions::default());
+        let at = pt(r.right() - 10.0 - keys.size().w, r.center().y - keys.size().h / 2.0);
+        cx.scene.text(&keys, at, env.theme.colors.secondary_label);
     }
     fn access(&self, _: &f32, cx: &AccessCx) -> Option<accesskit::Node> {
-        Some(cx.node(Role::Tooltip, self.0.clone()))
+        let mut n = cx.node(Role::Tooltip, self.text.clone());
+        if !self.keys.is_empty() {
+            n.set_keyboard_shortcut(self.keys.clone());
+        }
+        Some(n)
     }
 }

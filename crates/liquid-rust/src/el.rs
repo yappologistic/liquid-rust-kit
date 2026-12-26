@@ -154,6 +154,11 @@ pub trait Widget<S: 'static>: 'static {
     fn pane(&self, i: usize) -> bool {
         false
     }
+    /// Whether the arrow keys go through results here. The Down key in a search field before
+    /// it then goes on with the first one, as in lists.
+    fn follows_search(&self) -> bool {
+        false
+    }
     /// The cursor to show over the widget.
     fn cursor(&self, st: &Self::State) -> Option<Cursor> {
         None
@@ -188,6 +193,7 @@ pub(crate) trait AnyWidget<S: 'static> {
     fn inert(&self) -> bool;
     fn first_read(&self) -> usize;
     fn pane(&self, i: usize) -> bool;
+    fn follows_search(&self) -> bool;
     fn cursor(&self) -> Option<Cursor>;
     fn is_coasting(&self) -> bool;
     fn menu_item(&self) -> Option<crate::MenuItem<S>>;
@@ -248,6 +254,9 @@ impl<S: 'static, W: Widget<S>> AnyWidget<S> for Holder<S, W> {
     }
     fn pane(&self, i: usize) -> bool {
         self.w.pane(i)
+    }
+    fn follows_search(&self) -> bool {
+        self.w.follows_search()
     }
     fn menu_item(&self) -> Option<crate::MenuItem<S>> {
         self.w.menu_item()
@@ -351,6 +360,8 @@ pub struct El<S: 'static> {
     pub(crate) absent: bool,
     /// Adds something to its only child, rather than being a place for children.
     pub(crate) wraps: bool,
+    /// Arrow keys bring the focus here from its siblings, and the Tab key passes it by.
+    pub(crate) passed: bool,
     /// What it does when views are dragged to others.
     pub(crate) part: Option<Part<S>>,
     /// Its corners, if it has an edge that can be seen.
@@ -393,6 +404,7 @@ impl<S: 'static> El<S> {
             keep: Keep::No,
             absent: false,
             wraps: false,
+            passed: false,
             part: None,
             shape: None,
             node: Node {
@@ -622,7 +634,7 @@ impl<S: 'static> El<S> {
     /// any more.
     pub(crate) fn focus_order(&self, now: Option<Id>, out: &mut Vec<Id>) {
         let before = out.len();
-        if self.w.focusable() && !self.node.env.disabled || now == Some(self.node.id) {
+        if self.w.focusable() && !self.passed && !self.node.env.disabled || now == Some(self.node.id) {
             out.push(self.node.id);
         }
         if !self.w.inert() {
@@ -686,6 +698,9 @@ pub(crate) fn same_env(a: &Env, b: &Env) -> bool {
         && a.direction == b.direction
         && a.row == b.row
         && a.pickers.as_ref().map(Rc::as_ptr) == b.pickers.as_ref().map(Rc::as_ptr)
+        && a.explained == b.explained
+        && a.sheet == b.sheet
+        && a.grid == b.grid
         && a.area.as_ref().map(Rc::as_ptr) == b.area.as_ref().map(Rc::as_ptr)
 }
 
@@ -879,6 +894,11 @@ impl<'a, S: 'static> LayoutCx<'a, S> {
     pub fn app(&self) -> &'a S {
         self.core.uses_app.set(true);
         self.app
+    }
+    /// Changes the app's state after this layout, but before anyone sees it.
+    pub(crate) fn before_paint(&mut self, f: impl FnOnce(&mut S, &mut crate::Cx) + 'static) {
+        crate::Cx { core: self.core }.after(0.0, f);
+        self.core.before_paint = true;
     }
     /// Whether anything inside has asked for a new layout.
     pub(crate) fn is_stirred(&self) -> bool {
@@ -1083,6 +1103,21 @@ impl<S: 'static> EventCx<'_, S> {
     pub fn real_key(&self, k: &KeyEvent) -> KeyEvent {
         if self.node.mirror.is_some() { k.mirrored() } else { k.clone() }
     }
+    /// The child that has the focus itself or inside.
+    pub(crate) fn focused_child(&self) -> Option<usize> {
+        let f = self.core.focus?;
+        self.children.iter().position(|c| c.find(f).is_some())
+    }
+    /// Sends the focus to the first place for it in a child. Returns whether there is one.
+    pub(crate) fn enter_child(&mut self, i: usize) -> bool {
+        let mut order = Vec::new();
+        self.children[i].focus_order(None, &mut order);
+        let first = order.first().copied();
+        if first.is_some() {
+            self.core.set_focus(first, true);
+        }
+        first.is_some()
+    }
     /// Marks the event as handled, so that ancestors do not see it.
     pub fn stop(&mut self) {
         *self.stopped = true;
@@ -1120,6 +1155,12 @@ impl<S: 'static> EventCx<'_, S> {
             self.core.capture = None;
             self.core.capture_locked = false;
         }
+    }
+    /// Whether the Tab key finds nothing inside.
+    pub(crate) fn holds_no_stops(&self) -> bool {
+        let mut inside = Vec::new();
+        self.children.iter().for_each(|c| c.focus_order(None, &mut inside));
+        inside.is_empty()
     }
     /// Takes keyboard focus.
     pub fn focus(&mut self) {

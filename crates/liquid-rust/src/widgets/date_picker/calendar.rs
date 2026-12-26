@@ -5,9 +5,9 @@ use std::rc::Rc;
 use super::super::badge::also;
 use super::{Date, DateLocale, Weekday};
 use crate::{
-    AccessCx, Animated, Binding, Color, Constraints, Corners, Cx, El, Event, EventCx, Key, KeyEvent, LayoutCx, Local,
-    NamedKey, PaintCx, Point, PointerButton, PressState, Rect, Size, Spring, TextOptions, View, WheelPhase, Widget,
-    icon_button, icons, impl_view, pt, rect, row, size, spacer, with_state,
+    AccessCx, Animated, Binding, Color, Constraints, Corners, Cx, El, Emphasis, Event, EventCx, Key, KeyEvent,
+    LayoutCx, Local, NamedKey, PaintCx, Point, PointerButton, PressState, Rect, Size, Spring, TextOptions, View,
+    WheelPhase, Widget, icon_button, icons, impl_view, pt, rect, row, size, spacer, with_state,
 };
 
 /// The first and the last day of a selection, both included.
@@ -705,7 +705,7 @@ impl<S: 'static, V: DateValue> Grid<S, V> {
             let is_today = level.same_cell(d, today);
             let color = match () {
                 _ if selected => ink,
-                _ if !here || !enabled => k.quaternary_label,
+                _ if !here || !enabled => Emphasis::Quaternary.color(&env),
                 _ if is_today => env.tint_ink(),
                 _ => env.label(),
             };
@@ -796,7 +796,7 @@ impl<S: 'static, V: DateValue> Widget<S> for Grid<S, V> {
                 let cell = cells.rect(i);
                 let t = cx.text(&names[(start + i) % 7], &font, TextOptions::single_line(cell.w));
                 let y = r.y + (heading(&env) - t.size().h) / 2.0;
-                cx.scene.text(&t, pt(cell.center().x - t.size().w / 2.0, y), env.theme.colors.secondary_label);
+                cx.scene.text(&t, pt(cell.center().x - t.size().w / 2.0, y), Emphasis::Secondary.color(&env));
             }
         }
         // The focus ring of cells at the edge reaches a little further.

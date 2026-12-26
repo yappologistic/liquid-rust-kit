@@ -10,8 +10,9 @@ use super::scroll::{Trace, rubber, unrubber};
 use crate::words::tr;
 use crate::{
     AccessCx, Action, Align, Animated, BuildCx, Color, Constraints, ControlSize, Cx, Edge, El, Env, Event, EventCx,
-    Glass, Icon, LayoutCx, Overlay, PaintCx, Placement, Point, PointerButton, Size, Spring, Theme, Transition, View,
-    WheelPhase, Widget, button, column, icon, icon_button, icons, impl_view, pt, row, size, text,
+    Glass, Icon, Key, LayoutCx, Modifiers, Overlay, PaintCx, Placement, Point, PointerButton, Shortcut, Size, Spring,
+    Theme, Transition, View, WheelPhase, Widget, button, column, icon, icon_button, icons, impl_view, pt, row, size,
+    text,
 };
 
 /// Toasts on screen at the same time. Others wait for their turn.
@@ -65,6 +66,7 @@ pub struct Toast<S: 'static> {
     kind: ToastKind,
     icon: Option<Icon>,
     action: Option<(String, Action<S>)>,
+    undo: Option<Action<S>>,
     /// `None` until dismissed.
     seconds: Option<f64>,
 }
@@ -75,7 +77,7 @@ pub struct Toast<S: 'static> {
 /// # struct App { toasts: Toasts<App> }
 /// # impl App { fn undo(&mut self) {} }
 /// # fn delete(app: &mut App, _: &mut Cx) {
-/// app.toasts.push(toast("Photo deleted").icon(icons::TRASH).action("Undo", |app: &mut App, _| app.undo()));
+/// app.toasts.push(toast("Photo deleted").icon(icons::TRASH).undo(|app: &mut App, _| app.undo()));
 /// # }
 /// ```
 pub fn toast<S: 'static>(title: impl Into<String>) -> Toast<S> {
@@ -85,6 +87,7 @@ pub fn toast<S: 'static>(title: impl Into<String>) -> Toast<S> {
         kind: ToastKind::Plain,
         icon: None,
         action: None,
+        undo: None,
         seconds: Some(4.0),
     }
 }
@@ -111,7 +114,18 @@ impl<S: 'static> Toast<S> {
         self.seconds = self.seconds.map(|s| s.max(7.0));
         self
     }
-    /// How long the toast stays. The default is 4 seconds, or 7 with an action.
+    /// Adds a button that takes back what the toast is about. Ctrl+Z (⌘Z on a Mac) does the
+    /// same, also when the toast is long gone, and then goes on with the ones before it.
+    ///
+    /// `f` has to bring its own copy of what is to be restored. Apps that record every change
+    /// in a [`History`](crate::History) have a shortcut for that already, and use
+    /// [`action`](Toast::action).
+    pub fn undo(mut self, f: impl Fn(&mut S, &mut Cx) + 'static) -> Self {
+        self.undo = Some(Rc::new(f));
+        self.seconds = self.seconds.map(|s| s.max(7.0));
+        self
+    }
+    /// How long the toast stays. The default is 4 seconds, or 7 with a button.
     pub fn seconds(mut self, s: f64) -> Self {
         self.seconds = Some(if s.is_finite() { s.max(0.0) } else { 4.0 });
         self
@@ -138,15 +152,19 @@ impl<S: 'static> From<String> for Toast<S> {
 pub struct Toasts<S: 'static> {
     list: Vec<(ToastId, Rc<Toast<S>>)>,
     next: u64,
+    /// What can be taken back, the last at the end. The toasts themselves may be gone.
+    undo: Vec<(ToastId, Action<S>)>,
 }
+/// Nobody remembers what they did before that.
+const MOST_UNDO: usize = 50;
 impl<S: 'static> Default for Toasts<S> {
     fn default() -> Self {
-        Toasts { list: Vec::new(), next: 0 }
+        Toasts { list: Vec::new(), next: 0, undo: Vec::new() }
     }
 }
 impl<S: 'static> Clone for Toasts<S> {
     fn clone(&self) -> Self {
-        Toasts { list: self.list.clone(), next: self.next }
+        Toasts { list: self.list.clone(), next: self.next, undo: self.undo.clone() }
     }
 }
 impl<S: 'static> fmt::Debug for Toasts<S> {
@@ -159,13 +177,19 @@ impl<S: 'static> Toasts<S> {
     pub fn push(&mut self, t: impl Into<Toast<S>>) -> ToastId {
         let id = ToastId(self.next);
         self.next += 1;
-        self.list.push((id, Rc::new(t.into())));
+        self.update(id, t);
         id
     }
     /// Replaces the contents of a toast, for example when a task has finished, and
     /// starts its time anew. Shows it again if it is gone.
     pub fn update(&mut self, id: ToastId, t: impl Into<Toast<S>>) {
         let t = Rc::new(t.into());
+        self.undo.retain(|u| u.0 != id);
+        if let Some(f) = &t.undo {
+            self.undo.push((id, f.clone()));
+            let old = self.undo.len().saturating_sub(MOST_UNDO);
+            self.undo.drain(..old);
+        }
         match self.list.iter_mut().find(|x| x.0 == id) {
             Some(x) => x.1 = t,
             None => self.list.push((id, t)),
@@ -175,9 +199,10 @@ impl<S: 'static> Toasts<S> {
     pub fn dismiss(&mut self, id: ToastId) {
         self.list.retain(|t| t.0 != id);
     }
-    /// Takes all toasts away.
+    /// Removes them all, and forgets what could be undone.
     pub fn clear(&mut self) {
         self.list.clear();
+        self.undo.clear();
     }
     /// How many toasts there are, with those that wait for their turn.
     pub fn len(&self) -> usize {
@@ -191,10 +216,24 @@ impl<S: 'static> Toasts<S> {
 
 type Access<S> = Rc<dyn Fn(&mut S) -> &mut Toasts<S>>;
 
+/// Takes back what toast `id` is about, or the last thing that can be.
+fn undo<S: 'static>(access: &Access<S>, id: Option<ToastId>) -> Action<S> {
+    let access = access.clone();
+    Rc::new(move |s, cx| {
+        let toasts = access(s);
+        let i = id.map_or(toasts.undo.len().checked_sub(1), |id| toasts.undo.iter().position(|u| u.0 == id));
+        if let Some((id, f)) = i.map(|i| toasts.undo.remove(i)) {
+            toasts.dismiss(id);
+            f(s, cx);
+        }
+    })
+}
+
 /// Shows the app's [`Toasts`] above everything else. Create one with [`toasts`].
 #[must_use]
 pub struct ToastHost<S: 'static> {
     items: Vec<(ToastId, Rc<Toast<S>>)>,
+    can_undo: bool,
     access: Access<S>,
     edge: Edge,
 }
@@ -210,7 +249,12 @@ pub struct ToastHost<S: 'static> {
 /// # }
 /// ```
 pub fn toasts<S: 'static>(list: &Toasts<S>, access: impl Fn(&mut S) -> &mut Toasts<S> + 'static) -> ToastHost<S> {
-    ToastHost { items: list.list.iter().take(VISIBLE).cloned().collect(), access: Rc::new(access), edge: Edge::Bottom }
+    ToastHost {
+        items: list.list.iter().take(VISIBLE).cloned().collect(),
+        can_undo: !list.undo.is_empty(),
+        access: Rc::new(access),
+        edge: Edge::Bottom,
+    }
 }
 impl_view!(ToastHost<S>);
 impl<S: 'static> ToastHost<S> {
@@ -223,6 +267,10 @@ impl<S: 'static> ToastHost<S> {
 impl<S: 'static> Widget<S> for ToastHost<S> {
     type State = ();
     fn build(&mut self, _: &mut (), cx: &mut BuildCx<S>) {
+        if self.can_undo {
+            let keys = Shortcut { key: Key::Character("z".into()), mods: Modifiers::COMMAND };
+            cx.shortcut(keys, undo(&self.access, None));
+        }
         // Declared even when empty, so that the last toast can animate out.
         let pile = Pile { items: std::mem::take(&mut self.items), access: self.access.clone(), edge: self.edge };
         let mut o = Overlay::new(El::new(pile))
@@ -360,9 +408,9 @@ impl<S: 'static> Widget<S> for Pile<S> {
             }
         }
         for s in &st.slots {
+            let content = s.toast.content(self.remover(s.id), undo(&self.access, Some(s.id)), cx.theme());
             let card = Card { toast: s.toast.clone(), leaving: s.leaving };
-            cx.children
-                .push(El::with_children(card, vec![s.toast.content(self.remover(s.id), cx.theme())]).key(s.id.0));
+            cx.children.push(El::with_children(card, vec![content]).key(s.id.0));
         }
     }
     fn layout(&mut self, st: &mut PileState<S>, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
@@ -495,7 +543,7 @@ impl<S: 'static> Pile<S> {
 }
 
 impl<S: 'static> Toast<S> {
-    fn content(&self, remove: Action<S>, theme: &Theme) -> El<S> {
+    fn content(&self, remove: Action<S>, undo: Action<S>, theme: &Theme) -> El<S> {
         let mark = self.icon.or(self.kind.icon()).map(|i| {
             let i = icon(i).size(19.0).weight(2.1);
             // Without a kind the icon looks like the text.
@@ -513,6 +561,10 @@ impl<S: 'static> Toast<S> {
                     a(s, cx);
                     remove(s, cx);
                 });
+                Some(b.control_size(ControlSize::Small))
+            }
+            None if self.undo.is_some() => {
+                let b = button(tr("Undo")).bordered().on_press(move |s, cx| undo(s, cx));
                 Some(b.control_size(ControlSize::Small))
             }
             None if self.seconds.is_none() => {

@@ -89,7 +89,7 @@ impl State {
         let Some(i) = self.papers.iter().position(|p| p.id == id) else { return };
         let gone = self.papers.remove(i);
         let message = toast(format!("{} deleted", gone.name)).icon(icons::TRASH);
-        self.toasts.push(message.action("Undo", move |app: &mut State, _| app.papers.insert(i, gone.clone())));
+        self.toasts.push(message.undo(move |app: &mut State, _| app.papers.push(gone.clone())));
     }
     fn change(&mut self, id: u32, f: impl FnOnce(&mut Paper)) {
         if let Some(p) = self.papers.iter_mut().find(|p| p.id == id) {
@@ -230,10 +230,7 @@ fn toolbar(app: &State, cx: &ViewCx) -> El<State> {
                     )
                 },
             ),
-        icon_button(icons::PLUS, "New")
-            .prominent()
-            .on_press(|app: &mut State, _| app.creating = true)
-            .tooltip("New wallpaper"),
+        icon_button(icons::PLUS, "New wallpaper").prominent().on_press(|app: &mut State, _| app.creating = true),
     ))
     .gap(10.0)
     .el()

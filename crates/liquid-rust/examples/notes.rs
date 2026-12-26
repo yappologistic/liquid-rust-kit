@@ -75,10 +75,11 @@ impl Notes {
             cx.announce(format!("Match {} of {}", next + 1, all.len()));
         }
     }
-    fn add(&mut self) {
+    fn add(&mut self, cx: &mut Cx) {
         self.notes.push(Note { title: String::new(), body: String::new() });
         self.show(self.notes.len() - 1);
         self.query.clear();
+        cx.focus("title");
     }
     fn share(&mut self) {
         let valid = self.email.split_once('@').is_some_and(|(name, host)| !name.is_empty() && host.contains('.'));
@@ -92,15 +93,13 @@ impl Notes {
 
 pub fn view(app: &Notes, cx: &ViewCx) -> El<Notes> {
     let open = (app.reading || !cx.is_compact()).then(|| note(app, cx));
-    list_detail(list(app), open, |app: &mut Notes, _| app.reading = false)
-        .list_width(250.0)
-        .shortcut("cmd+f", |_, cx| cx.focus("search"))
+    list_detail(list(app), open, |app: &mut Notes, _| app.reading = false).list_width(250.0).el()
 }
 
 fn list(app: &Notes) -> PageView<Notes> {
     let found: std::rc::Rc<[usize]> = app.found().into();
-    let bar =
-        toolbar("Notes").trailing(icon_button(icons::SQUARE_PEN, "New note").on_press(|app: &mut Notes, _| app.add()));
+    let new = icon_button(icons::SQUARE_PEN, "New note").hotkey("cmd+n").on_press(Notes::add);
+    let bar = toolbar("Notes").trailing(new);
     let page = if found.is_empty() {
         fixed_page(bar, empty_state(icons::SEARCH_X, "Nothing found").message("Try another word."))
     } else {
@@ -112,14 +111,16 @@ fn list(app: &Notes) -> PageView<Notes> {
         list_page(bar, rows.label("Notes").selection_by_key(move |_, i| keys[i], open))
     };
     let search = search_field(bind!(app.query)).placeholder("Search notes");
-    page.pinned(search.on_submit(|app: &mut Notes, cx| app.find_next(cx)).key("search"))
+    page.pinned(search.on_submit(|app: &mut Notes, cx| app.find_next(cx)))
 }
 
 fn entry(n: &Note, query: &str) -> El<Notes> {
     let title = if n.title.is_empty() { "Untitled" } else { &n.title };
-    let first = n.body.lines().next().unwrap_or("No text");
+    // The line that was searched for, or else the first one.
+    let found = n.body.lines().find(|l| !matches(l, query).is_empty());
+    let line = found.or(n.body.lines().next()).unwrap_or("No text");
     let marked = |t: &str| text(t).highlights(matches(t, query)).single_line();
-    column((marked(title).headline(), marked(first).footnote().secondary())).gap(2.0).padding((18.0, 8.0))
+    column((marked(title).headline(), marked(line).footnote().secondary())).gap(2.0).padding((18.0, 8.0))
 }
 
 /// Lines that start with a `#` are headings.
@@ -154,7 +155,10 @@ fn note(app: &Notes, cx: &ViewCx) -> PageView<Notes> {
         .highlights(matches(&n.body, &app.query))
         .selection(bind!(app.selected))
         .plain();
-    let words = n.body.split_whitespace().count();
+    let count = match app.query.is_empty() {
+        true => format!("{} words", n.body.split_whitespace().count()),
+        false => format!("Matches: {}", matches(&n.body, &app.query).len()),
+    };
     let email = text_field(app.email.clone())
         .on_change(|app: &mut Notes, v, _| {
             app.email = v.to_lowercase();
@@ -164,7 +168,7 @@ fn note(app: &Notes, cx: &ViewCx) -> PageView<Notes> {
         .icon(icons::MAIL)
         .placeholder("Share by email")
         .error(app.error.as_deref());
-    let count = text(format!("{words} words")).footnote().secondary().tabular().height(32.0).padding((0.0, 8.0));
+    let count = text(count).footnote().secondary().tabular().height(32.0).padding((0.0, 8.0));
     let share = row((
         if cx.is_compact() { email.flex(1.0) } else { email.width(280.0) },
         button("Share").bordered().on_press(|app: &mut Notes, _| app.share()),
@@ -172,11 +176,15 @@ fn note(app: &Notes, cx: &ViewCx) -> PageView<Notes> {
         count,
     ))
     .items(Align::Start);
-    let page = column((title.padding((28.0, 4.0, 8.0, 28.0)), body.key("body").flex(1.0), share.padding((28.0, 14.0))))
-        .gap(0.0)
-        .items(Align::Stretch)
-        // Each note has its own caret and undo history.
-        .key(i);
+    let page = column((
+        title.key("title").padding((28.0, 4.0, 8.0, 28.0)),
+        body.key("body").flex(1.0),
+        share.padding((28.0, 14.0)),
+    ))
+    .gap(0.0)
+    .items(Align::Stretch)
+    // Each note has its own caret and undo history.
+    .key(i);
     fixed_page(toolbar("").inline_title(), page)
 }
 

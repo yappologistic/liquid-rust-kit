@@ -11,8 +11,8 @@ use super::suggestions::{self, Choose, Suggesting, Suggestions};
 use crate::words::tr;
 use crate::{
     AccessCx, Animated, Binding, BuildCx, Constraints, Corners, Cursor, Cx, El, Emphasis, Env, Event, EventCx, Icon,
-    Id, Insets, LayoutCx, NamedKey, PaintCx, PressState, Rect, Size, Spring, TextAlign, TextStyle, View, WheelEvent,
-    WheelPhase, Widget, icons, pt, rect, size, text,
+    Id, Insets, Key, LayoutCx, Modifiers, NamedKey, PaintCx, PressState, Rect, Shortcut, Size, Spring, TextAlign,
+    TextStyle, View, WheelEvent, WheelPhase, Widget, icons, pt, rect, size, text,
 };
 
 /// Edits one line of text. Create one with [`text_field`], [`secure_field`] or
@@ -73,7 +73,9 @@ pub fn secure_field<S: 'static>(value: impl Into<Binding<S, String>>) -> TextFie
     f
 }
 
-/// A capsule for search terms. Escape and a button clear it.
+/// A capsule for search terms. Escape and a button clear it, Ctrl+F (⌘F on a Mac) goes there
+/// from anywhere in the window, unless the app uses that for something else, and the Down key
+/// goes on to the list after it, as does Escape when there is nothing to clear.
 ///
 /// ```
 /// # use liquid_rust::*;
@@ -299,6 +301,10 @@ impl<S: 'static> Widget<S> for Field<S> {
         st.edit.adopt(&self.0.ed);
         st.edit.show_overlays(cx, &self.0.ed);
         let owner = cx.id();
+        if self.0.search {
+            let find = Shortcut { key: Key::Character("f".into()), mods: Modifiers::COMMAND };
+            cx.shortcut(find, Rc::new(move |_, cx| cx.core.set_focus(Some(owner), true)));
+        }
         if !self.0.ed.is_editable() || cx.is_disabled() {
             st.suggesting.end();
         } else if let Some(s) = &self.0.suggestions {
@@ -419,6 +425,10 @@ impl<S: 'static> Widget<S> for Field<S> {
         let typed = self.0.suggestions.is_some() && matches!(e, Event::KeyDown(_) | Event::Ime(_));
         let before = typed.then(|| st.edit.text().to_owned());
         st.edit.event(cx, e, &self.0.ed);
+        if let Event::KeyDown(k) = e {
+            cx.core.leaves_search =
+                self.0.search && k.mods == Modifiers::NONE && (k.is(NamedKey::ArrowDown) || k.is(NamedKey::Escape));
+        }
         if before.is_some_and(|b| b != st.edit.text()) {
             st.suggesting.typed(cx, st.edit.text());
         }

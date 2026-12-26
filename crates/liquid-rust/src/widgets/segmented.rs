@@ -4,6 +4,8 @@ use std::rc::Rc;
 
 use accesskit::{Action, Role};
 
+use crate::view::wrap;
+use crate::widgets::dialog::Tooltip;
 use crate::widgets::slider::Scale;
 use crate::widgets::toggle::{Drag, INSET, Knob, LENS, Slide, also, dim, is_drag, label_style};
 use crate::words::tr;
@@ -174,7 +176,7 @@ impl<S: 'static, T: Clone + PartialEq + 'static> Segmented<S, T> {
         self.label = l.into();
         self
     }
-    /// Leaves the text of options that have an icon to screen readers.
+    /// Shows the text of options that have an icon only when the pointer rests on them.
     pub fn icons_only(mut self) -> Self {
         self.icons_only = true;
         self
@@ -246,7 +248,9 @@ impl<S: 'static> Widget<S> for Segments<S> {
     fn build(&mut self, _: &mut SegmentsState, cx: &mut BuildCx<S>) {
         let group = cx.id();
         for i in 0..self.choices.len() {
-            cx.children.push(El::new(Segment { index: i, choices: self.choices.clone() }).key((group, i)));
+            let segment = El::new(Segment { index: i, choices: self.choices.clone() }).key((group, i));
+            let words = if self.content(i).0.is_empty() { self.choices.items[i].0.clone() } else { String::new() };
+            cx.children.push(wrap(segment, Tooltip::fallback(words, None)));
         }
     }
 

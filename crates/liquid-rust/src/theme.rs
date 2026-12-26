@@ -443,6 +443,13 @@ pub struct Env {
     pub(crate) pickers: Option<Rc<Cell<(f32, bool)>>>,
     /// Inside a row of a list.
     pub(crate) row: bool,
+    /// Inside of something with a tooltip, which takes the place of one that a control would
+    /// show by itself.
+    pub(crate) explained: bool,
+    /// In a sheet, where Enter presses the prominent button.
+    pub(crate) sheet: bool,
+    /// In a grid, where the arrow keys go on from what was clicked.
+    pub(crate) grid: bool,
     /// Inside of what can be selected as a whole.
     pub(crate) area: Option<Rc<crate::widgets::selection_area::Area>>,
 }
@@ -461,6 +468,9 @@ impl Env {
             direction: LayoutDirection::LeftToRight,
             pickers: None,
             row: false,
+            explained: false,
+            sheet: false,
+            grid: false,
             area: None,
         }
     }
@@ -481,7 +491,9 @@ impl Env {
     /// The colour for text on a surface of its own. An ink that was meant for a colour behind
     /// it, such as white, is of no use on a white card.
     pub(crate) fn label_on(&self, surface: Color) -> Color {
-        self.foreground.filter(|c| c.over(surface).contrast(surface) > 1.5).unwrap_or(self.theme.colors.label)
+        // Any other ink is somebody's choice, and orange text on white is no mistake.
+        let least = if self.on_own_tint().is_some() { 4.5 } else { 1.5 };
+        self.foreground.filter(|c| c.over(surface).contrast(surface) >= least).unwrap_or(self.theme.colors.label)
     }
     /// What stands on the tint takes this ink to be seen, as fills of the tint are lost there.
     pub(crate) fn on_own_tint(&self) -> Option<Color> {

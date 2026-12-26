@@ -49,8 +49,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
-      - if: runner.os == 'Windows'
-        run: .github/crashes.ps1 -Keep
       - run: cargo test --workspace --locked --no-fail-fast
       - name: Open a real window and photograph the screen
         shell: bash
@@ -90,16 +88,11 @@ jobs:
           echo 'cargo test --workspace --locked --test wayland; echo $? > status; labwc --exit' > operate
           labwc -s "bash operate"
           exit $(cat status)
-      - name: Show where programs crashed
-        if: failure() && runner.os == 'Windows'
-        run: .github/crashes.ps1
       - name: Keep the screenshots
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: screenshots-${{ matrix.os }}
-          path: |
-            out/*.png
-            out/dumps/*.dmp
+          path: out/*.png
           if-no-files-found: ignore
           retention-days: 7
