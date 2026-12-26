@@ -66,8 +66,8 @@ runs again after every change. There are no signals, observers or lifetimes to t
 This is [one file of about 400 lines](crates/liquid-rust/examples/mail.rs), for wide and narrow
 windows alike: `cargo run --release -p liquid-rust --example mail`.
 
-![Controls, menus and dialogs](docs/images/controls.webp)
-![Lists and indicators in dark mode](docs/images/dark.webp)
+![Pickers, menus and dialogs](docs/images/controls.webp)
+![Lists, progress and charts in dark mode](docs/images/dark.webp)
 
 ## What it cannot do
 
