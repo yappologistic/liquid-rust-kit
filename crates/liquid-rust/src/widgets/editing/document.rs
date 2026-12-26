@@ -791,6 +791,17 @@ impl Document {
     }
 }
 
+/// The lines from the one with the byte `at` on, or only the last one. There can be thousands,
+/// and as many links or matches in them.
+fn lines_from(p: &Parley, at: usize) -> impl Iterator<Item = (usize, crate::parley::layout::Line<'_, TextBrush>)> {
+    let (mut first, mut end) = (0, p.len().saturating_sub(1));
+    while first < end {
+        let middle = (first + end) / 2;
+        if p.get(middle).is_some_and(|l| l.text_range().end <= at) { first = middle + 1 } else { end = middle }
+    }
+    (first..p.len()).filter_map(|n| Some((n, p.get(n)?)))
+}
+
 /// Calls `f` with the rectangles of a range of a layout. Lines from which it continues are
 /// filled up to the width, also the last one if it goes `on` in what follows. Nothing
 /// reaches beyond the limit.
@@ -808,12 +819,16 @@ pub(crate) fn range_rects(
         let (x0, x1) = (b.x0 as f32, (b.x1 as f32).min(limit));
         found.push((rect(x0, b.y0 as f32, (x1 - x0).max(0.0), (b.y1 - b.y0) as f32), line));
     });
+    let mut found = found.into_iter().peekable();
     let last = p.len().saturating_sub(1);
-    for (n, line) in p.lines().enumerate() {
+    for (n, line) in lines_from(p, a) {
         let text = line.text_range();
+        if text.start > b {
+            break;
+        }
         // What starts with a line has nothing to fill on the one before.
         let continues = if n == last { on } else { a < text.end && b > text.end };
-        let mut mine: Vec<Rect> = found.iter().filter(|(_, k)| *k == n).map(|(r, _)| *r).collect();
+        let mut mine: Vec<Rect> = std::iter::from_fn(|| found.next_if(|f| f.1 <= n)).map(|(r, _)| r).collect();
         if continues && a <= text.end && b >= text.start {
             let m = line.metrics();
             let (x0, x1) = if p.is_rtl() { (0.0, m.offset) } else { (m.offset + m.advance, width) };
@@ -835,7 +850,10 @@ pub(crate) fn range_rects(
 /// Calls `f` with the rectangles of a link or a match in a layout. Unlike in a selection, the
 /// space where a line wraps does not belong to it.
 pub(crate) fn word_rects(p: &Parley, range: Range<usize>, mut f: impl FnMut(Rect)) {
-    for (n, line) in p.lines().map(|l| l.text_range()).enumerate() {
+    for (n, line) in lines_from(p, range.start).map(|(n, l)| (n, l.text_range())) {
+        if line.start >= range.end {
+            break;
+        }
         let (start, mut end) = (range.start.max(line.start), range.end.min(line.end));
         let wraps = end == line.end && n + 1 < p.len();
         while wraps
