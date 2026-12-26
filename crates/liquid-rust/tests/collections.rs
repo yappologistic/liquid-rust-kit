@@ -570,6 +570,32 @@ fn swipeable(s: &S) -> LazyList<S> {
 }
 
 #[test]
+fn swipe_actions_need_no_swipe() {
+    let mut h = harness(items(100), |s, _| swipeable(s).el());
+    let p = h.get("item 2").rect.center();
+    h.right_click(p);
+    h.settle();
+    h.click_label("Flag");
+    assert_eq!(h.state.log, ["flag 2"]);
+    // The keyboard reaches them as well.
+    h.click(h.get("item 3").rect.center());
+    h.key(NamedKey::ContextMenu);
+    h.settle();
+    h.click_label("Delete");
+    assert!(!h.state.items.contains(&3) && h.state.items.contains(&2));
+    // A row's own menu comes first.
+    let own = |s: &S, _: &ViewCx| {
+        lazy_list(s.items.len(), |_: &S, i| list_row(format!("Item {i}")).context_menu(menu([menu_item("Rename")])))
+            .swipe_actions(|_, _| vec![swipe_action(icons::TRASH, "Delete").on_press(|_: &mut S, _| {})])
+            .el()
+    };
+    let mut h = harness(items(9), own);
+    h.right_click(h.get("Item 2").rect.center());
+    h.settle();
+    assert!(h.exists("Rename") && !h.exists("Delete"));
+}
+
+#[test]
 fn swiping_reveals_actions() {
     let mut h = harness(items(100), |s, _| swipeable(s).el());
     let p = row_of(&h, "item 2").rect.center();

@@ -213,7 +213,7 @@ pub trait View<S: 'static>: Sized {
     /// Opens a menu on a right click, a long press, or the menu key (or Shift-F10)
     /// while keyboard focus is inside the view. The innermost view with a menu wins.
     fn context_menu(self, m: Menu<S>) -> El<S> {
-        wrap(self, ContextMenu(m))
+        wrap(self, ContextMenu { menu: m, touch: true })
     }
     /// Explains the view when the pointer rests on it.
     fn tooltip(self, t: impl Into<String>) -> El<S> {

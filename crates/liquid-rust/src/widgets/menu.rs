@@ -977,7 +977,11 @@ impl<S: 'static> Widget<S> for MenuButton<S> {
 // ---- context menu --------------------------------------------------------------
 
 /// Behind [`View::context_menu`].
-pub(crate) struct ContextMenu<S: 'static>(pub Menu<S>);
+pub(crate) struct ContextMenu<S: 'static> {
+    pub menu: Menu<S>,
+    /// Opens when a finger rests on it, too.
+    pub touch: bool,
+}
 /// Opens and closes a menu that belongs to a place rather than a button.
 #[derive(Default)]
 pub(crate) struct ContextMenuState(Option<Opened>);
@@ -1057,7 +1061,7 @@ impl<S: 'static> Menu<S> {
 impl<S: 'static> Widget<S> for ContextMenu<S> {
     type State = ContextMenuState;
     fn build(&mut self, st: &mut ContextMenuState, cx: &mut BuildCx<S>) {
-        st.show(cx, &self.0);
+        st.show(cx, &self.menu);
     }
     fn paint(&mut self, st: &mut ContextMenuState, cx: &mut PaintCx<S>) {
         cx.paint_children();
@@ -1067,7 +1071,10 @@ impl<S: 'static> Widget<S> for ContextMenu<S> {
         }
     }
     fn event(&mut self, st: &mut ContextMenuState, cx: &mut EventCx<S>, e: &Event) {
-        if self.0.items.is_empty() && !matches!(e, Event::OverlayDismissed(_)) {
+        if self.menu.items.is_empty() && !matches!(e, Event::OverlayDismissed(_)) {
+            return;
+        }
+        if !self.touch && matches!(e, Event::PointerDown(p) if p.touch) {
             return;
         }
         let at = |cx: &EventCx<S>| {
@@ -1075,7 +1082,7 @@ impl<S: 'static> Widget<S> for ContextMenu<S> {
             focused.map_or(cx.bounds(), |f| f.node.rect())
         };
         if !st.event(cx, e, at) {
-            self.0.run_shortcut(cx, e);
+            self.menu.run_shortcut(cx, e);
         }
     }
     fn hit_test(&self) -> bool {

@@ -7,6 +7,7 @@ use std::hash::Hash;
 use std::ops::Range;
 use std::rc::Rc;
 
+use super::menu::{ContextMenu, menu, menu_item};
 use super::navigation::Lead;
 use super::scroll::{Trace, catch_up, rubber, unrubber};
 use crate::{
@@ -216,8 +217,9 @@ impl<S: 'static> LazyList<S> {
         self
     }
     /// Actions that appear when a row is swiped to the left on a touch screen or
-    /// trackpad. Swiping all the way runs the first one. Offer them elsewhere too, for
-    /// example in a context menu, because not everyone can swipe.
+    /// trackpad. Swiping all the way runs the first one. For everyone who cannot swipe, a
+    /// right click and the menu key offer them in a menu, unless the row has a
+    /// [context menu](crate::View::context_menu) of its own, which should then include them.
     pub fn swipe_actions(mut self, f: impl Fn(&S, usize) -> Vec<SwipeAction<S>> + 'static) -> Self {
         self.swipe = Some(Box::new(f));
         self
@@ -331,6 +333,19 @@ impl<S: 'static> SwipeAction<S> {
         self.action = Some(Rc::new(f));
         self
     }
+}
+
+/// Offers in a menu what swiping the row does.
+fn swipe_menu<S: 'static>(row: El<S>, actions: Vec<SwipeAction<S>>) -> El<S> {
+    let items = actions.into_iter().filter_map(|a| {
+        let run = a.action?;
+        let item = menu_item(a.label).icon(a.icon).on_select(move |s: &mut S, cx: &mut Cx| run(s, cx));
+        // Red stands for deleting here as it does in menus.
+        let red = a.color.is_some_and(|c| c.r > 0.75 && c.g.max(c.b) < 0.45);
+        Some(if red { item.destructive() } else { item })
+    });
+    // A resting finger may be about to move the row.
+    crate::view::wrap(row, ContextMenu { menu: menu(items), touch: false })
 }
 
 // ---- the widget --------------------------------------------------------------
@@ -596,6 +611,10 @@ impl<S: 'static> ListBox<S> {
 
     fn make(&self, app: &S, i: usize, focused: bool) -> (El<S>, Row) {
         let RowSpec { el, role, level, expanded, place } = (self.list.row)(app, i);
+        let el = match &self.list.swipe {
+            Some(actions) => swipe_menu(el, actions(app, i)),
+            None => el,
+        };
         let key = self.key(app, i);
         let picker = self.list.picker.as_ref();
         let shell = Shell {
