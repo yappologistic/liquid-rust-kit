@@ -599,12 +599,18 @@ fn distinct_keys<S: 'static>(others: &[&[El<S>]], new: &mut [El<S>]) {
     }
     let mut seen: HashSet<_> =
         others.iter().copied().flatten().filter_map(|c| c.key.map(|k| (k, c.w.state_type()))).collect();
+    // Where to go on for a key that many share, or finding a free one would take ever longer.
+    let mut last: HashMap<_, u64> = HashMap::default();
     for c in new {
         let ty = c.w.state_type();
-        while let Some(k) = c.key
-            && !seen.insert((k, ty))
-        {
-            c.key = Some(k.wrapping_add(1));
+        let Some(k) = c.key else { continue };
+        if !seen.insert((k, ty)) {
+            let free = last.entry((k, ty)).or_insert(k);
+            *free = free.wrapping_add(1);
+            while !seen.insert((*free, ty)) {
+                *free = free.wrapping_add(1);
+            }
+            c.key = Some(*free);
         }
     }
 }

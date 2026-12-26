@@ -187,6 +187,31 @@ fn elements_with_equal_keys_stay_apart() {
 }
 
 #[test]
+fn a_key_that_everything_shares_does_not_take_for_ever() {
+    // With each looking through all the keys that others got before, this would take minutes.
+    let start = std::time::Instant::now();
+    let mut h = Harness::with_size(20_000, 300.0, 200.0, |n: &i32, _| {
+        column((0..*n).map(|_| gap(1.0).key("same")).collect::<Vec<_>>()).el()
+    });
+    h.update(|n| *n += 1);
+    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+}
+
+#[test]
+fn a_link_may_go_on_for_thousands_of_lines() {
+    // With each line looking through all others, this would take minutes.
+    let start = std::time::Instant::now();
+    let long = "line\n".repeat(10_000);
+    let mut h = Harness::with_size(0, 300.0, 200.0, move |_: &i32, _| {
+        let link = text(&long).highlights([0..long.len()]).link(0..long.len(), |n: &mut i32, _| *n += 1);
+        scroll(link).el()
+    });
+    h.click(pt(12.0, 100.0));
+    assert_eq!(h.state, 1);
+    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+}
+
+#[test]
 fn shortcuts_with_symbols_work_where_they_need_shift() {
     let mut h = Harness::with_size(0, 300.0, 200.0, |_, _| {
         text("x").shortcut("cmd+plus", |n: &mut i32, _| *n += 1).shortcut("cmd+s", |n: &mut i32, _| *n += 100)
