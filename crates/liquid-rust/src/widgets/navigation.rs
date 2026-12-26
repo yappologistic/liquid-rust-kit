@@ -440,23 +440,25 @@ impl Bar {
     fn has_controls<S: 'static>(&self, env: &Env, bounds: Rect, window: Size, children: &[El<S>]) -> bool {
         let native = WindowControlsStyle::platform() == WindowControlsStyle::Native;
         children.len() > 2
-            && if controls_lead(env) {
-                bounds.x < 40.0
-            } else {
-                // Before the first layout nothing is known.
-                !native || bounds.is_empty() || window.w - bounds.right() < 40.0
-            }
+            && if controls_lead(env) { bounds.x < 40.0 } else { !native || window.w - bounds.right() < 40.0 }
     }
 }
-impl<S: 'static> Widget<S> for Bar {
+#[doc(hidden)]
+#[derive(Default)]
+pub struct BarState {
     /// Where the title may go, relative to the bar.
-    type State = (f32, f32);
-    fn layout(&mut self, free: &mut (f32, f32), cx: &mut LayoutCx<S>, c: Constraints) -> Size {
+    free: (f32, f32),
+    /// Whether the window's buttons were not here when the bar was drawn last. Only then
+    /// it is certain where the bar is.
+    no_controls: bool,
+}
+impl<S: 'static> Widget<S> for Bar {
+    type State = BarState;
+    fn layout(&mut self, st: &mut BarState, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         let own = size(c.biggest_or(size(480.0, 0.0)).w, c.clamp(size(0.0, self.height)).h);
         let (mut left, mut right) = (BAR_MARGIN, own.w - BAR_MARGIN);
-        let controls = self.has_controls(cx.env(), cx.bounds(), cx.window_size(), cx.children);
-        self.no_controls.set(!controls);
-        if controls {
+        self.no_controls.set(st.no_controls);
+        if cx.children.len() > 2 && !st.no_controls {
             let s = cx.layout_child(2, Constraints::up_to(own));
             let lead = controls_lead(cx.env());
             match WindowControlsStyle::platform() {
@@ -486,12 +488,13 @@ impl<S: 'static> Widget<S> for Bar {
         let l = cx.layout_child(0, room(right - left - t.w - 8.0));
         cx.place_child(0, pt(left, y(l)));
         let gap = |w: f32| if w > 0.0 { w + BAR_MARGIN } else { 0.0 };
-        *free = (left + gap(l.w), right - gap(t.w));
+        st.free = (left + gap(l.w), right - gap(t.w));
         own
     }
-    fn paint(&mut self, free: &mut (f32, f32), cx: &mut PaintCx<S>) {
+    fn paint(&mut self, st: &mut BarState, cx: &mut PaintCx<S>) {
         // The title takes over once the large one has moved beneath the bar.
         let show = self.offset.as_ref().map_or(1.0, |o| ((o.get().y - 24.0) / 16.0).clamp(0.0, 1.0));
+        let free = st.free;
         let room = free.1 - free.0;
         if show > 0.0 && room > 20.0 {
             let r = cx.bounds();
@@ -506,13 +509,12 @@ impl<S: 'static> Widget<S> for Bar {
         for i in (0..cx.child_count()).filter(|i| *i < 2 || !self.no_controls.get()) {
             cx.paint_child(i);
         }
-        // Only now is it certain where the bar is.
-        let controls = self.has_controls(cx.env(), cx.bounds(), cx.window_size(), cx.children);
-        if cx.env().direction.is_rtl() && cx.child_count() > 2 && controls == self.no_controls.get() {
+        st.no_controls = !self.has_controls(cx.env(), cx.bounds(), cx.window_size(), cx.children);
+        if cx.child_count() > 2 && st.no_controls != self.no_controls.get() {
             cx.request_layout();
         }
     }
-    fn access(&self, _: &(f32, f32), cx: &AccessCx) -> Option<accesskit::Node> {
+    fn access(&self, _: &BarState, cx: &AccessCx) -> Option<accesskit::Node> {
         Some(cx.node(accesskit::Role::Toolbar, self.title.clone()))
     }
 }

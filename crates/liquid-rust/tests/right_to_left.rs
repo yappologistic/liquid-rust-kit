@@ -616,3 +616,16 @@ fn fingers_select_text_where_it_is_drawn() {
         assert_eq!(word, if name == "field" { "שלום" } else { "مرحبا" });
     }
 }
+
+#[test]
+fn the_buttons_of_the_window_are_only_in_its_corner() {
+    let mut h = harness(900.0, 400.0, S::default(), |_, _| {
+        let bar = toolbar("Page").window_bar().leading(button("In bar"));
+        split_view(text("Sidebar"), scroll_page(bar, text("Content"))).el()
+    });
+    let drawn = |h: &Harness<S>| format!("{:?}", h.drawn());
+    let before = drawn(&h);
+    // The view is built again and drawn once.
+    h.update(|_| {});
+    assert_eq!(drawn(&h), before);
+}
