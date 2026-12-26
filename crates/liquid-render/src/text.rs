@@ -196,7 +196,7 @@ impl TextLayout {
                     parley::PositionedLayoutItem::GlyphRun(r) => Some(r),
                     _ => None,
                 })
-                .flat_map(|r| r.positioned_glyphs().map(|g| (g.id as u32, g.x, g.y)).collect::<Vec<_>>())
+                .flat_map(|r| r.positioned_glyphs().map(|g| (g.id, g.x, g.y)).collect::<Vec<_>>())
         }
         std::ptr::eq(self, other) || self.size == other.size && glyphs(self).eq(glyphs(other))
     }
