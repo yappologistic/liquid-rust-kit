@@ -11,7 +11,7 @@ use std::rc::Rc;
 use super::menu::{ContextMenu, menu, menu_item};
 use super::navigation::Lead;
 use super::scroll::{Refresh, Trace, catch_up, rubber, unrubber};
-use crate::el::Keep;
+use crate::el::{FAINT, Keep};
 use crate::fold::{fold, letters};
 use crate::{
     AccessCx, Action, Animated, BuildCx, Color, Constraints, Corners, Cx, El, Env, Event, EventCx, Icon, Id, Insets,
@@ -825,7 +825,9 @@ impl ListState {
         if self.pinned.is_some_and(|(_, top)| (top..top + TITLE).contains(&y)) {
             return None;
         }
-        self.rows.iter().position(|r| y >= r.drawn + r.lead() && y < r.drawn + r.h).map(|k| self.start + k)
+        // Where rows pass each other, the last one is on top.
+        let there = |r: &Row| y >= r.drawn + r.lead() && y < r.drawn + r.h && r.fade.value() >= FAINT;
+        self.rows.iter().rposition(there).map(|k| self.start + k)
     }
     /// How far ahead rows must exist so that the next frame can show them.
     fn margin(&self, view: f32) -> f32 {
@@ -1717,6 +1719,7 @@ impl<S: 'static> ListBox<S> {
         let mark = area.expand_xy(-MARGIN, 0.0);
         let c = cx.theme().colors.clone();
         let fade = row.fade.value();
+        cx.children[k].node.faint = fade < FAINT;
         cx.scene.push_opacity(fade);
 
         let slide = self.paint_swipe(st, cx, key, area);

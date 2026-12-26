@@ -7,6 +7,7 @@ use accesskit::{Live, Role};
 
 use super::menu::on_new_surface;
 use super::scroll::{Trace, rubber, unrubber};
+use crate::el::FAINT;
 use crate::words::tr;
 use crate::{
     AccessCx, Action, Align, Animated, BuildCx, Color, Constraints, ControlSize, Cx, Edge, El, Env, Event, EventCx,
@@ -467,6 +468,8 @@ impl<S: 'static> Widget<S> for Pile<S> {
             cx.place_child(i, pt(((own.w - card.w) / 2.0).round(), top + cx.to_pixels(shift)) + pull);
             cx.scene.push_transform(scale, cx.child_bounds(i).center(), Point::ZERO);
             cx.scene.push_appearance(show.clamp(0.0, 1.0) * rise.clamp(0.0, 1.0));
+            // What appears is fainter than that at first.
+            cx.children[i].node.faint = rise < 3.0 * FAINT;
             cx.paint_child(i);
             cx.scene.pop_opacity();
             cx.scene.pop_transform();

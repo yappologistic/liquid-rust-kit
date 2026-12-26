@@ -315,7 +315,11 @@ pub(crate) struct Node {
     /// How far everything it drew last reaches, relative to where it is, if it would draw the
     /// same again. While that is out of sight, there is no need to paint.
     pub still: Option<Rect>,
+    /// It only begins to appear. Nobody means it with a press, but what is seen beneath it.
+    pub faint: bool,
 }
+/// How much of something new there has to be before it can be pressed.
+pub(crate) const FAINT: f32 = 0.1;
 impl Node {
     /// In the coordinates the widget works with.
     pub fn rect(&self) -> Rect {
@@ -441,6 +445,7 @@ impl<S: 'static> El<S> {
                 mirror: None,
                 turn: None,
                 still: None,
+                faint: false,
             },
         }
     }
@@ -617,7 +622,7 @@ impl<S: 'static> El<S> {
     ) -> bool {
         let p = self.node.turn.map_or(p, |w| p.mirrored(w));
         let inside = self.node.rect().contains(p);
-        if self.w.clips() && !inside {
+        if self.node.faint || (self.w.clips() && !inside) {
             return false;
         }
         if !self.w.inert() {
