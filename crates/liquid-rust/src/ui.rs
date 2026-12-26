@@ -760,18 +760,22 @@ impl<S: 'static> Ui<S> {
                 let dt = (now - t.last_time).max(0.001) as f32;
                 t.velocity = t.velocity.lerp(delta / dt, 0.4);
                 (t.last, t.last_time) = (pos, now);
-                let start = t.start;
-                let begin = !t.panning && !self.core.capture_locked && start.distance(pos) > 9.0;
-                t.panning |= begin;
-                let panning = t.panning;
+                let (start, panning) = (t.start, t.panning);
+                if !panning {
+                    // What was pressed sees the move first, so that a slider can claim even
+                    // a fast swipe, which gets far in a single event.
+                    self.pointer_moved(app);
+                }
+                let begin = !panning && !self.core.capture_locked && start.distance(pos) > 9.0;
                 if begin {
+                    if let Some(t) = &mut self.touch {
+                        t.panning = true;
+                    }
                     self.cancel_press(app);
                     self.wheel(app, wheel(Point::ZERO, WheelPhase::Began, self.mods));
                 }
-                if panning {
+                if panning || begin {
                     self.wheel(app, wheel(delta, WheelPhase::Moved, self.mods));
-                } else {
-                    self.pointer_moved(app);
                 }
             }
             TouchPhase::Up | TouchPhase::Cancel => {
