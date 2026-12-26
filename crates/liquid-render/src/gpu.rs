@@ -344,6 +344,11 @@ impl WindowSurface {
     pub fn size(&self) -> (u32, u32) {
         (self.config.width, self.config.height)
     }
+    /// Whether what is behind the window can show through.
+    pub fn is_transparent(&self) -> bool {
+        use wgpu::CompositeAlphaMode as M;
+        matches!(self.config.alpha_mode, M::PreMultiplied | M::PostMultiplied | M::Inherit)
+    }
 }
 
 struct Pipes {

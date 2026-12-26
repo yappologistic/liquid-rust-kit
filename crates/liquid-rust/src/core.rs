@@ -62,6 +62,12 @@ pub(crate) struct Core {
     pub window: Size,
     pub window_active: bool,
     pub maximized: bool,
+    /// The app may round the window's corners itself.
+    pub round_corners: bool,
+    /// How much a window frame covers of what is behind the window.
+    pub frame_opacity: f32,
+    /// The interface brings its own window frame, which also draws the background.
+    pub framed: bool,
     pub hover: Vec<Id>,
     pub capture: Option<Id>,
     pub capture_locked: bool,
@@ -97,6 +103,9 @@ impl Core {
             window: Size::ZERO,
             window_active: true,
             maximized: false,
+            round_corners: true,
+            frame_opacity: 1.0,
+            framed: false,
             hover: Vec::new(),
             capture: None,
             capture_locked: false,

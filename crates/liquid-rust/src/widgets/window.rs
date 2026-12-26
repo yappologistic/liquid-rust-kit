@@ -220,20 +220,21 @@ pub struct WindowFrame<S: 'static> {
 /// Wraps the whole interface of a window that has no system decorations: adds rounded
 /// corners, a hairline border, the background and edges for resizing.
 ///
-/// Corners can only be round if what is outside them shows through, so also set
-/// [`Backdrop::Transparent`](crate::Backdrop::Transparent). A maximised window is square.
-/// On macOS the system does all of this and the content is returned unchanged.
+/// For use with an [integrated title bar](crate::App::integrated_title_bar). A maximised
+/// window is square. On Windows 11 the system rounds the corners, in its own way, and
+/// Windows 10 leaves them square, unless the window is
+/// [transparent](crate::Backdrop::Transparent). On macOS the system does all of this and
+/// the content is returned unchanged.
 ///
 /// ```ignore
-/// App::new(state, |app, cx| window_frame(content(app, cx)).el())
-///     .integrated_title_bar()
-///     .backdrop(Backdrop::Transparent)
+/// App::new(state, |app, cx| window_frame(content(app, cx)).el()).integrated_title_bar()
 /// ```
 pub fn window_frame<S: 'static>(content: impl View<S>) -> WindowFrame<S> {
     WindowFrame { content: content.el(), radius: 14.0, resizable: true }
 }
 impl<S: 'static> WindowFrame<S> {
-    /// Corner radius while the window is not maximised.
+    /// Corner radius while the window is not maximised, where the system leaves the
+    /// corners to the app.
     pub fn radius(mut self, r: f32) -> Self {
         self.radius = r;
         self
@@ -275,6 +276,7 @@ const GRIPS: [(Option<Edge>, Option<Edge>); 8] = [
 impl<S: 'static> Widget<S> for FrameBox {
     type State = ();
     fn build(&mut self, _: &mut (), cx: &mut BuildCx<S>) {
+        cx.core.framed = true;
         if self.resizable && !cx.core.maximized {
             cx.children.extend(GRIPS.map(|(h, v)| El::new(ResizeGrip(h, v))));
         }
@@ -296,8 +298,8 @@ impl<S: 'static> Widget<S> for FrameBox {
     }
     fn paint(&mut self, _: &mut (), cx: &mut PaintCx<S>) {
         let r = cx.bounds();
-        let radius = if cx.core.maximized { 0.0 } else { self.radius };
-        let bg = cx.theme().colors.background;
+        let radius = if cx.core.maximized || !cx.core.round_corners { 0.0 } else { self.radius };
+        let bg = cx.theme().colors.background.fade(cx.core.frame_opacity);
         cx.scene.fill(r, radius, bg);
         cx.scene.push_clip(r, radius);
         cx.paint_child(0);

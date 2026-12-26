@@ -69,6 +69,15 @@ impl Default for WindowOptions {
     }
 }
 
+impl WindowOptions {
+    /// Whether anything behind the window may show through.
+    fn see_through(&self) -> bool {
+        // On Linux nobody else rounds the corners of a window without decorations.
+        let rounds = !cfg!(any(windows, target_os = "macos")) && self.title_bar == TitleBar::Integrated;
+        self.backdrop != Backdrop::Solid || rounds
+    }
+}
+
 type Job<S> = Box<dyn FnOnce(&mut S, &mut Cx) + Send>;
 type Start<S> = Box<dyn FnOnce(&mut S, &mut Cx)>;
 
@@ -295,7 +304,7 @@ impl<S: 'static> Shell<S> {
                 }
             },
         };
-        let transparent = options.backdrop != Backdrop::Solid;
+        let transparent = options.see_through();
         let mut attrs = Window::default_attributes()
             .with_title(options.title.clone())
             .with_inner_size(LogicalSize::new(options.size.w, options.size.h))
@@ -306,7 +315,7 @@ impl<S: 'static> Shell<S> {
             // Shown after the first frame, so that it never flashes empty.
             .with_visible(false);
         if options.title_bar == TitleBar::Integrated {
-            attrs = integrated(attrs);
+            attrs = integrated(attrs, options.backdrop);
         }
         attrs = material(attrs, options.backdrop);
         let window = Arc::new(el.create_window(attrs).map_err(|e| AppError::Window(e.to_string()))?);
@@ -318,6 +327,14 @@ impl<S: 'static> Shell<S> {
         let mut ui = Ui::new(view, self.text.clone(), self.proxy.clone(), self.clipboard.clone());
         ui.apply_settings(self.settings.clone());
         ui.core.system_appearance = appearance(window.theme());
+        // Windows rounds the corners of all other windows by itself.
+        let rounds = !cfg!(windows) || options.backdrop == Backdrop::Transparent;
+        ui.core.round_corners = rounds && graphics.0.is_transparent();
+        if options.backdrop == Backdrop::Blurred {
+            // Without blur, a clearly visible desktop makes text hard to read, and on Linux
+            // there is no way to know.
+            ui.core.frame_opacity = if cfg!(target_os = "linux") { 0.88 } else { 0.66 };
+        }
         let scale = window.scale_factor() as f32;
         let size = Size::new(px.width as f32 / scale, px.height as f32 / scale);
         ui.input(&mut self.state, self.epoch.elapsed().as_secs_f64(), Input::Resized { size, scale });
@@ -361,8 +378,7 @@ impl<S: 'static> Shell<S> {
         let instance = match &self.instance {
             Some(i) => i.clone(),
             None => {
-                let see_through =
-                    std::iter::once(&self.main).chain(self.others.values()).any(|(_, o)| o.backdrop != Backdrop::Solid);
+                let see_through = std::iter::once(&self.main).chain(self.others.values()).any(|(_, o)| o.see_through());
                 self.instance.insert(instance(el, see_through)).clone()
             }
         };
@@ -389,7 +405,7 @@ impl<S: 'static> Shell<S> {
         let ids: Vec<_> = self.windows.keys().copied().collect();
         for id in ids {
             let w = &self.windows[&id];
-            let (window, transparent) = (w.window.clone(), w.options.backdrop != Backdrop::Solid);
+            let (window, transparent) = (w.window.clone(), w.options.see_through());
             let g = self.graphics(el, &window, transparent)?;
             if let Some(w) = self.windows.get_mut(&id) {
                 w.graphics = Some(g);
@@ -415,12 +431,11 @@ impl<S: 'static> Shell<S> {
         let now = self.now();
         let Some(w) = self.windows.get_mut(&id) else { return };
         w.ui.frame(&mut self.state, now);
-        let clear = match w.options.backdrop {
-            Backdrop::Solid => w.ui.background(),
-            // Without blur, a clearly visible desktop makes text hard to read, and on
-            // Linux there is no way to know.
-            Backdrop::Blurred => w.ui.background().alpha(if cfg!(target_os = "linux") { 0.88 } else { 0.66 }),
-            Backdrop::Transparent => Color::TRANSPARENT,
+        let clear = if w.ui.core.framed && w.ui.core.round_corners {
+            Color::TRANSPARENT
+        } else {
+            let k = w.ui.background();
+            k.fade(if w.options.backdrop == Backdrop::Transparent { 0.0 } else { w.ui.core.frame_opacity })
         };
         let scale = w.ui.core.scale;
         let window = w.window.clone();
@@ -741,17 +756,18 @@ fn direction(h: Option<Edge>, v: Option<Edge>) -> Option<ResizeDirection> {
     })
 }
 #[cfg(target_os = "macos")]
-fn integrated(a: winit::window::WindowAttributes) -> winit::window::WindowAttributes {
+fn integrated(a: winit::window::WindowAttributes, _: Backdrop) -> winit::window::WindowAttributes {
     use winit::platform::macos::WindowAttributesExtMacOS;
     a.with_titlebar_transparent(true).with_title_hidden(true).with_fullsize_content_view(true)
 }
 #[cfg(windows)]
-fn integrated(a: winit::window::WindowAttributes) -> winit::window::WindowAttributes {
-    use winit::platform::windows::WindowAttributesExtWindows;
-    a.with_decorations(false).with_undecorated_shadow(true)
+fn integrated(a: winit::window::WindowAttributes, b: Backdrop) -> winit::window::WindowAttributes {
+    use winit::platform::windows::{CornerPreference, WindowAttributesExtWindows};
+    let corners = if b == Backdrop::Transparent { CornerPreference::DoNotRound } else { CornerPreference::Round };
+    a.with_decorations(false).with_undecorated_shadow(true).with_corner_preference(corners)
 }
 #[cfg(not(any(target_os = "macos", windows)))]
-fn integrated(a: winit::window::WindowAttributes) -> winit::window::WindowAttributes {
+fn integrated(a: winit::window::WindowAttributes, _: Backdrop) -> winit::window::WindowAttributes {
     a.with_decorations(false)
 }
 

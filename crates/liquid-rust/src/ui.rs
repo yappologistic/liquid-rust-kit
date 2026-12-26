@@ -181,6 +181,7 @@ impl<S: 'static> Ui<S> {
     fn rebuild(&mut self, app: &S) {
         self.core.rebuild = false;
         self.core.relayout = true;
+        self.core.framed = false;
         self.rebuilt = true;
         let theme = self.core.settings.theme(self.core.system_appearance);
         if *self.theme != theme {
