@@ -392,10 +392,12 @@ impl<S: 'static> Widget<S> for SplitBox<S> {
             let (t, drawer, alpha) = {
                 let mut s = shared.borrow_mut();
                 let (t, open) = (s.shown.value(), s.open as u8 as f32);
-                if s.dragged {
+                let fade = if s.dragged {
                     s.fade.snap(1.0);
-                }
-                let fade = cx.fade(&mut s.fade, open, Spring::FADE);
+                    1.0
+                } else {
+                    cx.fade(&mut s.fade, open, Spring::FADE)
+                };
                 let drawer = s.drawer == Some(true) && !s.yields;
                 if cx.reduces_motion() && !s.dragged { (fade, drawer, fade) } else { (t, drawer, 1.0) }
             };

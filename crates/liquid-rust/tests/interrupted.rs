@@ -647,6 +647,21 @@ fn a_drawer_that_the_app_closes_beneath_two_fingers_goes_away() {
 }
 
 #[test]
+fn a_drawer_that_fingers_hold_half_open_rests() {
+    let mut h = harness(|s, _| {
+        let shown = Binding::new(s.off, |s: &mut S, on, _| s.off = on);
+        split_view(button("Inside").fill(), text("Page")).shown(shown).el()
+    });
+    touch(&mut h, TouchPhase::Down, pt(2.0, 200.0));
+    for x in [30.0, 60.0, 90.0] {
+        touch(&mut h, TouchPhase::Move, pt(x, 200.0));
+        h.run(0.1);
+    }
+    assert!(h.drawn().iter().any(|d| d.kind == "glass"));
+    h.settle();
+}
+
+#[test]
 fn a_field_that_a_drawer_covers_notices_that_focus_has_left() {
     let mut h = harness(|s, _| {
         let field =
