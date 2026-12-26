@@ -5,11 +5,14 @@
 //! becomes part of the description. Screen readers say it after the name, and again when it
 //! changes under the focus.
 
-use accesskit::{HasPopup, Node, Role, SortDirection, TreeUpdate};
+use std::collections::HashMap;
+
+use accesskit::{HasPopup, Node, NodeId, Role, SortDirection, TreeUpdate};
 
 use crate::words::tr;
 
 pub(crate) fn put_into_words(mut t: TreeUpdate) -> TreeUpdate {
+    name_rows(&mut t);
     for (_, n) in &mut t.nodes {
         if n.role() == Role::AlertDialog {
             // Orca reads all the text in it.
@@ -22,6 +25,35 @@ pub(crate) fn put_into_words(mut t: TreeUpdate) -> TreeUpdate {
         }
     }
     t
+}
+
+/// Names the rows of tables after what is in them. Without that the arrow keys would go from
+/// one nameless row to the next.
+fn name_rows(t: &mut TreeUpdate) {
+    fn words<'a>(all: &HashMap<NodeId, &'a Node>, n: &'a Node, out: &mut Vec<&'a str>) {
+        if n.is_hidden() {
+            return;
+        }
+        match n.label().or(n.value()).filter(|w| !w.is_empty()) {
+            Some(w) => out.push(w),
+            None => n.children().iter().filter_map(|c| all.get(c)).for_each(|c| words(all, c, out)),
+        }
+    }
+    let all: HashMap<_, _> = t.nodes.iter().map(|(id, n)| (*id, n)).collect();
+    let name = |n: &Node| {
+        let nameless = n.role() == Role::Row && n.is_selected().is_some() && n.label().is_none_or(str::is_empty);
+        nameless.then(|| {
+            let mut out = Vec::new();
+            words(&all, n, &mut out);
+            out.join(", ")
+        })
+    };
+    let names: Vec<_> = t.nodes.iter().map(|(_, n)| name(n)).collect();
+    for ((_, n), name) in t.nodes.iter_mut().zip(names) {
+        if let Some(name) = name {
+            n.set_label(name);
+        }
+    }
 }
 
 /// The value, unless it can be told as it is.
@@ -93,6 +125,19 @@ mod tests {
         assert_eq!(said(true, "More", more).0, "Expanded");
         let menu = |_: &(), _: &ViewCx| menu_button("Arrange", menu([menu_item("By name")])).tooltip("In any order");
         assert_eq!(said((), "Arrange", menu).0, "Menu. In any order");
+    }
+
+    #[test]
+    fn rows_of_tables_say_what_is_in_them() {
+        let h = Harness::new(Some(0), |s: &Option<usize>, _| {
+            let name = table_column("Name", |_, i| row((icon(icons::FILE), text(["a.txt", "b.txt"][i]))));
+            let size = table_column("Size", |_, i| text(["1 KB", "2 KB"][i]));
+            table([name, size], 2).selection(Binding::new(*s, |s: &mut Option<usize>, v, _| *s = v)).el()
+        });
+        let rows = put_into_words(h.access_tree()).nodes.into_iter().map(|n| n.1).filter(|n| n.role() == Role::Row);
+        let names: Vec<_> =
+            rows.filter(|n| n.is_selected().is_some()).filter_map(|n| n.label().map(str::to_owned)).collect();
+        assert_eq!(names, ["a.txt, 1 KB", "b.txt, 2 KB"]);
     }
 
     #[test]

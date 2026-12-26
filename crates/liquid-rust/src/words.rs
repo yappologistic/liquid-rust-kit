@@ -83,6 +83,7 @@ pub const BUILT_IN_WORDS: &[&str] = &[
     "Yellow",
     "maximum",
     "minimum",
+    "{first} to {last}",
     "{score} of {most} stars",
 ];
 
