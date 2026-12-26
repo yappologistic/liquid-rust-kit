@@ -157,7 +157,7 @@ impl Theme {
             glass_panel: GlassStyle {
                 blur: 12.0,
                 bezel: 18.0,
-                tint: Color::rgba(0.98, 0.98, 1.0, 0.70),
+                tint: Color::rgba(0.985, 0.985, 0.99, 0.70),
                 shadow: Color::black(0.18),
                 shadow_blur: 26.0,
                 shadow_y: 10.0,
@@ -249,7 +249,7 @@ impl Theme {
             for g in [&mut self.glass, &mut self.glass_panel, &mut self.glass_clear] {
                 g.tint = g.tint.alpha(g.tint.a.max(0.85));
                 // Light on the rim would hide the dark line where everything is light.
-                (g.edge, g.rim) = if dark { (0.45, g.rim.max(1.0)) } else { (0.75, 0.0) };
+                (g.edge, g.rim) = if dark { (-0.75, 0.0) } else { (0.75, 0.0) };
             }
         }
         self

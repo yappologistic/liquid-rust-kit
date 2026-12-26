@@ -111,7 +111,8 @@ pub struct GlassStyle {
     pub adapt: f32,
     /// Brightness of the light catching the rim.
     pub rim: f32,
-    /// Darkness of the hairline that separates light glass from light content.
+    /// Darkness of the hairline that separates light glass from light content. Negative
+    /// values draw a light one, for dark glass on dark content.
     pub edge: f32,
     pub shadow: Color,
     pub shadow_blur: f32,
@@ -129,7 +130,7 @@ impl GlassStyle {
         tint: Color::white(0.56),
         adapt: 0.55,
         rim: 0.95,
-        edge: 0.10,
+        edge: 0.16,
         shadow: Color::black(0.13),
         shadow_blur: 8.0,
         shadow_y: 2.5,
@@ -157,6 +158,8 @@ impl GlassStyle {
     pub fn tinted(mut self, c: Color, amount: f32) -> Self {
         self.tint = c.alpha(amount);
         self.adapt = 0.0;
+        // As much light as on clear glass would make the edge look blurred.
+        self.rim *= 0.6;
         self
     }
     pub fn no_shadow(mut self) -> Self {

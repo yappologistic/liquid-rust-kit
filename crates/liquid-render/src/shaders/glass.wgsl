@@ -176,11 +176,12 @@ fn bend(u: f32) -> f32 {
         let px = g.scale;
         let facing = dot(n, normalize(vec2f(-0.45, -0.9)));
         let lit = 0.16 + 0.84 * pow(abs(facing), 2.2) * select(0.62, 1.0, facing > 0.0);
-        let line = smoothstep(1.7 * px, 0.4 * px, depth) * min(glen * 1.5, 1.0);
+        let line = smoothstep(1.3 * px, 0.3 * px, depth) * min(glen * 1.5, 1.0);
         let sheen = u * u * u * 0.16 * min(glen * 1.5, 1.0);
-        let dark = smoothstep(1.4 * px, 0.0, depth) * G.b.w * (1.0 - lit * 0.6);
-        rgb = mix(rgb, vec3f(0.0), dark);
-        rgb += (vec3f(1.0) - rgb * 0.35) * G.b.z * lit * (line * 0.75 + sheen);
+        let edge = smoothstep(1.4 * px, 0.0, depth) * abs(G.b.w) * (1.0 - lit * 0.6 * min(G.b.z, 1.0));
+        rgb = mix(rgb, vec3f(select(0.0, 1.0, G.b.w < 0.0)), edge);
+        // Mixes with white instead of adding it, which would turn blue glass cyan.
+        rgb = mix(rgb, vec3f(1.0), min(G.b.z * lit * (line * 0.75 + sheen), 1.0));
         rgb = clamp(rgb + noise(in.p) / 255.0, vec3f(0.0), vec3f(1.0));
         out = mix(out, vec4f(rgb * alpha, alpha), inside);
     }
