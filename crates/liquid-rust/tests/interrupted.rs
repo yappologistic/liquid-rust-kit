@@ -744,17 +744,19 @@ fn what_was_half_typed_is_forgotten_when_that_becomes_impossible() {
         let fields = column((time_picker(time).label("Time"), color_panel(color)));
         column((button("Other"), fields.el().disabled(s.off))).el()
     });
-    for (label, typed) in [("Time", "1"), ("Hex code", "ff0")] {
-        let at = h.get(label).rect;
-        h.click(pt(at.x + 14.0, at.center().y));
-        h.type_text(typed);
-        h.state.log.clear();
-        change(&mut h, |s| s.off = true);
-        h.click_label("Other");
-        change(&mut h, |s| s.off = false);
-        h.click(pt(at.x + 14.0, at.center().y));
-        h.click_label("Other");
-        assert_eq!(h.state.log, [""; 0], "{label}");
+    for label in ["Time", "Hex code"] {
+        let mut seen = Vec::new();
+        for typed in ["", "1"] {
+            let at = h.get(label).rect;
+            h.click(pt(at.x + 14.0, at.center().y));
+            h.type_text(typed);
+            change(&mut h, |s| s.off = true);
+            h.click_label("Other");
+            change(&mut h, |s| s.off = false);
+            h.settle();
+            seen.push(format!("{:?}", h.drawn()));
+        }
+        assert!(seen[0] == seen[1], "{label}");
     }
 }
 
@@ -772,7 +774,7 @@ fn a_disabled_list_notices_that_focus_has_left() {
     h.settle();
     assert_ne!(row(&h), rest);
     change(&mut h, |s| s.off = true);
-    h.click_label("Other");
+    h.key(NamedKey::Tab);
     h.settle();
     let before = row(&h);
     change(&mut h, |_| {});
