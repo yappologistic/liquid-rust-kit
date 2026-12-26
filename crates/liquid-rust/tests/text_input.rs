@@ -967,3 +967,34 @@ fn text_may_change_while_it_is_being_selected() {
         assert!(h.state.text.contains('!'), "change {i}: {:?}", h.state.text);
     }
 }
+
+/// A file without line breaks must neither freeze the window nor behave differently.
+#[test]
+fn a_line_of_a_megabyte_can_be_edited() {
+    for word in ["The quick brown fox. ", "abcdefg", "長い文章"] {
+        let mut h = editor("");
+        focus(&mut h);
+        h.set_clipboard(&word.repeat((1 << 20) / word.len()));
+        h.shortcut("cmd+v");
+        let long = h.state.text.len();
+        assert!(long > 1_000_000 && !h.state.text.contains('\n'));
+        let t = std::time::Instant::now();
+        for _ in 0..10 {
+            h.type_text("x");
+            h.key(NamedKey::ArrowUp);
+            h.key(NamedKey::ArrowDown);
+            h.frame();
+        }
+        h.shortcut("cmd+a");
+        h.frame();
+        let taken = t.elapsed().as_secs_f64();
+        println!("{word:?}: {:.1} ms per key and frame", taken / 40.0 * 1e3);
+        assert!(taken < 3.0, "{taken}");
+        assert_eq!(h.state.text.len(), long + 10);
+        assert_eq!(selected(&mut h).len(), long + 10);
+        // The whole line is still one paragraph.
+        h.key(NamedKey::ArrowLeft);
+        h.key(NamedKey::Enter);
+        assert!(h.state.text.starts_with('\n') && h.state.text.matches('\n').count() == 1);
+    }
+}

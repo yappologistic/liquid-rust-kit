@@ -487,7 +487,7 @@ impl EditState {
 
     fn target(&mut self, sys: &mut TextSystem, m: Motion) -> Caret {
         let (d, c) = (&mut self.doc, self.caret);
-        let para = d.para_range(d.para_at(c.at));
+        let para = d.whole_para(c.at);
         match m {
             Motion::Left | Motion::Right => d.step(sys, c, m == Motion::Right),
             Motion::WordLeft | Motion::WordRight => {
@@ -598,12 +598,10 @@ impl EditState {
     /// Indents or outdents all paragraphs the selection touches.
     fn shift_lines(&mut self, indent: &str, out: bool, now: f64) -> bool {
         let sel = self.selection();
-        let (a, b) = (self.doc.para_at(sel.start), self.doc.para_at(sel.end));
-        let range = self.doc.para_range(a).start..self.doc.para_range(b).end;
+        let range = self.doc.whole_para(sel.start).start..self.doc.whole_para(sel.end).end;
+        let old = &self.doc.text()[range.clone()];
         let mut new = String::new();
-        for i in a..=b {
-            let line = &self.doc.text()[self.doc.full_para_range(i)];
-            let line = &line[..line.len().min(range.end - self.doc.para_range(i).start)];
+        for line in old.split_inclusive('\n') {
             if out {
                 let spaces = line.bytes().take(indent.len().max(1)).take_while(|b| *b == b' ').count();
                 new.push_str(line.strip_prefix('\t').unwrap_or(&line[spaces..]));
@@ -614,7 +612,7 @@ impl EditState {
                 new.push_str(line);
             }
         }
-        let (start, single, grown) = (range.start, a == b, new.len() as isize - range.len() as isize);
+        let (start, single, grown) = (range.start, !old.contains('\n'), new.len() as isize - range.len() as isize);
         if !self.replace(range, &new, Kind::Single, now) {
             return false;
         }
@@ -1164,7 +1162,7 @@ impl EditState {
         if k.is(NamedKey::Enter) {
             if o.multiline && edit && bare {
                 cx.stop();
-                let line = self.doc.para_range(self.doc.para_at(self.selection().start));
+                let line = self.doc.whole_para(self.selection().start);
                 let line = &self.doc.text()[line.start..self.selection().start];
                 let lead = line.len() - line.trim_start_matches([' ', '\t']).len();
                 let new = format!("\n{}", if o.indent.is_some() { &line[..lead] } else { "" });
@@ -1596,11 +1594,14 @@ impl EditState {
         let mut count = shown.len();
         let mut parts = std::collections::VecDeque::from([(middle, own, shown)]);
         let (mut lo, mut hi) = (middle, middle + 1);
-        while count < MOST_RUNS && (lo > first || hi < end) {
+        'around: while lo > first || hi < end {
             for i in [(hi < end).then_some(hi), (lo > first).then(|| lo - 1)].into_iter().flatten() {
                 let runs = d.runs(sys, i, o.secure);
                 let all = 0..runs.len();
                 count += all.len();
+                if count > MOST_RUNS {
+                    break 'around;
+                }
                 if i >= hi {
                     parts.push_back((i, runs, all));
                     hi += 1;
@@ -1616,7 +1617,7 @@ impl EditState {
     /// Paragraph, run and character of a place in the text. Places outside of `parts` are
     /// moved to the nearest end, unless nobody is using the text.
     fn run_of(&self, parts: &[Part], c: Caret) -> Option<(usize, usize, usize)> {
-        let i = self.doc.para_at(c.at);
+        let i = self.doc.para_of(c);
         let k = self.doc.to_layout(i, c.at);
         let (first, last) = (parts.first()?, parts.last()?);
         let end = |r: &Run| r.stops.last().copied().unwrap_or(0);
