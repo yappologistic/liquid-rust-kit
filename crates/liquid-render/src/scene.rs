@@ -350,10 +350,65 @@ const DIRECTIONAL: &[&str] = &[
     "user-round-arrow-left", "volume", "volume-1", "volume-2", "volume-off", "volume-x",
 ];
 
+/// A rounded rectangle that limits drawing.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Clip {
+pub(crate) struct Round {
     pub rect: Rect,
     pub radius: f32,
+}
+impl Round {
+    pub const NONE: Round = Round { rect: Rect::ZERO, radius: 0.0 };
+    /// Whether all of `r` is inside, clear of the corners.
+    pub fn holds(&self, r: &Rect) -> bool {
+        // Corners start to bend before the radius does, and a circle inscribed in a square
+        // leaves out less than 0.3 of its radius at each corner.
+        let k = self.radius;
+        self.rect.contains_rect(r)
+            && (k <= 0.0
+                || self.rect.expand_xy(-1.28 * k, 0.0).contains_rect(r)
+                || self.rect.expand_xy(0.0, -1.28 * k).contains_rect(r)
+                || self.rect.expand(-0.3 * k).contains_rect(r))
+    }
+}
+/// The part of the window that may be drawn to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Clip {
+    /// What all areas around have in common, without their corners.
+    pub rect: Rect,
+    /// Those whose corners matter in there, from the outside in. The rest are `Round::NONE`.
+    pub rounds: [Round; Clip::LEVELS],
+}
+impl Clip {
+    pub const LEVELS: usize = 3;
+    pub fn new(rect: Rect) -> Self {
+        Clip { rect, rounds: [Round::NONE; Clip::LEVELS] }
+    }
+    pub fn rounds(&self) -> impl Iterator<Item = &Round> {
+        self.rounds.iter().take_while(|r| r.radius > 0.0)
+    }
+    /// What is left of it inside of `new`.
+    fn within(&self, new: Round) -> Self {
+        let mut c = Clip::new(self.rect.intersect(&new.rect));
+        let mut n = 0;
+        for r in self.rounds().copied().chain([new]).filter(|r| r.radius > 0.0 && !r.holds(&c.rect)) {
+            // Of two that fill the same place, the rounder one counts.
+            if let Some(same) = c.rounds[..n].iter_mut().find(|o| o.rect == r.rect) {
+                same.radius = same.radius.max(r.radius);
+                continue;
+            }
+            if n == Clip::LEVELS {
+                c.rounds.rotate_left(1);
+                n -= 1;
+            }
+            c.rounds[n] = r;
+            n += 1;
+        }
+        c
+    }
+    /// Whether all of `r` can be seen.
+    pub fn holds(&self, r: &Rect) -> bool {
+        self.rect.contains_rect(r) && self.rounds().all(|o| o.holds(r))
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -571,23 +626,13 @@ impl Scene {
     }
 
     /// Limits drawing to a rounded rectangle until the matching [`Scene::pop_clip`].
-    /// Nested clips intersect; only the innermost keeps its rounding.
+    /// Nested clips intersect. Each keeps its rounding, up to three whose corners can be seen
+    /// at the same place.
     pub fn push_clip(&mut self, r: Rect, radius: f32) {
         let t = self.t();
-        let r = t.r(self.mr(r));
-        let c = match self.clips.last() {
-            // An area that fills its rounded container keeps the container's corners.
-            Some(p) if p.rect.contains_rect(&r) && r.contains_rect(&p.rect) => {
-                Clip { rect: r, radius: p.radius.max(radius * t.scale) }
-            }
-            Some(p) if p.rect.contains_rect(&r) => Clip { rect: r, radius: radius * t.scale },
-            Some(p) if r.contains_rect(&p.rect) => *p,
-            Some(p) => {
-                Clip { rect: p.rect.intersect(&r), radius: if radius > 0.0 { radius * t.scale } else { p.radius } }
-            }
-            None => Clip { rect: r, radius: radius * t.scale },
-        };
-        self.clips.push(c);
+        let new = Round { rect: t.r(self.mr(r)), radius: radius * t.scale };
+        let all = Clip::new(new.rect);
+        self.clips.push(self.clips.last().unwrap_or(&all).within(new));
     }
     pub fn pop_clip(&mut self) {
         self.clips.pop();
@@ -831,11 +876,28 @@ mod tests {
     fn an_area_that_fills_a_rounded_clip_keeps_its_corners() {
         let mut s = Scene::new();
         let r = rect(0.0, 0.0, 100.0, 80.0);
+        let rounds = |s: &Scene| s.clips.last().unwrap().rounds().map(|r| r.radius).collect::<Vec<_>>();
         s.push_clip(r, 14.0);
         s.push_clip(r, 0.0);
-        assert_eq!(s.clips.last().unwrap().radius, 14.0);
+        assert_eq!(rounds(&s), [14.0]);
+        s.push_clip(r, 20.0);
+        assert_eq!(rounds(&s), [20.0], "there is only one edge");
         s.push_clip(rect(20.0, 20.0, 10.0, 10.0), 0.0);
-        assert_eq!(s.clips.last().unwrap().radius, 0.0);
+        assert!(rounds(&s).is_empty(), "nowhere near the corners");
+    }
+
+    #[test]
+    fn nested_clips_keep_all_corners_that_matter() {
+        let mut s = Scene::new();
+        s.push_clip(rect(0.0, 0.0, 100.0, 100.0), 20.0);
+        s.push_clip(rect(0.0, 50.0, 60.0, 100.0), 30.0);
+        let c = *s.clips.last().unwrap();
+        assert_eq!(c.rect, rect(0.0, 50.0, 60.0, 50.0));
+        assert_eq!(c.rounds().map(|r| (r.rect.h, r.radius)).collect::<Vec<_>>(), [(100.0, 20.0), (100.0, 30.0)]);
+        for i in 0..4 {
+            s.push_clip(rect(0.0, 50.0 + i as f32, 60.0, 100.0), 25.0);
+        }
+        assert_eq!(s.clips.last().unwrap().rounds().count(), Clip::LEVELS);
     }
 
     #[test]

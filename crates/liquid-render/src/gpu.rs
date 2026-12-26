@@ -17,7 +17,7 @@ use crate::atlas::{Atlas, AtlasFull, Coords, Entry, GlyphKey};
 use crate::frame::{
     Backdrop, Frame, FrameStats, GlassData, GlassQuad, Item, Kind, Op, PaintData, Quad, Region, ShapeData, Solid,
 };
-use crate::scene::{Clip, ImageData, Prim, PrimKind};
+use crate::scene::{Clip, ImageData, Prim, PrimKind, Round};
 use crate::{Color, Corners, Edge, Gradient, GradientKind, Image, Paint, Point, Rect, Scene, pt, rect};
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -356,8 +356,10 @@ impl Pipes {
         let layout = |label, entries: &[wgpu::BindGroupLayoutEntry]| {
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some(label), entries })
         };
-        let quad_layout =
-            layout("quad", &[buf_entry(0, false), buf_entry(1, true), tex_entry(2), tex_entry(3), samp_entry(4)]);
+        let quad_layout = layout(
+            "quad",
+            &[buf_entry(0, false), buf_entry(1, true), tex_entry(2), tex_entry(3), samp_entry(4), buf_entry(5, true)],
+        );
         let image_layout = layout("image", &[tex_entry(0)]);
         let glass_layout = layout(
             "glass",
@@ -366,7 +368,7 @@ impl Pipes {
         let blur_layout = layout("blur", &[buf_entry(0, false), tex_entry(1), samp_entry(2)]);
         let blit_layout = layout("blit", &[tex_entry(0)]);
 
-        let common = include_str!("shaders/common.wgsl");
+        let common = concat!(include_str!("shaders/round.wgsl"), include_str!("shaders/common.wgsl"));
         let shader = |label, src: String| {
             device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some(label),
@@ -855,7 +857,7 @@ impl Renderer {
         );
         use wgpu::BindingResource as R;
         let pipes = gpu.pipes();
-        if new_paints || self.quad_bind.as_ref().is_none_or(|b| b.1 != self.atlas.generation) {
+        if new_paints || new_shapes || self.quad_bind.as_ref().is_none_or(|b| b.1 != self.atlas.generation) {
             let bind = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("quad"),
                 layout: &pipes.quad_layout,
@@ -865,6 +867,7 @@ impl Renderer {
                     entry(2, R::TextureView(&self.atlas.mask.view)),
                     entry(3, R::TextureView(&self.atlas.color.view)),
                     entry(4, R::Sampler(&self.sampler)),
+                    entry(5, self.shapes.buffer.as_entire_binding()),
                 ],
             });
             self.quad_bind = Some((bind, self.atlas.generation));
@@ -1079,7 +1082,8 @@ impl Renderer {
                 continue;
             }
             let start = self.frame.quads.len();
-            self.push_prim(p, clip, k)?;
+            self.push_prim(p, clip.rect, k)?;
+            self.round_clip(start, &clip);
             let quads = &self.frame.quads[start..];
             let bounds = quads.iter().fold(Rect::ZERO, |a, q| a.union(&unarr(q.bounds))).intersect(&clip.rect);
             if bounds.is_empty() {
@@ -1099,6 +1103,18 @@ impl Renderer {
             self.frame.items.push(Item { kind, bounds, visible: bounds, solid, backdrop: None });
         }
         Ok(())
+    }
+
+    /// Clips the quads from `start` on to rounded corners. Most are nowhere near one, and
+    /// the shader has less to do for those.
+    fn round_clip(&mut self, start: usize, clip: &Clip) {
+        if clip.rounds().next().is_none() {
+            return;
+        }
+        let f = &mut self.frame;
+        let near = |q: &Quad| !clip.holds(&unarr(q.bounds).intersect(&clip.rect));
+        let radius = if f.quads[start..].iter().any(near) { radius(f, clip) } else { 0.0 };
+        f.quads[start..].iter_mut().filter(|q| near(q)).for_each(|q| q.misc[1] = radius);
     }
 
     fn push_glass(&mut self, p: &Prim, clip: Clip, k: f32, window: Rect, clear: [f32; 4]) {
@@ -1178,14 +1194,15 @@ impl Renderer {
         }
         let i = f.glasses.len() as u32;
         f.glasses.push(data);
-        let misc = [clip.radius, i as f32, 0.0, 0.0];
+        let round = if clip.holds(&bounds.intersect(&clip.rect)) { 0.0 } else { radius(f, &clip) };
+        let misc = [round, i as f32, 0.0, 0.0];
         f.glass_quads.push(GlassQuad { bounds: arr(bounds), clip: ltrb(clip.rect), misc });
         let visible = px(body).intersect(&clip.rect);
         f.items.push(Item { kind: Kind::Glass(i), bounds, visible, solid: None, backdrop });
     }
 
-    fn push_prim(&mut self, p: &Prim, clip: Clip, k: f32) -> Result<(), AtlasFull> {
-        let base = Quad { clip: ltrb(clip.rect), misc: [0.0, clip.radius, p.opacity, -1.0], ..Zeroable::zeroed() };
+    fn push_prim(&mut self, p: &Prim, clip: Rect, k: f32) -> Result<(), AtlasFull> {
+        let base = Quad { clip: ltrb(clip), misc: [0.0, 0.0, p.opacity, -1.0], ..Zeroable::zeroed() };
         let shaped = |r: Rect, radii: Corners| {
             let r = rect(r.x * k, r.y * k, r.w * k, r.h * k);
             let c = r.center();
@@ -1273,7 +1290,7 @@ impl Renderer {
                 }
             }
             PrimKind::Text { layout, origin, rest, scale, color } => {
-                self.push_text(base, layout.parley(), (*origin, *rest), *scale, *color, k, clip.rect)?
+                self.push_text(base, layout.parley(), (*origin, *rest), *scale, *color, k, clip)?
             }
             PrimKind::Glass(_) | PrimKind::EdgeBlur { .. } => {}
         }
@@ -1543,16 +1560,23 @@ fn ltrb(r: Rect) -> [f32; 4] {
     [r.x, r.y, r.right(), r.bottom()]
 }
 fn clip_px(c: Option<Clip>, window: Rect, k: f32) -> Clip {
-    match c {
-        None => Clip { rect: window, radius: 0.0 },
-        Some(c) => {
-            // Whole pixels keep the edges of scrolling areas crisp.
-            let p = |v: f32| (v * k).round();
-            let r = Rect::from_points(pt(p(c.rect.x), p(c.rect.y)), pt(p(c.rect.right()), p(c.rect.bottom())));
-            // A rounded clip must keep its full shape to stay round.
-            let rect = if c.radius > 0.0 { r } else { r.intersect(&window) };
-            Clip { rect, radius: c.radius * k }
-        }
+    let Some(c) = c else { return Clip::new(window) };
+    // Whole pixels keep the edges of scrolling areas crisp.
+    let p = |v: f32| (v * k).round();
+    let px = |r: Rect| Rect::from_points(pt(p(r.x), p(r.y)), pt(p(r.right()), p(r.bottom())));
+    Clip {
+        rect: px(c.rect).intersect(&window),
+        // These keep their full shape to stay round.
+        rounds: c.rounds.map(|r| Round { rect: px(r.rect), radius: r.radius * k }),
+    }
+}
+/// What tells the shader about the corners of `clip`, as described at [`Quad`].
+fn radius(f: &mut Frame, clip: &Clip) -> f32 {
+    let mut rounds = clip.rounds();
+    match (rounds.next(), rounds.next()) {
+        (None, _) => 0.0,
+        (Some(r), None) if r.rect == clip.rect => r.radius,
+        _ => f.add_clip(clip),
     }
 }
 
@@ -1608,9 +1632,9 @@ mod tests {
         let r = rect(rng(500.0) - 50.0, rng(400.0) - 50.0, 10.0 + rng(200.0), 10.0 + rng(150.0));
         let color = Color::rgba(rng(1.0), rng(1.0), rng(1.0), if rng(2.0) < 1.0 { 1.0 } else { rng(1.0) });
         let radius = if rng(2.0) < 1.0 { 0.0 } else { rng(40.0) };
-        let clipped = rng(5.0) < 1.0;
-        if clipped {
-            s.push_clip(rect(rng(300.0), rng(200.0), rng(300.0), rng(300.0)), rng(30.0));
+        let clips = (rng(8.0) as usize).saturating_sub(5);
+        for _ in 0..clips {
+            s.push_clip(rect(rng(200.0), rng(100.0), 100.0 + rng(300.0), 100.0 + rng(300.0)), rng(60.0));
         }
         match rng(12.0) as u32 {
             0 | 1 => s.fill(r, radius, color),
@@ -1626,7 +1650,7 @@ mod tests {
                 s.glass(Glass::new(r, radius, style));
             }
         }
-        if clipped {
+        for _ in 0..clips {
             s.pop_clip();
         }
         s
@@ -1678,6 +1702,47 @@ mod tests {
     }
 
     #[test]
+    fn everything_stays_inside_all_the_rounded_clips_around_it() {
+        let mut r = Renderer::new(&Gpu::headless().unwrap());
+        let image = Image::from_rgba(1, 1, vec![0, 0, 0, 255]).unwrap();
+        let style = crate::TextStyle::new(60.0, 900.0);
+        let text = crate::TextSystem::new().layout("MMMMMMM\nMMMMMMM\nMMMMMMM", &style, Default::default());
+        // The inner area reaches out of the outer one at the top and the left.
+        let (outer, inner) = (rect(20.0, 20.0, 160.0, 160.0), rect(-20.0, 10.0, 180.0, 150.0));
+        let all = rect(-50.0, -50.0, 300.0, 300.0);
+        let mut dark = GlassStyle::DARK;
+        dark.tint = Color::BLACK;
+        type Draw<'a> = &'a dyn Fn(&mut Scene);
+        let kinds: [(&str, Draw); 5] = [
+            ("fill", &|s| s.fill(all, 0.0, Color::BLACK)),
+            ("gradient", &|s| s.fill(all, 0.0, Gradient::vertical(&[Color::BLACK, Color::BLACK]))),
+            ("image", &|s| s.image(&image, all, 0.0, crate::ContentMode::Fill)),
+            ("glass", &|s| s.glass(Glass::new(all, 0.0, dark))),
+            ("text", &|s| s.text(&text, pt(-10.0, -10.0), Color::BLACK)),
+        ];
+        for k in [1.0, 1.5] {
+            let side = (200.0 * k) as u32;
+            let mut draw = |f: Draw, clips: &[(Rect, f32)]| {
+                let mut s = Scene::new();
+                clips.iter().for_each(|c| s.push_clip(c.0, c.1));
+                f(&mut s);
+                r.render_to_image(&s, side, side, k, Color::WHITE).unwrap()
+            };
+            for (name, f) in kinds {
+                let both = draw(f, &[(outer, 40.0), (inner, 30.0)]);
+                let alone = [draw(f, &[(outer, 40.0)]), draw(f, &[(inner, 30.0)])];
+                for (x, y) in (0..side).flat_map(|y| (0..side).map(move |x| (x, y))) {
+                    let want = alone[0].get(x, y)[0].max(alone[1].get(x, y)[0]);
+                    let got = both.get(x, y)[0];
+                    // Edges that cross are a little darker or lighter at the crossing.
+                    let edges = alone.iter().all(|a| !matches!(a.get(x, y)[0], 0..5 | 251..));
+                    assert!(got.abs_diff(want) < if edges { 130 } else { 5 }, "{name} at {x} {y}: {got}, not {want}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn images_that_are_too_large_are_an_error() {
         let gpu = Gpu::headless().unwrap();
         let mut r = Renderer::new(&gpu);
@@ -1690,6 +1755,7 @@ mod tests {
     #[test]
     fn shaders_have_no_names_that_begin_with_gl() {
         for source in [
+            include_str!("shaders/round.wgsl"),
             include_str!("shaders/common.wgsl"),
             include_str!("shaders/quad.wgsl"),
             include_str!("shaders/glass.wgsl"),

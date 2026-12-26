@@ -8,6 +8,7 @@ struct Paint {
 @group(0) @binding(2) var atlas_mask: texture_2d<f32>;
 @group(0) @binding(3) var atlas_color: texture_2d<f32>;
 @group(0) @binding(4) var samp: sampler;
+@group(0) @binding(5) var<storage, read> shapes: array<Shape>;
 @group(1) @binding(0) var image: texture_2d<f32>;
 
 struct In {

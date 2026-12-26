@@ -7,7 +7,7 @@ use std::ops::Range;
 
 use bytemuck::{Pod, Zeroable};
 
-use crate::scene::Clip;
+use crate::scene::{Clip, Round};
 use crate::{Rect, Size, pt, rect};
 
 #[repr(C)]
@@ -20,7 +20,9 @@ pub(crate) struct Quad {
     pub params: [f32; 4],
     pub uv: [f32; 4],
     pub clip: [f32; 4],
-    /// Kind, clip radius, opacity, index of the gradient or -1.
+    /// Kind, clip radius, opacity, index of the gradient or -1. If several rounded clips
+    /// apply, or one that is cut off, the radius is negative and says where they are:
+    /// `-1 - i` for `Frame::shapes[i]` and those after it.
     pub misc: [f32; 4],
 }
 #[repr(C)]
@@ -36,7 +38,7 @@ pub(crate) struct PaintData {
 pub(crate) struct GlassQuad {
     pub bounds: [f32; 4],
     pub clip: [f32; 4],
-    /// Clip radius, index of the glass.
+    /// Clip radius as in [`Quad`], index of the glass.
     pub misc: [f32; 4],
 }
 #[repr(C)]
@@ -53,6 +55,8 @@ pub(crate) struct GlassData {
     pub f: [f32; 4],
     pub flat: [f32; 4],
 }
+/// Part of a body of glass, or a rounded clip. For the latter, `r` is the radius and how many
+/// belong together.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub(crate) struct ShapeData {
@@ -87,16 +91,7 @@ pub(crate) struct Solid {
 impl Solid {
     /// Whether nothing beneath can be seen anywhere in `r`.
     fn covers(&self, r: &Rect) -> bool {
-        let inside = |outer: &Rect, radius: f32| {
-            // Corners start to bend before the radius does, and a circle inscribed in a
-            // square leaves out less than 0.3 of its radius at each corner.
-            outer.contains_rect(r)
-                && (radius <= 0.0
-                    || outer.expand_xy(-1.28 * radius, 0.0).contains_rect(r)
-                    || outer.expand_xy(0.0, -1.28 * radius).contains_rect(r)
-                    || outer.expand(-0.3 * radius).contains_rect(r))
-        };
-        inside(&self.rect, self.radius) && inside(&self.clip.rect, self.clip.radius)
+        Round { rect: self.rect, radius: self.radius }.holds(r) && self.clip.holds(r)
     }
 }
 
@@ -227,6 +222,24 @@ impl Frame {
         Some(color.map(|v| (v * 255.0).round() / 255.0))
     }
 
+    /// Adds a list of rounded clips and returns what stands for it in place of a radius.
+    pub fn add_clip(&mut self, c: &Clip) -> f32 {
+        let (first, n) = (self.shapes.len(), c.rounds().count());
+        self.shapes.extend(c.rounds().map(|r| {
+            let at = r.rect.center();
+            ShapeData { c: [at.x, at.y, r.rect.w / 2.0, r.rect.h / 2.0], r: [r.radius, n as f32, 0.0, 0.0] }
+        }));
+        -1.0 - first as f32
+    }
+    /// The list that `radius` stands for, if it does.
+    fn clip(&self, radius: f32) -> &[ShapeData] {
+        if radius >= 0.0 {
+            return &[];
+        }
+        let first = (-1.0 - radius) as usize;
+        &self.shapes[first..first + self.shapes[first].r[1] as usize]
+    }
+
     fn same(&self, a: &Item, old: &Frame, b: &Item) -> bool {
         // By their bits, since nothing that depends on them can differ then.
         fn eq<T: Pod>(a: &[T], b: &[T]) -> bool {
@@ -239,15 +252,21 @@ impl Frame {
             (Kind::Quads { range: r, image: i }, Kind::Quads { range: s, image: j }) => {
                 let (r, s) = (r.start as usize..r.end as usize, s.start as usize..s.end as usize);
                 let (q, p) = (&self.quads[r], &old.quads[s]);
-                if q[0].misc[3] < 0.0 || p[0].misc[3] < 0.0 {
-                    return i == j && eq(q, p);
+                if i != j || q.len() != p.len() {
+                    return false;
                 }
-                // The same gradient may be at another place in the list.
-                let paint = |f: &Frame, q: &Quad| f.paints[q.misc[3] as usize];
-                let unpainted = |q: &Quad| Quad { misc: [q.misc[0], q.misc[1], q.misc[2], 0.0], ..*q };
-                eq(&[paint(self, &q[0])], &[paint(old, &p[0])])
-                    && q.len() == p.len()
-                    && q.iter().zip(p).all(|(q, p)| eq(&[unpainted(q)], &[unpainted(p)]))
+                // The same gradient or clip may be at another place in the list.
+                let paint = |f: &Frame, q: &Quad| (q.misc[3] >= 0.0).then(|| f.paints[q.misc[3] as usize]);
+                let clip = |f: &Frame, qs: &[Quad]| f.clip(qs.iter().map(|q| q.misc[1]).fold(0.0, f32::min)).to_vec();
+                let placed = |q: &Quad| q.misc[1] < 0.0 || q.misc[3] >= 0.0;
+                if !q.iter().any(placed) || !p.iter().any(placed) {
+                    return eq(q, p);
+                }
+                let bare =
+                    |q: &Quad| Quad { misc: [q.misc[0], q.misc[1].max(-1.0), q.misc[2], q.misc[3].min(0.0)], ..*q };
+                eq(paint(self, &q[0]).as_slice(), paint(old, &p[0]).as_slice())
+                    && eq(&clip(self, q), &clip(old, p))
+                    && q.iter().zip(p).all(|(q, p)| eq(&[bare(q)], &[bare(p)]))
             }
             (Kind::Glass(i), Kind::Glass(j)) => {
                 let (i, j) = (*i as usize, *j as usize);
@@ -256,10 +275,14 @@ impl Frame {
                 let placed = |f: &Frame, i: usize| {
                     let (q, g) = (f.glass_quads[i], f.glasses[i]);
                     let g = GlassData { e: [0, g.e[1], g.e[2], g.e[3]], ..g };
-                    (GlassQuad { misc: [q.misc[0], 0.0, 0.0, 0.0], ..q }, g)
+                    (GlassQuad { misc: [q.misc[0].max(-1.0), 0.0, 0.0, 0.0], ..q }, g)
                 };
+                let clip = |f: &Frame, i: usize| f.clip(f.glass_quads[i].misc[0]).to_vec();
                 let ((q, g), (p, h)) = (placed(self, i), placed(old, j));
-                eq(&[q], &[p]) && eq(&[g], &[h]) && eq(&self.shapes[shapes(self, i)], &old.shapes[shapes(old, j)])
+                eq(&[q], &[p])
+                    && eq(&[g], &[h])
+                    && eq(&clip(self, i), &clip(old, j))
+                    && eq(&self.shapes[shapes(self, i)], &old.shapes[shapes(old, j)])
             }
             _ => false,
         }

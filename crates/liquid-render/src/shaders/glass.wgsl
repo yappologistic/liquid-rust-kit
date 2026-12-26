@@ -9,10 +9,6 @@ struct Glass {
     f: vec4f, // edge blur rectangle
     plain: vec4f, // the colour behind it, if there is only one and the lod is negative
 }
-struct Shape {
-    c: vec4f, // centre, half size
-    r: vec4f,
-}
 @group(0) @binding(1) var<storage, read> glasses: array<Glass>;
 @group(0) @binding(2) var<storage, read> shapes: array<Shape>;
 @group(0) @binding(3) var samp: sampler;
