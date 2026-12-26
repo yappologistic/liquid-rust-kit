@@ -67,7 +67,7 @@ pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
         let pick = change(move |s| s.appearance = Some(a));
         let name = if a == Appearance::Dark { "Dark look" } else { "Light look" };
         let look = miniature(&cx.theme.with_appearance(a)).clip(12.0).border(1.0, k.separator, 12.0);
-        look.padding(4.0).border(2.0, ring, 16.0).on_tap(pick).access_label(name)
+        look.padding(4.0).border(2.0, ring, 16.0).access_label(name).on_tap(pick)
     });
     cards(vec![
         card(
