@@ -76,6 +76,10 @@ impl Desktop {
         self.button(b, true);
         self.button(b, false);
     }
+    /// Whether nothing but the app gets the input.
+    pub fn is_free(&self) -> bool {
+        true
+    }
     /// Longer than the pause within a double click.
     pub fn pause_between_clicks(&self) {
         std::thread::sleep(Duration::from_millis(600));
@@ -125,6 +129,7 @@ impl Desktop {
             Key::AltGr => VK_RMENU,
             Key::Meta => VK_LWIN,
             Key::Escape => VK_ESCAPE,
+            Key::F4 => VK_F4,
         };
         self.virtual_key(key, down);
         self.held.retain(|h| *h != k);
@@ -250,12 +255,6 @@ impl Desktop {
             ShowWindowAsync(window, SW_RESTORE);
             SetForegroundWindow(window);
         }
-    }
-    pub fn close_by_keyboard(&mut self) {
-        self.key(Key::Alt, true);
-        self.virtual_key(VK_F4, true);
-        self.virtual_key(VK_F4, false);
-        self.key(Key::Alt, false);
     }
     /// Whether windows have menus of the system.
     pub fn has_menus(&self) -> bool {

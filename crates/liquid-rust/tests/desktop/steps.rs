@@ -84,15 +84,19 @@ impl Test {
     /// Where on the screen a part of the main window is that the app has told about. `x` and `y`
     /// go from 0 to 1.
     fn place(&mut self, name: &str, x: f64, y: f64) -> Result<(f64, f64)> {
-        let s = self.window("the window to be there", |s| !s.minimized)?;
+        until("the window manager to let go of the pointer", || self.desk.is_free().then_some(()))?;
         self.app.draw()?;
+        let s = self.window("the window to be there", |s| !s.minimized)?;
         let [left, top, w, h] = self.app.numbers(name)?;
         Ok((s.x + (left + w * x) * s.scale, s.y + (top + h * y) * s.scale))
     }
     fn point_at(&mut self, name: &str, x: f64, y: f64) -> Result {
         let at = self.place(name, x, y)?;
+        // A window that moved under the pointer may have left it where it should go now, and
+        // then winit says nothing.
+        self.desk.point_at(at.0 - 1.0, at.1);
         self.desk.point_at(at.0, at.1);
-        Ok(())
+        self.app.wait("pointer", name)
     }
     fn click(&mut self, name: &str) -> Result {
         self.point_at(name, 0.5, 0.5)?;
@@ -106,7 +110,7 @@ impl Test {
         self.desk.click(Primary);
     }
     /// Moves the pointer in steps while the button is held, as a hand does.
-    fn drag(&mut self, from: (f64, f64), to: (f64, f64)) -> Result {
+    fn press_and_move(&mut self, from: (f64, f64), to: (f64, f64)) -> Result {
         self.desk.point_at(from.0, from.1);
         self.desk.button(Primary, true);
         self.app.catch_up()?;
@@ -115,8 +119,45 @@ impl Test {
             self.desk.point_at(from.0 + (to.0 - from.0) * along, from.1 + (to.1 - from.1) * along);
             std::thread::sleep(Duration::from_millis(16));
         }
+        Ok(())
+    }
+    fn drag(&mut self, from: (f64, f64), to: (f64, f64)) -> Result {
+        self.press_and_move(from, to)?;
         self.desk.button(Primary, false);
         Ok(())
+    }
+    /// Drags a window or its edge until `f` is true, and returns how the window is then.
+    fn drag_window(&mut self, from: (f64, f64), by: (f64, f64), what: &str, f: impl Fn(&Seen) -> bool) -> Result<Seen> {
+        let along = |part: f64| (from.0 + by.0 * part, from.1 + by.1 * part);
+        if !cfg!(target_os = "linux") {
+            self.press_and_move(from, along(1.0))?;
+        } else {
+            let place = |s: Seen| (s.x, s.y, s.w, s.h);
+            let before = self.look(TITLE).map(place);
+            self.desk.point_at(from.0, from.1);
+            self.desk.button(Primary, true);
+            self.app.catch_up()?;
+            // Window managers count from where the pointer is when they begin, which may be late.
+            // They also leave out steps while the app is slow. So the hand is never quite still,
+            // and goes on once the window follows.
+            let mut at = 0.1;
+            until("the window to follow the pointer", || {
+                at = 0.3 - at;
+                self.desk.point_at(along(at).0, along(at).1);
+                (self.look(TITLE).map(place) != before).then_some(())
+            })?;
+            let mut last = None;
+            let r = until(what, || {
+                at = if at < 1.0 { at + 0.1 } else { 0.98 };
+                self.desk.point_at(along(at).0, along(at).1);
+                last = self.look(TITLE);
+                last.filter(&f)
+            });
+            r.map_err(|e| format!("{e}, but it is {last:?}"))?;
+        }
+        self.desk.button(Primary, false);
+        self.settle()?;
+        self.window(what, f)
     }
     /// Clicks a button and waits until the app has counted that.
     fn click_works(&mut self) -> Result {
@@ -157,11 +198,11 @@ impl Test {
         self.app.numbers::<4>("probe")?;
         let s = self.window("the window to become active", |s| s.active)?;
         self.app.wait("active", "true")?;
-        let [w, h] = self.app.numbers("size")?;
+        // It is less for a moment if the desktop starts to blend windows only now.
+        self.app.wait("size", "720 480")?;
+        let s = self.window("the window to have its size", |n| (n.w, n.h) == (720.0 * s.scale, 480.0 * s.scale))?;
         let [scale] = self.app.numbers("scale")?;
-        println!("        {w} by {h}, scaled by {scale}, at {}, {}", s.x, s.y);
-        expect((w, h) == (720.0, 480.0), || format!("it should be 720 by 480, but is {w} by {h}"))?;
-        expect((s.w, s.h) == (w * s.scale, h * s.scale), || format!("the system says {s:?}"))?;
+        println!("        720 by 480, scaled by {scale}, at {}, {}", s.x, s.y);
         expect(MAC || s.scale == scale, || format!("the system scales by {}", s.scale))
     }
 
@@ -272,7 +313,8 @@ impl Test {
         self.show_other_window()?;
         self.desk.key(Key::Control, false);
         // Somewhere else than before, or macOS takes it for the rest of a double click.
-        self.point_at("probe", 0.8, 0.5)?;
+        let at = self.place("probe", 0.8, 0.5)?;
+        self.desk.point_at(at.0, at.1);
         self.desk.click(Primary);
         self.app.wait("other", "active false")?;
         self.app.wait("active", "true")?;
@@ -285,11 +327,10 @@ impl Test {
         let from = self.place("title", 0.5, 0.5)?;
         let before = self.window("the window", |_| true)?;
         let by = (80.0 * before.scale, 50.0 * before.scale);
-        self.drag(from, (from.0 + by.0, from.1 + by.1))?;
         // The first few pixels only show that it is a drag, and the rest must not get lost.
         let near = |a: f64, b: f64| b - a < 40.0 * before.scale && a <= b;
-        let after = self.window("the window to move", |s| near(s.x - before.x, by.0) && near(s.y - before.y, by.1))?;
-        self.settle()?;
+        let there = |s: &Seen| near(s.x - before.x, by.0) && near(s.y - before.y, by.1);
+        let after = self.drag_window(from, by, "the window to move", there)?;
         expect((after.w, after.h) == (before.w, before.h), || format!("its size became {after:?}"))?;
         self.click_works()
     }
@@ -298,18 +339,17 @@ impl Test {
         let s = self.window("the window", |_| true)?;
         // The outermost pixels are cut off where corners are round.
         let corner = (s.x + s.w - 3.0 * s.scale, s.y + s.h - 3.0 * s.scale);
-        self.drag(corner, (corner.0 + 60.0 * s.scale, corner.1 + 40.0 * s.scale))?;
-        let wider = self.window("the window to grow", |n| n.w > s.w + 40.0 * s.scale && n.h > s.h + 20.0 * s.scale)?;
+        let grown = |n: &Seen| n.w > s.w + 40.0 * s.scale && n.h > s.h + 20.0 * s.scale;
+        let wider = self.drag_window(corner, (60.0 * s.scale, 40.0 * s.scale), "the window to grow", grown)?;
         self.app.wait("size", &format!("{} {}", wider.w / s.scale, wider.h / s.scale))?;
-        self.settle()?;
         let left = (s.x + 0.5, s.y + s.h / 2.0);
-        self.drag(left, (left.0 + 60.0 * s.scale, left.1))?;
         let moved = |n: &Seen| n.x > wider.x + 40.0 * s.scale && (n.x + n.w - wider.x - wider.w).abs() < 2.0;
-        self.window("the left edge to move while the right one stays", moved)?;
-        self.settle()
+        self.drag_window(left, (60.0 * s.scale, 0.0), "the left edge to move while the right one stays", moved)?;
+        Ok(())
     }
     /// Waits until the window manager is done with a window. It keeps all input until then.
     fn settle(&mut self) -> Result {
+        until("the window manager to let go of the pointer", || self.desk.is_free().then_some(()))?;
         self.app.catch_up()?;
         self.app.wait("active", "true")
     }
@@ -430,9 +470,18 @@ impl Test {
 
     fn second_window(&mut self) -> Result {
         self.show_other_window()?;
-        until("the other window", || self.look(OTHER))?;
+        until("the other window", || self.look(OTHER).filter(|s| s.active))?;
         self.photo("desktop-two-windows")?;
-        self.desk.close_by_keyboard();
+        if MAC {
+            // Whether the keys arrive is one thing, and what comes of them another.
+            self.desk.key(Key::Meta, true);
+            self.app.wait_for("heard", "Command", |k| k.contains("Super").then_some(()))?;
+            self.press(&[Key::Char('w')]);
+            self.desk.key(Key::Meta, false);
+            self.app.wait_for("heard", "W", |k| k.contains("\"w\"").then_some(()))?;
+        } else {
+            self.press(&[Key::Alt, Key::F4]);
+        }
         until("the other window to close", || self.look(OTHER).is_none().then_some(()))?;
         self.app.wait("active", "true")
     }

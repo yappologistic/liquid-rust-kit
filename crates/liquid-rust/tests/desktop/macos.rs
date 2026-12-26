@@ -75,6 +75,10 @@ impl Desktop {
         self.button(b, true);
         self.button(b, false);
     }
+    /// Whether nothing but the app gets the input.
+    pub fn is_free(&self) -> bool {
+        true
+    }
     /// Longer than the pause within a double click.
     pub fn pause_between_clicks(&self) {
         std::thread::sleep(Duration::from_millis(600));
@@ -130,6 +134,7 @@ impl Desktop {
             Key::AltGr => 61,
             Key::Meta => 55,
             Key::Escape => 53,
+            Key::F4 => 118,
         };
         self.held.retain(|h| *h != k);
         if down {
@@ -197,9 +202,6 @@ impl Desktop {
     }
     pub fn restore(&mut self, app: &mut Running) {
         app.tell("restore");
-    }
-    pub fn close_by_keyboard(&mut self) {
-        self.press(&[Key::Meta, Key::Char('w')]);
     }
     pub fn has_menus(&self) -> bool {
         false
