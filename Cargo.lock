@@ -1409,6 +1409,7 @@ dependencies = [
  "accesskit_winit",
  "arboard",
  "foldhash 0.2.0",
+ "icu_normalizer",
  "libc",
  "liquid-render",
  "log",
