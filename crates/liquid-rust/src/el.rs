@@ -330,6 +330,11 @@ pub(crate) fn within_reach(v: f32) -> f32 {
 ///     }
 /// }
 /// ```
+///
+/// About two hundred can be inside each other. Beyond that, the main thread of Windows, which
+/// has the smallest stack, may run out of it. Show what nests without end, such as replies to
+/// replies, with an indentation in a flat [`lazy_list`](crate::lazy_list) or an
+/// [`outline`](crate::outline).
 pub struct El<S: 'static> {
     pub(crate) w: Box<dyn AnyWidget<S>>,
     pub(crate) children: Vec<El<S>>,
