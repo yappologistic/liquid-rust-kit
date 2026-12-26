@@ -32,11 +32,21 @@ pub struct Settings {
     pub region: Option<String>,
     /// Which way the interface runs. `None` follows the language.
     pub direction: Option<LayoutDirection>,
+    /// How much larger to draw everything, on top of the size that the user has set for text
+    /// in the system. `None` is the usual size, and `Some(1.25)` a quarter more. A
+    /// [`Harness`](crate::Harness) leaves it alone, since a larger zoom is the same as a
+    /// smaller window.
+    pub zoom: Option<f32>,
     pub reduce_motion: bool,
     pub reduce_transparency: bool,
     pub increase_contrast: bool,
 }
 impl Settings {
+    /// The factor between what the system calls a logical pixel and what the interface does.
+    pub(crate) fn zoom(&self, system: &SystemSettings) -> f64 {
+        let zoom = f64::from(self.zoom.unwrap_or(1.0)) * f64::from(system.text_scale);
+        if zoom.is_finite() { zoom.clamp(0.5, 4.0) } else { 1.0 }
+    }
     pub(crate) fn theme(&self, system: &SystemSettings) -> Theme {
         let mut t = Theme::new(self.appearance.unwrap_or(system.appearance));
         if let Some(c) = self.accent {
@@ -483,6 +493,11 @@ impl Cx<'_> {
     pub fn set_accent(&mut self, c: Option<Color>) {
         self.update_settings(|s| s.accent = c);
     }
+    /// Draws everything larger or smaller, for commands such as "Zoom in". See
+    /// [`Settings::zoom`].
+    pub fn set_zoom(&mut self, zoom: impl Into<Option<f32>>) {
+        self.update_settings(|s| s.zoom = zoom.into());
+    }
     /// Turns the interface round whatever its language is, or follows the language with
     /// `None`. See [`View::direction`](crate::View::direction).
     pub fn set_direction(&mut self, d: impl Into<Option<LayoutDirection>>) {
@@ -636,4 +651,18 @@ pub enum TouchPhase {
     Move,
     Up,
     Cancel,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_zoom_of_an_app_adds_to_that_of_the_system() {
+        let zoom = |own: Option<f32>, text_scale: f32| {
+            Settings { zoom: own, ..Default::default() }.zoom(&SystemSettings { text_scale, ..Default::default() })
+        };
+        assert_eq!((zoom(None, 1.0), zoom(None, 1.5), zoom(Some(2.0), 1.25)), (1.0, 1.5, 2.5));
+        assert_eq!((zoom(Some(0.0), 1.0), zoom(Some(9.0), 2.0), zoom(Some(f32::NAN), 1.0)), (0.5, 4.0, 1.0));
+    }
 }

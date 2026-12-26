@@ -430,6 +430,8 @@ struct Win<S: 'static> {
     /// Where it was before it was maximised.
     place: Option<Place>,
     title: String,
+    /// How much larger than usual everything is.
+    zoom: f64,
     ime_area: Option<Rect>,
     cursor: crate::Cursor,
     mods: Modifiers,
@@ -466,8 +468,21 @@ fn margin_px(has: bool, scale: f64) -> u32 {
 const PATIENCE: f64 = 0.25;
 
 impl<S: 'static> Win<S> {
+    /// Device pixels for each pixel of the interface.
+    fn scale(&self) -> f64 {
+        self.window.scale_factor() * self.zoom
+    }
     fn margin(&self) -> u32 {
-        margin_px(self.has_margin, self.window.scale_factor())
+        margin_px(self.has_margin, self.scale())
+    }
+    /// Keeps the user from making the window too small.
+    fn set_least_size(&self) {
+        if self.options.resizable {
+            let screen = self.window.current_monitor().map(|m| m.size().to_logical(m.scale_factor()));
+            let least = zoomed(self.options.min_size, self.zoom, screen);
+            let around = if self.has_margin { MARGIN * self.zoom } else { 0.0 };
+            self.window.set_min_inner_size(Some(with_margin(least, around as f32)));
+        }
     }
     /// The size of what the app draws, in device pixels.
     fn content(&self) -> PhysicalSize<u32> {
@@ -566,7 +581,11 @@ impl<S: 'static> Shell<S> {
             .with_blur(options.backdrop == Backdrop::Blurred)
             // Shown after the first frame, so that it never flashes empty.
             .with_visible(false);
-        attrs = in_the_middle(attrs, el, &options, around);
+        let (size, at) = in_the_middle(el, options.size, options.min_size, around);
+        attrs = attrs.with_inner_size(size);
+        if let Some(at) = at {
+            attrs = attrs.with_position(at);
+        }
         if let Some(p) = place {
             attrs = back_in(attrs, el, &p, around);
         }
@@ -587,6 +606,7 @@ impl<S: 'static> Shell<S> {
             window.set_min_inner_size(Some(with_margin(options.min_size, 0.0)));
             let _ = window.request_inner_size(with_margin(options.size, 0.0));
         }
+        let remembered = place.is_some();
 
         let mut ui = Ui::new(view, self.text.clone(), self.proxy.clone(), self.clipboard.clone());
         ui.apply_settings(self.settings.clone());
@@ -601,6 +621,17 @@ impl<S: 'static> Shell<S> {
             self.system = crate::system::read(appearance(window.theme()));
         }
         ui.core.system = self.system.clone();
+        let zoom = self.settings.zoom(&self.system);
+        if zoom != 1.0 && !remembered {
+            // Only now is it known how much room the app needs.
+            let around = if has_margin { MARGIN * zoom } else { 0.0 };
+            let [size, least] = [options.size, options.min_size].map(|s| zoomed(s, zoom, None));
+            let (size, at) = in_the_middle(el, size, least, around as f32);
+            let _ = window.request_inner_size(size);
+            if let Some(at) = at {
+                window.set_outer_position(at);
+            }
+        }
         // Windows rounds the corners of all other windows by itself.
         let rounds = !cfg!(windows) || options.backdrop == Backdrop::Transparent;
         ui.core.round_corners = rounds && graphics.0.is_transparent() && self.composited;
@@ -623,6 +654,7 @@ impl<S: 'static> Shell<S> {
                 place: None,
                 title: options.title.clone(),
                 options,
+                zoom,
                 ime_area: None,
                 cursor: Default::default(),
                 mods: Modifiers::NONE,
@@ -646,6 +678,9 @@ impl<S: 'static> Shell<S> {
             if has_margin {
                 x.set_margin(&w.window, Some(w.margin()));
             }
+        }
+        if let Some(w) = self.windows.get(&id).filter(|w| w.zoom != 1.0) {
+            w.set_least_size();
         }
         self.resized(id);
         if let (Some(f), Some(w)) = (self.start.take(), self.windows.get_mut(&id)) {
@@ -709,7 +744,7 @@ impl<S: 'static> Shell<S> {
     fn resized(&mut self, id: WindowId) {
         let now = self.now();
         let Some(w) = self.windows.get_mut(&id) else { return };
-        let scale = w.window.scale_factor() as f32;
+        let scale = w.scale() as f32;
         let (own, m) = (w.content(), w.margin());
         if let Some((surface, _)) = &mut w.graphics {
             let all = w.window.inner_size();
@@ -766,10 +801,8 @@ impl<S: 'static> Shell<S> {
         let resize = !fullscreen && !std::mem::take(&mut w.was_fullscreen);
         w.was_fullscreen |= fullscreen;
         w.has_margin = wanted;
-        let (m, around) = (w.margin(), if wanted { MARGIN as f32 } else { 0.0 });
-        if w.options.resizable {
-            w.window.set_min_inner_size(Some(with_margin(w.options.min_size, around)));
-        }
+        let m = w.margin();
+        w.set_least_size();
         x.set_margin(&w.window, wanted.then_some(m));
         w.input_area = None;
         if resize {
@@ -889,8 +922,9 @@ impl<S: 'static> Shell<S> {
             w.ime_area = w.ui.core.ime_area;
             w.window.set_ime_allowed(w.ime_area.is_some());
             if let Some(r) = w.ime_area {
-                let m = w.ui.core.margin;
-                w.window.set_ime_cursor_area(LogicalPosition::new(r.x + m, r.y + m), LogicalSize::new(r.w, r.h));
+                let (m, k) = (w.ui.core.margin, w.zoom as f32);
+                let at = LogicalPosition::new((r.x + m) * k, (r.y + m) * k);
+                w.window.set_ime_cursor_area(at, LogicalSize::new(r.w * k, r.h * k));
             }
         }
         // A window that cannot be shown, for example because its display sleeps, only checks
@@ -952,6 +986,7 @@ impl<S: 'static> Shell<S> {
                         w.ui.apply_settings(s.clone());
                         w.window.request_redraw();
                     }
+                    self.fit_zoom();
                 }
                 Command::Quit => el.exit(),
             }
@@ -1009,6 +1044,35 @@ impl<S: 'static> Shell<S> {
         for w in self.windows.values_mut() {
             w.ui.input(&mut self.state, now, Input::System(s.clone()));
             w.window.request_redraw();
+        }
+        self.fit_zoom();
+    }
+    /// Draws everything larger or smaller if the user has changed that.
+    fn fit_zoom(&mut self) {
+        let zoom = self.settings.zoom(&self.system);
+        let changed: Vec<_> = self.windows.iter().filter(|(_, w)| w.zoom != zoom).map(|(id, _)| *id).collect();
+        for id in changed {
+            let Some(w) = self.windows.get_mut(&id) else { continue };
+            #[cfg(not(any(windows, target_os = "macos")))]
+            let (own, before) = (w.content(), w.margin() as i32);
+            w.zoom = zoom;
+            w.set_least_size();
+            #[cfg(not(any(windows, target_os = "macos")))]
+            if let Some(x) = self.x11.as_ref().filter(|_| w.has_margin) {
+                // The shadow takes more room, which should not come from what is inside.
+                let m = w.margin();
+                x.set_margin(&w.window, Some(m));
+                let _ = w.window.request_inner_size(PhysicalSize::new(own.width + 2 * m, own.height + 2 * m));
+                if let Ok(at) = w.window.outer_position() {
+                    let by = before - m as i32;
+                    w.window.set_outer_position(PhysicalPosition::new(at.x + by, at.y + by));
+                }
+            }
+            if !w.options.resizable {
+                let around = if w.has_margin { MARGIN * zoom } else { 0.0 };
+                let _ = w.window.request_inner_size(with_margin(zoomed(w.options.size, zoom, None), around as f32));
+            }
+            self.resized(id);
         }
     }
     /// Runs updates sent from other threads.
@@ -1142,7 +1206,7 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
     fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, e: WindowEvent) {
         let Some(w) = self.windows.get_mut(&id) else { return };
         w.access.process_event(&w.window, &e);
-        let scale = w.window.scale_factor();
+        let scale = w.scale();
         let logical = |p: PhysicalPosition<f64>| {
             let p = p.to_logical::<f32>(scale);
             pt(p.x, p.y)
@@ -1335,27 +1399,30 @@ fn direction(h: Option<Edge>, v: Option<Edge>) -> Option<ResizeDirection> {
 fn with_margin(s: Size, margin: f32) -> LogicalSize<f32> {
     LogicalSize::new(s.w + 2.0 * margin, s.h + 2.0 * margin)
 }
-/// Opens a window in the middle of the screen, and no larger than fits there.
+/// The size that something needs when all of it is larger, but no more than fits on a screen.
+fn zoomed(s: Size, zoom: f64, screen: Option<LogicalSize<f32>>) -> Size {
+    let want = Size::new(s.w * zoom as f32, s.h * zoom as f32);
+    screen.map_or(want, |screen| fitting(want, s, Size::new(screen.width, screen.height)))
+}
+/// The size of a new window, which is no larger than fits on the screen, and where it is in
+/// the middle.
 fn in_the_middle(
-    a: winit::window::WindowAttributes,
     el: &ActiveEventLoop,
-    o: &WindowOptions,
+    size: Size,
+    least: Size,
     margin: f32,
-) -> winit::window::WindowAttributes {
+) -> (LogicalSize<f32>, Option<PhysicalPosition<i32>>) {
     let Some(m) = el.primary_monitor().or_else(|| el.available_monitors().next()) else {
-        return a.with_inner_size(with_margin(o.size, margin));
+        return (with_margin(size, margin), None);
     };
     let (scale, at) = (m.scale_factor(), m.position());
     let screen = m.size().to_logical::<f32>(scale);
-    let size = fitting(o.size, o.min_size, Size::new(screen.width, screen.height));
-    let a = a.with_inner_size(with_margin(size, margin));
-    // macOS does this by itself, and Wayland does not let apps choose.
-    if cfg!(target_os = "macos") {
-        return a;
-    }
+    let size = fitting(size, least, Size::new(screen.width, screen.height));
     let middle =
         |start: i32, all: f32, own: f32| start + (((all - own).max(0.0) / 2.0 - margin) as f64 * scale).round() as i32;
-    a.with_position(PhysicalPosition::new(middle(at.x, screen.width, size.w), middle(at.y, screen.height, size.h)))
+    let at = PhysicalPosition::new(middle(at.x, screen.width, size.w), middle(at.y, screen.height, size.h));
+    // macOS does this by itself, and Wayland does not let apps choose.
+    (with_margin(size, margin), (!cfg!(target_os = "macos")).then_some(at))
 }
 /// Puts a window where it was, unless that screen is gone.
 fn back_in(
@@ -1491,6 +1558,10 @@ mod tests {
         assert_eq!(fitting(want, min, Size::new(1920.0, 1080.0)), want);
         assert_eq!(fitting(want, min, Size::new(1024.0, 768.0)), Size::new(992.0, 700.0));
         assert_eq!(fitting(want, min, Size::ZERO), want, "some systems do not say");
+        // With larger text the least size grows too, but never beyond the screen.
+        let screen = Some(LogicalSize::new(1024.0, 768.0));
+        assert_eq!(zoomed(Size::new(360.0, 480.0), 1.25, screen), Size::new(450.0, 600.0));
+        assert_eq!(zoomed(Size::new(360.0, 480.0), 2.0, screen), Size::new(720.0, 656.0));
     }
 
     #[test]

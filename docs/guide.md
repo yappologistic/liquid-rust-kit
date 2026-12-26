@@ -149,6 +149,11 @@ In views, take colours from `cx.theme.colors` rather than writing them out, and 
 appearances will work. Reduced motion, reduced transparency and increased contrast are
 followed as well. With `cx.update_settings(..)` an app can also turn them on by itself.
 
+People who have asked their system for larger text get everything larger, icons and spacing
+included, so that it still fits together. To the app, the window just seems smaller. That is
+why it should work in a narrow one too. `cx.set_zoom(1.25)` does the same for one app, for
+commands such as "Zoom in".
+
 Bright colours such as `colors.orange` are made for shapes and too pale for words.
 `cx.theme.text_color(c)` gives the shade of a colour that can be read, and
 `cx.theme.fill_color(c)` the one to put text on, together with the colour for that text.
