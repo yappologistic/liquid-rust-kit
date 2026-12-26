@@ -5,7 +5,7 @@
 //! becomes part of the description. Screen readers say it after the name, and again when it
 //! changes under the focus.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use accesskit::{HasPopup, Node, NodeId, Role, SortDirection, TreeUpdate};
 
@@ -13,6 +13,7 @@ use crate::words::tr;
 
 pub(crate) fn put_into_words(mut t: TreeUpdate) -> TreeUpdate {
     name_rows(&mut t);
+    keep_selections_quiet(&mut t);
     for (_, n) in &mut t.nodes {
         if n.role() == Role::AlertDialog {
             // Orca reads all the text in it.
@@ -25,6 +26,32 @@ pub(crate) fn put_into_words(mut t: TreeUpdate) -> TreeUpdate {
         }
     }
     t
+}
+
+/// Orca follows every selection that changes or appears, also one in a list that does not have
+/// the focus. After every dialog it would read what is selected in the sidebar behind it. So
+/// lists and trees only tell what is selected in them while the focus is there.
+fn keep_selections_quiet(t: &mut TreeUpdate) {
+    let mut parents = HashMap::new();
+    let mut at = Some(t.focus);
+    for (id, n) in &t.nodes {
+        parents.extend(n.children().iter().map(|c| (*c, *id)));
+        if *id == t.focus {
+            at = n.active_descendant().or(at);
+        }
+    }
+    let up = |id: NodeId| parents.get(&id).copied();
+    let path: HashSet<_> = std::iter::successors(at, |id| up(*id)).collect();
+    let list: HashMap<_, _> =
+        t.nodes.iter().map(|(id, n)| (*id, matches!(n.role(), Role::ListBox | Role::Tree))).collect();
+    for (id, n) in &mut t.nodes {
+        if matches!(n.role(), Role::ListBoxOption | Role::TreeItem) {
+            let own = std::iter::successors(up(*id), |id| up(*id)).find(|id| list.get(id) == Some(&true));
+            if own.is_some_and(|l| !path.contains(&l)) {
+                n.clear_selected();
+            }
+        }
+    }
 }
 
 /// Names the rows of tables after what is in them. Without that the arrow keys would go from
@@ -138,6 +165,26 @@ mod tests {
         let names: Vec<_> =
             rows.filter(|n| n.is_selected().is_some()).filter_map(|n| n.label().map(str::to_owned)).collect();
         assert_eq!(names, ["a.txt, 1 KB", "b.txt, 2 KB"]);
+    }
+
+    #[test]
+    fn only_the_list_with_the_focus_tells_its_selection() {
+        let mut h = Harness::new((), |_, _| {
+            let list = |name| {
+                let items = [1, 2].map(|i| sidebar_item(i, ["one", "two"][i - 1]));
+                sidebar([sidebar_section(name, items)], 2).height(150.0)
+            };
+            column((list("First"), list("Second"))).el()
+        });
+        let selected = |h: &Harness<()>| {
+            let nodes = put_into_words(h.access_tree()).nodes;
+            nodes.into_iter().filter(|n| n.1.is_selected() == Some(true)).map(|n| n.0).collect::<Vec<_>>()
+        };
+        assert_eq!(selected(&h), []);
+        h.key(NamedKey::Tab);
+        let first = selected(&h);
+        h.key(NamedKey::Tab);
+        assert!(first.len() == 1 && selected(&h).len() == 1 && first != selected(&h));
     }
 
     #[test]
