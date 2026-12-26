@@ -61,6 +61,8 @@ pub struct LazyList<S: 'static> {
     on_reorder: Option<OnChange<S, Reorder>>,
     on_delete: Option<Action<S>>,
     on_end: Option<Action<S>>,
+    on_start: Option<Action<S>>,
+    from_end: bool,
     pub(crate) refresh: Option<Refresh<S>>,
     /// The title of the section that a row belongs to.
     section: Option<PerRow<S, String>>,
@@ -261,6 +263,8 @@ impl<S: 'static> LazyList<S> {
             on_reorder: None,
             on_delete: None,
             on_end: None,
+            on_start: None,
+            from_end: false,
             refresh: None,
             section: None,
             swipe: None,
@@ -357,6 +361,31 @@ impl<S: 'static> LazyList<S> {
     /// has changed, to load more of them.
     pub fn on_end_reached(mut self, f: impl Fn(&mut S, &mut Cx) + 'static) -> Self {
         self.on_end = Some(Rc::new(f));
+        self
+    }
+    /// For conversations and logs: the list starts at its last row, and stays there while more
+    /// is added unless the user has scrolled up. Together with a [`row_key`](Self::row_key),
+    /// older rows can be added at the start without moving what is visible.
+    ///
+    /// ```
+    /// # use liquid_rust::*;
+    /// # struct App { messages: Vec<Message> }
+    /// # struct Message { id: u64, text: String }
+    /// # impl App { fn load_older(&mut self) {} }
+    /// # fn view(app: &App) -> impl View<App> {
+    /// lazy_list(app.messages.len(), |app: &App, i| text(&app.messages[i].text).padding(12.0))
+    ///     .row_key(|app: &App, i| app.messages[i].id)
+    ///     .starts_at_end()
+    ///     .on_start_reached(|app, _| app.load_older())
+    /// # }
+    /// ```
+    pub fn starts_at_end(mut self) -> Self {
+        self.from_end = true;
+        self
+    }
+    /// Like [`on_end_reached`](Self::on_end_reached), at the start of the list.
+    pub fn on_start_reached(mut self, f: impl Fn(&mut S, &mut Cx) + 'static) -> Self {
+        self.on_start = Some(Rc::new(f));
         self
     }
     /// Divides the list into sections: rows next to each other belong together if `title`
@@ -582,8 +611,11 @@ struct ListState {
     /// The first row below the top if its section began earlier, and where the title is that
     /// stays there.
     pinned: Option<(usize, f32)>,
-    /// Number of rows for which the end has been reported.
+    /// The list shows its end or is on the way there, and follows it.
+    at_end: bool,
+    /// Numbers of rows for which the end and the start have been reported.
     end_seen: Option<usize>,
+    start_seen: Option<usize>,
     last_frame: f64,
 }
 
@@ -827,7 +859,8 @@ impl<S: 'static> ListBox<S> {
         if let Some((old, key, next)) = st.anchor.take() {
             let next_is = |i: usize| next.is_none_or(|k| i < n && self.key(app, i) == k);
             // The view stays at the top if it was there, and otherwise with its rows.
-            let found = (at > 0.5).then(|| find(old, &|i| self.key(app, i) == key && (i == old || next_is(i + 1))));
+            let found = (at > 0.5 || self.list.from_end)
+                .then(|| find(old, &|i| self.key(app, i) == key && (i == old || next_is(i + 1))));
             if let Some(new) = found.flatten().filter(|new| *new != old) {
                 let within = at - st.heights.top(old);
                 st.heights.reset(n);
@@ -1782,6 +1815,9 @@ impl<S: 'static> Widget<S> for ListBox<S> {
             let content = (st.heights.total() + inset.vertical() as f64).min(room.h as f64) as f32;
             c.clamp(size(room.w, content))
         };
+        if st.gliding && !st.scroll.is_moving() {
+            st.goal = None;
+        }
         if n > 0 {
             if let Some(h) = &self.list.handle
                 && let Some(r) = h.0.request.take()
@@ -1789,6 +1825,18 @@ impl<S: 'static> Widget<S> for ListBox<S> {
                 (st.goal, st.gliding) = (Some(r), false);
             }
             let view = height(st).h;
+            let follows = self.list.from_end && st.at_end && !st.scroll.is_held();
+            if self.list.from_end && old_count == 0 {
+                (st.goal, st.gliding) = (Some((n - 1, Goal::Jump)), false);
+            } else if follows {
+                let end = self.max_position(st, view);
+                if st.scroll.viewport.h != view && st.goal.is_none() {
+                    at = end;
+                    fixed = anchor(st, at);
+                } else if end > at + 0.5 && st.goal.is_none_or(|g| g.0 != n - 1) {
+                    (st.goal, st.gliding) = (Some((n - 1, Goal::Bottom)), false);
+                }
+            }
             // There may be fewer rows than when it was set.
             st.goal.iter_mut().for_each(|g| g.0 = g.0.min(n - 1));
             if let Some((i, goal)) = st.goal.as_mut().filter(|_| !st.gliding)
@@ -1823,6 +1871,10 @@ impl<S: 'static> Widget<S> for ListBox<S> {
                 let fixed = anchor(st, to);
                 at = self.cover(st, cx, rc, view, to, fixed);
             }
+            if follows && st.goal.is_none() && self.max_position(st, view) > at + 0.5 {
+                // The last rows have become taller.
+                (st.goal, st.gliding) = (Some((n - 1, Goal::Bottom)), false);
+            }
         } else {
             cx.set_children(Vec::new());
             (st.start, st.goal) = (0, None);
@@ -1840,15 +1892,10 @@ impl<S: 'static> Widget<S> for ListBox<S> {
         }
         if let Some(g) = st.goal {
             // Rows on the way may have changed where the goal is.
-            if st.gliding && !st.scroll.is_moving() {
-                st.goal = None;
-            } else {
-                let to =
-                    self.goal_position(st, cx.app(), g, own.h) - (st.scroll.position() - st.scroll.offset.y as f64);
-                let to = pt(st.scroll.offset.x, to as f32);
-                st.scroll.scroll_to(to, cx.theme().reduce_motion);
-                st.gliding = true;
-            }
+            let to = self.goal_position(st, cx.app(), g, own.h) - (st.scroll.position() - st.scroll.offset.y as f64);
+            let to = pt(st.scroll.offset.x, to as f32);
+            st.scroll.scroll_to(to, cx.theme().reduce_motion);
+            st.gliding = true;
         }
         if let Some(old) = old {
             let moved = std::mem::take(&mut st.moved) || self.list.key.is_some();
@@ -1984,6 +2031,15 @@ impl<S: 'static> Widget<S> for ListBox<S> {
             let f = f.clone();
             cx.cx().after(0.0, move |s: &mut S, cx| f(s, cx));
         }
+        if let Some(f) = &self.list.on_start
+            && st.start_seen != Some(self.list.count)
+            && at <= r.h as f64
+        {
+            st.start_seen = Some(self.list.count);
+            let f = f.clone();
+            cx.cx().after(0.0, move |s: &mut S, cx| f(s, cx));
+        }
+        st.at_end = at + 1.0 >= self.max_position(st, r.h) || st.at_end && st.goal.is_some();
         let first = first.unwrap_or(last);
         let key = |i: usize| st.row(i).map(|r| r.key);
         st.anchor = key(first).map(|k| (first, k, key(first + 1)));

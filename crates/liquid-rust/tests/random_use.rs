@@ -106,6 +106,16 @@ fn lists(app: &Lists, _: &ViewCx) -> El<Lists> {
         });
     });
     navigation_stack(bind!(app.path), root, |n| {
+        if n % 3 == 0 {
+            let talk = lazy_list(app.items.len(), row).row_key(|app: &Lists, i| app.items[i]).starts_at_end();
+            let talk = talk.on_start_reached(|app, _| {
+                let next = app.items.iter().max().map_or(0, |i| i + 1);
+                app.items.splice(0..0, next..next + if next < 600 { 9 } else { 0 });
+            });
+            return list_page("Talk", talk).pinned(button("Say").on_press(|app: &mut Lists, _| {
+                app.items.push(app.items.iter().max().map_or(0, |i| i + 1));
+            }));
+        }
         if n % 2 == 0 {
             return scroll_page("Short", text("Nothing to scroll")).on_refresh(false, |_, _| {});
         }

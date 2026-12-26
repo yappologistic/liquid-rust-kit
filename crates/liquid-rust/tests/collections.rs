@@ -1324,3 +1324,81 @@ fn sections_look_right() {
         h.screenshot(name);
     }
 }
+
+// ---- conversations -----------------------------------------------------------
+
+/// Messages of different heights. New ones come at the end and older ones at the start.
+fn chat(s: &S) -> LazyList<S> {
+    lazy_list(s.items.len(), |s: &S, i| text(label(s, i)).height(tall(s.items[i] as usize) + s.loads as f32))
+        .row_key(|s: &S, i| s.items[i])
+        .handle(&s.list)
+        .starts_at_end()
+}
+fn bottom(h: &Harness<S>, label: &str) -> f32 {
+    row_of(h, label).rect.bottom()
+}
+
+#[test]
+fn a_conversation_starts_at_its_end_and_follows_it() {
+    let mut h = harness(S { items: (1000..1500).collect(), ..S::default() }, |s, _| chat(s).el());
+    assert_eq!(bottom(&h, "item 1499"), 300.0, "in the first frame");
+    // New messages slide in, even if the next one arrives while the last one still moves.
+    let before = top(&h, "item 1499");
+    for n in 1500..1504 {
+        h.update(|s| s.items.push(n));
+        h.run(0.1);
+    }
+    let now = rows(&h).last().unwrap().rect.bottom();
+    assert!(now > 300.0 && top(&h, "item 1501") < before + 200.0, "it moves softly");
+    h.settle();
+    assert_eq!(bottom(&h, "item 1503"), 300.0);
+    // The last message grows, the window shrinks and comes back.
+    h.update(|s| s.loads = 9);
+    h.settle();
+    assert_eq!(bottom(&h, "item 1503"), 300.0);
+    for height in [180.0, 300.0] {
+        h.resize(300.0, height);
+        assert_eq!(bottom(&h, "item 1503"), height);
+    }
+    // Someone who reads further up is left alone.
+    h.wheel(pt(50.0, 100.0), 400.0);
+    h.settle();
+    let seen = rows(&h)[3].clone();
+    h.update(|s| s.items.push(1504));
+    h.settle();
+    assert_eq!(top(&h, &seen.label), seen.rect.y);
+}
+
+#[test]
+fn older_messages_do_not_move_what_is_visible() {
+    let mut h = harness(S { items: (1000..1040).collect(), ..S::default() }, |s, _| {
+        chat(s)
+            .on_start_reached(|s, _| {
+                let first = s.items[0];
+                s.opened.push(first as usize);
+                s.items.splice(0..0, first.saturating_sub(20).max(900)..first);
+            })
+            .el()
+    });
+    h.settle();
+    assert!(h.state.opened.is_empty());
+    // A long pull upwards passes several loads without a jump.
+    h.move_to(pt(50.0, 150.0));
+    h.input(Input::Wheel { delta: Point::ZERO, precise: true, phase: WheelPhase::Began });
+    for _ in 0..250 {
+        let before = rows(&h);
+        h.input(Input::Wheel { delta: pt(0.0, 11.0), precise: true, phase: WheelPhase::Moved });
+        h.step(1.0 / 60.0);
+        let after = rows(&h);
+        let way: Vec<f32> =
+            before.iter().filter_map(|b| Some(after.iter().find(|a| a.label == b.label)?.rect.y - b.rect.y)).collect();
+        assert!(!way.is_empty() && way.iter().all(|d| (d - 11.0).abs() < 1.1), "{way:?}");
+    }
+    assert!(h.state.opened.len() >= 2, "{:?}", h.state.opened);
+    // At the very top as well, where there is nothing to scroll into.
+    h.state.list.jump_to(0);
+    h.input(Input::WindowActive(true));
+    let first = rows(&h)[0].clone();
+    h.update(|s| s.items.splice(0..0, 100..120).count());
+    assert_eq!(top(&h, &first.label), first.rect.y);
+}
