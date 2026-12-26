@@ -6,8 +6,8 @@ use std::sync::Arc;
 use super::{dim, unit};
 use crate::words::tr;
 use crate::{
-    AccessCx, Animated, Color, Constraints, Corners, Env, Event, EventCx, LayoutCx, NamedKey, PaintCx, Point, Rect,
-    Size, Spring, TextLayout, TextOptions, TextStyle, Widget, impl_view, pt, rect, size,
+    AccessCx, Animated, Color, Constraints, Corners, Env, Event, EventCx, Gradient, LayoutCx, NamedKey, PaintCx, Point,
+    Rect, Size, Spring, TextLayout, TextOptions, TextStyle, Widget, impl_view, pt, rect, size,
 };
 
 /// The smallest and largest finite value, and zero if asked for.
@@ -546,11 +546,11 @@ impl Chart {
     fn paint_lines<S: 'static>(&self, cx: &mut PaintCx<S>, marks: &[Mark], o: Point) {
         let env = cx.env().clone();
         if self.filled() {
-            // Several that overlap have to stay clear.
-            let wash = if self.stacked { 0.32 } else { 0.16 / (self.width as f32).sqrt().max(1.0) };
+            // Several that overlap have to stay clear, so they also fade towards their base.
+            let (wash, foot) = if self.stacked { (0.32, 1.0) } else { (0.26 / (self.width as f32).sqrt(), 0.1) };
             for s in 0..self.width {
                 let color = series_color(&self.colors, &env, s);
-                paint_area(cx, marks, (s, self.width), o, color.fade(wash));
+                paint_area(cx, marks, (s, self.width), o, (color.fade(wash), foot));
             }
         }
         for s in 0..self.width {
@@ -636,9 +636,17 @@ impl Chart {
     }
 }
 /// Fills between a line and its base, column by column, each a few device pixels wide so
-/// that they neither overlap nor leave a seam.
-fn paint_area<S: 'static>(cx: &mut PaintCx<S>, marks: &[Mark], (s, width): (usize, usize), o: Point, color: Color) {
+/// that they neither overlap nor leave a seam. The colour is full where the line is
+/// farthest from its base, and has the share `foot` left at the base.
+fn paint_area<S: 'static>(
+    cx: &mut PaintCx<S>,
+    marks: &[Mark],
+    (s, width): (usize, usize),
+    o: Point,
+    (color, foot): (Color, f32),
+) {
     let points: Vec<_> = marks.iter().skip(s).step_by(width).collect();
+    let far = points.iter().map(|m| (m.y - m.base).abs()).filter(|h| h.is_finite()).fold(1.0, f32::max);
     let k = cx.scale_factor();
     let step = k.ceil() / k;
     let Some(end) = points.last().map(|m| o.x + m.x) else { return };
@@ -655,7 +663,13 @@ fn paint_area<S: 'static>(cx: &mut PaintCx<S>, marks: &[Mark], (s, width): (usiz
         let t = unit((at - a.x) / (b.x - a.x).max(1e-6));
         let (y, base) = (a.y + (b.y - a.y) * t, a.base + (b.base - a.base) * t);
         if y.is_finite() && base.is_finite() {
-            cx.scene.fill(rect(x, o.y + y.min(base), w, (y - base).abs()), 0.0, color);
+            let r = rect(x, o.y + y.min(base), w, (y - base).abs());
+            if foot < 1.0 {
+                let (line, foot) = (color.fade(foot + (1.0 - foot) * r.h / far), color.fade(foot));
+                cx.scene.fill(r, 0.0, Gradient::vertical(&if y < base { [line, foot] } else { [foot, line] }));
+            } else {
+                cx.scene.fill(r, 0.0, color);
+            }
         }
         x += step;
     }

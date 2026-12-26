@@ -497,7 +497,10 @@ impl<S: 'static> Widget<S> for Card<S> {
         env.size = ControlSize::Regular;
     }
     fn paint(&mut self, _: &mut (), cx: &mut PaintCx<S>) {
-        let (r, glass) = (cx.bounds(), cx.theme().glass_panel);
+        let (r, mut glass) = (cx.bounds(), cx.theme().glass_panel);
+        // Toasts lie close together. The shadow of a large panel would soil the next one.
+        (glass.shadow_blur, glass.shadow_y) = (12.0, 4.0);
+        glass.shadow = glass.shadow.fade(0.75);
         cx.scene.glass(Glass::new(r, 24f32.min(r.h / 2.0), glass));
         cx.paint_children();
     }

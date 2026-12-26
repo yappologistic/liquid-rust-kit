@@ -491,7 +491,7 @@ impl<S: 'static> Widget<S> for GoalRings {
                     cx.scene.arc(c, radius, w, 0.0, TAU, Gradient { kind: around, stops });
                 }
                 let k = ((f - 0.93) / 0.07).min(1.0);
-                let shade = [Color::black(0.34 * k), Color::black(0.0)];
+                let shade = [Color::black(0.2 * k), Color::black(0.0)];
                 cx.scene.arc(c, radius, w, head, cap * 1.6, along_arc(&shade, head, cap * 2.4, cap));
                 cx.scene.arc(c, radius, w, head - cap * 1.2, cap * 1.2, light);
             }
