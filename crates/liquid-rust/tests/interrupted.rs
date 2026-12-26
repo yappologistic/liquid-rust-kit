@@ -66,6 +66,23 @@ fn redo_is_forgotten_when_the_app_changes_what_undo_brought_back() {
     assert_eq!(h.state.text, "1234567");
 }
 
+#[test]
+fn a_field_that_was_disabled_notices_that_focus_has_left() {
+    let mut h = harness(|s, _| {
+        let field =
+            text_field(bind!(s.text)).label("Name").on_focus_change(|s: &mut S, on, _| s.log.push(format!("{on}")));
+        column((field.el().disabled(s.off), text_field(bind!(s.other)).label("Other"))).width(200.0)
+    });
+    h.click_label("Name");
+    assert_eq!(h.state.log, ["true"]);
+    change(&mut h, |s| s.off = true);
+    h.click_label("Other");
+    change(&mut h, |s| s.off = false);
+    assert_eq!(h.state.log, ["true", "false"]);
+    h.click_label("Name");
+    assert_eq!(h.state.log, ["true", "false", "true"]);
+}
+
 fn rows() -> impl Fn(&S, &ViewCx) -> El<S> + 'static {
     |s, _| {
         lazy_list(s.rows.len(), |s: &S, i| text(format!("row {}", s.rows[i])).height(30.0))

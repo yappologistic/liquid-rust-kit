@@ -773,7 +773,11 @@ impl EditState {
 
     pub fn event<S: 'static>(&mut self, cx: &mut EventCx<S>, e: &Event, o: &Editable<S>) {
         if cx.is_disabled() {
-            return;
+            if *e != Event::FocusOut {
+                return;
+            }
+            // Focus leaves all the same, but the text must not change any more.
+            self.doc.set_preedit(None);
         }
         let now = cx.now();
         // Text is the same whichever way the interface runs, so all of this works in real
