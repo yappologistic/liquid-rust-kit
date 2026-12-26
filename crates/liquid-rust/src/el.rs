@@ -441,23 +441,30 @@ impl<S: 'static> El<S> {
         }
         false
     }
-    /// Collects the paths of everything at `p`, topmost first.
-    pub(crate) fn hits(&self, p: Point, touch: bool, path: &mut Vec<usize>, out: &mut Vec<Vec<usize>>) {
+    /// Hands over the paths of everything at `p`, topmost first, until `found` has enough and
+    /// returns `true`.
+    pub(crate) fn hits(
+        &self,
+        p: Point,
+        touch: bool,
+        path: &mut Vec<usize>,
+        found: &mut impl FnMut(&[usize]) -> bool,
+    ) -> bool {
         let p = self.node.turn.map_or(p, |w| p.mirrored(w));
         let inside = self.node.rect().contains(p);
         if self.w.clips() && !inside {
-            return;
+            return false;
         }
         if !self.w.inert() {
             for (i, c) in self.children.iter().enumerate().rev() {
                 path.push(i);
-                c.hits(p, touch, path, out);
+                if c.hits(p, touch, path, found) {
+                    return true;
+                }
                 path.pop();
             }
         }
-        if inside && self.w.hit_test(touch) {
-            out.push(path.clone());
-        }
+        inside && self.w.hit_test(touch) && found(path)
     }
     /// Sends an event to the element at `path`, then to its ancestors until stopped.
     pub(crate) fn dispatch(
