@@ -789,17 +789,17 @@ impl Renderer {
         self.present(&mut enc, &view, scene, &surface.blit, surface.dissolve.as_ref(), &surface.border);
         self.gpu.queue.submit([enc.finish()]);
         before_present();
-        let changed = self.changes_in(surface);
-        self.gpu.queue.present_with_damage(tex, changed.as_slice());
+        self.gpu.queue.present_with_damage(tex, &self.changes_in(surface));
         // While one look turns into another, all of the window changes, and also at the end.
         surface.shown = scene.before.is_none();
         Ok(true)
     }
-    /// The part of the window that looks different from the last frame, or `None` for all of it.
-    fn changes_in(&self, surface: &WindowSurface) -> Option<wgpu::wgt::Rect<u32>> {
-        let (d, m) = (self.frame.damage, surface.border.margin);
-        let known = surface.shown && surface.kept && !d.is_empty();
-        known.then(|| wgpu::wgt::Rect { x: d.x as u32 + m, y: d.y as u32 + m, w: d.w as u32, h: d.h as u32 })
+    /// The parts of the window that look different from the last frame, or nothing if it could
+    /// be all of it.
+    fn changes_in(&self, surface: &WindowSurface) -> Vec<wgpu::wgt::Rect<u32>> {
+        let m = surface.border.margin;
+        let known = self.frame.damage.iter().filter(|_| surface.shown && surface.kept);
+        known.map(|d| wgpu::wgt::Rect { x: d.x as u32 + m, y: d.y as u32 + m, w: d.w as u32, h: d.h as u32 }).collect()
     }
 
     /// Shows the finished frame in `view`, within a border.
@@ -1007,9 +1007,9 @@ impl Renderer {
         let look = Look { size: (w, h), scale, clear, atlas: self.atlas.generation };
         let changed = match self.look.replace(look) {
             Some(l) if l == look => self.frame.compare(&self.last),
-            _ => window,
+            _ => vec![window],
         };
-        self.frame.plan(changed, window, clear.to_array());
+        self.frame.plan(&changed, window, clear.to_array());
         let f = &self.frame;
         let Some(t) = self.targets.as_ref().filter(|_| !f.damage.is_empty()) else { return };
 
@@ -1064,7 +1064,7 @@ impl Renderer {
         }
         let (Some((quad_bind, _)), Some(glass_bind)) = (&self.quad_bind, &self.glass_bind) else { return };
 
-        let d = f.damage;
+        let mut part = Rect::ZERO;
         let mut load = match f.clear {
             Some([r, g, b, a]) => {
                 wgpu::LoadOp::Clear(wgpu::Color { r: r as f64, g: g as f64, b: b as f64, a: a as f64 })
@@ -1076,9 +1076,17 @@ impl Renderer {
             {
                 let mut pass = begin(enc, "scene", &t.scene_view, load);
                 load = wgpu::LoadOp::Load;
-                pass.set_scissor_rect(d.x as u32, d.y as u32, d.w as u32, d.h as u32);
+                let within = |pass: &mut wgpu::RenderPass<'_>, r: Rect| {
+                    pass.set_scissor_rect(r.x as u32, r.y as u32, r.w as u32, r.h as u32);
+                };
+                within(&mut pass, part);
                 while let Some(op) = ops.next_if(|o| !matches!(o, Op::Capture(_))) {
                     let (range, image) = match op {
+                        Op::Within(r) => {
+                            part = *r;
+                            within(&mut pass, part);
+                            continue;
+                        }
                         Op::Glass(range) => {
                             pass.set_pipeline(&pipes.glass);
                             pass.set_bind_group(0, glass_bind, &[]);
@@ -1846,19 +1854,21 @@ mod tests {
         let image =
             Image::from_rgba(2, 2, vec![200, 0, 0, 255, 0, 200, 0, 255, 0, 0, 200, 255, 90, 90, 90, 100]).unwrap();
         let (mut part, mut whole) = (Renderer::new(&gpu), Renderer::new(&gpu));
-        let (mut saved, mut steps) = (0, 0);
+        let (mut saved, mut steps, mut apart) = (0, 0, 0);
         for round in 0..24 {
             let scale = 1.0 + (round % 3) as f32 * 0.5;
             let clear = if round % 4 == 0 { Color::rgba(0.2, 0.4, 0.6, 0.5) } else { Color::WHITE };
             let (w, h) = ((400.0 * scale) as u32, (300.0 * scale) as u32);
             let mut things: Vec<Scene> = (0..16).map(|_| anything(&mut rng, &image, &text)).collect();
             for step in 0..12 {
-                let at = rng(things.len() as f32) as usize;
-                match rng(5.0) as u32 {
-                    0 => drop(things.remove(at)),
-                    1 => things.insert(at, anything(&mut rng, &image, &text)),
-                    2 | 3 => things[at] = anything(&mut rng, &image, &text),
-                    _ => {}
+                for _ in 0..1 + rng(3.0) as usize {
+                    let at = rng(things.len() as f32) as usize;
+                    match rng(5.0) as u32 {
+                        0 => drop(things.remove(at)),
+                        1 => things.insert(at, anything(&mut rng, &image, &text)),
+                        2 | 3 => things[at] = anything(&mut rng, &image, &text),
+                        _ => {}
+                    }
                 }
                 let mut scene = Scene::new();
                 scene.prims.extend(things.iter().flat_map(|s| s.prims.clone()));
@@ -1873,9 +1883,26 @@ mod tests {
                 assert!(all < 200 && far < 10, "round {round}, step {step}: {all} values differ, by up to {far}");
                 saved += (cost * 2 < whole.stats().shaded) as usize;
                 steps += 1;
+                apart += (part.frame.damage.len() > 1) as usize;
             }
         }
+        assert!(apart > 5, "only {apart} of {steps} frames changed in several places");
         assert!(saved * 3 > steps, "only {saved} of {steps} frames were cheaper");
+    }
+
+    #[test]
+    fn small_changes_far_apart_do_not_redraw_what_is_between_them() {
+        let mut r = Renderer::new(&Gpu::headless().unwrap());
+        let mut draw = |t: f32| {
+            let mut s = Scene::new();
+            for at in [pt(10.0, 10.0), pt(900.0, 20.0), pt(500.0, 600.0)] {
+                s.fill(rect(at.x + t, at.y, 20.0, 20.0), 10.0, Color::BLACK);
+            }
+            r.render_offscreen(&s, 1000, 700, 1.0, Color::WHITE).unwrap()
+        };
+        draw(0.0);
+        let s = draw(5.0);
+        assert!(s.passes == 1 && s.shaded < 5000, "{s:?}");
     }
 
     #[test]
