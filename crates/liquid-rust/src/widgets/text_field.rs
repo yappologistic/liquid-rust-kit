@@ -278,6 +278,9 @@ impl<S: 'static> Widget<S> for Field<S> {
         st.edit.sync(&self.0.ed.value, st.cleared.take(), cx.now());
         st.edit.show_overlays(cx, &self.0.ed);
         let owner = cx.id();
+        if cx.env().disabled || !self.0.ed.is_editable() {
+            st.suggesting.end();
+        }
         if let Some(s) = self.0.suggestions.as_ref().filter(|_| self.0.ed.is_editable()) {
             let label = if self.0.ed.label.is_empty() { &self.0.ed.placeholder } else { &self.0.ed.label };
             st.suggesting.show(cx, s, st.edit.text(), label, self.choose(st));

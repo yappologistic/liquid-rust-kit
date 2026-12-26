@@ -381,21 +381,10 @@ impl<S: 'static> Ui<S> {
 
     fn layout_overlay(&mut self, i: usize, app: &S) {
         let win = self.core.window;
-        let owner = self.overlays[i].owner;
-        // The owner's words for left and right count, so work in its coordinates.
-        let mirrored = self.overlays[i].env.direction.is_rtl();
-        let turn = |r: Rect| if mirrored { r.mirrored(win.w) } else { r };
-        let anchor = match self.overlays[i].spec.placement {
-            Placement::AnchoredTo { rect, .. } => rect,
-            _ => turn(self.rect_of(owner).unwrap_or(rect(win.w / 2.0, win.h / 2.0, 0.0, 0.0))),
-        };
+        let anchor = self.anchor(i).unwrap_or(rect(win.w / 2.0, win.h / 2.0, 0.0, 0.0));
         let o = &mut self.overlays[i];
         // How far it is from the edge says how wide it may be, and bars do not change that.
         let lifted = if o.spec.above_tabs { self.core.tabs } else { 0.0 };
-        let placement = match o.spec.placement {
-            Placement::Edge(Edge::Bottom, d) => Placement::Edge(Edge::Bottom, d + lifted),
-            p => p,
-        };
         let mut max = overlay::available(o.spec.placement, anchor, win);
         max.h = (max.h - lifted).max(0.0);
         let min = match o.spec.placement {
@@ -404,9 +393,40 @@ impl<S: 'static> Ui<S> {
             _ => Size::ZERO,
         };
         self.core.overlay_shown = 1.0;
-        let s = o.spec.content.do_layout(Constraints::new(min, max), app, &mut self.core, &mut self.shared);
+        o.spec.content.do_layout(Constraints::new(min, max), app, &mut self.core, &mut self.shared);
         o.shown = self.core.overlay_shown;
-        let (r, pivot) = overlay::place(placement, anchor, s, win);
+        self.place_overlay(i, anchor);
+    }
+    /// Where the owner of an overlay is, as its own words for left and right would have it.
+    fn anchor(&self, i: usize) -> Option<Rect> {
+        let o = &self.overlays[i];
+        if let Placement::AnchoredTo { rect, .. } = o.spec.placement {
+            return Some(rect);
+        }
+        let r = self.rect_of(o.owner)?;
+        Some(if o.env.direction.is_rtl() { r.mirrored(self.core.window.w) } else { r })
+    }
+    /// Scrolling moves what a panel belongs to without a new layout.
+    fn follow_owner(&mut self, i: usize) {
+        let o = &self.overlays[i];
+        if !o.spec.modal
+            && !o.leaving
+            && matches!(o.spec.placement, Placement::Anchored { .. })
+            && let Some(anchor) = self.anchor(i)
+        {
+            self.place_overlay(i, anchor);
+        }
+    }
+    fn place_overlay(&mut self, i: usize, anchor: Rect) {
+        let win = self.core.window;
+        let o = &mut self.overlays[i];
+        let placement = match o.spec.placement {
+            Placement::Edge(Edge::Bottom, d) if o.spec.above_tabs => Placement::Edge(Edge::Bottom, d + self.core.tabs),
+            p => p,
+        };
+        let mirrored = o.env.direction.is_rtl();
+        let turn = |r: Rect| if mirrored { r.mirrored(win.w) } else { r };
+        let (r, pivot) = overlay::place(placement, anchor, o.spec.content.node.size, win);
         o.pivot = turn(Rect::from_origin_size(o.spec.grow_from.unwrap_or(pivot), Size::ZERO)).origin();
         o.spec.content.node.pos = turn(r).origin();
         o.spec.content.position(Point::ZERO);
@@ -473,10 +493,10 @@ impl<S: 'static> Ui<S> {
         if let Some(r) = &mut self.root {
             r.do_paint(Point::ZERO, &mut self.core, &mut self.scene);
         }
-        let core = &mut self.core;
-        let scene = &mut self.scene;
         let mut removed = false;
-        for o in &mut self.overlays {
+        for i in 0..self.overlays.len() {
+            self.follow_owner(i);
+            let (o, core, scene) = (&mut self.overlays[i], &mut self.core, &mut self.scene);
             let target = if o.leaving { 0.0 } else { 1.0 };
             // Without motion, everything fades where it is.
             let transition = match o.spec.transition {
