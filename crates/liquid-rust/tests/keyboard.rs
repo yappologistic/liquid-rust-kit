@@ -380,6 +380,10 @@ fn searching_needs_no_mouse() {
     assert_eq!(h.state.text, "c", "what was there is selected");
     h.key(NamedKey::ArrowUp);
     assert_eq!(h.focused().unwrap().role, accesskit::Role::SearchInput);
+    h.key(NamedKey::Escape);
+    assert_eq!((h.state.text.as_str(), h.focused().unwrap().role), ("", accesskit::Role::SearchInput));
+    h.key(NamedKey::Escape);
+    assert_eq!(h.focused().unwrap().label, "Fruit", "nothing left to clear");
 }
 
 #[test]

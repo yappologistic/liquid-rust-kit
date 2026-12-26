@@ -1489,7 +1489,8 @@ impl<S: 'static> ListBox<S> {
         let cursor = st.cursor;
         // Without a current row, the first press chooses the first one on screen.
         let first = st.heights.index_at(st.scroll.position());
-        let resume = st.resume.filter(|_| cursor.is_none());
+        // What a search has found is looked through from the top.
+        let resume = st.resume.filter(|_| cursor.is_none() && !cx.core.leaves_search);
         let next = match named {
             // The usual way on Windows and Linux to select rows that are not next to each other.
             NamedKey::ArrowUp | NamedKey::ArrowDown | NamedKey::Space

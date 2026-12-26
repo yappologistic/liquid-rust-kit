@@ -473,6 +473,16 @@ mod tests {
     }
 
     #[test]
+    fn searching_with_the_keyboard() {
+        let mut h = at(1160.0, 760.0);
+        h.key(NamedKey::ArrowDown);
+        h.shortcut("cmd+f");
+        h.type_text("week");
+        h.key(NamedKey::ArrowDown);
+        assert_eq!(h.state.open, Some(1), "the first of what was found");
+    }
+
+    #[test]
     fn deleting_with_the_keyboard() {
         let mut h = at(1160.0, 760.0);
         h.key(NamedKey::ArrowDown);

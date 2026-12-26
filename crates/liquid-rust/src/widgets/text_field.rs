@@ -75,7 +75,7 @@ pub fn secure_field<S: 'static>(value: impl Into<Binding<S, String>>) -> TextFie
 
 /// A capsule for search terms. Escape and a button clear it, Ctrl+F (⌘F on a Mac) goes there
 /// from anywhere in the window, unless the app uses that for something else, and the Down key
-/// goes on to the list after it.
+/// goes on to the list after it, as does Escape when there is nothing to clear.
 ///
 /// ```
 /// # use liquid_rust::*;
@@ -426,7 +426,8 @@ impl<S: 'static> Widget<S> for Field<S> {
         let before = typed.then(|| st.edit.text().to_owned());
         st.edit.event(cx, e, &self.0.ed);
         if let Event::KeyDown(k) = e {
-            cx.core.leaves_search = self.0.search && k.is(NamedKey::ArrowDown) && k.mods == Modifiers::NONE;
+            cx.core.leaves_search =
+                self.0.search && k.mods == Modifiers::NONE && (k.is(NamedKey::ArrowDown) || k.is(NamedKey::Escape));
         }
         if before.is_some_and(|b| b != st.edit.text()) {
             st.suggesting.typed(cx, st.edit.text());

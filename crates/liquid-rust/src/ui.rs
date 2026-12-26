@@ -1681,7 +1681,7 @@ impl<S: 'static> Ui<S> {
         let is_middle = |id: &Id| middles.iter().any(|at| self.along(at).iter().any(|el| el.node.id == *id));
         let Some(list) = all.clone().find(is_middle).or_else(|| all.next()) else { return false };
         self.core.set_focus(Some(list), true);
-        self.send(app, list, &Event::KeyDown(e.clone()), false)
+        e.is(NamedKey::Escape) || self.send(app, list, &Event::KeyDown(e.clone()), false)
     }
 
     /// Scrolls what is around the focus or, if there is no such thing, what is in the middle
