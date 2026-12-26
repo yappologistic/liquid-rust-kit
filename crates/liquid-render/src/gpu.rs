@@ -1577,6 +1577,12 @@ impl Renderer {
             if bottom + slack < visible.y || top - slack > visible.bottom() {
                 continue;
             }
+            // A line below or through words does not go on along the space where the text wraps.
+            let hangs = m.hanging_advance;
+            let (from, to) = (m.offset, m.offset + m.advance);
+            let (from, to) = if layout.is_rtl() { (from + hangs, to) } else { (from, to - hangs) };
+            // Neither does it jump where the font changes, such as at a space between Hebrew words.
+            let (mut under, mut low, mut thick) = (Vec::new(), f32::INFINITY, 0.0f32);
             for item in line.items() {
                 let PositionedLayoutItem::GlyphRun(run) = item else { continue };
                 let style = run.style();
@@ -1626,28 +1632,47 @@ impl Renderer {
                     }
                 }
                 let fm = r.font_metrics();
-                let mut rule = |offset: f32, thickness: f32, c: Color| {
-                    let t = (thickness * total).max(1.0).round();
-                    let y = ((origin.y + (run.baseline() - offset) * scale) * k).round();
-                    let b = rect((origin.x + run.offset() * scale) * k, y, run.advance() * total, t);
-                    let c0 = b.center();
-                    let q = Quad {
-                        bounds: arr(b.expand(1.0)),
-                        shape: [c0.x, c0.y, b.w / 2.0, b.h / 2.0],
-                        color: c.to_array(),
-                        ..base
-                    };
-                    self.frame.quads.push(q);
-                };
+                let (x0, x1) = (run.offset().max(from), (run.offset() + run.advance()).min(to));
+                if x1 <= x0 {
+                    continue;
+                }
                 if let Some(d) = &style.underline {
-                    rule(d.offset.unwrap_or(fm.underline_offset), d.size.unwrap_or(fm.underline_size), color);
+                    under.push((x0, x1, color));
+                    low = low.min(d.offset.unwrap_or(fm.underline_offset));
+                    thick = thick.max(d.size.unwrap_or(fm.underline_size));
                 }
                 if let Some(d) = &style.strikethrough {
-                    rule(d.offset.unwrap_or(fm.strikethrough_offset), d.size.unwrap_or(fm.strikethrough_size), color);
+                    let up = d.offset.unwrap_or(fm.strikethrough_offset);
+                    let t = d.size.unwrap_or(fm.strikethrough_size);
+                    self.push_rule(base, origin, (x0, x1, run.baseline() - up, t), (scale, k), color);
                 }
+            }
+            for (x0, x1, color) in under {
+                self.push_rule(base, origin, (x0, x1, m.baseline - low, thick), (scale, k), color);
             }
         }
         Ok(())
+    }
+
+    /// A line along text, on whole pixels.
+    fn push_rule(
+        &mut self,
+        base: Quad,
+        origin: Point,
+        (x0, x1, y, thickness): (f32, f32, f32, f32),
+        (scale, k): (f32, f32),
+        color: Color,
+    ) {
+        let t = (thickness * scale * k).max(1.0).round();
+        let y = ((origin.y + y * scale) * k).round();
+        let b = rect((origin.x + x0 * scale) * k, y, (x1 - x0) * scale * k, t);
+        let c0 = b.center();
+        self.frame.quads.push(Quad {
+            bounds: arr(b.expand(1.0)),
+            shape: [c0.x, c0.y, b.w / 2.0, b.h / 2.0],
+            color: color.to_array(),
+            ..base
+        });
     }
 
     fn set_paint(&mut self, q: &mut Quad, p: &Paint) {
