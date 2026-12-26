@@ -111,6 +111,11 @@ pub fn play_with<S: 'static>(
         }
         if r.below(40) == 0 {
             say("rest".into());
+            h.run(10.0);
+            if h.is_animating() {
+                // What is held at the edge of a long list goes on scrolling it.
+                let_go(h, &mut touches);
+            }
             h.settle();
             check(h);
             check_at_rest(h);
@@ -118,13 +123,10 @@ pub fn play_with<S: 'static>(
         }
     }
     // Let go of everything, and it has to be as good as new.
-    for (id, pos) in touches {
-        h.input(Input::Touch { id, phase: TouchPhase::Up, pos });
-    }
-    for button in [PointerButton::Primary, PointerButton::Secondary, PointerButton::Middle] {
-        h.input(Input::PointerButton { button, pressed: false });
-    }
+    let_go(h, &mut touches);
     h.input(Input::Modifiers(Modifiers::NONE));
+    // All keys belong to an input method that is composing.
+    h.ime(ImeEvent::Preedit(String::new(), None));
     h.input(Input::FilesHovered(Vec::new()));
     h.input(Input::PointerLeft);
     h.input(Input::WindowActive(true));
@@ -146,6 +148,16 @@ pub fn play_with<S: 'static>(
 
 fn say(s: String) {
     DONE.with(|d| d.borrow_mut().push(s));
+}
+
+/// Lifts all fingers and buttons.
+fn let_go<S: 'static>(h: &mut Harness<S>, touches: &mut Vec<(u64, Point)>) {
+    for (id, pos) in touches.drain(..) {
+        h.input(Input::Touch { id, phase: TouchPhase::Up, pos });
+    }
+    for button in [PointerButton::Primary, PointerButton::Secondary, PointerButton::Middle] {
+        h.input(Input::PointerButton { button, pressed: false });
+    }
 }
 
 fn act<S: 'static>(r: &mut Rng, h: &mut Harness<S>, touches: &mut Vec<(u64, Point)>) {
