@@ -393,7 +393,7 @@ impl<S: 'static> Widget<S> for Pile<S> {
             // New ones rise from the edge. They leave in the direction they were thrown, or
             // shrink away.
             let shift = if still { 0.0 } else { outward * (1.0 - rise) * (s.height + MARGIN) };
-            let scale = if still || s.thrown.is_some() { 1.0 } else { 0.8 + 0.2 * show };
+            let scale = if still || s.thrown.is_some() { 1.0 } else { 0.85 + 0.15 * show };
             let pull = pt(cx.to_pixels(s.pull.value().x), cx.to_pixels(s.pull.value().y));
             cx.place_child(i, pt(((own.w - card.w) / 2.0).round(), top) + pull);
             cx.scene.push_transform(scale, cx.child_bounds(i).center(), pt(0.0, cx.to_pixels(shift)));
@@ -411,7 +411,7 @@ impl<S: 'static> Widget<S> for Pile<S> {
                     cx.lock_pointer();
                 }
             }
-            Event::PointerMove(p) => self.pull(st, cx, |_| p.pos),
+            Event::PointerMove(p) if cx.has_pointer() => self.pull(st, cx, |_| p.pos),
             Event::PointerUp(_) => self.let_go(st, cx, true),
             Event::PointerCancel => self.let_go(st, cx, false),
             // Two fingers on a trackpad push a toast aside. Up and down scrolls what is behind.
@@ -485,6 +485,8 @@ impl<S: 'static> Toast<S> {
         let title = text(self.title.clone()).style(theme.type_.body.clone().size(13.5).weight(550.0)).max_lines(2);
         let message = (!self.message.is_empty()).then(|| text(self.message.clone()).callout().secondary().max_lines(3));
         let words = if message.is_some() { column((title, message)).gap(1.0).el() } else { title.el() };
+        // The toast itself says this. What announces it would say the parts as well.
+        let words = words.ignore_pointer();
         let end = match &self.action {
             Some((label, a)) => {
                 let a = a.clone();

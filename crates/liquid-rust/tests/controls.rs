@@ -531,3 +531,36 @@ fn tab_goes_on_from_what_has_become_unavailable() {
     h.key(NamedKey::Tab);
     assert_eq!(h.focused().unwrap().label, "Three");
 }
+
+#[test]
+fn a_finger_that_just_misses_a_small_control_still_presses_it() {
+    #[derive(Default)]
+    struct App(Vec<&'static str>, bool);
+    let mut h = Harness::with_size(App::default(), 300.0, 300.0, |app: &App, _| {
+        let small = |name: &'static str| {
+            button(name).on_press(move |app: &mut App, _| app.0.push(name)).control_size(ControlSize::Small)
+        };
+        let page = column((row((small("A"), small("B"))).gap(8.0), toggle("Sound", bind!(app.1)).hide_label()));
+        page.gap(60.0).padding(40.0)
+    });
+    let tap = |h: &mut Harness<App>, p: Point| {
+        h.run(1.0);
+        h.swipe(p, p, 0.05);
+        h.settle();
+    };
+    let (left, right) = (h.get("A").rect, h.get("B").rect);
+    assert!(left.h < 40.0 && left.w < 36.0, "{left:?}");
+    let above = (44.0 - left.h) / 2.0;
+    tap(&mut h, pt(left.center().x, left.y - above + 0.5));
+    tap(&mut h, pt(left.center().x, left.y - above - 1.0));
+    assert_eq!(h.state.0, ["A"], "as far as a fingertip reaches, and no further");
+    // Between two of them the nearer one is meant.
+    tap(&mut h, pt(right.x - 3.0, right.y + 3.0));
+    assert_eq!(h.state.0, ["A", "B"]);
+    // A pointer is exact.
+    h.click(pt(left.center().x, left.y - 3.0));
+    assert_eq!(h.state.0.len(), 2);
+    let sound = h.get("Sound").rect;
+    tap(&mut h, pt(sound.center().x, sound.bottom() + 4.0));
+    assert!(h.state.1);
+}

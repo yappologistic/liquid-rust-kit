@@ -105,7 +105,7 @@ impl<S: 'static> Harness<S> {
     }
     /// Changes to light or dark at once, without the transition users see.
     pub fn set_appearance(&mut self, a: Appearance) {
-        self.input(Input::System(crate::SystemSettings { appearance: a, ..self.ui.core.system }));
+        self.input(Input::System(crate::SystemSettings { appearance: a, ..self.ui.core.system.clone() }));
         self.finish_look();
     }
     pub fn settings(&mut self, s: Settings) {
@@ -127,6 +127,9 @@ impl<S: 'static> Harness<S> {
 
     /// Sends raw input and draws one frame.
     pub fn input(&mut self, i: Input) {
+        if let Input::Resized { size, scale } = i {
+            (self.size, self.scale) = (size, scale);
+        }
         self.ui.input(&mut self.state, self.now, i);
         self.frame();
     }
@@ -422,6 +425,38 @@ impl<S: 'static> Harness<S> {
     #[doc(hidden)]
     pub fn drawn(&self) -> Vec<crate::Drawn> {
         self.ui.scene().drawn()
+    }
+
+    /// What is wrong with the interface behind the scenes, for tests that use it at random.
+    #[doc(hidden)]
+    pub fn faults(&self) -> Vec<String> {
+        self.ui.faults()
+    }
+    #[doc(hidden)]
+    pub fn offsets(&self) -> Vec<Point> {
+        self.ui.offsets()
+    }
+    /// The number of overlays that the user can close.
+    #[doc(hidden)]
+    pub fn open_overlays(&self) -> usize {
+        self.ui.open_overlays()
+    }
+    /// Whether fingers or a pressed button hold something.
+    #[doc(hidden)]
+    pub fn is_held(&self) -> bool {
+        self.ui.is_held()
+    }
+
+    /// A new window with the same view, size and settings, which nobody has used yet.
+    #[doc(hidden)]
+    pub fn unused(&self, state: S) -> Self {
+        let (proxy, jobs) = Proxy::new(Arc::new(|| {}));
+        let mut ui = Ui::new(self.ui.view(), TEXT.with(Rc::clone), proxy, Clipboard::local());
+        ui.core.system = self.ui.core.system.clone();
+        ui.apply_settings(self.ui.core.settings.clone());
+        let mut h = Harness { state, ui, jobs, now: 0.0, size: self.size, scale: self.scale, commands: Vec::new() };
+        h.resize(self.size.w, self.size.h);
+        h
     }
 
     /// Renders the current frame. Needs a graphics adapter; software ones will do.

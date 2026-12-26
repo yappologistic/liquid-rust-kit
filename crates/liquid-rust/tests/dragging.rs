@@ -193,7 +193,7 @@ fn the_selected_rows_go_to_a_sidebar_entry() {
     for (name, rtl, dark) in [("music", false, false), ("music-rtl", true, true)] {
         let mut h = Harness::with_size(music(), 760.0, 420.0, player).scale(2.0);
         if rtl {
-            h.settings(Settings { direction: LayoutDirection::RightToLeft, ..Default::default() });
+            h.settings(Settings { direction: Some(LayoutDirection::RightToLeft), ..Default::default() });
         }
         if dark {
             h.set_appearance(Appearance::Dark);

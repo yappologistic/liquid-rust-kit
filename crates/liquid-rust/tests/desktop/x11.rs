@@ -8,7 +8,7 @@ use liquid_rust::PointerButton;
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{
     Atom, AtomEnum, BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, ClientMessageEvent, ConnectionExt as _, EventMask,
-    KEY_PRESS_EVENT, KEY_RELEASE_EVENT, MOTION_NOTIFY_EVENT, MapState, Window,
+    GrabMode, GrabStatus, KEY_PRESS_EVENT, KEY_RELEASE_EVENT, MOTION_NOTIFY_EVENT, MapState, Window,
 };
 use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
@@ -71,6 +71,28 @@ impl Desktop {
         self.button(b, true);
         self.button(b, false);
     }
+    /// Whether the window manager takes no input for itself, as it does while it moves a window
+    /// and a little longer.
+    pub fn is_free(&self) -> bool {
+        // Nobody can have the pointer while somebody else does. In the window where it is
+        // already, this goes unnoticed.
+        let window = self.find(crate::app::TITLE).unwrap_or(self.root);
+        let ask = self.conn.grab_pointer(
+            true,
+            window,
+            EventMask::NO_EVENT,
+            GrabMode::ASYNC,
+            GrabMode::ASYNC,
+            x11rb::NONE,
+            x11rb::NONE,
+            x11rb::CURRENT_TIME,
+        );
+        let free = ask.unwrap().reply().is_ok_and(|r| r.status == GrabStatus::SUCCESS);
+        if free {
+            self.conn.ungrab_pointer(x11rb::CURRENT_TIME).unwrap().check().unwrap();
+        }
+        free
+    }
     /// Longer than the pause within a double click.
     pub fn pause_between_clicks(&self) {
         std::thread::sleep(Duration::from_millis(500));
@@ -84,6 +106,10 @@ impl Desktop {
                 self.button_number(number, false);
             }
         }
+    }
+    /// Would move two fingers on a trackpad, but XTEST has none.
+    pub fn swipe(&mut self) -> bool {
+        false
     }
 
     /// The key that gives `keysym`, and which of the levels that needs.
@@ -106,6 +132,7 @@ impl Desktop {
             Key::AltGr => 0xfe03,
             Key::Meta => 0xffeb,
             Key::Escape => 0xff1b,
+            Key::F4 => 0xffc1,
         };
         let (code, _) = self.find_key(keysym).unwrap_or_else(|| panic!("no key for {k:?}"));
         self.input(if down { KEY_PRESS_EVENT } else { KEY_RELEASE_EVENT }, code, 0, 0);
@@ -205,11 +232,6 @@ impl Desktop {
         let e = ClientMessageEvent::new(32, w, self.atoms._NET_ACTIVE_WINDOW, [2, 0, 0, 0, 0]);
         let to = EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY;
         self.conn.send_event(false, self.root, to, e).unwrap().check().unwrap();
-    }
-    pub fn close_by_keyboard(&mut self) {
-        self.key(Key::Alt, true);
-        self.tap(self.find_key(0xffc1).expect("a key F4"));
-        self.key(Key::Alt, false);
     }
     /// Whether windows have menus of the system.
     pub fn has_menus(&self) -> bool {

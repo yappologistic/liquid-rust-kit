@@ -65,9 +65,16 @@ pub(crate) struct Look {
     /// Lays out the whole text in one piece and without any changes, exactly like a
     /// [`Text`](crate::Text) does.
     pub verbatim: bool,
-    /// Only for verbatim text.
+    /// Only for verbatim text. For what is being edited there is `set_spans`.
     pub spans: Vec<TextSpan>,
     pub max_lines: Option<usize>,
+    pub balance: bool,
+}
+
+impl Look {
+    pub fn verbatim() -> Self {
+        Look { verbatim: true, single_line: true, ..Default::default() }
+    }
 }
 
 /// Text from an input method that is not part of the document yet.
@@ -92,13 +99,15 @@ struct Para {
     h: f32,
     exact: bool,
     layout: Option<Arc<TextLayout>>,
+    /// Styles within the paragraph, by offsets from its start.
+    spans: Vec<TextSpan>,
     /// Made when assistive technology asks.
     runs: OnceCell<Rc<[Run]>>,
 }
 impl Para {
     fn new(start: usize, len: usize, brk: usize) -> Self {
         let runs = OnceCell::new();
-        Para { serial: 0, start, len, brk, y: 0.0, h: 0.0, exact: false, layout: None, runs }
+        Para { serial: 0, start, len, brk, y: 0.0, h: 0.0, exact: false, layout: None, spans: Vec::new(), runs }
     }
     fn end(&self) -> usize {
         self.start + self.len
@@ -153,7 +162,7 @@ impl Document {
         i - (c.upstream && !composing && self.goes_on(i, c.at)) as usize
     }
     /// The paragraph's text range, without its line break.
-    fn para_range(&self, i: usize) -> Range<usize> {
+    pub fn para_range(&self, i: usize) -> Range<usize> {
         self.paras[i].start..self.paras[i].end()
     }
     /// Whether the piece `i` begins at `at`, in the middle of a paragraph.
@@ -204,6 +213,29 @@ impl Document {
         self.mask.take();
         self.live = 0;
         self.stack_from(0);
+    }
+
+    /// Styles parts of the text, in order. Only the paragraphs in which something is different
+    /// now are laid out again.
+    pub fn set_spans(&mut self, spans: &[TextSpan]) {
+        let (mut from, mut changed) = (0, None);
+        for (i, p) in self.paras.iter_mut().enumerate() {
+            from += spans[from..].iter().take_while(|s| s.range.end <= p.start).count();
+            let within = |s: &TextSpan| {
+                let (a, b) = (s.range.start.max(p.start), s.range.end.min(p.end()));
+                (a < b).then(|| TextSpan { range: a - p.start..b - p.start, ..s.clone() })
+            };
+            let own = spans[from..].iter().take_while(|s| s.range.start < p.end()).filter_map(within);
+            if !own.clone().eq(p.spans.iter().cloned()) {
+                p.spans = own.collect();
+                (p.layout, p.exact) = (None, false);
+                p.runs.take();
+                changed = changed.or(Some(i));
+            }
+        }
+        if let Some(i) = changed {
+            self.stack_from(i);
+        }
     }
 
     /// Replaces a range, which must lie on character boundaries.
@@ -332,6 +364,8 @@ impl Document {
             max_lines: look.max_lines,
             direction: (look.verbatim || look.wrap.is_some()).then_some(look.direction),
             natural: !look.verbatim,
+            balance: look.balance,
+            ..Default::default()
         };
         if self.look.verbatim {
             return sys.layout_rich(&self.text, style, &self.look.spans, opts);
@@ -342,10 +376,15 @@ impl Document {
             return sys.layout(&bullets, style, opts);
         }
         let mut shown = self.shown(i);
-        let mut spans = Vec::new();
+        let mut spans = self.paras[i].spans.clone();
         if let Some(p) = self.preedit.as_ref().filter(|p| self.para_at(p.at) == i) {
-            let at = p.at - r.start;
-            let style = TextStyle { underline: true, ..style.clone() };
+            let (at, n) = (p.at - r.start, p.text.len());
+            for s in &mut spans {
+                s.range.start += if s.range.start >= at { n } else { 0 };
+                s.range.end += if s.range.end >= at { n } else { 0 };
+            }
+            let around = spans.iter().rfind(|s| s.range.contains(&at)).map_or(style, |s| &s.style);
+            let style = TextStyle { underline: true, ..around.clone() };
             spans.push(TextSpan { range: at..at + p.text.len(), style, color: None });
         }
         if shown.contains(is_break_or_control) {
@@ -544,40 +583,21 @@ impl Document {
             return;
         }
         let l = self.layout(sys, i);
-        let p = l.parley();
         let y = self.paras[i].y;
         // Right-to-left lines can stick out by a fraction of a pixel.
         let limit = if self.look.single_line && !self.look.verbatim { f32::INFINITY } else { width };
         let part = sel.start.max(own.start)..sel.end.min(own.end);
-        let (a, b) = (self.to_layout(i, part.start), self.to_layout(i, part.end));
-        let at = |k| Cursor::from_byte_index(p, k, Affinity::Downstream);
-        let mut found = Vec::new();
-        Selection::new(at(a), at(b)).geometry_with(p, |b, line| {
-            let (x0, x1) = (b.x0 as f32, (b.x1 as f32).min(limit));
-            found.push((rect(x0, y + b.y0 as f32, (x1 - x0).max(0.0), (b.y1 - b.y0) as f32), line));
-        });
-        let last = p.len().saturating_sub(1);
-        for (n, line) in p.lines().enumerate() {
-            let text = line.text_range();
-            let continues = if n == last { sel.end > own.end } else { b > text.end };
-            let mut mine: Vec<Rect> = found.iter().filter(|(_, k)| *k == n).map(|(r, _)| *r).collect();
-            if continues && a <= text.end && b >= text.start {
-                let m = line.metrics();
-                let (x0, x1) = if p.is_rtl() { (0.0, m.offset) } else { (m.offset + m.advance, width) };
-                let (top, h) = (y + m.block_min_coord, m.block_max_coord - m.block_min_coord);
-                mine.push(rect(x0, top, (x1 - x0).max(0.0), h));
-            }
-            // Text in both directions can be selected in several places on a line.
-            mine.sort_by(|a, b| a.x.total_cmp(&b.x));
-            mine.dedup_by(|next, r| {
-                let touch = next.x <= r.right() + 0.5;
-                if touch {
-                    r.w = next.right().max(r.right()) - r.x;
-                }
-                touch
-            });
-            mine.into_iter().for_each(&mut f);
-        }
+        let part = self.to_layout(i, part.start)..self.to_layout(i, part.end);
+        range_rects(l.parley(), part, sel.end > own.end, (width, limit), |r| f(r.translate(pt(0.0, y))));
+    }
+    /// Calls `f` with the rectangles of the part of a match in paragraph `i`.
+    pub fn match_rects(&mut self, sys: &mut TextSystem, i: usize, part: &Range<usize>, mut f: impl FnMut(Rect)) {
+        let own = self.para_range(i);
+        let l = self.layout(sys, i);
+        let y = self.paras[i].y;
+        let part = part.start.max(own.start)..part.end.min(own.end);
+        let part = self.to_layout(i, part.start)..self.to_layout(i, part.end);
+        word_rects(l.parley(), part, |r| f(r.translate(pt(0.0, y))));
     }
     /// The rectangles of the part of the preedit that is being converted.
     pub fn preedit_rects(&mut self, sys: &mut TextSystem, mut f: impl FnMut(Rect)) {
@@ -771,6 +791,66 @@ impl Document {
     }
 }
 
+/// Calls `f` with the rectangles of a range of a layout. Lines from which it continues are
+/// filled up to the width, also the last one if it goes `on` in what follows. Nothing
+/// reaches beyond the limit.
+pub(crate) fn range_rects(
+    p: &Parley,
+    range: Range<usize>,
+    on: bool,
+    (width, limit): (f32, f32),
+    mut f: impl FnMut(Rect),
+) {
+    let (a, b) = (range.start, range.end);
+    let at = |k| Cursor::from_byte_index(p, k, Affinity::Downstream);
+    let mut found = Vec::new();
+    Selection::new(at(a), at(b)).geometry_with(p, |b, line| {
+        let (x0, x1) = (b.x0 as f32, (b.x1 as f32).min(limit));
+        found.push((rect(x0, b.y0 as f32, (x1 - x0).max(0.0), (b.y1 - b.y0) as f32), line));
+    });
+    let last = p.len().saturating_sub(1);
+    for (n, line) in p.lines().enumerate() {
+        let text = line.text_range();
+        // What starts with a line has nothing to fill on the one before.
+        let continues = if n == last { on } else { a < text.end && b > text.end };
+        let mut mine: Vec<Rect> = found.iter().filter(|(_, k)| *k == n).map(|(r, _)| *r).collect();
+        if continues && a <= text.end && b >= text.start {
+            let m = line.metrics();
+            let (x0, x1) = if p.is_rtl() { (0.0, m.offset) } else { (m.offset + m.advance, width) };
+            mine.push(rect(x0, m.block_min_coord, (x1 - x0).max(0.0), m.block_max_coord - m.block_min_coord));
+        }
+        // Text in both directions can be selected in several places on a line.
+        mine.sort_by(|a, b| a.x.total_cmp(&b.x));
+        mine.dedup_by(|next, r| {
+            let touch = next.x <= r.right() + 0.5;
+            if touch {
+                r.w = next.right().max(r.right()) - r.x;
+            }
+            touch
+        });
+        mine.into_iter().for_each(&mut f);
+    }
+}
+
+/// Calls `f` with the rectangles of a link or a match in a layout. Unlike in a selection, the
+/// space where a line wraps does not belong to it.
+pub(crate) fn word_rects(p: &Parley, range: Range<usize>, mut f: impl FnMut(Rect)) {
+    for (n, line) in p.lines().map(|l| l.text_range()).enumerate() {
+        let (start, mut end) = (range.start.max(line.start), range.end.min(line.end));
+        let wraps = end == line.end && n + 1 < p.len();
+        while wraps
+            && start < end
+            && let Some(c) = Cluster::from_byte_index(p, end - 1)
+            && (c.is_space_or_nbsp() || c.is_hard_line_break())
+        {
+            end = c.text_range().start;
+        }
+        if start < end {
+            range_rects(p, start..end, false, (0.0, f32::INFINITY), &mut f);
+        }
+    }
+}
+
 /// Splits into paragraphs. There is always one after a final line break.
 fn split(text: &str, base: usize, single: bool, out: &mut Vec<Para>) {
     let mut push = |mut start: usize, mut len: usize, brk| {
@@ -919,6 +999,32 @@ mod tests {
             [Caret::new(half), Caret { at: "abc שלום".len(), upstream: true }].map(|c| d.caret_rect(&mut sys, c).x);
         assert!((a.right() - word[0]).abs() < 1.5 && (a.x - word[1]).abs() < 1.5, "{a:?} {word:?}");
         assert!(b.x > a.right() + 5.0 && b.right() == 300.0, "{b:?}");
+    }
+
+    #[test]
+    fn a_match_ends_with_its_words_where_a_line_wraps() {
+        for text in ["of all the words", "שלום לכם ילדים טובים"] {
+            let (mut d, mut sys) = doc(text, Some(70.0));
+            let (mut all, mut words) = (Vec::new(), 0.0);
+            d.match_rects(&mut sys, 0, &(0..text.len()), |r| all.push(r));
+            for (at, w) in text.split(' ').map(|w| (w.as_ptr() as usize - text.as_ptr() as usize, w)) {
+                d.match_rects(&mut sys, 0, &(at..at + w.len()), |r| words += r.w);
+            }
+            // One box a line, which has the spaces between its words and none at its end.
+            assert!(all.len() > 1 && all.windows(2).all(|r| r[1].y > r[0].y), "{all:?}");
+            let space = sys.layout(" . .", &TextStyle::default(), TextOptions::default()).size().w
+                - sys.layout(" ..", &TextStyle::default(), TextOptions::default()).size().w;
+            let between = text.split(' ').count() - all.len();
+            let want = words + between as f32 * space;
+            let sum: f32 = all.iter().map(|r| r.w).sum();
+            assert!((sum - want).abs() < 1.5, "{sum} {want} {all:?}");
+            // What begins with a line leaves no trace on the one before, selected or not.
+            let second = d.hit(&mut sys, all[1].center()).at;
+            let start = text[..second].rfind(' ').map_or(0, |i| i + 1);
+            let mut first = Vec::new();
+            d.selection_rects(&mut sys, 0, &(start..text.len()), 70.0, |r| first.push(r.y));
+            assert!(first.iter().all(|y| *y >= all[1].y), "{first:?} {all:?}");
+        }
     }
 
     #[test]

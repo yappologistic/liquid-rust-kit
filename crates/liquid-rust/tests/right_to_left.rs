@@ -34,7 +34,7 @@ struct S {
 
 fn harness(w: f32, h: f32, s: S, view: impl Fn(&S, &ViewCx) -> El<S> + 'static) -> Harness<S> {
     let mut h = Harness::with_size(s, w, h, view);
-    h.settings(Settings { direction: RTL, ..Default::default() });
+    h.settings(Settings { direction: Some(RTL), ..Default::default() });
     h.settle();
     h
 }
@@ -541,7 +541,7 @@ fn the_mail_example_is_mirrored() {
     for (size, w, h) in [("wide", 1160.0, 760.0), ("narrow", 390.0, 780.0)] {
         let open = |direction| {
             let mut h = Harness::with_size(mail::Mail::default(), w, h, mail::view).scale(2.0);
-            h.settings(Settings { direction, ..Default::default() });
+            h.settings(Settings { direction: Some(direction), ..Default::default() });
             h.settle();
             h
         };
@@ -615,4 +615,17 @@ fn fingers_select_text_where_it_is_drawn() {
         let word = h.clipboard().unwrap();
         assert_eq!(word, if name == "field" { "שלום" } else { "مرحبا" });
     }
+}
+
+#[test]
+fn the_buttons_of_the_window_are_only_in_its_corner() {
+    let mut h = harness(900.0, 400.0, S::default(), |_, _| {
+        let bar = toolbar("Page").window_bar().leading(button("In bar"));
+        split_view(text("Sidebar"), scroll_page(bar, text("Content"))).el()
+    });
+    let drawn = |h: &Harness<S>| format!("{:?}", h.drawn());
+    let before = drawn(&h);
+    // The view is built again and drawn once.
+    h.update(|_| {});
+    assert_eq!(drawn(&h), before);
 }

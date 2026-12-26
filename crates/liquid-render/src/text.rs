@@ -124,6 +124,12 @@ pub struct TextOptions {
     pub align: TextAlign,
     /// Cuts the text with an ellipsis after this many lines.
     pub max_lines: Option<usize>,
+    /// Whether the ellipsis goes in the middle, for names whose end matters as much as their
+    /// beginning, such as those of files.
+    pub cut_middle: bool,
+    /// Makes the lines of a short text about equally long, instead of filling each up and
+    /// leaving a single word for the last one.
+    pub balance: bool,
     /// Where `Start` is, whatever the language of the text: left if this is `None`. The
     /// `text` method of the contexts passed to widgets fills this in from the surroundings.
     /// Letters always run the way their script does.
@@ -209,6 +215,11 @@ impl std::fmt::Debug for TextLayout {
 pub struct TextSystem {
     pub fonts: FontContext,
     pub layouts: LayoutContext<TextBrush>,
+    language: Option<parley::Language>,
+    /// The fonts for Chinese characters in all other languages.
+    usual_chinese: Option<Vec<parley::fontique::FamilyId>>,
+    #[cfg(not(any(windows, target_os = "macos")))]
+    emoji: Option<Option<parley::fontique::FamilyId>>,
     /// Different each time an app runs, so that nobody can write a text that is taken for
     /// another one.
     hasher: foldhash::quality::RandomState,
@@ -228,10 +239,53 @@ impl TextSystem {
         TextSystem {
             fonts,
             layouts: LayoutContext::new(),
+            language: None,
+            usual_chinese: None,
+            #[cfg(not(any(windows, target_os = "macos")))]
+            emoji: None,
             hasher: Default::default(),
             cache: HashMap::default(),
             generation: 0,
         }
+    }
+    /// The language of the texts to come, such as `ja`. It decides between fonts for characters
+    /// that several languages share, such as those of Chinese and Japanese.
+    pub fn set_language(&mut self, tag: &str) {
+        let language = parley::Language::parse(tag).ok();
+        if self.language != language {
+            self.language = language;
+            self.prefer_fonts_of(language);
+        }
+    }
+    /// Puts a font for `language` before all others that have Chinese characters. Telling the
+    /// language of each text instead would be slow: what is found for most pairs of a script and
+    /// a language is not kept, so the system would be asked again for every new text.
+    fn prefer_fonts_of(&mut self, language: Option<parley::Language>) {
+        use parley::fontique::{FallbackKey, Script};
+        let all = &mut self.fonts.collection;
+        let chinese = |l: Option<&parley::Language>| FallbackKey::new(Script::from_bytes(*b"Hani"), l);
+        let usual = self.usual_chinese.get_or_insert_with(|| all.fallback_families(chinese(None)).collect());
+        let own = language.filter(|l| matches!(l.language(), "zh" | "ja" | "ko")).map(|l| {
+            // The simplified characters of China go by the same key as the usual fonts.
+            let same = chinese(Some(&l)).is_default();
+            if same { parley::Language::parse("zh-SG").unwrap_or(l) } else { l }
+        });
+        let own: Vec<_> =
+            own.iter().flat_map(|l| all.fallback_families(chinese(Some(l))).collect::<Vec<_>>()).collect();
+        let first = if own.is_empty() { &*usual } else { &own };
+        all.set_fallbacks(chinese(None), first.iter().copied());
+        // On Linux, the one name for emoji stands for a long list of all other fonts as well, in
+        // no good order. The fonts for interfaces come first now.
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            let emoji = *self.emoji.get_or_insert_with(|| all.generic_families(GenericFamily::Emoji).next());
+            let mut fonts: Vec<_> = emoji.into_iter().chain(own).collect();
+            fonts.extend(all.generic_families(GenericFamily::SystemUi));
+            all.set_generic_families(GenericFamily::Emoji, fonts.into_iter());
+        }
+    }
+    pub fn language(&self) -> Option<parley::Language> {
+        self.language
     }
     /// Makes a font file available by family name. Returns the names it contains.
     pub fn register_font(&mut self, data: Vec<u8>) -> Vec<String> {
@@ -304,6 +358,7 @@ impl TextSystem {
     ) -> Arc<TextLayout> {
         let mut h = self.hasher.build_hasher();
         text.hash(&mut h);
+        self.language.hash(&mut h);
         style.hash_into(&mut h);
         for s in spans {
             s.range.hash(&mut h);
@@ -311,6 +366,7 @@ impl TextSystem {
             s.color.map(|c| c.to_array().map(f32::to_bits)).hash(&mut h);
         }
         (opts.max_width.map(f32::to_bits), opts.align, opts.max_lines, opts.direction, opts.natural).hash(&mut h);
+        (opts.cut_middle, opts.balance).hash(&mut h);
         let key = h.finish();
         if let Some((l, used)) = self.cache.get_mut(&key) {
             *used = self.generation;
@@ -364,9 +420,23 @@ impl TextSystem {
 
         let mut l = self.shape(text, style, spans);
         break_lines(&mut l, opts.max_width, place, full);
+        let mut wrap = opts.max_width;
+        if let Some(w) = opts.max_width.filter(|_| opts.balance && !text.contains('\n')) {
+            wrap = Some(balanced(&mut l, w));
+            break_lines(&mut l, wrap, place, full);
+        }
         let mut truncated = false;
         if let Some(max) = opts.max_lines.map(|m| m.max(1)).filter(|m| l.len() > *m) {
             truncated = true;
+            wrap = opts.max_width;
+            if opts.cut_middle && spans.is_empty() {
+                l = self.cut_middle(text, style, |l| {
+                    break_lines(l, wrap, place, full);
+                    l.len() <= max
+                });
+                let size = size(full.unwrap_or(l.width()), l.height());
+                return TextLayout { layout: l, size, truncated };
+            }
             // Start from where the last allowed line ends and shorten until the
             // ellipsis fits too.
             let mut end = l.get(max - 1).map_or(0, |line| line.text_range().end).min(text.len());
@@ -385,11 +455,52 @@ impl TextSystem {
         }
         if again && l.len() > 1 {
             let w = l.width();
-            break_lines(&mut l, opts.max_width, (align, last), Some(w));
+            break_lines(&mut l, wrap, (align, last), Some(w));
         }
         let size = size(full.unwrap_or(l.width()), l.height());
         TextLayout { layout: l, size, truncated }
     }
+
+    /// Leaves out as little as possible in the middle of a text until it fits.
+    fn cut_middle(
+        &mut self,
+        text: &str,
+        style: &TextStyle,
+        mut fits: impl FnMut(&mut Layout<TextBrush>) -> bool,
+    ) -> Layout<TextBrush> {
+        let chars: Vec<char> = text.chars().collect();
+        let mut try_with = |keep: usize| {
+            let (head, tail) = (keep.div_ceil(2), keep / 2);
+            let head: String = chars[..head].iter().collect();
+            let tail: String = chars[chars.len() - tail..].iter().collect();
+            let mut l = self.shape(&format!("{}…{}", head.trim_end(), tail.trim_start()), style, &[]);
+            let fits = fits(&mut l);
+            (l, fits)
+        };
+        let (mut lo, mut hi) = (0, chars.len());
+        while lo + 1 < hi {
+            let mid = (lo + hi) / 2;
+            if try_with(mid).1 { lo = mid } else { hi = mid }
+        }
+        try_with(lo).0
+    }
+}
+
+/// The smallest width at which text takes no more lines than at `max`. Long text stays as it
+/// is: nobody notices how it ends, and it would only get narrower.
+fn balanced(l: &mut Layout<TextBrush>, max: f32) -> f32 {
+    let n = l.len();
+    if !(2..=5).contains(&n) {
+        return max;
+    }
+    let (mut lo, mut hi) = (max * 0.4, max);
+    while hi - lo > 1.0 {
+        let mid = (lo + hi) / 2.0;
+        l.break_all_lines(Some(mid));
+        let whole = l.lines().all(|l| l.break_reason() != parley::layout::BreakReason::Emergency);
+        if l.len() <= n && whole { hi = mid } else { lo = mid }
+    }
+    hi
 }
 
 /// Breaks text that is wrapped at `max` into lines, and aligns them within a width, or
@@ -429,6 +540,47 @@ mod tests {
         let cut = t.layout(text, &s, TextOptions::single_line(100.0));
         assert!(cut.is_truncated() && cut.line_count() == 1 && cut.size().w <= 101.0);
         assert!(Arc::ptr_eq(&one, &t.layout(text, &s, TextOptions::default())));
+    }
+
+    /// Desktops with fonts for only one of the languages have nothing to choose from.
+    #[test]
+    #[cfg(not(any(windows, target_os = "macos")))]
+    fn chinese_characters_are_drawn_by_a_font_for_the_language() {
+        use parley::fontique::Script;
+        let mut t = TextSystem::new();
+        // Some font, as if it were made for Japanese.
+        let Some(some) = t.fonts.collection.generic_families(GenericFamily::SystemUi).last() else { return };
+        let japanese = (Script::from_bytes(*b"Hani"), "ja");
+        t.fonts.collection.set_fallbacks(japanese, [some].into_iter());
+        let mut second = |tag: &str| {
+            t.set_language(tag);
+            t.fonts.collection.generic_families(GenericFamily::Emoji).nth(1)
+        };
+        let usual = second("en");
+        assert_eq!([second("ja"), second("de"), second("ja-JP")], [Some(some), usual, Some(some)]);
+        let mut fallback = |tag: &str| {
+            t.set_language(tag);
+            t.fonts.collection.fallback_families(Script::from_bytes(*b"Hani")).next()
+        };
+        let usual = fallback("en");
+        assert_eq!([fallback("ja"), fallback("de")], [Some(some), usual]);
+    }
+
+    /// Asking the system for fonts takes longer than anything else. The answer is only kept for
+    /// some pairs of a script and a language, and is asked for again in each new text with any
+    /// other pair.
+    #[test]
+    fn no_text_asks_for_fonts_again_in_any_language() {
+        use parley::fontique::{FallbackKey, Script};
+        let mut t = TextSystem::new();
+        let scripts = [*b"Latn", *b"Hani", *b"Hira", *b"Arab", *b"Cyrl"].map(Script::from_bytes);
+        for tag in ["en", "de-CH", "ja", "zh-Hans", "ko", "ar", "fa-IR", "ru"] {
+            t.set_language(tag);
+            let l = t.layout("Row 漢字 かな صف Ряд", &TextStyle::new(14.0, 400.0), TextOptions::default());
+            let pairs =
+                l.parley().styles().iter().flat_map(|s| scripts.map(|c| FallbackKey::new(c, s.locale.as_ref())));
+            assert_eq!(pairs.filter(|p| !p.is_tracked()).count(), 0, "{tag}");
+        }
     }
 
     #[test]
@@ -599,6 +751,49 @@ mod tests {
                 assert!(near(if right { a } else { 300.0 - b }, 0.0), "{direction:?} {text}: {a} {b}");
             }
         }
+    }
+
+    #[test]
+    fn balanced_lines_are_about_equally_long() {
+        let mut t = TextSystem::new();
+        let s = TextStyle::new(14.0, 400.0);
+        let text = "Do you want to keep the changes you made to this document today";
+        let widths = |l: &TextLayout| -> Vec<f32> { ink(l).iter().map(|(a, b)| b - a).collect() };
+        // The width at which one word is left over.
+        let w = (150..500).map(|w| w as f32).find(|w| {
+            let last = widths(&t.layout(text, &s, TextOptions::width(*w)));
+            last.len() == 2 && last[1] < 50.0
+        });
+        let opts = TextOptions::width(w.unwrap());
+        for align in [TextAlign::Start, TextAlign::Center, TextAlign::End] {
+            let l = t.layout(text, &s, TextOptions { balance: true, align, ..opts });
+            let lines = widths(&l);
+            assert!(lines.len() == 2 && lines[1] > lines[0] * 0.7, "{lines:?}");
+            assert_eq!(l.size().w == opts.max_width.unwrap(), align != TextAlign::Start);
+        }
+        // A word is not taken apart for it.
+        let l = t.layout("A Donaudampfschifffahrtsgesellschaft", &s, TextOptions { balance: true, ..opts });
+        assert_eq!(l.line_count(), t.layout("A Donaudampfschifffahrtsgesellschaft", &s, opts).line_count());
+    }
+
+    #[test]
+    fn names_can_be_cut_in_the_middle() {
+        let mut t = TextSystem::new();
+        let s = TextStyle::new(14.0, 400.0);
+        let name = "Minutes of the general meeting 2026 (final).pdf";
+        let opts = TextOptions { cut_middle: true, ..TextOptions::single_line(150.0) };
+        let l = t.layout(name, &s, opts);
+        assert!(l.is_truncated() && l.line_count() == 1);
+        assert!((120.0..=150.5).contains(&l.size().w), "it uses the room: {:?}", l.size());
+        // The end is there: its last letters are where they would be alone.
+        let end = t.layout("l).pdf", &s, TextOptions::default()).size().w;
+        let whole = t.layout("Minutes…l).pdf", &s, TextOptions::default());
+        assert!(l.parley().text_len() >= whole.parley().text_len() && l.size().w > end);
+        for w in [0.0, 5.0, 30.0] {
+            t.layout("👩‍👩‍👧 日本語テキスト.txt", &s, TextOptions { max_width: Some(w), ..opts });
+        }
+        let room = TextOptions { max_width: Some(900.0), ..opts };
+        assert!(!t.layout(name, &s, room).is_truncated());
     }
 
     #[test]

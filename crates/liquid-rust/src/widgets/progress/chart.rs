@@ -6,8 +6,8 @@ use std::sync::Arc;
 use super::{dim, unit};
 use crate::words::tr;
 use crate::{
-    AccessCx, Animated, Color, Constraints, Corners, Env, Event, EventCx, Gradient, LayoutCx, NamedKey, PaintCx, Point,
-    Rect, Size, Spring, TextLayout, TextOptions, TextStyle, Widget, impl_view, pt, rect, size,
+    AccessCx, Animated, Color, Constraints, Corners, Env, Event, EventCx, Gradient, LayoutCx, Locale, NamedKey,
+    PaintCx, Point, Rect, Size, Spring, TextLayout, TextOptions, TextStyle, Widget, impl_view, pt, rect, size,
 };
 
 /// The smallest and largest finite value, and zero if asked for.
@@ -303,7 +303,7 @@ pub(super) fn number(format: Option<&Format>, v: f32, step: f32) -> String {
             let decimals = (1.0 - step.log10().floor()).clamp(0.0, 12.0) as usize;
             let t = format!("{v:.decimals$}");
             let t = if decimals > 0 { t.trim_end_matches('0').trim_end_matches('.') } else { &t };
-            if t == "-0" { "0".into() } else { t.into() }
+            Locale::shared().write(t, true)
         }
     }
 }
@@ -368,6 +368,13 @@ impl Legend {
         }
         let height = items.last().map_or(0.0, |(l, p)| p.y + l.size().h.ceil());
         Legend { items, height }
+    }
+    /// Leaves out the last lines if there is no room for them.
+    pub fn fit(mut self, height: f32) -> Self {
+        let bottom = |(l, p): &(Arc<TextLayout>, Point)| p.y + l.size().h.ceil();
+        self.items.retain(|i| bottom(i) <= height);
+        self.height = self.items.last().map_or(0.0, bottom);
+        self
     }
     pub fn paint<S: 'static>(&self, cx: &mut PaintCx<S>, at: Point, radius: f32, color: impl Fn(usize) -> Color) {
         let ink = cx.theme().colors.secondary_label;
@@ -671,7 +678,7 @@ impl<S: 'static> Widget<S> for Chart {
         let w = c.clamp(size(c.biggest_or(size(260.0, 0.0)).w, 0.0)).w;
         if self.width > 1 {
             self.series.truncate(self.width);
-            self.legend = Legend::new(cx, &self.series, w, false);
+            self.legend = Legend::new(cx, &self.series, w, false).fit(c.max.h * 0.5);
         }
         let legend = if self.legend.height > 0.0 { self.legend.height + 10.0 } else { 0.0 };
         let s = c.clamp(size(w, 160.0 + legend));
@@ -838,8 +845,11 @@ impl<S: 'static> Widget<S> for Chart {
         let say = |i: usize| format!("{}{sep}{}", self.names[i], self.say(i));
         n.set_value(match st.active.filter(|i| st.by_key && *i < count) {
             Some(i) => say(i),
-            // Long series are explored part by part or with the arrow keys instead.
-            None => (0..count.min(31)).map(say).collect::<Vec<_>>().join(if self.width > 1 { "; " } else { ", " }),
+            // Nobody can follow long lists of numbers. The arrow keys and the parts have them.
+            None if self.values.len() > 12 => {
+                tr("{first} to {last}").replace("{first}", &self.names[0]).replace("{last}", &self.names[count - 1])
+            }
+            None => (0..count).map(say).collect::<Vec<_>>().join(if self.width > 1 { "; " } else { ", " }),
         });
         let (plot, k) = (st.plot.translate(cx.bounds().origin()), cx.scale_factor());
         let slot = self.slot(plot);

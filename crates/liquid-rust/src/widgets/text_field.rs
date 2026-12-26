@@ -163,28 +163,33 @@ impl<S: 'static> View<S> for TextField<S> {
 
 /// Makes room for an error message below the field.
 struct WithMessage;
+#[derive(Default)]
+struct MessageRoom {
+    /// A share, because containers may try several widths in which the height differs.
+    share: Animated<f32>,
+    height: f32,
+}
 impl<S: 'static> Widget<S> for WithMessage {
-    type State = Animated<f32>;
-    fn layout(&mut self, room: &mut Animated<f32>, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
-        let mut want = 0.0;
-        if cx.child_count() > 1 {
-            want = cx.layout_child(1, Constraints::up_to(size(c.max.w, f32::INFINITY))).h;
+    type State = MessageRoom;
+    fn layout(&mut self, st: &mut MessageRoom, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
+        let some = cx.child_count() > 1;
+        if some {
+            st.height = cx.layout_child(1, Constraints::up_to(size(c.max.w, f32::INFINITY))).h;
         }
-        let room = cx.animate(room, want, Spring::SMOOTH).max(0.0);
+        let room = cx.animate(&mut st.share, some as u8 as f32, Spring::SMOOTH).max(0.0) * st.height;
         let s = cx.layout_child(0, c.shrink(0.0, room));
         cx.place_child(0, pt(0.0, 0.0));
-        if cx.child_count() > 1 {
+        if some {
             // Slides out from behind the field.
-            cx.place_child(1, pt(0.0, s.h - want + room));
+            cx.place_child(1, pt(0.0, s.h - st.height + room));
         }
         let b = cx.child_baseline(0);
         cx.set_baseline(b);
         c.clamp(size(s.w, s.h + room))
     }
-    fn paint(&mut self, room: &mut Animated<f32>, cx: &mut PaintCx<S>) {
+    fn paint(&mut self, st: &mut MessageRoom, cx: &mut PaintCx<S>) {
         if cx.child_count() > 1 {
-            let want = cx.child_bounds(1).h.max(1.0);
-            cx.scene.push_opacity((room.value() / want * 1.5 - 0.5).clamp(0.0, 1.0));
+            cx.scene.push_opacity((st.share.value() * 1.5 - 0.5).clamp(0.0, 1.0));
             cx.paint_child(1);
             cx.scene.pop_opacity();
         }
@@ -264,6 +269,9 @@ impl<S: 'static> Field<S> {
     }
     /// Lets the suggestions see an event first. Returns whether that was all there is to it.
     fn suggest(&self, st: &mut FieldState, cx: &mut EventCx<S>, e: &Event) -> bool {
+        if *e == Event::FocusOut {
+            st.suggesting.close(cx);
+        }
         if self.0.suggestions.is_none() || !self.0.ed.is_editable() || cx.is_disabled() {
             return false;
         }
@@ -273,10 +281,6 @@ impl<S: 'static> Field<S> {
             Event::OverlayDismissed(suggestions::OVERLAY) => {
                 st.suggesting.close(cx);
                 true
-            }
-            Event::FocusOut => {
-                st.suggesting.close(cx);
-                false
             }
             _ => false,
         };
@@ -291,12 +295,12 @@ impl<S: 'static> Widget<S> for Field<S> {
 
     fn build(&mut self, st: &mut FieldState, cx: &mut BuildCx<S>) {
         st.edit.sync(&self.0.ed.value, st.cleared.take(), cx.now());
+        st.edit.adopt(&self.0.ed);
         st.edit.show_overlays(cx, &self.0.ed);
         let owner = cx.id();
-        if cx.env().disabled || !self.0.ed.is_editable() {
+        if !self.0.ed.is_editable() || cx.is_disabled() {
             st.suggesting.end();
-        }
-        if let Some(s) = self.0.suggestions.as_ref().filter(|_| self.0.ed.is_editable()) {
+        } else if let Some(s) = &self.0.suggestions {
             let label = if self.0.ed.label.is_empty() { &self.0.ed.placeholder } else { &self.0.ed.label };
             st.suggesting.show(cx, s, st.edit.text(), label, self.choose(st));
             if !self.0.search {

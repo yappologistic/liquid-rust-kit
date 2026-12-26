@@ -297,6 +297,8 @@ struct Link {
 /// The floating part of a menu.
 struct Panel<S: 'static> {
     menu: Menu<S>,
+    /// What screen readers call it: the button or the title it belongs to.
+    name: String,
     start: Start,
     /// Replaces the inherited control size.
     size: Option<ControlSize>,
@@ -327,10 +329,10 @@ struct PanelState {
 }
 
 /// Declares the overlay of a menu that was opened by a control.
-fn show<S: 'static>(cx: &mut BuildCx<S>, menu: &Menu<S>, o: &Opened, start: Start, placement: Placement) {
+fn show<S: 'static>(cx: &mut BuildCx<S>, menu: &Menu<S>, name: &str, o: &Opened, start: Start, placement: Placement) {
     let size = (o.how == How::Touch).then(|| cx.env().size.max(ControlSize::Large));
     let start = if start == Start::Nowhere && o.how == How::Keys { Start::First } else { start };
-    let panel = Panel { menu: menu.clone(), start, size, parent: None, bar: None };
+    let panel = Panel { menu: menu.clone(), name: name.to_owned(), start, size, parent: None, bar: None };
     let mut overlay = Overlay::new(panel.el()).placement(placement).menu();
     if let Start::Row(_) = start {
         overlay = overlay.grow_from(o.at.center()).match_width(true);
@@ -514,7 +516,8 @@ impl<S: 'static> Widget<S> for Panel<S> {
         // The menu may have changed while it is open.
         let valid = |i: &usize| self.menu.items.get(*i).is_some_and(MenuItem::enabled);
         st.link.active.set(st.link.active.get().filter(valid));
-        st.link.open.set(st.link.open.get().filter(valid));
+        let opens = |i: &usize| valid(i) && self.menu.items[*i].submenu.is_some();
+        st.link.open.set(st.link.open.get().filter(opens));
         st.over = st.over.filter(|i| *i < self.menu.items.len());
         let checks = self.menu.items.iter().any(|i| i.mark.is_some());
         let icons = self.menu.items.iter().any(|i| i.icon.is_some());
@@ -668,7 +671,7 @@ impl<S: 'static> Widget<S> for Panel<S> {
         }
     }
     fn access(&self, _: &PanelState, cx: &AccessCx) -> Option<accesskit::Node> {
-        Some(cx.node(Role::Menu, ""))
+        Some(cx.node(Role::Menu, self.name.clone()))
     }
     fn hit_test(&self) -> bool {
         true
@@ -696,6 +699,7 @@ pub(crate) fn on_new_surface(env: &mut Env) {
     env.font = None;
     env.on_glass = true;
     env.safe_area = Insets::ZERO;
+    env.area = None;
 }
 
 /// One line of an open menu. The panel around it handles input.
@@ -735,6 +739,7 @@ impl<S: 'static> Widget<S> for Row<S> {
         {
             let panel = Panel {
                 menu: m.clone(),
+                name: self.item().label.clone(),
                 start: Start::First,
                 size: self.size,
                 parent: Some(self.link.clone()),
@@ -977,7 +982,7 @@ impl<S: 'static> Widget<S> for MenuButton<S> {
         self.menu.register(cx);
         if let Some(o) = st.shown(cx) {
             let below = Placement::Anchored { side: Edge::Bottom, align: AnchorAlign::Start, gap: 6.0 };
-            show(cx, &self.menu, &o, Start::Nowhere, below);
+            show(cx, &self.menu, self.button.name(), &o, Start::Nowhere, below);
         }
     }
     fn layout(&mut self, st: &mut MenuButtonState, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
@@ -1049,7 +1054,7 @@ impl ContextMenuState {
             }
             How::Keys => Placement::AnchoredTo { rect: o.at, side: Edge::Bottom, align: AnchorAlign::Start, gap: 4.0 },
         };
-        show(cx, menu, &o, Start::Nowhere, placement);
+        show(cx, menu, &tr("Context menu"), &o, Start::Nowhere, placement);
     }
     /// Opens the menu if the event asks for it and closes it once it was dismissed. `at`
     /// is where it appears for the keyboard. Returns whether that was all there is to do.
@@ -1251,7 +1256,8 @@ impl<S: 'static> Widget<S> for MenuBar<S> {
             let watcher = Overlay::new(El::new(Watcher(link.clone()))).placement(Placement::Fill);
             cx.overlay(watcher.transition(Transition::None).dismissable(false).take_focus(false));
             let start = if link.by_keys.get() { Start::First } else { Start::Nowhere };
-            let panel = Panel { menu: m.clone(), start, size: None, parent: None, bar: Some(link.clone()) };
+            let (menu, name, bar) = (m.clone(), t.clone(), Some(link.clone()));
+            let panel = Panel { menu, name, start, size: None, parent: None, bar };
             let below = Placement::AnchoredTo { rect, side: Edge::Bottom, align: AnchorAlign::Start, gap: 5.0 };
             cx.overlay(Overlay::new(panel.el()).key(i as u64 + 1).placement(below).modal(false).menu());
         }
@@ -1288,7 +1294,7 @@ impl<S: 'static> Widget<S> for MenuBar<S> {
         }
     }
     fn access(&self, _: &MenuBarState, cx: &AccessCx) -> Option<accesskit::Node> {
-        Some(cx.node(Role::MenuBar, ""))
+        Some(cx.node(Role::MenuBar, tr("Menu bar")))
     }
 }
 
@@ -1476,7 +1482,7 @@ impl<S: 'static, T: Clone + PartialEq + 'static> Widget<S> for Picker<S, T> {
         }));
         let Some(i) = current else {
             let below = Placement::Anchored { side: Edge::Bottom, align: AnchorAlign::Start, gap: 6.0 };
-            show(cx, &m, &o, Start::Nowhere, below);
+            show(cx, &m, &self.label, &o, Start::Nowhere, below);
             return;
         };
         let cs = if o.how == How::Touch { cx.env().size.max(ControlSize::Large) } else { cx.env().size };
@@ -1489,7 +1495,7 @@ impl<S: 'static, T: Clone + PartialEq + 'static> Widget<S> for Picker<S, T> {
         let x = o.at.x + cx.env().size.padding() - INSET - PAD - metrics.check;
         let rect = rect(x, top, o.at.right() - x, 0.0);
         let over = Placement::AnchoredTo { rect, side: Edge::Bottom, align: AnchorAlign::Start, gap: 0.0 };
-        show(cx, &m, &o, Start::Row(i), over);
+        show(cx, &m, &self.label, &o, Start::Row(i), over);
     }
     fn layout(&mut self, _: &mut MenuButtonState, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         let env = cx.env().clone();

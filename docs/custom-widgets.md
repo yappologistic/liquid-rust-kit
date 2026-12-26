@@ -106,7 +106,7 @@ pointer passes through it with everything inside, and `cursor` which cursor to s
   | `QUICK` | Hover and press feedback | none |
   | `FADE` | What comes, goes or changes its colour in place | none |
   | `SNAPPY` | Parts of controls, menus and dialogs | slight |
-  | `SMOOTH` | Content that moves or changes its size | none |
+  | `SMOOTH` | Content and selections that move or change their size | none |
   | `PAGE` | Pages, sheets, sidebars and toolbars | none |
   | `BOUNCY` | Small glass that has been let go | visible |
 - **Moving something in `paint`** is much cheaper than running layout again: use
@@ -158,7 +158,7 @@ impl<S: 'static> Widget<S> for Clock {
 ```
 
 `cx.env().direction` tells which way it goes, for the rare case that something else depends
-on it. To test a widget, give the `Harness` `Settings { direction, ..Default::default() }`.
+on it. To test a widget, give the `Harness` `Settings { direction: Some(direction), ..Default::default() }`.
 `Found::rect`, clicks and screenshots are always in real window coordinates.
 
 ## Overlays

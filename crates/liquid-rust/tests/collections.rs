@@ -1053,7 +1053,7 @@ fn a_column_on_the_move_looks_right() {
             Harness::with_size(s, 420.0, 260.0, |s: &S, _: &ViewCx| sample_table(s).order(bind!(s.order)).zebra().el());
         h.settings(Settings {
             appearance: Some(if dark { Appearance::Dark } else { Appearance::Light }),
-            direction: if rtl { LayoutDirection::RightToLeft } else { LayoutDirection::LeftToRight },
+            direction: rtl.then_some(LayoutDirection::RightToLeft),
             ..Default::default()
         });
         h.wheel(pt(100.0, 150.0), -50.0);
@@ -1308,10 +1308,10 @@ fn the_example_works() {
     assert_eq!(h.state.files.len(), 1200);
     h.click_label("Size");
     h.shortcut("cmd+a");
-    assert!(h.exists("1200 files"), "focus is still in the sidebar");
+    assert!(h.exists("1,200 files"), "focus is still in the sidebar");
     h.click(pt(500.0, 200.0));
     h.key(NamedKey::Delete);
-    assert!(h.exists("1199 files"));
+    assert!(h.exists("1,199 files"));
     for page in ["List", "Options", "Table"] {
         h.click_label(page);
     }
@@ -1400,8 +1400,11 @@ fn titles_stand_above_sections_and_stay_at_the_top() {
     h.wheel(pt(50.0, 100.0), -100.0);
     h.settle();
     assert_eq!((top(&h, "item 3"), titles(&h)), (22.0, vec![rest, rest + 232.0]), "it stays");
+    h.wheel(pt(50.0, 100.0), -22.0);
+    h.settle();
+    assert_eq!((top(&h, "item 3"), titles(&h)), (0.0, vec![rest, rest + 210.0]), "between two rows too");
     // The next one takes its place.
-    h.wheel(pt(50.0, 100.0), -222.0);
+    h.wheel(pt(50.0, 100.0), -200.0);
     h.settle();
     assert_eq!(top(&h, "item 10"), 42.0);
     assert_eq!(titles(&h), [rest - 22.0, rest + 10.0]);
@@ -1478,7 +1481,7 @@ fn sections_look_right() {
         let mut h = Harness::with_size(s, 340.0, 480.0, view);
         h.settings(Settings {
             appearance: Some(if dark { Appearance::Dark } else { Appearance::Light }),
-            direction: if rtl { LayoutDirection::RightToLeft } else { LayoutDirection::LeftToRight },
+            direction: rtl.then_some(LayoutDirection::RightToLeft),
             ..Default::default()
         });
         h.wheel(pt(170.0, 300.0), by);
@@ -1522,6 +1525,20 @@ fn a_conversation_starts_at_its_end_and_follows_it() {
         h.resize(300.0, height);
         assert_eq!(bottom(&h, "item 1503"), height);
     }
+    // The way to another row is not interrupted.
+    h.state.list.scroll_to(490);
+    for _ in 0..20 {
+        h.update(|_| {});
+        h.step(0.016);
+    }
+    h.settle();
+    h.update(|_| {});
+    h.settle();
+    assert_eq!(top(&h, "item 1490"), 0.0);
+    h.state.list.scroll_to(503);
+    h.update(|_| {});
+    h.settle();
+    assert_eq!(bottom(&h, "item 1503"), 300.0);
     // Someone who reads further up is left alone.
     h.wheel(pt(50.0, 100.0), 400.0);
     h.settle();
@@ -1529,6 +1546,25 @@ fn a_conversation_starts_at_its_end_and_follows_it() {
     h.update(|s| s.items.push(1504));
     h.settle();
     assert_eq!(top(&h, &seen.label), seen.rect.y);
+}
+
+#[test]
+fn whoever_reads_a_long_message_to_its_end_stays_there() {
+    let mut h = harness(S { items: (0..40).collect(), ..S::default() }, |s, _| {
+        let height = move |s: &S, i: usize| if i < 40 { 40.0 } else { 500.0 + s.loads as f32 };
+        let row = move |s: &S, i| text(label(s, i)).height(height(s, i));
+        lazy_list(s.items.len(), row).row_key(|s: &S, i| s.items[i]).handle(&s.list).starts_at_end().el()
+    });
+    h.settle();
+    h.update(|s| s.items.push(40));
+    h.settle();
+    assert_eq!(top(&h, "item 40"), 0.0, "it is read from its beginning");
+    h.wheel(pt(50.0, 100.0), -900.0);
+    h.settle();
+    assert_eq!(bottom(&h, "item 40"), 300.0);
+    h.update(|s| s.loads = 30);
+    h.settle();
+    assert_eq!(bottom(&h, "item 40"), 300.0);
 }
 
 #[test]
@@ -1563,6 +1599,33 @@ fn older_messages_do_not_move_what_is_visible() {
     let first = rows(&h)[0].clone();
     h.update(|s| s.items.splice(0..0, 100..120).count());
     assert_eq!(top(&h, &first.label), first.rect.y);
+}
+
+#[test]
+fn a_file_is_renamed_in_its_row() {
+    let mut h = Harness::with_size(Files::default(), 860.0, 560.0, example::view).scale(2.0);
+    h.click_label("Documents");
+    let name = h.state.files[1].name();
+    h.click_label(&name);
+    h.key(NamedKey::F2);
+    h.settle();
+    assert_eq!(h.focused().unwrap().label, "New name");
+    h.screenshot("files-rename");
+    // The ending is not selected.
+    h.type_text("Lighthouse at the end of a very long and stormy winter day");
+    h.key(NamedKey::Enter);
+    h.settle();
+    h.screenshot("files-renamed");
+    let ending = name.rsplit_once('.').unwrap().1;
+    let new = format!("Lighthouse at the end of a very long and stormy winter day.{ending}");
+    assert_eq!(h.state.files[1].name(), new);
+    assert_eq!(h.focused().unwrap().label, "Files", "the arrow keys go on in the table");
+    // Escape takes it back.
+    h.key(NamedKey::F2);
+    h.type_text("no");
+    h.key(NamedKey::Escape);
+    assert_eq!(h.state.files[1].name(), new);
+    assert_eq!(h.focused().unwrap().label, "Files");
 }
 
 #[test]

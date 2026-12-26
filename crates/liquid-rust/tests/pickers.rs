@@ -1015,7 +1015,7 @@ fn every_value_of_a_chart_can_be_read() {
     h.key(NamedKey::PageDown);
     assert_eq!(h.get("Long").value.as_deref(), Some("500 500"));
     h.key(NamedKey::End);
-    assert_eq!(h.get("Long").value.as_deref(), Some("4999 4999"));
+    assert_eq!(h.get("Long").value.as_deref(), Some("4999 4,999"));
 }
 
 #[test]
@@ -1047,6 +1047,22 @@ fn a_finger_reads_a_chart_or_scrolls_past_it() {
     touch(&mut h, TouchPhase::Move, 152.0, 20.0);
     assert!(y(&h) < top, "up and down still scrolls");
     assert_eq!(shown(&h), None);
+}
+
+#[test]
+fn a_legend_leaves_room_for_its_chart() {
+    let mut h = Harness::with_size((), 300.0, 400.0, |_, _| {
+        let many = || (0..90).map(|i| (format!("Part {i}"), 1.0 + i as f32));
+        let series = (0..90).map(|i| format!("Series {i}"));
+        let lines = line_chart([("Mon", [1.0; 90]), ("Tue", [2.0; 90])]).series(series);
+        column((donut_chart(many()).height(130.0), lines.height(130.0), text("Below"))).gap(20.0).el()
+    });
+    h.settle();
+    h.screenshot("legend-many");
+    let texts = h.drawn().into_iter().filter(|d| d.kind == "text").map(|d| d.rect);
+    let (donut, lines): (Vec<_>, Vec<_>) = texts.take_while(|r| r.y < 285.0).partition(|r| r.y < 140.0);
+    assert!(donut.iter().all(|r| r.bottom() <= 131.0) && donut.len() > 4, "{donut:?}");
+    assert!(lines.iter().all(|r| r.bottom() <= 281.0) && lines.len() > 4, "{lines:?}");
 }
 
 #[test]
@@ -1135,7 +1151,7 @@ fn looks_series() {
             h = h.dark();
         }
         let appearance = if dark { Some(Appearance::Dark) } else { None };
-        h.settings(Settings { direction, appearance, ..Settings::default() });
+        h.settings(Settings { direction: Some(direction), appearance, ..Settings::default() });
         h.settle();
         if let Some(at) = at {
             h.move_to(h.get(at).rect.center() - pt(if ["Apps", "Food"].contains(&at) { 0.0 } else { 20.0 }, 0.0));

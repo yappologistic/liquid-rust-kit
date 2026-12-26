@@ -100,7 +100,11 @@ fn settings(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
     let places = section(
         "Places",
         (
-            list_row("Photos").subtitle("12,480 items").icon_tile(icons::IMAGE, k.pink).detail("48 GB").chevron(),
+            list_row("Photos")
+                .subtitle(format!("{} items", cx.locale.number(12_480.0, 0)))
+                .icon_tile(icons::IMAGE, k.pink)
+                .detail("48 GB")
+                .chevron(),
             list_row("Music")
                 .subtitle("Synced a minute ago")
                 .icon_tile(icons::HEADPHONES, k.orange)

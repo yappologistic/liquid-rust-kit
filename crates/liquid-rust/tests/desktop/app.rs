@@ -22,6 +22,8 @@ struct State {
     removed: String,
     /// Draw all the time.
     moves: bool,
+    /// What to say once this is on the screen.
+    drawn: String,
 }
 
 thread_local!(static TOLD: RefCell<HashMap<String, String>> = RefCell::default());
@@ -49,8 +51,14 @@ impl<S: 'static> Widget<S> for Spot {
             // Sent up from an element that gets the focus.
             Event::ScrollIntoView(_) => tell("focus", self.0),
             Event::PointerEnter => tell("pointer", self.0),
+            Event::PointerLeave if TOLD.with_borrow(|t| t.get("pointer").is_some_and(|p| p == self.0)) => {
+                tell("pointer", "elsewhere");
+            }
             _ => {}
         }
+    }
+    fn hit_test(&self) -> bool {
+        true
     }
 }
 fn spot<S: 'static>(name: &'static str, v: impl View<S>) -> El<S> {
@@ -60,6 +68,7 @@ fn spot<S: 'static>(name: &'static str, v: impl View<S>) -> El<S> {
 /// Says which events arrive, and counts the frames.
 struct Probe {
     moves: bool,
+    drawn: String,
     offset: Rc<Cell<Point>>,
 }
 impl<S: 'static> Widget<S> for Probe {
@@ -70,6 +79,7 @@ impl<S: 'static> Widget<S> for Probe {
     fn paint(&mut self, frames: &mut u32, cx: &mut PaintCx<S>) {
         *frames += 1;
         tell("frames", *frames);
+        tell("drawn", &self.drawn);
         tell("scale", cx.scale_factor());
         tell("offset", format_args!("{} {}", self.offset.get().x, self.offset.get().y));
         let r = cx.bounds();
@@ -85,13 +95,16 @@ impl<S: 'static> Widget<S> for Probe {
         match e {
             Event::PointerDown(p) => {
                 tell("focus", "probe");
-                tell("pressed", format_args!("{:?} {}", p.button, p.clicks));
+                println!("pressed {:?} {}", p.button, p.clicks);
                 cx.focus();
                 cx.stop();
             }
+            Event::PointerUp(p) => println!("released {:?}", p.button),
             // Together with the time, since the same may happen again.
             Event::Wheel(w) => {
-                println!("wheel {:?} {} {} {} {:?}", w.phase, w.precise, w.delta.x, w.delta.y, w.mods);
+                // Adding nothing turns -0 into 0.
+                let (x, y) = (w.delta.x + 0.0, w.delta.y + 0.0);
+                println!("wheel {:?} {} {x} {y} {:?}", w.phase, w.precise, w.mods);
                 cx.stop();
             }
             Event::KeyDown(k) => {
@@ -133,10 +146,11 @@ fn view(app: &State, cx: &ViewCx) -> El<State> {
         spot("sideways", scroll(far).horizontal().width(200.0).height(30.0)),
         spot("rows", rows.height(120.0).width(200.0)),
     ));
+    let probe = Probe { moves: app.moves, drawn: app.drawn.clone(), offset: app.offset.clone() };
     let content = row((
         controls.gap(14.0),
         spot("list", scroll(lines).offset_into(app.offset.clone()).width(140.0).fill_height()),
-        spot("probe", Probe { moves: app.moves, offset: app.offset.clone() }.el()).flex(1.0),
+        spot("probe", probe.el()).flex(1.0),
     ));
     let all = column((
         window_drag_area(bar.padding(8.0).padding((if cfg!(target_os = "macos") { 78.0 } else { 0.0 }, 0.0))),
@@ -150,9 +164,20 @@ fn view(app: &State, cx: &ViewCx) -> El<State> {
 }
 impl_view!(Probe);
 
+/// Says which keys arrive in the other window.
+struct Ear;
+impl<S: 'static> Widget<S> for Ear {
+    type State = ();
+    fn event(&mut self, _: &mut (), _: &mut EventCx<S>, e: &Event) {
+        if let Event::KeyDown(k) = e {
+            println!("heard {:?} {:?}", k.key, k.mods);
+        }
+    }
+}
+
 fn other(app: &State, cx: &ViewCx) -> El<State> {
     tell("other active", cx.active);
-    text(format!("{} clicks", app.clicks)).center()
+    El::with_children(Ear, vec![text(format!("{} clicks", app.clicks)).center()])
 }
 
 /// Does what the test asks for.
@@ -169,6 +194,7 @@ fn obey(app: &mut State, cx: &mut Cx, line: &str) {
         "restore" => crate::system::restore_window(),
         _ => match line.split_once(' ') {
             Some(("text", t)) => app.text = t.into(),
+            Some(("draw", t)) => app.drawn = t.into(),
             Some(("echo", t)) => println!("echo {t}"),
             _ => panic!("the test asks for something unknown: {line}"),
         },

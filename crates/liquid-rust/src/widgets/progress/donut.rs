@@ -160,8 +160,8 @@ impl<S: 'static> Widget<S> for DonutChart {
             st.list = rect(x + d + 24.0, ((h - rows) / 2.0).round(), list, rows);
             return c.clamp(size(w, h));
         }
-        self.legend = Legend::new(cx, &self.names, w, true);
-        let below = if n > 0 { self.legend.height + 14.0 } else { 0.0 };
+        self.legend = Legend::new(cx, &self.names, w, true).fit(c.max.h * 0.5);
+        let below = if self.legend.height > 0.0 { self.legend.height + 14.0 } else { 0.0 };
         let s = c.clamp(size(w, SIDE + below));
         let d = (s.h - below).min(s.w).max(0.0);
         st.ring = rect(((s.w - d) / 2.0).round(), 0.0, d, d);
@@ -252,7 +252,7 @@ impl<S: 'static> Widget<S> for DonutChart {
     fn access(&self, st: &DonutState, cx: &AccessCx) -> Option<accesskit::Node> {
         let mut n = cx.node(accesskit::Role::GraphicsObject, self.label.clone());
         let parts = self.parts();
-        let say = |i: usize| format!("{}, {:.0}%", self.number(self.values[i]), parts[i].1 * 100.0);
+        let say = |i: usize| format!("{}, {}", self.number(self.values[i]), super::percent(parts[i].1));
         let all = |i: usize| format!("{} {}", self.names[i], say(i));
         n.set_value(match st.active.filter(|i| st.by_key && *i < self.names.len()) {
             Some(i) => all(i),

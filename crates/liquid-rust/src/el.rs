@@ -139,6 +139,11 @@ pub trait Widget<S: 'static>: 'static {
     fn first_read(&self) -> usize {
         0
     }
+    /// Whether child `i` is a part of the window that F6 goes to as a whole, such as a sidebar,
+    /// a toolbar or a page.
+    fn pane(&self, i: usize) -> bool {
+        false
+    }
     fn cursor(&self, st: &Self::State) -> Option<Cursor> {
         None
     }
@@ -171,6 +176,7 @@ pub(crate) trait AnyWidget<S: 'static> {
     fn clips(&self) -> bool;
     fn inert(&self) -> bool;
     fn first_read(&self) -> usize;
+    fn pane(&self, i: usize) -> bool;
     fn cursor(&self) -> Option<Cursor>;
     fn is_coasting(&self) -> bool;
     fn menu_item(&self) -> Option<crate::MenuItem<S>>;
@@ -228,6 +234,9 @@ impl<S: 'static, W: Widget<S>> AnyWidget<S> for Holder<S, W> {
     }
     fn first_read(&self) -> usize {
         self.w.first_read()
+    }
+    fn pane(&self, i: usize) -> bool {
+        self.w.pane(i)
     }
     fn menu_item(&self) -> Option<crate::MenuItem<S>> {
         self.w.menu_item()
@@ -324,6 +333,8 @@ pub struct El<S: 'static> {
     pub(crate) keep: bool,
     /// Stands for a view that is not there, such as `None`.
     pub(crate) absent: bool,
+    /// Adds something to its only child, rather than being a place for children.
+    pub(crate) wraps: bool,
     /// What it does when views are dragged to others.
     pub(crate) part: Option<Part<S>>,
     /// Its corners, if it has an edge that can be seen.
@@ -351,6 +362,7 @@ impl<S: 'static> El<S> {
             align: None,
             keep: false,
             absent: false,
+            wraps: false,
             part: None,
             shape: None,
             node: Node {
@@ -612,6 +624,7 @@ fn same_env(a: &Env, b: &Env) -> bool {
         && a.safe_area == b.safe_area
         && a.direction == b.direction
         && a.row == b.row
+        && a.area.as_ref().map(Rc::as_ptr) == b.area.as_ref().map(Rc::as_ptr)
 }
 
 pub(crate) type States = HashMap<Id, Box<dyn Any>>;
