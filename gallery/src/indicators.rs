@@ -52,8 +52,8 @@ pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
     let charts = card(
         "Charts",
         column((
-            bar_chart(week).label("Kilometres per day").format(|v| format!("{v:.1} km")).height(130.0),
-            line_chart(week).label("Trend").format(|v| format!("{v:.1} km")).height(90.0),
+            bar_chart(week).label("Kilometres per day").format(|v| format!("{v} km")).height(130.0),
+            line_chart(week).label("Trend").format(|v| format!("{v} km")).height(90.0),
         ))
         .gap(14.0)
         .items(Align::Stretch)

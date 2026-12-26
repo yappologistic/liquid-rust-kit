@@ -308,8 +308,11 @@ impl<S: 'static> Widget<S> for Segments<S> {
         let near = |i: usize| (1.0 - (pos * (n - 1) as f32 - i as f32).abs()).clamp(0.0, 1.0) * shown;
         let above = |i: usize| near(i) * (1.0 - lift.min(1.0).powi(4));
         let ink = |i: usize| env.label().fade(0.72 + 0.28 * near(i));
+        // On dark glass the selection lets the colours behind through, as the glass does.
+        let see_through = dark && env.on_glass && !env.theme.reduce_transparency;
         for i in 0..n {
-            self.paint_segment(cx, i, cell_rect(i), ink(i));
+            let twice = if see_through { above(i) } else { 0.0 };
+            self.paint_segment(cx, i, cell_rect(i), ink(i).fade(1.0 - twice));
         }
         cx.scene.pop_opacity();
         if shown > 0.01 {
@@ -317,7 +320,11 @@ impl<S: 'static> Widget<S> for Segments<S> {
             cx.scene.push_opacity(shown);
             Knob {
                 rect: rest,
-                color: if dark { Color::hex(0x5E5E64) } else { Color::WHITE },
+                color: match dark {
+                    true if see_through => Color::white(0.24),
+                    true => Color::hex(0x5E5E64),
+                    false => Color::WHITE,
+                },
                 lift,
                 grow: size(r.h * 0.34, r.h * 0.34),
                 speed: st.slide.speed(path),

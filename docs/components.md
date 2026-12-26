@@ -28,7 +28,7 @@ take a binding (`bind!(app.field)`), or a plain value together with `.on_change(
 
 ## Layout
 
-`row`, `column`, `layers`, `wrap_row`, `grid`, `grid_columns`, `spacer`, `gap`, `divider`,
+`row`, `column`, `layers`, `wrap_row`, `grid`, `grid_columns`, `masonry`, `spacer`, `gap`, `divider`,
 `scroll`, `card`
 
 ## Lists

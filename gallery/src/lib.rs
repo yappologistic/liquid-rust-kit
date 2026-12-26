@@ -161,7 +161,7 @@ fn card(title: &str, cx: &ViewCx, content: impl View<Gallery>) -> El<Gallery> {
 
 /// Cards in as many columns as fit.
 fn cards(cards: Vec<El<Gallery>>) -> El<Gallery> {
-    grid(300.0, 16.0, cards)
+    masonry(300.0, 16.0, cards)
 }
 
 /// A label with a control at the end of the line.

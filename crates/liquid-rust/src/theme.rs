@@ -175,7 +175,7 @@ impl Theme {
             glass_panel: GlassStyle {
                 blur: 12.0,
                 bezel: 18.0,
-                tint: Color::rgba(0.12, 0.12, 0.135, 0.70),
+                tint: Color::rgba(0.15, 0.15, 0.165, 0.70),
                 shadow: Color::black(0.42),
                 shadow_blur: 26.0,
                 shadow_y: 10.0,

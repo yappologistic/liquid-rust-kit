@@ -115,13 +115,13 @@ impl GlassStyle {
         adapt: 0.55,
         rim: 0.95,
         edge: 0.10,
-        shadow: Color::black(0.14),
-        shadow_blur: 14.0,
-        shadow_y: 5.0,
+        shadow: Color::black(0.13),
+        shadow_blur: 8.0,
+        shadow_y: 2.5,
     };
     /// Everyday glass for dark interfaces.
     pub const DARK: GlassStyle = GlassStyle {
-        tint: Color::rgba(0.11, 0.11, 0.12, 0.52),
+        tint: Color::rgba(0.21, 0.21, 0.23, 0.55),
         adapt: 0.6,
         rim: 0.5,
         edge: 0.0,
