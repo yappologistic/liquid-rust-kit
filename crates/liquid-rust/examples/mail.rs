@@ -237,7 +237,8 @@ fn message_row(app: &Mail, id: u32) -> El<Mail> {
     let Some(m) = app.message(id) else { return ().el() };
     let from = text(&m.from).single_line();
     let from = if m.unread { from.semibold() } else { from };
-    let flag = m.flagged.then(|| icon(icons::FLAG).size(13.0).filled().color(Color::hex(0xFF9500)));
+    let flag =
+        m.flagged.then(|| icon(icons::FLAG).size(13.0).filled().color(Color::hex(0xFF9500)).access_label("Flagged"));
     let dot = m.unread.then(|| badge_dot().label("Unread").color(Color::hex(0x0A84FF)));
     let words = column((
         row((from.flex(1.0), flag, text(&m.when).footnote().secondary())).gap(6.0),
