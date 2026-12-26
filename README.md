@@ -84,6 +84,15 @@ windows alike: `cargo run --release -p liquid-rust --example mail`.
 | `crates/liquid-render` | The renderer: shapes, text, images, glass |
 | `gallery` | An app that shows everything |
 
+## Licence
+
+Copyright (C) 2026 yappologistic
+
+Liquid-Rust is free software under the [GNU General Public License, version 3](LICENSE). It
+comes without any warranty. You may use, change and share it, also commercially. If you
+distribute an app built with it, that app has to be under the same licence, with its source
+code available to those who receive it.
+
 ## Third-party material
 
 These come with the toolkit, so their notices have to be part of what you ship:

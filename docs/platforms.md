@@ -49,6 +49,10 @@ built.
 windows, and `App::id` connects them to your `.desktop` file on Linux. An installer, a macOS
 app bundle and code signing are up to you; `cargo-bundle` and `cargo-packager` can help.
 
+Liquid-Rust is under the GPL, version 3, and so is an app built with it once you distribute it:
+offer its source code along with it, and include the licence and the
+[notices of the typeface and the icons](../README.md#third-party-material).
+
 ## Requirements
 
 - A graphics driver from roughly the last ten years. Without one, Windows and most Linux
