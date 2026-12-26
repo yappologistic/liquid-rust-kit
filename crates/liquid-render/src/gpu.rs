@@ -1568,7 +1568,7 @@ impl Renderer {
         let near = is_near(scale);
         let raster = if near || scale == 1.0 { k } else { k * 2f32.powf((scale.log2() * 4.0).round() / 4.0) };
         let stretch = total / raster;
-        let still = (stretch - 1.0).abs() < 1.0e-4;
+        let still = !near && (stretch - 1.0).abs() < 1.0e-4;
         for line in layout.lines() {
             let m = line.metrics();
             let top = (origin.y + m.block_min_coord * scale) * k;
