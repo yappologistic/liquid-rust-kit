@@ -469,7 +469,12 @@ impl<S: 'static> Ui<S> {
                 found = found.or_else(|| find_key(el, k));
             }
             if let Some(id) = found {
-                self.core.set_focus(Some(id), self.core.focus_visible);
+                if self.is_reachable(id) {
+                    self.core.set_focus(Some(id), self.core.focus_visible);
+                } else if let Some(i) = self.modal() {
+                    // Its turn comes when what covers it closes.
+                    self.overlays[i].restore_focus = Some(id);
+                }
             }
         }
         for i in 0..self.overlays.len() {

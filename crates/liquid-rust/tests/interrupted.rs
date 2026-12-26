@@ -795,6 +795,23 @@ fn an_editor_rests_beneath_still_fingers() {
 }
 
 #[test]
+fn focus_does_not_go_beneath_an_alert() {
+    let mut h = harness(|s, _| {
+        let fields =
+            column((text_field(bind!(s.text)).label("One"), text_field(bind!(s.other)).label("Two").key("two")));
+        fields.alert(s.off, |s: &mut S, _| s.off = false, || dialog("Sure?").cancel("Keep"))
+    });
+    h.click_label("One");
+    change(&mut h, |s| s.off = true);
+    h.with_cx(|_, cx| cx.focus("two"));
+    h.settle();
+    assert_ne!(h.focused().unwrap().label, "Two");
+    h.key(NamedKey::Escape);
+    h.settle();
+    assert_eq!(h.focused().unwrap().label, "Two");
+}
+
+#[test]
 fn what_is_in_use_when_another_tab_opens_has_been_let_go_on_return() {
     let mut h = harness(|s, _| {
         let field = text_field(bind!(s.text)).label("Name");
