@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use liquid_rust::*;
 
-use crate::{Gallery, bar, page};
+use crate::{Gallery, bar, board, page};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -10,6 +10,7 @@ enum Kind {
     Million,
     Table,
     Tree,
+    Board,
 }
 
 pub struct State {
@@ -20,8 +21,8 @@ pub struct State {
     sort: Option<TableSort>,
     /// Row numbers of the table in the order they are shown.
     order: Vec<usize>,
-    open: HashSet<u32>,
-    chosen: Option<u32>,
+    open: HashSet<usize>,
+    chosen: Option<usize>,
     notify: bool,
     sounds: bool,
     size: u8,
@@ -35,7 +36,7 @@ impl Default for State {
             planets: HashSet::from(["Earth"]),
             sort: None,
             order: (0..PLANETS.len()).collect(),
-            open: HashSet::from([1]),
+            open: HashSet::from([0, 1, 9]),
             chosen: None,
             notify: true,
             sounds: false,
@@ -57,20 +58,27 @@ const PLANETS: [(&str, f32, u32); 8] = [
 ];
 
 pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
-    let kinds = [(Kind::Form, "Form"), (Kind::Million, "Long list"), (Kind::Table, "Table"), (Kind::Tree, "Tree")];
+    let kinds = [
+        (Kind::Form, "Form"),
+        (Kind::Million, "Long list"),
+        (Kind::Table, "Table"),
+        (Kind::Tree, "Tree"),
+        (Kind::Board, "Board"),
+    ];
     // The pages are built differently, so the focus has to be told to stay.
     let kind = bind!(app.lists.kind).and_then(|_, cx| cx.focus("kinds"));
     let switch = segmented(kinds, kind).label("Kind of list").align(Align::Center).key("kinds");
     if app.lists.kind == Kind::Form {
         return page(app, cx, column((switch, settings(app, cx))).gap(20.0).items(Align::Stretch));
     }
-    let list = match app.lists.kind {
-        Kind::Table => planets(app),
-        Kind::Tree => tree(app, cx),
-        _ => million(app),
+    let framed = |list: El<Gallery>| list.decor(Decor::new(20.0).fill(cx.theme.colors.surface).clip());
+    let main = match app.lists.kind {
+        Kind::Table => framed(planets(app)),
+        Kind::Tree => framed(tree(app, cx)),
+        Kind::Board => board::view(app, cx),
+        _ => framed(million(app)),
     };
-    let framed = list.decor(Decor::new(20.0).fill(cx.theme.colors.surface).clip()).flex(1.0);
-    fixed_page(bar(app, cx).inline_title(), column((switch, framed)).gap(16.0).items(Align::Stretch).fill())
+    fixed_page(bar(app, cx).inline_title(), column((switch, main.flex(1.0))).gap(16.0).items(Align::Stretch).fill())
         .margin(24.0)
         .el()
 }
@@ -154,14 +162,45 @@ fn planets(app: &Gallery) -> El<Gallery> {
         .el()
 }
 
+/// The folders of a project by what is in them, each with how deep it is.
+const FILES: [(u32, &str); 16] = [
+    (0, "Garden"),
+    (1, "Plans"),
+    (2, "Beds in spring.pdf"),
+    (2, "Beds in summer.pdf"),
+    (2, "Pond.png"),
+    (1, "Photos"),
+    (2, "First tomatoes.jpg"),
+    (2, "Bees.jpg"),
+    (1, "Seeds to buy.txt"),
+    (0, "Recipes"),
+    (1, "Summer"),
+    (2, "Cold cucumber soup.txt"),
+    (2, "Peach cake.txt"),
+    (1, "Bread.txt"),
+    (0, "Letters"),
+    (1, "To the landlord.txt"),
+];
+
+/// The rows right below one at `parent`.
+fn inside(parent: usize) -> Vec<usize> {
+    let depth = FILES[parent].0;
+    let below = (parent + 1..FILES.len()).take_while(|i| FILES[*i].0 > depth);
+    below.filter(|i| FILES[*i].0 == depth + 1).collect()
+}
+
 fn tree(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
-    // Every number has three children until the numbers get long.
-    let children = |_: &Gallery, n: &u32| if *n < 1000 { (1..=3).map(|c| n * 10 + c).collect() } else { Vec::new() };
     let blue = cx.theme.colors.blue;
-    outline([1, 2, 3], children, move |_, n| {
-        let (i, c) = if *n < 1000 { (icons::FOLDER, blue) } else { (icons::FILE, Color::gray(0.55)) };
-        row((icon(i).color(c), text(format!("{} {n}", if *n < 1000 { "Folder" } else { "File" }))))
-    })
+    let roots: Vec<_> = (0..FILES.len()).filter(|i| FILES[*i].0 == 0).collect();
+    outline(
+        roots,
+        |_: &Gallery, i: &usize| inside(*i),
+        move |_, i| {
+            let folder = !inside(*i).is_empty();
+            let (kind, color) = if folder { (icons::FOLDER, blue) } else { (icons::FILE, Color::gray(0.55)) };
+            row((icon(kind).color(color), text(FILES[*i].1)))
+        },
+    )
     .expanded(bind!(app.lists.open))
     .selection(bind!(app.lists.chosen))
     .el()

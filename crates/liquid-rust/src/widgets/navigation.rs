@@ -1627,7 +1627,7 @@ impl<S: 'static> Widget<S> for TabBox<S> {
         for (i, t) in self.tabs.iter().enumerate() {
             let r = st.tiles[i].translate(o);
             let lit = blob.map_or(0.0, |b| b.intersect(&r).w / r.w.max(1.0));
-            let color = env.label().mix(env.theme.text_color(env.tint), lit);
+            let color = env.label().mix(env.tint_ink(), lit);
             let current = self.selected.unwrap_or(0) == i;
             cx.scene.push_opacity(if current { 1.0 } else { 1.0 - fold * 2.5 });
             paint_tab(cx, t, r, st.widths[i], &font, st.compact, fold, color);

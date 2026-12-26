@@ -35,3 +35,20 @@ zbus.workspace = true
 
 [dev-dependencies]
 accesskit_consumer.workspace = true
+arboard.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { workspace = true, features = ["Win32_UI_HiDpi"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-app-kit = { workspace = true, features = ["NSApplication", "NSScreen"] }
+objc2-core-foundation.workspace = true
+objc2-core-graphics.workspace = true
+
+[target.'cfg(not(any(windows, target_os = "macos")))'.dev-dependencies]
+x11rb = { workspace = true, features = ["xtest"] }
+
+# Operates real windows, but only when asked to. See there.
+[[test]]
+name = "desktop"
+harness = false

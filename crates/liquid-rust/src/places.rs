@@ -1,6 +1,7 @@
 //! Where windows were when the app was last used, and where it keeps its files.
 
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use crate::{Rect, Size};
@@ -34,7 +35,7 @@ pub(crate) struct Places {
 impl Places {
     /// A file that is missing or damaged is as good as an empty one.
     pub fn read(file: PathBuf) -> Self {
-        let known = std::fs::read_to_string(&file).unwrap_or_default().lines().filter_map(parse).collect();
+        let known = load(&file);
         Places { file, known }
     }
     pub fn get(&self, name: &str) -> Option<Place> {
@@ -44,12 +45,35 @@ impl Places {
         if self.known.insert(name.to_owned(), p) == Some(p) {
             return;
         }
-        let text: String = self.known.iter().map(|(name, p)| write(name, p) + "\n").collect();
-        let folder = self.file.parent().unwrap_or(Path::new("."));
-        if let Err(e) = std::fs::create_dir_all(folder).and_then(|_| std::fs::write(&self.file, text)) {
+        // The app may run twice, and the other one has windows too.
+        let mut all = load(&self.file);
+        all.insert(name.to_owned(), p);
+        let text: String = all.iter().map(|(name, p)| write(name, p) + "\n").collect();
+        if let Err(e) = replace(&self.file, &text) {
             log::warn!("could not remember where windows are in {}: {e}", self.file.display());
         }
     }
+}
+
+fn load(file: &Path) -> BTreeMap<String, Place> {
+    std::fs::read_to_string(file).unwrap_or_default().lines().filter_map(parse).collect()
+}
+/// Writes a file so that it has either the old or the new text, whatever happens meanwhile.
+fn replace(file: &Path, text: &str) -> std::io::Result<()> {
+    if let Some(folder) = file.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    let mut new = file.as_os_str().to_owned();
+    new.push(format!(".{}", std::process::id()));
+    let written = std::fs::File::create(&new).and_then(|mut f| {
+        f.write_all(text.as_bytes())?;
+        f.sync_all()
+    });
+    let done = written.and_then(|_| std::fs::rename(&new, file));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&new);
+    }
+    done
 }
 
 /// One line: position, size, whether it was maximised, and the name, which may have spaces.
@@ -115,6 +139,26 @@ mod tests {
         let damaged = Places::read(file.clone());
         assert_eq!(damaged.known.keys().collect::<Vec<_>>(), ["good"]);
         std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn two_instances_and_failures_do_not_harm_the_file() {
+        let folder = std::env::temp_dir().join(format!("liquid-places-two-{}", std::process::id()));
+        let file = folder.join("windows");
+        let place = |w| Place { at: Some((0, 0)), size: Size::new(w, 300.0), maximized: false };
+        let (mut one, mut two) = (Places::read(file.clone()), Places::read(file.clone()));
+        one.set("a", place(400.0));
+        two.set("b", place(500.0));
+        let both = Places::read(file.clone());
+        assert_eq!((both.get("a"), both.get("b")), (Some(place(400.0)), Some(place(500.0))));
+        let files = || std::fs::read_dir(&folder).unwrap().count();
+        assert_eq!(files(), 1, "nothing else is left behind");
+        // A folder in place of the file cannot be written.
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        one.set("a", place(600.0));
+        assert_eq!((files(), one.get("a")), (1, Some(place(600.0))));
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

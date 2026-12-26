@@ -13,10 +13,15 @@
 | Screen readers | VoiceOver | Narrator, NVDA | Orca |
 | `cmd` in shortcuts | Command | Ctrl | Ctrl |
 | `.on_files_dropped(..)` | Yes | Yes | X11 only, as `winit` cannot do it on Wayland yet |
+| How far the wheel scrolls | Faster turns go further | As set for the mouse, by lines or pages | 60 px each notch |
+| Swipes on a trackpad, as on rows | Yes | Yes | Yes |
+| Pull to refresh on a trackpad | Yes | No, as the system does not say when fingers leave | Yes |
+| Pinching a trackpad | Yes | Yes | No, but the wheel with Ctrl does the same, as on Windows |
 | Middle click in text | | | Pastes what was selected last, in any window |
 
 Every change is built and tested on all three by the project's CI, which also opens the
-gallery in a real window there. That uses software rendering, so judge smoothness and
+gallery in a real window there and operates another one with the pointer and the keyboard, as
+a person would. That uses software rendering, so judge smoothness and
 battery use on real hardware.
 
 ## A window that is all yours
@@ -41,7 +46,8 @@ On macOS the real window buttons stay where they are, and all of this leaves roo
 
 The bar behaves as others do on the same system. A double click maximises the window, or does
 what the user has chosen in the settings of macOS. A right click opens the menu of the window
-on Windows and Linux. On macOS, Command with W, M and Control-F close, minimise and fill the
+on Windows and Linux, and Windows 11 offers its layouts at the button that maximises the
+window. On macOS, Command with W, M and Control-F close, minimise and fill the
 screen in every app; a shortcut of your own with the same keys goes first.
 
 ## Building

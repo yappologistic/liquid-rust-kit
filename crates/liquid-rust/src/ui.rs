@@ -1,6 +1,8 @@
 //! Runs one window's interface: rebuilds, lays out, paints and routes input. It knows
 //! nothing about the operating system, which is what makes headless tests possible.
 
+mod drag;
+
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -9,6 +11,7 @@ use crate::core::{Clipboard, Command, Core, Cx, Input, LocalJob, Proxy, TouchPha
 use crate::el::{Constraints, El, Id, Shared};
 use crate::event::*;
 use crate::overlay::{self, Entry, Placement, Transition};
+use crate::wheel::{NOTCH, zoom};
 use crate::widgets::scroll::Trace;
 use crate::{Animated, Color, Edge, Env, Point, Rect, Scene, Settings, Size, Spring, TextSystem, Theme, pt, rect};
 
@@ -68,7 +71,7 @@ struct Gesture {
     left: Option<f64>,
 }
 /// Whether fingers that moved this far are clearly going somewhere.
-fn is_aimed(way: Point) -> bool {
+pub(crate) fn is_aimed(way: Point) -> bool {
     let (x, y) = (way.x.abs(), way.y.abs());
     x.max(y) >= 6.0 || x.max(y) >= 2.0 && x.max(y) >= 2.0 * x.min(y)
 }
@@ -85,6 +88,15 @@ struct Turning {
 const WHEEL_RESTS: f64 = 0.4;
 /// Seconds until a resting finger counts as a long press.
 const LONG_PRESS: f64 = 0.5;
+
+/// The picture that was there before light became dark, or the other way round.
+struct OldLook {
+    scene: Arc<Scene>,
+    clear: Color,
+    /// Where the new one spreads from.
+    from: Point,
+    left: Animated<f32>,
+}
 
 pub(crate) struct Ui<S: 'static> {
     pub core: Core,
@@ -112,12 +124,14 @@ pub(crate) struct Ui<S: 'static> {
     /// What was kept of it when the window became inactive. Some input methods send the same
     /// once more.
     kept: Option<String>,
+    offer: Option<drag::Offer>,
+    drag: Option<drag::Drag>,
     /// Alt is held and nothing else has been pressed since.
     alt_tap: bool,
     theme: Rc<Theme>,
     /// What the window looked like before a change between light and dark, on which colour,
     /// and how much of that is left.
-    old_look: Option<(Arc<Scene>, Color, Animated<f32>)>,
+    old_look: Option<OldLook>,
 }
 
 impl<S: 'static> Ui<S> {
@@ -141,6 +155,8 @@ impl<S: 'static> Ui<S> {
             turning: None,
             composing: String::new(),
             kept: None,
+            offer: None,
+            drag: None,
             alt_tap: false,
             theme: Rc::new(Theme::light()),
             old_look: None,
@@ -206,6 +222,7 @@ impl<S: 'static> Ui<S> {
         self.core.relayout |= std::mem::take(&mut self.core.layout_moves);
         self.run_timers(app);
         self.long_press(app);
+        self.scroll_near_edges(app);
         // Reacting to the new layout can ask for another pass, for example when
         // something slides under the pointer. A few passes are plenty; anything
         // left over is picked up by the next frame.
@@ -225,6 +242,7 @@ impl<S: 'static> Ui<S> {
             let r = n.to_window(r.translate(n.origin));
             self.send(app, id, &Event::ScrollIntoView(r), true);
         }
+        self.carry(app);
         self.paint();
         // Scrolling moves content under the pointer without a new layout.
         if self.pointer.is_some() {
@@ -271,7 +289,11 @@ impl<S: 'static> Ui<S> {
             if self.theme.is_dark() != theme.is_dark() && self.root.is_some() {
                 let see_through = self.core.framed && self.core.round_corners;
                 let clear = if see_through { Color::TRANSPARENT } else { self.background() };
-                self.old_look = Some((Arc::new(std::mem::take(&mut self.scene)), clear, Animated::new(1.0)));
+                // From where the user asked for it, or like a curtain when the system did.
+                let asked = self.core.now - self.core.last_press < 0.5;
+                let from = self.pointer.filter(|_| asked).unwrap_or(pt(self.core.window.w / 2.0, 0.0));
+                let scene = Arc::new(std::mem::take(&mut self.scene));
+                self.old_look = Some(OldLook { scene, clear, from, left: Animated::new(1.0) });
             }
             self.theme = Rc::new(theme);
         }
@@ -415,21 +437,10 @@ impl<S: 'static> Ui<S> {
 
     fn layout_overlay(&mut self, i: usize, app: &S) {
         let win = self.core.window;
-        let owner = self.overlays[i].owner;
-        // The owner's words for left and right count, so work in its coordinates.
-        let mirrored = self.overlays[i].env.direction.is_rtl();
-        let turn = |r: Rect| if mirrored { r.mirrored(win.w) } else { r };
-        let anchor = match self.overlays[i].spec.placement {
-            Placement::AnchoredTo { rect, .. } => rect,
-            _ => turn(self.rect_of(owner).unwrap_or(rect(win.w / 2.0, win.h / 2.0, 0.0, 0.0))),
-        };
+        let anchor = self.anchor(i).unwrap_or(rect(win.w / 2.0, win.h / 2.0, 0.0, 0.0));
         let o = &mut self.overlays[i];
         // How far it is from the edge says how wide it may be, and bars do not change that.
         let lifted = if o.spec.above_tabs { self.core.tabs } else { 0.0 };
-        let placement = match o.spec.placement {
-            Placement::Edge(Edge::Bottom, d) => Placement::Edge(Edge::Bottom, d + lifted),
-            p => p,
-        };
         let mut max = overlay::available(o.spec.placement, anchor, win);
         max.h = (max.h - lifted).max(0.0);
         let min = match o.spec.placement {
@@ -438,9 +449,40 @@ impl<S: 'static> Ui<S> {
             _ => Size::ZERO,
         };
         self.core.overlay_shown = 1.0;
-        let s = o.spec.content.do_layout(Constraints::new(min, max), app, &mut self.core, &mut self.shared);
+        o.spec.content.do_layout(Constraints::new(min, max), app, &mut self.core, &mut self.shared);
         o.shown = self.core.overlay_shown;
-        let (r, pivot) = overlay::place(placement, anchor, s, win);
+        self.place_overlay(i, anchor);
+    }
+    /// Where the owner of an overlay is, as its own words for left and right would have it.
+    fn anchor(&self, i: usize) -> Option<Rect> {
+        let o = &self.overlays[i];
+        if let Placement::AnchoredTo { rect, .. } = o.spec.placement {
+            return Some(rect);
+        }
+        let r = self.rect_of(o.owner)?;
+        Some(if o.env.direction.is_rtl() { r.mirrored(self.core.window.w) } else { r })
+    }
+    /// Scrolling moves what a panel belongs to without a new layout.
+    fn follow_owner(&mut self, i: usize) {
+        let o = &self.overlays[i];
+        if !o.spec.modal
+            && !o.leaving
+            && matches!(o.spec.placement, Placement::Anchored { .. })
+            && let Some(anchor) = self.anchor(i)
+        {
+            self.place_overlay(i, anchor);
+        }
+    }
+    fn place_overlay(&mut self, i: usize, anchor: Rect) {
+        let win = self.core.window;
+        let o = &mut self.overlays[i];
+        let placement = match o.spec.placement {
+            Placement::Edge(Edge::Bottom, d) if o.spec.above_tabs => Placement::Edge(Edge::Bottom, d + self.core.tabs),
+            p => p,
+        };
+        let mirrored = o.env.direction.is_rtl();
+        let turn = |r: Rect| if mirrored { r.mirrored(win.w) } else { r };
+        let (r, pivot) = overlay::place(placement, anchor, o.spec.content.node.size, win);
         o.pivot = turn(Rect::from_origin_size(o.spec.grow_from.unwrap_or(pivot), Size::ZERO)).origin();
         o.spec.content.node.pos = turn(r).origin();
         o.spec.content.position(Point::ZERO);
@@ -480,6 +522,7 @@ impl<S: 'static> Ui<S> {
             // The element is gone, so nothing can be told to end its text input.
             self.core.focus = None;
             self.core.ime_area = None;
+            self.core.maximize_button = None;
             self.core.frame = true;
             // The Tab key goes on from where it was, as after deleting something with a button
             // that is part of it.
@@ -501,11 +544,11 @@ impl<S: 'static> Ui<S> {
             r.2 = false;
         }
         let win = Rect::from_origin_size(Point::ZERO, self.core.window);
-        // Light turns into dark softly: the new look appears in place of the old one.
-        if let Some((old, clear, t)) = &mut self.old_look {
-            if self.core.animate(t, 0.0, Spring::new(0.35, 1.0), false) {
+        // Light turns into dark softly: the new look spreads over the old one.
+        if let Some(old) = &mut self.old_look {
+            if self.core.animate(&mut old.left, 0.0, Spring::new(0.55, 1.0), false) {
                 self.core.frame = true;
-                self.scene.dissolve(old, *clear, t.value());
+                self.scene.spread(&old.scene, old.clear, old.from, old.left.value());
             } else {
                 self.old_look = None;
             }
@@ -513,10 +556,10 @@ impl<S: 'static> Ui<S> {
         if let Some(r) = &mut self.root {
             r.do_paint(Point::ZERO, &mut self.core, &mut self.scene);
         }
-        let core = &mut self.core;
-        let scene = &mut self.scene;
         let mut removed = false;
-        for o in &mut self.overlays {
+        for i in 0..self.overlays.len() {
+            self.follow_owner(i);
+            let (o, core, scene) = (&mut self.overlays[i], &mut self.core, &mut self.scene);
             let target = if o.leaving { 0.0 } else { 1.0 };
             // Without motion, everything fades where it is.
             let transition = match o.spec.transition {
@@ -564,6 +607,7 @@ impl<S: 'static> Ui<S> {
                 scene.pop_transform();
             }
         }
+        self.paint_drag();
         self.core.rings.retain(|r| r.2);
         self.core.thrown = 0.0;
         if removed {
@@ -734,7 +778,7 @@ impl<S: 'static> Ui<S> {
                 self.pointer_moved(app);
             }
             Input::PointerLeft => {
-                if self.core.capture.is_none() {
+                if self.core.capture.is_none() && !self.carries() {
                     self.pointer = None;
                     self.update_hover(app);
                 }
@@ -748,11 +792,7 @@ impl<S: 'static> Ui<S> {
             }
             Input::Pinch(k) => {
                 if let Some(p) = self.pointer {
-                    for at in self.hits(p) {
-                        if self.dispatch(app, &at, &Event::Pinch(p, k), true) {
-                            break;
-                        }
-                    }
+                    self.pinch(app, p, k);
                 }
             }
             Input::Touch { id, phase, pos } => self.touch(app, id, phase, pos),
@@ -771,6 +811,7 @@ impl<S: 'static> Ui<S> {
                 if !a {
                     self.alt_tap = false;
                     self.cancel_press(app);
+                    self.let_go(app, false);
                 }
             }
             Input::Maximized(m) => {
@@ -792,7 +833,7 @@ impl<S: 'static> Ui<S> {
             }
             Input::FilesHovered(f) => {
                 (self.core.files_over, self.core.frame) = (!f.is_empty(), true);
-                let at = self.hits(self.pointer.unwrap_or_default());
+                let at = self.hits(self.pointer.unwrap_or(pt(self.core.window.w / 2.0, self.core.window.h / 2.0)));
                 if let Some(at) = at.first() {
                     self.dispatch(app, at, &Event::FilesHovered(f), true);
                 }
@@ -800,10 +841,13 @@ impl<S: 'static> Ui<S> {
             Input::FilesDropped(f) => {
                 (self.core.files_over, self.core.frame) = (false, true);
                 let p = self.pointer.unwrap_or(pt(self.core.window.w / 2.0, self.core.window.h / 2.0));
-                for at in self.hits(p) {
-                    if self.dispatch(app, &at, &Event::FilesDropped(p, f.clone()), true) {
-                        break;
-                    }
+                let e = Event::FilesDropped(p, f);
+                if !self.hits(p).iter().any(|at| self.dispatch(app, at, &e, true)) {
+                    // Systems do not tell where the pointer is while something is dragged over
+                    // the window, so a place that takes files may be elsewhere.
+                    let mut ids = Vec::new();
+                    self.reachable().into_iter().filter_map(|l| self.tree(l)).for_each(|t| t.ids(&mut ids));
+                    ids.into_iter().any(|id| self.send(app, id, &e, false));
                 }
             }
             Input::Access(r) => self.access_action(app, r),
@@ -837,6 +881,10 @@ impl<S: 'static> Ui<S> {
     }
 
     fn pointer_moved(&mut self, app: &mut S) {
+        if self.carries() {
+            self.core.frame = true;
+            return self.carry(app);
+        }
         self.update_hover(app);
         let e = Event::PointerMove(self.pointer_event(PointerButton::Primary, 0));
         if let Some(c) = self.core.capture {
@@ -844,10 +892,12 @@ impl<S: 'static> Ui<S> {
         } else if let Some(at) = self.pointer.and_then(|p| self.hit(p)) {
             self.dispatch(app, &at, &e, true);
         }
+        self.pull(app);
     }
 
     fn update_hover(&mut self, app: &mut S) {
         let hit = match self.pointer {
+            _ if self.carries() => None,
             Some(p) if !(self.core.pointer_is_touch && self.touch.is_none()) => self.hit(p),
             _ => None,
         };
@@ -869,7 +919,7 @@ impl<S: 'static> Ui<S> {
         if let Some(c) = self.core.capture {
             cursor = self.find(c).and_then(|e| e.w.cursor());
         }
-        self.core.cursor = cursor.unwrap_or_default();
+        self.core.cursor = if self.carries() { Cursor::Grabbing } else { cursor.unwrap_or_default() };
         if ids != self.core.hover {
             let old = std::mem::replace(&mut self.core.hover, ids.clone());
             for id in old.iter().filter(|i| !ids.contains(i)) {
@@ -884,7 +934,15 @@ impl<S: 'static> Ui<S> {
 
     fn pointer_button(&mut self, app: &mut S, button: PointerButton, pressed: bool) {
         let Some(p) = self.pointer else { return };
+        if self.carries() {
+            if button == PointerButton::Primary {
+                // A second press means that the release never came.
+                self.let_go(app, !pressed);
+            }
+            return;
+        }
         if !pressed {
+            self.offer = None;
             let clicks = self.last_click.map_or(1, |c| c.3);
             let e = Event::PointerUp(self.pointer_event(button, clicks));
             match self.core.capture {
@@ -930,8 +988,12 @@ impl<S: 'static> Ui<S> {
         }
         self.core.focus_visible = false;
         self.core.frame = true;
+        self.core.soft_press = false;
         let e = Event::PointerDown(self.pointer_event(button, clicks));
         let handled = hit.is_some_and(|at| self.dispatch(app, &at, &e, true));
+        if button == PointerButton::Primary {
+            self.offer_drag(p);
+        }
         let background = !handled && button == PointerButton::Primary;
         if background && self.core.focus.is_some() && self.modal().is_none() {
             self.core.set_focus(None, false);
@@ -988,6 +1050,7 @@ impl<S: 'static> Ui<S> {
     }
 
     fn cancel_press(&mut self, app: &mut S) {
+        self.offer = None;
         if let Some(c) = self.core.capture.take() {
             self.send(app, c, &Event::PointerCancel, false);
         }
@@ -1001,7 +1064,11 @@ impl<S: 'static> Ui<S> {
         // Momentum begins when the fingers have just left. No hand is that quick.
         let coasts = left.is_some_and(|t| e.phase != WheelPhase::Began || e.delta != Point::ZERO && now - t < 0.07);
         if !e.precise {
-            self.notch(app, e);
+            // On macOS, Control and the wheel enlarge the whole screen.
+            let zooms = e.mods.ctrl && !cfg!(target_os = "macos");
+            if !(zooms && self.pinch(app, e.pos, zoom(e.delta.y / NOTCH))) {
+                self.notch(app, e);
+            }
         } else if coasts {
             let phase = if e.phase == WheelPhase::Began { WheelPhase::Moved } else { e.phase };
             self.scroll(app, WheelEvent { phase, ..e });
@@ -1019,6 +1086,10 @@ impl<S: 'static> Ui<S> {
             self.follow(app, e);
         }
         self.update_hover(app);
+    }
+    /// Returns whether something could be enlarged.
+    fn pinch(&mut self, app: &mut S, p: Point, k: f32) -> bool {
+        self.hits(p).iter().any(|at| self.dispatch(app, at, &Event::Pinch(p, k), true))
     }
     /// Starts a gesture whose direction is not known yet.
     fn begin(&mut self, app: &mut S, pos: Point) {
@@ -1163,6 +1234,19 @@ impl<S: 'static> Ui<S> {
         let now = self.core.now;
         self.pointer = Some(pos);
         self.core.pointer_is_touch = true;
+        if self.carries() {
+            match phase {
+                TouchPhase::Down => {}
+                TouchPhase::Move => self.pointer_moved(app),
+                TouchPhase::Up | TouchPhase::Cancel => {
+                    self.touch = None;
+                    self.let_go(app, phase == TouchPhase::Up);
+                    self.pointer = None;
+                    self.update_hover(app);
+                }
+            }
+            return;
+        }
         let wheel = |delta, phase, mods| WheelEvent { pos, delta, precise: true, phase, mods };
         match phase {
             TouchPhase::Down => {
@@ -1201,7 +1285,7 @@ impl<S: 'static> Ui<S> {
                     // The pressed widget sees every movement first and may claim it, even
                     // if the finger went far at once.
                     self.pointer_moved(app);
-                    if !far || held || self.core.capture_locked {
+                    if !far || held || self.core.capture_locked || self.carries() {
                         return;
                     }
                     self.cancel_press(app);
@@ -1241,6 +1325,9 @@ impl<S: 'static> Ui<S> {
         if self.touch.as_mut().and_then(|t| t.hold_at.take_if(|at| *at <= now)).is_none() || self.core.capture_locked {
             return;
         }
+        if self.pick_up(app) {
+            return;
+        }
         self.catch_up(app);
         let Some(at) = self.pointer.and_then(|p| self.hit(p)) else { return };
         let press = self.core.capture.take();
@@ -1265,6 +1352,9 @@ impl<S: 'static> Ui<S> {
     }
 
     fn key(&mut self, app: &mut S, e: KeyEvent, pressed: bool) {
+        if pressed && self.carries() && e.is(NamedKey::Escape) {
+            return self.let_go(app, false);
+        }
         let alt = e.is(NamedKey::Alt);
         if pressed {
             self.alt_tap = alt;

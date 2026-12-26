@@ -1301,7 +1301,7 @@ impl<S: 'static> ListBox<S> {
                 st.lift();
                 cx.lock_pointer();
                 cx.request_frame();
-            } else if self.is_multiple() && !press.at.mods.command() {
+            } else if self.is_multiple() && !press.at.mods.command() && !cx.core.can_carry {
                 if st.sweep.replace(y).is_none() && !press.at.mods.shift {
                     st.pivot = Some(press.index);
                 }
@@ -2218,7 +2218,7 @@ impl<S: 'static> Widget<S> for Shell<S> {
     fn env(&self, env: &mut Env) {
         env.row = true;
         if self.focused && self.selected == Some(true) {
-            env.foreground = Some(env.theme.fill_color(env.tint).1);
+            env.foreground = Some(env.on_tint());
         }
     }
     fn event(&mut self, _: &mut (), cx: &mut EventCx<S>, e: &Event) {

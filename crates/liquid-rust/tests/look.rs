@@ -266,3 +266,128 @@ fn quiet_badges_follow_the_wanted_contrast() {
         assert!(contrast >= least, "{contrast} instead of {least}");
     }
 }
+
+#[test]
+fn controls_and_buttons_share_one_shade_of_the_accent() {
+    for dark in [false, true] {
+        let k = if dark { Theme::dark() } else { Theme::light() }.colors;
+        for accent in
+            [None, Some(k.pink), Some(k.purple), Some(k.green), Some(Color::BLACK), Some(Color::hex(0x102060))]
+        {
+            let mut h = harness(|_, _| {
+                let all = column((
+                    toggle("Switch", true).hide_label(),
+                    slider(0.0..=1.0, 1.0).label("Slider").width(100.0),
+                    checkbox("Box", true),
+                    row((button("Glass").prominent(), button("Flat").prominent())).glass(8.0),
+                    progress_bar(1.0).label("Bar").width(100.0),
+                ));
+                all.gap(12.0).el()
+            });
+            if dark {
+                h = h.dark();
+            }
+            h.settings(Settings { accent, reduce_motion: true, ..Default::default() });
+            let p = h.render();
+            let at = |name: &str, x: f32, y: f32| {
+                let r = h.get(name).rect;
+                color(&p, pt(r.x + x, r.y + r.h * y))
+            };
+            let all = [at("Switch", 6.0, 0.5), at("Slider", 4.0, 0.5), at("Box", 4.5, 0.4), at("Flat", 7.0, 0.5)];
+            for c in all {
+                assert!(close(c, all[0]), "{all:?}, dark: {dark}, accent: {accent:?}");
+                // It can be seen.
+                let behind = if dark { k.background } else { k.surface };
+                assert!(c.contrast(behind) > if accent == Some(k.green) { 2.0 } else { 3.0 }, "{c:?}, dark: {dark}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_knob_of_a_switch_stands_out_from_its_track_with_every_accent() {
+    for accent in [Color::BLACK, Color::WHITE, Color::hex(0xFFCC00)] {
+        let mut h = harness(|_, _| column((toggle("Switch", true).hide_label(),)).el()).dark();
+        h.settings(Settings { accent: Some(accent), reduce_motion: true, ..Default::default() });
+        let p = h.render();
+        let r = h.get("Switch").rect;
+        let [track, knob] = [8.0, r.w - 14.0].map(|x| color(&p, pt(r.x + x, r.center().y)));
+        assert!(track.contrast(knob) > 1.4, "{track:?}, {knob:?}, accent: {accent:?}");
+    }
+}
+
+#[test]
+fn words_can_be_read_while_light_turns_into_dark() {
+    let mut h = Harness::with_size((), 800.0, 600.0, |_, _| {
+        let words = (0..48).map(|i| text(format!("Word {i}")).height(40.0).center());
+        grid_columns(6, 10.0, words).padding(20.0).el()
+    });
+    h.settle();
+    let names: Vec<_> = (0..48).map(|i| format!("Word {i}")).collect();
+    h.input(Input::System(SystemSettings { appearance: Appearance::Dark, ..Default::default() }));
+    let mut worst = 0;
+    for _ in 0..30 {
+        h.run(1.0 / 60.0);
+        let p = h.render();
+        let lost = names.iter().filter(|n| {
+            let r = h.get(n).rect;
+            let behind = color(&p, r.origin() * (1.0 / K));
+            let across = (0..r.w as u32).flat_map(|x| (0..r.h as u32).map(move |y| (x, y)));
+            let ink = across.map(|(x, y)| {
+                let [a, b, c, _] = p.get(r.x as u32 + x, r.y as u32 + y);
+                Color::hex(u32::from_be_bytes([0, a, b, c])).contrast(behind)
+            });
+            ink.fold(1.0, f32::max) < 2.5
+        });
+        worst = worst.max(lost.count());
+    }
+    assert!(worst < names.len() / 3, "{worst} of {} words are lost at once", names.len());
+}
+
+#[test]
+fn cards_glide_to_their_places_when_the_number_of_columns_changes() {
+    fn cards() -> Vec<El<()>> {
+        (1..=6).map(|n| text(n.to_string()).height(50.0)).collect()
+    }
+    let views: [fn(&(), &ViewCx) -> El<()>; 2] =
+        [|_, _| grid(100.0, 0.0, cards()), |_, _| masonry(100.0, 0.0, cards())];
+    for view in views {
+        let mut h = Harness::with_size((), 299.0, 200.0, view);
+        h.settle();
+        let before = h.get("3").rect.origin();
+        assert_eq!(before, pt(0.0, 50.0));
+        h.resize(300.0, 200.0);
+        h.step(1.0 / 60.0);
+        let mut last = h.get("3").rect.x;
+        assert!(last < 60.0, "jumped to {last}");
+        while h.is_animating() {
+            h.step(1.0 / 60.0);
+            let x = h.get("3").rect.x;
+            assert!((x - last).abs() < 45.0, "from {last} to {x}");
+            last = x;
+        }
+        assert_eq!(h.get("3").rect.origin(), pt(200.0, 0.0));
+    }
+}
+
+#[test]
+fn a_narrow_date_field_still_shows_the_whole_date() {
+    let day = Date::new(2028, 12, 28).unwrap();
+    let mut h = Harness::with_size((), 112.0, 32.0, move |_, _| date_picker(day).el()).scale(4.0);
+    h.settle();
+    let image = h.render();
+    let is_ink = |x: u32| (0..image.height).any(|y| image.get(x, y)[0].abs_diff(image.get(32, 24)[0]) > 60);
+    // The end of the text, which is what comes before the button of 32 points.
+    let end = (0..80 * 4).rev().find(|x| is_ink(*x)).unwrap() as f32 / 4.0;
+    assert!((60.0..79.0).contains(&end), "{end}");
+}
+
+#[test]
+fn a_label_that_is_cut_off_keeps_clear_of_the_ends_of_its_button() {
+    let mut h = harness(|_, _| on_white(button("Benachrichtigungseinstellungen").bordered().width(120.0)));
+    let (p, r) = (h.render(), h.get("Benachrichtigungseinstellungen").rect);
+    let line = |x: f32| along(&p, pt(r.x + x, r.y + 8.0), pt(r.x + x, r.bottom() - 8.0));
+    let has_ink = |x: f32| line(x).iter().any(|c| c.contrast(line(3.0)[0]) > 2.0);
+    assert!((4..9).all(|x| !has_ink(x as f32) && !has_ink(r.w - x as f32)));
+    assert!((9..20).any(|x| has_ink(x as f32)));
+}

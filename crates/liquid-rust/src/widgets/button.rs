@@ -51,6 +51,7 @@ impl PressState {
                 self.pressed = true;
                 (self.at, self.from) = (p.pos, p.pos);
                 cx.capture_pointer();
+                cx.core.soft_press = true;
                 cx.stop();
                 cx.request_frame();
             }
@@ -370,7 +371,9 @@ impl<S: 'static> Button<S> {
         }
         let font = self.font(cx.env());
         let extra = self.icon.iter().chain(&self.trailing).count() as f32 * (is + 6.0);
-        let room = (r.w - extra - 8.0).max(0.0);
+        // A label that is cut off keeps clear of the round ends.
+        let ends = if self.style == ButtonStyle::Plain { 8.0 } else { 20.0 };
+        let room = (r.w - extra - ends).max(0.0);
         let label = cx.text(&self.label, &font, TextOptions::single_line(room));
         let mut x = r.center().x - (label.size().w + extra) / 2.0;
         if let Some(i) = self.icon {

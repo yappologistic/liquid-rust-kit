@@ -122,10 +122,48 @@ impl Theme {
         self.colors.yellow.alpha(if self.is_dark() { 0.36 } else { 0.5 })
     }
     /// `c` as the background of text, and the colour for that text. Many colours are too
-    /// bright for white text and get a little darker, or dark text.
+    /// bright for white text and get a little darker, or dark text. What would be lost on the
+    /// backgrounds of this theme, such as black in dark mode, gets lighter or darker.
+    ///
+    /// The tint of an [`Env`] has been through this already.
     pub fn fill_color(&self, c: Color) -> (Color, Color) {
-        let ink = c.on_color();
+        let k = &self.colors;
+        // Bright colours are at home on white, and many brands have one.
+        let least = if self.is_dark() { 3.0 } else { 1.4 };
+        let lost = c.contrast(k.surface) < least;
+        let c = match c.to_hsv().1 {
+            // Black buttons in light mode are white ones in dark mode.
+            grey if lost && grey < 0.12 => k.label.alpha(1.0),
+            _ if lost => c.legible_on(k.surface, least),
+            _ => c,
+        };
+        // White on a colour that has to stand out from black cannot have more contrast.
+        let ink = if self.is_dark() && self.increase_contrast { Color::BLACK } else { c.on_color() };
         (c.legible_on(ink, self.text_contrast()), ink)
+    }
+    /// The colours of the series of a chart, starting with `tint`. They form a circle in which
+    /// neighbours can be told apart, also by people who are colour-blind, and each has a
+    /// contrast of 3 with a card. The tint takes the place of the colour most like it.
+    pub(crate) fn series(&self, tint: Color) -> [Color; 6] {
+        let k = &self.colors;
+        let mut all = if self.is_dark() {
+            [k.blue, k.orange, k.teal, k.pink, k.purple, k.green]
+        } else {
+            // The usual ones are too pale for thin lines on white, and orange gets muddy when
+            // it is only made darker.
+            [0x0866F0, 0xF06A00, 0x1598B4, 0xEA2A6C, 0x9540EA, 0x08A652].map(Color::hex)
+        };
+        let (hue, vivid, _) = tint.to_hsv();
+        let apart = |c: &Color| {
+            let d = (c.to_hsv().0 - hue).abs();
+            d.min(360.0 - d)
+        };
+        // Greys have no hue and take the first place.
+        let like =
+            if vivid < 0.3 { None } else { (0..all.len()).min_by(|a, b| apart(&all[*a]).total_cmp(&apart(&all[*b]))) };
+        all.rotate_left(like.unwrap_or(0));
+        all[0] = tint;
+        all.map(|c| self.mark_color(c))
     }
     /// `c` for the bars and lines of charts and other shapes that say something.
     pub(crate) fn mark_color(&self, c: Color) -> Color {
@@ -159,7 +197,7 @@ impl Theme {
                 secondary_fill: fill(0.17),
                 tertiary_fill: fill(0.11),
                 separator: ink(0.11),
-                accent: Color::hex(0x0A7AFF),
+                accent: Color::hex(0x0866F0),
                 red: Color::hex(0xFF3B30),
                 orange: Color::hex(0xFF9500),
                 yellow: Color::hex(0xFFCC00),
@@ -167,7 +205,7 @@ impl Theme {
                 mint: Color::hex(0x00C7BE),
                 teal: Color::hex(0x30B0C7),
                 cyan: Color::hex(0x32ADE6),
-                blue: Color::hex(0x0A7AFF),
+                blue: Color::hex(0x0866F0),
                 indigo: Color::hex(0x5856D6),
                 purple: Color::hex(0xAF52DE),
                 pink: Color::hex(0xFF2D55),
@@ -208,7 +246,7 @@ impl Theme {
                 secondary_fill: fill(0.32),
                 tertiary_fill: fill(0.22),
                 separator: ink(0.13),
-                accent: Color::hex(0x0A80FF),
+                accent: Color::hex(0x0A6DFF),
                 red: Color::hex(0xFF453A),
                 orange: Color::hex(0xFF9F0A),
                 yellow: Color::hex(0xFFD60A),
@@ -216,7 +254,7 @@ impl Theme {
                 mint: Color::hex(0x63E6E2),
                 teal: Color::hex(0x40C8E0),
                 cyan: Color::hex(0x64D2FF),
-                blue: Color::hex(0x0A80FF),
+                blue: Color::hex(0x0A6DFF),
                 indigo: Color::hex(0x5E5CE6),
                 purple: Color::hex(0xBF5AF2),
                 pink: Color::hex(0xFF375F),
@@ -236,18 +274,18 @@ impl Theme {
             ..Theme::light()
         }
     }
-    /// Uses `c` for prominent controls and selection.
+    /// Uses `c` for prominent controls and selection, in the shade that
+    /// [`fill_color`](Self::fill_color) gives it.
     pub fn accent(mut self, c: Color) -> Self {
-        self.colors.accent = c;
+        self.colors.accent = self.fill_color(c).0;
         self
     }
     /// The same preferences in light or dark.
     pub fn with_appearance(&self, appearance: Appearance) -> Self {
-        let mut t = Self::new(appearance);
-        if self.colors.accent != Self::new(self.appearance).colors.accent {
-            t = t.accent(self.colors.accent);
-        }
-        t.accessibility(self.reduce_motion, self.reduce_transparency, self.increase_contrast)
+        let same = |t: Self| t.accessibility(self.reduce_motion, self.reduce_transparency, self.increase_contrast);
+        let t = same(Self::new(appearance));
+        let usual = same(Self::new(self.appearance)).colors.accent == self.colors.accent;
+        if usual { t } else { t.accent(self.colors.accent) }
     }
     /// Applies accessibility preferences to colours and materials.
     pub fn accessibility(mut self, reduce_motion: bool, reduce_transparency: bool, increase_contrast: bool) -> Self {
@@ -273,6 +311,7 @@ impl Theme {
                 // Light on the rim would hide the dark line where everything is light.
                 (g.edge, g.rim) = if dark { (-0.75, 0.0) } else { (0.75, 0.0) };
             }
+            self.colors.accent = self.fill_color(self.colors.accent).0;
         }
         self
     }
@@ -346,7 +385,9 @@ impl ControlSize {
 #[derive(Clone, Debug)]
 pub struct Env {
     pub theme: Rc<Theme>,
-    /// Colour of prominent controls, normally the accent colour.
+    /// Colour of prominent controls, normally the accent colour. It is already in the shade
+    /// that [`Theme::fill_color`] gives it, so text can be put on it. Lines and text of this
+    /// colour need [`Theme::text_color`] to be seen in dark mode.
     pub tint: Color,
     /// Overrides the label colour of text and icons.
     pub foreground: Option<Color>,
@@ -396,6 +437,14 @@ impl Env {
     pub fn label(&self) -> Color {
         self.foreground.unwrap_or(self.theme.colors.label)
     }
+    /// The colour of text and marks on the tint.
+    pub(crate) fn on_tint(&self) -> Color {
+        self.theme.fill_color(self.tint).1
+    }
+    /// The tint for icons and text, which has to be lighter in dark mode than that of fills.
+    pub(crate) fn tint_ink(&self) -> Color {
+        self.theme.text_color(self.tint)
+    }
     /// The colour of the ring around what has the keyboard focus.
     pub(crate) fn ring(&self) -> Color {
         self.theme.mark_color(self.tint).fade(0.85)
@@ -415,8 +464,21 @@ mod tests {
                 let (text, mark) = if more { (7.0, 4.5) } else { (4.5, 3.0) };
                 let behind = [k.background, k.surface, k.raised];
                 for (i, c) in [
-                    k.red, k.orange, k.yellow, k.green, k.mint, k.teal, k.cyan, k.blue, k.indigo, k.purple, k.pink,
-                    k.brown, k.gray,
+                    k.red,
+                    k.orange,
+                    k.yellow,
+                    k.green,
+                    k.mint,
+                    k.teal,
+                    k.cyan,
+                    k.blue,
+                    k.indigo,
+                    k.purple,
+                    k.pink,
+                    k.brown,
+                    k.gray,
+                    Color::BLACK,
+                    Color::WHITE,
                 ]
                 .into_iter()
                 .enumerate()
@@ -424,12 +486,49 @@ mod tests {
                     let what = format!("colour {i}, {:?}, more contrast: {more}", t.appearance);
                     let (fill, ink) = t.fill_color(c);
                     assert!(fill.contrast(ink) >= text, "{what}");
+                    assert!(fill.contrast(k.surface) >= if t.is_dark() { 3.0 } else { 1.4 }, "{what}");
+                    assert_eq!(t.fill_color(fill), (fill, ink), "{what}");
                     assert!(behind.iter().all(|b| t.text_color(c).contrast(*b) >= text), "{what}");
                     assert!(t.mark_color(c).contrast(k.surface) >= mark, "{what}");
                 }
                 for b in behind {
                     assert!(k.secondary_label.over(b).contrast(b) >= 4.5, "{:?} {b:?}", t.appearance);
                     assert!(k.tertiary_label.over(b).contrast(b) >= 3.0, "{:?} {b:?}", t.appearance);
+                }
+            }
+        }
+    }
+
+    /// The colour as somebody sees it whose eyes lack one of the three kinds of cones, in
+    /// OKLab. After Machado, Oliveira and Fernandes, 2009.
+    fn seen(c: Color, eyes: [[f32; 3]; 3]) -> [f32; 3] {
+        let linear = [c.r, c.g, c.b].map(|v| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) });
+        let times = |m: [[f32; 3]; 3], v: [f32; 3]| m.map(|r| r[0] * v[0] + r[1] * v[1] + r[2] * v[2]);
+        let cones = [[0.4122, 0.5363, 0.0514], [0.2119, 0.6807, 0.1074], [0.0883, 0.2817, 0.6300]];
+        let lab = [[0.2105, 0.7936, -0.0041], [1.9780, -2.4286, 0.4506], [0.0259, 0.7828, -0.8087]];
+        times(lab, times(cones, times(eyes, linear).map(|v| v.clamp(0.0, 1.0))).map(f32::cbrt))
+    }
+
+    #[test]
+    fn the_series_of_a_chart_can_be_told_apart_by_everybody() {
+        let eyes = [
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            [[0.152, 1.053, -0.205], [0.115, 0.786, 0.099], [-0.004, -0.048, 1.052]],
+            [[0.367, 0.861, -0.228], [0.280, 0.673, 0.047], [-0.012, 0.043, 0.969]],
+            [[1.256, -0.077, -0.179], [-0.078, 0.931, 0.148], [0.005, 0.691, 0.304]],
+        ];
+        for t in [Theme::light(), Theme::dark()] {
+            let k = &t.colors;
+            for tint in [k.accent, k.orange, k.teal, k.pink, k.purple, k.green, k.red, k.indigo, Color::BLACK] {
+                let all = t.series(t.fill_color(tint).0);
+                for (i, a) in all.into_iter().enumerate() {
+                    assert!(a.contrast(k.surface) >= 2.99, "{i}, {:?}", t.appearance);
+                    let next = all[(i + 1) % all.len()];
+                    for eye in eyes {
+                        let (a, b) = (seen(a, eye), seen(next, eye));
+                        let apart = (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f32>().sqrt();
+                        assert!(apart > 0.08, "{apart} after {i} of {all:?}, {:?}", t.appearance);
+                    }
                 }
             }
         }

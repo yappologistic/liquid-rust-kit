@@ -2,6 +2,7 @@
 //! window that belongs to its shadow.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;
@@ -9,6 +10,7 @@ use x11rb::connection::Connection;
 use x11rb::protocol::Event;
 use x11rb::protocol::shape::{ConnectionExt as _, SK, SO};
 use x11rb::protocol::xfixes::{ConnectionExt as _, SelectionEventMask};
+use x11rb::protocol::xinput::{ConnectionExt as _, DeviceClassData};
 use x11rb::protocol::xproto::{
     Atom, AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ClipOrdering, ConnectionExt as _, EventMask,
     PropMode, Rectangle,
@@ -29,10 +31,24 @@ x11rb::atom_manager! {
         _NET_WM_STATE_HIDDEN,
         _NET_WM_STATE_MAXIMIZED_HORZ,
         _NET_WM_STATE_MAXIMIZED_VERT,
+        // Only trackpads have these.
+        libinput_tapping: b"libinput Tapping Enabled",
+        synaptics_off: b"Synaptics Off",
     }
 }
 
+use crate::wheel::End;
+
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+/// What the user scrolls with.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Scroller {
+    Wheel,
+    /// A wheel whose driver only knows buttons.
+    Buttons,
+    Trackpad(End),
+}
 
 /// A connection of its own next to that of winit.
 pub(crate) struct X11 {
@@ -41,11 +57,15 @@ pub(crate) struct X11 {
     /// The compositor owns this selection.
     compositor: Atom,
     atoms: Atoms,
+    /// What was used last, and when that was asked for.
+    scroller: Option<(Scroller, f64)>,
+    /// Whether there is news that [`X11::catch_up`] has not acknowledged.
+    news: Arc<AtomicBool>,
 }
 
 impl X11 {
     /// Calls `tell` from another thread whenever one of the answers below may have changed,
-    /// until it returns false.
+    /// until it returns false. After that it waits for [`X11::catch_up`].
     pub fn open(tell: impl Fn() -> bool + Send + 'static) -> Option<X11> {
         let open = || -> Result<X11> {
             let (conn, screen) = x11rb::connect(None)?;
@@ -58,7 +78,8 @@ impl X11 {
             let any = M::SET_SELECTION_OWNER | M::SELECTION_WINDOW_DESTROY | M::SELECTION_CLIENT_CLOSE;
             conn.xfixes_select_selection_input(root, compositor, any)?;
             let conn = Arc::new(conn);
-            let x = X11 { conn: conn.clone(), root, compositor, atoms };
+            let news = Arc::new(AtomicBool::new(false));
+            let x = X11 { conn: conn.clone(), root, compositor, atoms, scroller: None, news: news.clone() };
             x.listen(root)?;
             let of_interest = [
                 atoms._GTK_EDGE_CONSTRAINTS,
@@ -75,7 +96,8 @@ impl X11 {
                         Event::XfixesSelectionNotify(_) => true,
                         _ => false,
                     };
-                    if matters && !tell() {
+                    // A window manager changes many things at once.
+                    if matters && !news.swap(true, Ordering::Relaxed) && !tell() {
                         break;
                     }
                 }
@@ -85,6 +107,10 @@ impl X11 {
         open().inspect_err(|e| log::warn!("windows get no shadow: {e}")).ok()
     }
 
+    /// Whoever was told about news is about to look.
+    pub fn catch_up(&self) {
+        self.news.store(false, Ordering::Relaxed);
+    }
     fn listen(&self, window: u32) -> Result<()> {
         let mask = ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE);
         self.conn.change_window_attributes(window, &mask)?;
@@ -97,6 +123,38 @@ impl X11 {
             Ok(r.value32().map(|v| v.collect()).unwrap_or_default())
         };
         read().unwrap_or_default()
+    }
+
+    /// What the user scrolls with at the moment. `winit` does not say.
+    pub fn scroller(&mut self, now: f64) -> Scroller {
+        // Hardly anyone goes from the trackpad to the mouse within that time.
+        if let Some((s, at)) = self.scroller
+            && now - at < 0.3
+        {
+            return s;
+        }
+        let s = self.ask_for_scroller().unwrap_or(Scroller::Wheel);
+        self.scroller = Some((s, now));
+        s
+    }
+    fn ask_for_scroller(&self) -> Result<Scroller> {
+        // The pointer has the abilities of the device that moved it last.
+        let pointer = self.conn.xinput_xi_get_client_pointer(x11rb::NONE)?.reply()?.deviceid;
+        let info = self.conn.xinput_xi_query_device(pointer)?.reply()?;
+        let mut classes = info.infos.iter().flat_map(|i| &i.classes);
+        let Some(axis) = classes.find(|c| matches!(c.data, DeviceClassData::Scroll(_))) else {
+            return Ok(Scroller::Buttons);
+        };
+        let has = |property: Atom| -> Result<bool> {
+            let r = self.conn.xinput_xi_get_property(axis.sourceid, false, property, AtomEnum::ANY.into(), 0, 1)?;
+            Ok(r.reply()?.num_items > 0)
+        };
+        // One of these says when the fingers leave, the other does not.
+        Ok(match () {
+            _ if has(self.atoms.libinput_tapping)? => Scroller::Trackpad(End::Told),
+            _ if has(self.atoms.synaptics_off)? => Scroller::Trackpad(End::Silent),
+            _ => Scroller::Wheel,
+        })
     }
 
     /// Whether what is behind a window can show through.

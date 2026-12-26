@@ -43,7 +43,10 @@ mod ui;
 mod view;
 #[cfg(not(any(windows, target_os = "macos")))]
 mod wayland;
+mod wheel;
 pub mod widgets;
+#[cfg(windows)]
+mod windows;
 mod words;
 #[cfg(not(any(windows, target_os = "macos")))]
 mod x11;
@@ -85,6 +88,7 @@ pub use widgets::menu::*;
 pub use widgets::modifiers::*;
 pub use widgets::navigation::*;
 pub use widgets::outline::*;
+pub use widgets::palette::{CommandPalette, command_palette};
 pub use widgets::progress::*;
 pub use widgets::scroll::*;
 pub use widgets::segmented::*;

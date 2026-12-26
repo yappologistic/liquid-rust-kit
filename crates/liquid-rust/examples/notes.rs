@@ -15,6 +15,8 @@ pub struct Note {
 pub struct Notes {
     pub notes: Vec<Note>,
     pub open: usize,
+    /// In a narrow window, whether the open note covers the list.
+    pub reading: bool,
     pub query: String,
     /// In the open note.
     pub selected: Range<usize>,
@@ -37,6 +39,7 @@ impl Default for Notes {
                 note("Pancakes", "2 eggs, 250 ml milk, 125 g flour, a pinch of salt.\nLet the batter rest."),
             ],
             open: 0,
+            reading: false,
             query: String::new(),
             selected: 0..0,
             email: String::new(),
@@ -60,7 +63,7 @@ impl Notes {
         all.filter(|(_, n)| self.query.is_empty() || has(n)).map(|(i, _)| i).collect()
     }
     fn show(&mut self, i: usize) {
-        self.open = i;
+        (self.open, self.reading) = (i, true);
         self.selected = 0..0;
     }
     /// Selects the next match in the open note. The editor scrolls there by itself.
@@ -72,6 +75,11 @@ impl Notes {
             cx.announce(format!("Match {} of {}", next + 1, all.len()));
         }
     }
+    fn add(&mut self) {
+        self.notes.push(Note { title: String::new(), body: String::new() });
+        self.show(self.notes.len() - 1);
+        self.query.clear();
+    }
     fn share(&mut self) {
         let valid = self.email.split_once('@').is_some_and(|(name, host)| !name.is_empty() && host.contains('.'));
         if valid {
@@ -82,30 +90,29 @@ impl Notes {
     }
 }
 
-pub fn view(app: &Notes, _: &ViewCx) -> El<Notes> {
-    row((sidebar(app).width(230.0), divider().vertical(), note(app).flex(1.0)))
-        .gap(0.0)
-        .items(Align::Stretch)
-        .fill()
+pub fn view(app: &Notes, cx: &ViewCx) -> El<Notes> {
+    let open = (app.reading || !cx.is_compact()).then(|| note(app, cx));
+    list_detail(list(app), open, |app: &mut Notes, _| app.reading = false)
+        .list_width(250.0)
         .shortcut("cmd+f", |_, cx| cx.focus("search"))
 }
 
-fn sidebar(app: &Notes) -> El<Notes> {
-    let search = search_field(bind!(app.query))
-        .placeholder("Search notes")
-        .on_submit(|app: &mut Notes, cx| app.find_next(cx))
-        .key("search");
-    let found = std::rc::Rc::new(app.found());
-    if found.is_empty() {
-        return column((search, text("Nothing found").callout().secondary().padding(12.0))).gap(12.0).padding(14.0);
-    }
-    let (n, id) = (found.len(), found.clone());
-    let open =
-        Binding::new(Some(app.open), |app: &mut Notes, i: Option<usize>, _| i.into_iter().for_each(|i| app.show(i)));
-    let list = lazy_list(n, move |app: &Notes, i| entry(&app.notes[found[i]], &app.query))
-        .label("Notes")
-        .selection_by_key(move |_, i| id[i], open);
-    column((search.padding((14.0, 14.0, 0.0, 14.0)), list.flex(1.0))).gap(6.0).items(Align::Stretch).el()
+fn list(app: &Notes) -> PageView<Notes> {
+    let found: std::rc::Rc<[usize]> = app.found().into();
+    let bar =
+        toolbar("Notes").trailing(icon_button(icons::SQUARE_PEN, "New note").on_press(|app: &mut Notes, _| app.add()));
+    let page = if found.is_empty() {
+        fixed_page(bar, empty_state(icons::SEARCH_X, "Nothing found").message("Try another word."))
+    } else {
+        let (rows, keys) = (found.clone(), found.clone());
+        let open = Binding::new(Some(app.open), |app: &mut Notes, i: Option<usize>, _| {
+            app.show(i.unwrap_or(app.open));
+        });
+        let rows = lazy_list(found.len(), move |app: &Notes, i| entry(&app.notes[rows[i]], &app.query));
+        list_page(bar, rows.label("Notes").selection_by_key(move |_, i| keys[i], open))
+    };
+    let search = search_field(bind!(app.query)).placeholder("Search notes");
+    page.pinned(search.on_submit(|app: &mut Notes, cx| app.find_next(cx)).key("search"))
 }
 
 fn entry(n: &Note, query: &str) -> El<Notes> {
@@ -125,7 +132,7 @@ fn headings(body: &str) -> Vec<TextSpan> {
     lines.filter(|l| l.1).map(|(range, _)| TextSpan { range, style: style.clone(), color: None }).collect()
 }
 
-fn note(app: &Notes) -> El<Notes> {
+fn note(app: &Notes, cx: &ViewCx) -> PageView<Notes> {
     let i = app.open;
     let n = &app.notes[i];
     let title = text_field(n.title.clone())
@@ -148,27 +155,29 @@ fn note(app: &Notes) -> El<Notes> {
         .selection(bind!(app.selected))
         .plain();
     let words = n.body.split_whitespace().count();
+    let email = text_field(app.email.clone())
+        .on_change(|app: &mut Notes, v, _| {
+            app.email = v.to_lowercase();
+            app.error = None;
+        })
+        .on_submit(|app: &mut Notes, _| app.share())
+        .icon(icons::MAIL)
+        .placeholder("Share by email")
+        .error(app.error.as_deref());
+    let count = text(format!("{words} words")).footnote().secondary().tabular().height(32.0).padding((0.0, 8.0));
     let share = row((
-        text_field(app.email.clone())
-            .on_change(|app: &mut Notes, v, _| {
-                app.email = v.to_lowercase();
-                app.error = None;
-            })
-            .on_submit(|app: &mut Notes, _| app.share())
-            .icon(icons::MAIL)
-            .placeholder("Share by email")
-            .error(app.error.as_deref())
-            .width(280.0),
+        if cx.is_compact() { email.flex(1.0) } else { email.width(280.0) },
         button("Share").bordered().on_press(|app: &mut Notes, _| app.share()),
-        spacer(),
-        text(format!("{words} words")).footnote().secondary().tabular().height(32.0).padding((0.0, 8.0)),
+        (!cx.is_compact()).then(spacer),
+        count,
     ))
     .items(Align::Start);
-    column((title.padding((28.0, 24.0, 8.0, 28.0)), body.key("body").flex(1.0), share.padding((28.0, 14.0))))
+    let page = column((title.padding((28.0, 4.0, 8.0, 28.0)), body.key("body").flex(1.0), share.padding((28.0, 14.0))))
         .gap(0.0)
         .items(Align::Stretch)
         // Each note has its own caret and undo history.
-        .key(i)
+        .key(i);
+    fixed_page(toolbar("").inline_title(), page)
 }
 
 #[allow(dead_code)]

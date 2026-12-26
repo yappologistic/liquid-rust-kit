@@ -11,6 +11,7 @@ use foldhash::{HashMap, HashSet};
 use crate::core::{Core, Cx};
 use crate::event::{Cursor, Event, KeyEvent, Shortcut};
 use crate::overlay::{Overlay, key_of};
+use crate::widgets::drag::Part;
 use crate::{
     Animatable, Animated, Env, Point, Rect, Scene, Size, Spring, TextLayout, TextOptions, TextStyle, Theme, size,
 };
@@ -334,6 +335,10 @@ pub struct El<S: 'static> {
     pub(crate) absent: bool,
     /// Adds something to its only child, rather than being a place for children.
     pub(crate) wraps: bool,
+    /// What it does when views are dragged to others.
+    pub(crate) part: Option<Part<S>>,
+    /// Its corners, if it has an edge that can be seen.
+    pub(crate) shape: Option<crate::Corners>,
     pub(crate) node: Node,
 }
 
@@ -358,6 +363,8 @@ impl<S: 'static> El<S> {
             keep: false,
             absent: false,
             wraps: false,
+            part: None,
+            shape: None,
             node: Node {
                 id: Id(0),
                 env: BLANK.with(Rc::clone),
@@ -460,6 +467,17 @@ impl<S: 'static> El<S> {
             scene.set_mirror(m);
         }
     }
+    /// Draws it into a scene of its own, without moving it.
+    pub(crate) fn picture(&mut self, core: &mut Core, scene: &mut Scene) {
+        scene.set_mirror(self.node.mirror);
+        self.w.paint(&mut PaintCx { core, node: &self.node, children: &mut self.children, scene });
+    }
+    pub(crate) fn at_mut(&mut self, path: &[usize]) -> Option<&mut El<S>> {
+        match path.split_first() {
+            Some((i, rest)) => self.children.get_mut(*i)?.at_mut(rest),
+            None => Some(self),
+        }
+    }
     pub(crate) fn find(&self, id: Id) -> Option<&El<S>> {
         if self.node.id == id {
             return Some(self);
@@ -559,6 +577,13 @@ impl<S: 'static> El<S> {
             inside == [self.node.id]
         };
         self.w.focusable() && !self.node.env.disabled || self.w.focusable_alone(&self.node.env) && alone()
+    }
+    /// Everything that can get input, from the inside outwards.
+    pub(crate) fn ids(&self, out: &mut Vec<Id>) {
+        if !self.w.inert() {
+            self.children.iter().for_each(|c| c.ids(out));
+        }
+        out.push(self.node.id);
     }
     pub(crate) fn reading_order(&self) -> impl Iterator<Item = &El<S>> {
         let (before, first) = self.children.split_at(self.w.first_read().min(self.children.len()));

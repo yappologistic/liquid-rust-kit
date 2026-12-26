@@ -86,7 +86,19 @@ pub(crate) struct TabFold {
     seen: Vec<(Id, f64, f64)>,
 }
 
+/// Says that something in the app cannot work, such as a window that opens by a name which no
+/// window has. While the app is being developed, this goes to the terminal unless a logger
+/// listens, because nobody would look for it.
+pub(crate) fn mistake(m: &str) {
+    if cfg!(debug_assertions) && log::max_level() < log::Level::Error {
+        eprintln!("liquid-rust: {m}");
+    }
+    log::error!("{m}");
+}
+
 pub(crate) struct Core {
+    /// What was said about [mistakes](mistake). Once is enough.
+    pub mistakes: Vec<String>,
     pub text: Rc<RefCell<TextSystem>>,
     pub now: f64,
     /// When something last happened that motion can be the answer to.
@@ -116,9 +128,14 @@ pub(crate) struct Core {
     pub framed: bool,
     /// The user holds files over the window.
     pub files_over: bool,
+    /// What the pointer carries to another place, and what would take it.
+    pub dragged: Option<Id>,
+    pub drop_target: Option<Id>,
     pub hover: Vec<Id>,
     pub capture: Option<Id>,
     pub capture_locked: bool,
+    /// What was pressed only waits for the release, so a drag may take over.
+    pub soft_press: bool,
     /// The button whose release ends the capture.
     pub capture_button: crate::PointerButton,
     pub focus: Option<Id>,
@@ -154,6 +171,8 @@ pub(crate) struct Core {
     pub stopped_by: Option<Id>,
     /// A click that an element leaves to the ones around it.
     pub passed: Option<(Id, crate::PointerEvent)>,
+    /// Where the app draws a button that maximises the window as those of Windows do.
+    pub maximize_button: Option<Rect>,
     pub ime_area: Option<Rect>,
     /// The input method has to forget what it was composing.
     pub ime_restart: bool,
@@ -170,6 +189,8 @@ pub(crate) struct Core {
     /// The key being handled belongs to the text it was pressed in, even if that has no use
     /// for it, so it must not scroll.
     pub key_taken: bool,
+    /// What was pressed last can be dragged away.
+    pub can_carry: bool,
     pub proxy: Box<dyn Any>,
     /// The type of the app's state, for error messages.
     pub state_name: &'static str,
@@ -182,6 +203,7 @@ pub(crate) struct Core {
 impl Core {
     pub fn new<S: 'static>(text: Rc<RefCell<TextSystem>>, proxy: Proxy<S>, clipboard: Clipboard) -> Self {
         Core {
+            mistakes: Vec::new(),
             text,
             now: 0.0,
             cause: f64::NEG_INFINITY,
@@ -202,6 +224,9 @@ impl Core {
             hover: Vec::new(),
             capture: None,
             capture_locked: false,
+            soft_press: false,
+            dragged: None,
+            drop_target: None,
             capture_button: Default::default(),
             focus: None,
             focus_visible: false,
@@ -225,6 +250,7 @@ impl Core {
             pointer_is_touch: false,
             stopped_by: None,
             passed: None,
+            maximize_button: None,
             ime_area: None,
             ime_restart: false,
             reveal: None,
@@ -237,8 +263,16 @@ impl Core {
             state_name: type_name::<S>(),
             killed: String::new(),
             key_taken: false,
+            can_carry: false,
             settings: Settings::default(),
             system: SystemSettings::default(),
+        }
+    }
+    /// Says that something in the app [cannot work](mistake).
+    pub fn mistake(&mut self, m: String) {
+        if !self.mistakes.contains(&m) {
+            mistake(&m);
+            self.mistakes.push(m);
         }
     }
     #[must_use = "a value that moves needs another frame"]

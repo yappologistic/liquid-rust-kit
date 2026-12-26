@@ -567,4 +567,24 @@ mod tests {
         assert_eq!(h.state, 1);
         assert!(h.ui.core.changed, "other windows hear about it");
     }
+
+    #[test]
+    fn what_cannot_work_is_said_once() {
+        use crate::{table, table_column};
+        let view = |s: &Option<crate::TableSort>, _: &ViewCx| {
+            let columns = [table_column("Name", |_: &_, _| text("Ada"))];
+            let sort = crate::Binding::new(*s, |s: &mut Option<crate::TableSort>, v, _| *s = v);
+            let into = text("Drop here").on_drop(|_: &mut Option<crate::TableSort>, _: String, _| {});
+            column((text("Drag me").draggable("a &str"), into, table(columns, 1).label("People").sort(sort))).el()
+        };
+        let mut h = Harness::new(None, view);
+        for _ in 0..2 {
+            h.update(|_| {});
+            h.drag(h.get("Drag me").rect.center(), h.get("Drop here").rect.center());
+            h.settle();
+        }
+        let said = &h.ui.core.mistakes;
+        assert_eq!(said.len(), 2);
+        assert!(said[0].contains(r#""People" is .sortable()"#) && said[1].contains("`&str`"), "{said:?}");
+    }
 }
