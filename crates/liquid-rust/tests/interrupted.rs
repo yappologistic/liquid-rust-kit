@@ -525,3 +525,28 @@ fn a_gesture_ends_after_the_pointer_has_left_the_window() {
     h.settle();
     assert_eq!(h.get("row 0").rect.y, y);
 }
+
+#[test]
+fn a_row_that_is_being_dragged_cannot_be_swiped() {
+    let mut h = harness(|s, _| {
+        lazy_list(s.rows.len(), |s: &S, i| text(format!("row {}", s.rows[i])).height(30.0))
+            .on_reorder(|s: &mut S, r, _| {
+                let v = s.rows.remove(r.from);
+                s.rows.insert(r.to, v);
+            })
+            .swipe_actions(|_, _| vec![swipe_action(icons::TRASH, "Delete")])
+            .el()
+    });
+    h.settle();
+    let rest = h.get("row 3").rect;
+    h.move_to(rest.center());
+    h.press();
+    h.move_to(rest.center() + pt(0.0, 12.0));
+    // Fingers that move sideways while the button is held.
+    wheel(&mut h, 0.0, 0.0, WheelPhase::Began);
+    wheel(&mut h, -30.0, 0.0, WheelPhase::Moved);
+    h.release();
+    wheel(&mut h, 0.0, 0.0, WheelPhase::Ended);
+    h.settle();
+    assert_eq!(h.get("row 3").rect, rest, "it was let go");
+}

@@ -1263,6 +1263,9 @@ impl<S: 'static> ListBox<S> {
         if w.phase == WheelPhase::Moved
             && w.delta != Point::ZERO
             && let Some(i) = st.maybe_swipe.take()
+            // Not while a button holds a row.
+            && st.press.is_none()
+            && st.drag.is_none()
             && w.delta.x.abs() > w.delta.y.abs()
         {
             let key = self.key(cx.app, i);
