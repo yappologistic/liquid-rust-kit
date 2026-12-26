@@ -698,6 +698,33 @@ fn nothing_leaves_a_page_that_is_disabled() {
 }
 
 #[test]
+fn a_swipe_ends_when_a_click_stops_something_else() {
+    let mut h = harness(|s, _| {
+        let rows = || lazy_list(1000, |_: &S, i| text(format!("row {i}")).height(30.0)).size(150.0, 300.0);
+        let page = move |_: &u32| scroll_page("Next", row((rows(), text("Detail"))));
+        navigation_stack(bind!(s.path), scroll_page("Home", text("Root")), page).el()
+    });
+    change(&mut h, |s| s.path = vec![1]);
+    h.settle();
+    let place = h.get("Detail").rect;
+    let list = center(&h, "row 3");
+    h.move_to(list);
+    wheel(&mut h, 0.0, -10.0, WheelPhase::Began);
+    for _ in 0..8 {
+        wheel(&mut h, 0.0, -30.0, WheelPhase::Moved);
+        h.run(0.016);
+    }
+    wheel(&mut h, 0.0, 0.0, WheelPhase::Ended);
+    h.run(0.1);
+    h.move_to(place.center());
+    wheel(&mut h, 40.0, 0.0, WheelPhase::Began);
+    wheel(&mut h, 60.0, 0.0, WheelPhase::Moved);
+    h.click(list);
+    h.settle();
+    assert_eq!((h.state.path.len(), h.get("Detail").rect), (1, place));
+}
+
+#[test]
 fn a_popover_stays_in_place_when_its_page_is_covered() {
     let mut h = harness(|s, _| {
         let info = button("Info").popover(s.off, |s: &mut S, _| s.off = false, || text("Inside").size(60.0, 40.0));

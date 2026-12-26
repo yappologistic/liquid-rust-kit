@@ -900,8 +900,10 @@ impl<S: 'static> Ui<S> {
         }
         if self.coasting_at(p).is_some() {
             // A click is meant for what can be seen, so that has to stay where it is.
+            let e = WheelEvent { pos: p, precise: true, phase: WheelPhase::Ended, ..Default::default() };
+            self.cancel_gesture(app, e);
             self.begin(app, p);
-            self.lift(app, WheelEvent { pos: p, precise: true, phase: WheelPhase::Ended, ..Default::default() });
+            self.lift(app, e);
             self.gesture = None;
         }
         self.core.focus_visible = false;
