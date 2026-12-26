@@ -204,6 +204,7 @@ fn obey(app: &mut State, cx: &mut Cx, line: &str) {
                         waiting.fetch_add(1, Ordering::Relaxed);
                         let done = waiting.clone();
                         app.update(move |_, _| {
+                            std::thread::sleep(Duration::from_micros(50));
                             done.fetch_sub(1, Ordering::Relaxed);
                         });
                     }

@@ -190,7 +190,7 @@ fn elements_with_equal_keys_stay_apart() {
 fn a_key_that_everything_shares_does_not_take_for_ever() {
     // With each looking through all the keys that others got before, this would take minutes.
     let start = std::time::Instant::now();
-    let mut h = Harness::with_size(20_000, 300.0, 200.0, |n: &i32, _| {
+    let mut h = Harness::with_size(40_000, 300.0, 200.0, |n: &i32, _| {
         column((0..*n).map(|_| gap(1.0).key("same")).collect::<Vec<_>>()).el()
     });
     h.update(|n| *n += 1);
