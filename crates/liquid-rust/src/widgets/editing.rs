@@ -1707,7 +1707,7 @@ pub(crate) fn paint_surface<S: 'static>(
 
 /// The size of the surface around text: line height plus the padding of the control size.
 pub(crate) fn control_height(env: &Env, line: f32) -> f32 {
-    env.size.height().max((line + 8.0).ceil())
+    env.size.height().max((line + 6.0).ceil())
 }
 
 #[cfg(test)]

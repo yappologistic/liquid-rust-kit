@@ -194,7 +194,7 @@ impl<S: 'static> TextField<S> {
         let (pad, icon) = (self.edge(env), env.size.icon_size());
         let left = pad + self.leading.map_or(0.0, |_| icon + icon * 0.45);
         let right = if buttons > 0.0 { buttons } else { pad } + self.trailing.map_or(0.0, |_| icon * 1.45);
-        rect(left, ((s.h - line) / 2.0).round(), (s.w - left - right).max(0.0), line)
+        rect(left, (s.h - line) / 2.0, (s.w - left - right).max(0.0), line)
     }
 }
 

@@ -6,6 +6,7 @@ use std::rc::{Rc, Weak};
 
 use accesskit::{Action, Orientation, Role};
 
+use crate::widgets::button::paint_quiet;
 use crate::widgets::toggle::{INSET, Knob, Slide, also, dim, is_drag, label_style};
 use crate::words::tr;
 use crate::{
@@ -866,10 +867,7 @@ impl<S: 'static> Widget<S> for Steps<S> {
         let (r, k) = (cx.bounds(), &env.theme.colors);
         let is = env.size.icon_size();
         cx.scene.push_opacity(dim(&env));
-        cx.scene.fill(r, Corners::CAPSULE, k.secondary_fill);
-        if env.theme.increase_contrast {
-            cx.scene.stroke(r, Corners::CAPSULE, 1.0, k.secondary_label);
-        }
+        paint_quiet(cx, r, r.h / 2.0, 0.0, 0.0);
         let buttons = Self::buttons(r, &env);
         for (i, icon) in [icons::MINUS, icons::PLUS].into_iter().enumerate() {
             let down = st.pressed == Some(i) && self.can_step(i);

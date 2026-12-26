@@ -3,6 +3,7 @@
 use std::rc::Rc;
 
 use super::badge::also;
+use super::button::paint_quiet;
 use super::menu::on_new_surface;
 use super::modifiers::EnvMod;
 use crate::words::tr;
@@ -204,10 +205,7 @@ impl<S: 'static> Widget<S> for Well<S> {
         let (r, k) = (cx.bounds(), &env.theme.colors);
         cx.scene.push_opacity(if env.disabled { 0.42 } else { 1.0 });
         cx.scene.push_transform(1.0 - 0.04 * press, r.center(), Point::ZERO);
-        cx.scene.fill(r, Corners::CAPSULE, k.tertiary_fill.mix(k.fill, 0.7 * hover));
-        if env.theme.increase_contrast {
-            cx.scene.stroke(r, Corners::CAPSULE, 1.0, k.separator);
-        }
+        paint_quiet(cx, r, r.h / 2.0, press, hover);
         let inner = r.expand(-(r.h * 0.12).round());
         sample(cx.scene, inner, inner.h / 2.0, self.value, k.separator);
         cx.scene.pop_transform();

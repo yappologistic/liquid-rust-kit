@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use accesskit::{HasPopup, Role};
 
+use super::button::paint_quiet;
 use crate::words::tr;
 use crate::{
     AccessCx, Action, AnchorAlign, Binding, BuildCx, Button, Choice, Color, Constraints, ControlSize, Cx, Edge, El,
@@ -1430,8 +1431,8 @@ impl<S: 'static, T: Clone + PartialEq + 'static> View<S> for Picker<S, T> {
     }
 }
 
-/// Space before the label in the closed picker.
-const PICKER_PAD: f32 = 12.0;
+/// Space after the arrows in the closed picker.
+const PICKER_END: f32 = 9.0;
 
 impl<S: 'static, T: Clone + PartialEq + 'static> Widget<S> for Picker<S, T> {
     type State = MenuButtonState;
@@ -1454,7 +1455,7 @@ impl<S: 'static, T: Clone + PartialEq + 'static> Widget<S> for Picker<S, T> {
         let top = o.at.center().y - INSET - metrics.row * (i as f32 + 0.5);
         let top = top.min(o.window.h - 8.0 - h).max(8.0);
         // Labels line up with the one in the button.
-        let x = o.at.x + PICKER_PAD - INSET - PAD - metrics.check;
+        let x = o.at.x + cx.env().size.padding() - INSET - PAD - metrics.check;
         let rect = rect(x, top, o.at.right() - x, 0.0);
         let over = Placement::AnchoredTo { rect, side: Edge::Bottom, align: AnchorAlign::Start, gap: 0.0 };
         show(cx, &m, &o, Start::Row(i), over);
@@ -1471,27 +1472,24 @@ impl<S: 'static, T: Clone + PartialEq + 'static> Widget<S> for Picker<S, T> {
         let l = cx.text("x", &font, TextOptions::default());
         let h = env.size.height();
         cx.set_baseline(Some(((h - l.size().h) / 2.0).round() + l.baseline()));
-        c.clamp(size(PICKER_PAD + icon + widest + 8.0 + env.size.icon_size() + 8.0, h))
+        c.clamp(size(env.size.padding() + icon + widest + 6.0 + env.size.icon_size() + PICKER_END, h))
     }
     fn paint(&mut self, st: &mut MenuButtonState, cx: &mut PaintCx<S>) {
         let (press, hover) = st.press.animate(cx);
         let env = cx.env().clone();
         let (r, k, m) = (cx.bounds(), &env.theme.colors, Metrics::new(env.size));
-        let radius = r.h * 0.32;
+        let radius = r.h / 2.0;
         let mid = r.center().y;
         cx.scene.push_opacity(if env.disabled { 0.42 } else { 1.0 });
-        cx.scene.fill(r, radius, k.tertiary_fill.mix(k.fill, hover * 0.4 + press * 0.6));
-        if env.theme.increase_contrast {
-            cx.scene.stroke(r, radius, 1.0, k.separator);
-        }
+        paint_quiet(cx, r, radius, press, hover);
         let current = self.current().map(|i| &self.choices[i]);
-        let mut x = r.x + PICKER_PAD;
+        let mut x = r.x + env.size.padding();
         if let Some(i) = current.and_then(|c| c.icon) {
             cx.scene.icon(i, rect(x, mid - m.icon / 2.0, m.icon, m.icon), 2.0, env.label());
         }
         x += if self.has_icons() { m.icon_column } else { 0.0 };
         let s = env.size.icon_size() - 2.0;
-        let end = r.right() - 8.0 - s;
+        let end = r.right() - PICKER_END - s;
         let (label, color): (_, Color) =
             current.map_or((&self.placeholder, k.secondary_label), |c| (&c.label, env.label()));
         let l = cx.text(label, &item_font(&env), TextOptions::single_line((end - 4.0 - x).max(0.0)));

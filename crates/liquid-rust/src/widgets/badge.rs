@@ -4,6 +4,7 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
+use super::button::paint_quiet;
 use super::progress::phase;
 use crate::words::tr;
 use crate::{
@@ -188,9 +189,9 @@ impl<S: 'static> Widget<S> for Badge {
         let r = cx.bounds();
         let color = self.color.unwrap_or(k.red);
         let (fill, ink) = if self.subtle {
-            // Bright colours such as yellow need help to stay readable as text.
             let (dark, k) = (env.theme.is_dark(), &env.theme.colors);
             let fill = color.alpha(if dark { 0.24 } else { 0.16 });
+            // Bright colours such as yellow need help to stay readable as text.
             let behind = fill.over(if dark { k.raised } else { k.background });
             (fill, color.legible_on(behind, 4.5))
         } else {
@@ -334,14 +335,16 @@ impl<S: 'static> Widget<S> for Chip<S> {
         let (press, hover) = if self.is_active() { st.press.animate(cx) } else { (0.0, 0.0) };
         let on = cx.animate(&mut st.on, self.is_on() as u8 as f32, Spring::QUICK);
         let env = cx.env().clone();
-        let (r, k) = (cx.bounds(), &env.theme.colors);
+        let r = cx.bounds();
         cx.scene.push_opacity(if env.disabled { 0.42 } else { 1.0 });
         cx.scene.push_transform(1.0 - cx.swell(press) * 0.04, r.center(), Point::ZERO);
-        let rest = k.tertiary_fill.mix(k.fill, hover * 0.5 + press * 0.5);
         // Fading each fill keeps the way between them clean.
-        cx.scene.fill(r, Corners::CAPSULE, rest.fade(1.0 - on));
-        cx.scene.fill(r, Corners::CAPSULE, env.tint.lighten(hover * 0.07 + press * 0.1).fade(on));
-        let ink = env.label().mix(env.tint.on_color(), on);
+        cx.scene.push_opacity(1.0 - on);
+        paint_quiet(cx, r, r.h / 2.0, press, hover);
+        cx.scene.pop_opacity();
+        let (fill, ink) = env.theme.fill_color(env.tint);
+        cx.scene.fill(r, Corners::CAPSULE, fill.lighten(hover * 0.07 + press * 0.1).fade(on));
+        let ink = env.label().mix(ink, on);
         let mut x = r.x + r.h * 0.42;
         if let Some(i) = self.icon {
             let s = env.size.icon_size() * 0.9;

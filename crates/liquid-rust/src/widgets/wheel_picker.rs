@@ -179,7 +179,7 @@ impl<S: 'static> Widget<S> for Drums {
         let r = lens(cx.bounds(), env.size.height());
         self.in_lens.set(false);
         cx.paint_children();
-        let radius = Corners::all(env.size.height() * 0.36);
+        let radius = Corners::CAPSULE;
         if env.on_glass {
             cx.scene.fill(r, radius, env.theme.colors.tertiary_fill);
         } else {

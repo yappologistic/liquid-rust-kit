@@ -3,16 +3,16 @@
 use std::rc::Rc;
 
 use super::super::badge::also;
+use super::super::button::paint_quiet;
 use super::super::menu::on_new_surface;
 use super::super::modifiers::EnvMod;
 use super::super::text_field::FieldButton;
 use super::{Date, DateLocale, DateOrder, DateTime, Time, calendar, days_in_month};
 use crate::words::tr;
 use crate::{
-    AccessCx, AnchorAlign, Animated, Binding, BuildCx, Color, Constraints, Corners, Cx, Decor, Edge, El, Env, Event,
-    EventCx, GlassKind, Icon, Key, KeyEvent, LayoutCx, NamedKey, OnChange, Overlay, PaintCx, Placement, Point,
-    PointerButton, Rect, Size, Spring, TextOptions, TextStyle, View, Widget, icons, pt, rect, size, time_wheel,
-    view::wrap,
+    AccessCx, AnchorAlign, Animated, Binding, BuildCx, Color, Constraints, Cx, Decor, Edge, El, Env, Event, EventCx,
+    GlassKind, Icon, Key, KeyEvent, LayoutCx, NamedKey, OnChange, Overlay, PaintCx, Placement, Point, PointerButton,
+    Rect, Size, Spring, TextOptions, TextStyle, View, Widget, icons, pt, rect, size, time_wheel, view::wrap,
 };
 
 /// What a [`date_picker`] or [`time_picker`] can edit: a [`Date`] or [`Time`], or an
@@ -754,10 +754,7 @@ impl<S: 'static> Widget<S> for Field<S> {
         let hover = cx.animate(&mut st.hover, hovered as u8 as f32, Spring::QUICK);
         let focused = cx.is_focused();
         cx.scene.push_opacity(if env.disabled { 0.42 } else { 1.0 });
-        cx.scene.fill(r, Corners::CAPSULE, k.tertiary_fill.mix(k.secondary_fill, hover));
-        if env.theme.increase_contrast {
-            cx.scene.stroke(r, Corners::CAPSULE, 1.0, k.separator);
-        }
+        paint_quiet(cx, r, r.h / 2.0, 0.0, hover);
 
         let font = self.font(&env);
         let button = self.button(r);
