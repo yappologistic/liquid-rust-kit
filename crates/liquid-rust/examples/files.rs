@@ -239,7 +239,10 @@ fn file_table(app: &Files) -> El<Files> {
     .handle(&app.list)
     .row_menu(|app: &Files, i| {
         let id = app.files[i].id;
-        menu([menu_item("Rename").shortcut("f2").on_select(move |app: &mut Files, cx| app.start_rename(id, cx))])
+        menu([
+            menu_item("Rename").shortcut("f2").on_select(move |app: &mut Files, cx| app.start_rename(id, cx)),
+            menu_item("Delete").destructive().on_select(|app: &mut Files, _| app.delete_selected()),
+        ])
     })
     .rows(|l| l.on_delete(|app: &mut Files, _| app.delete_selected()));
     let t = if app.zebra { t.zebra().el() } else { t.el() };
