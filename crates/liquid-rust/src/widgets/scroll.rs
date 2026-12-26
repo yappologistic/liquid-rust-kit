@@ -322,6 +322,12 @@ impl ScrollState {
         let m = self.max_offset();
         let (x, y) = (x && m.x > 0.0, y && m.y > 0.0);
         if !x && !y {
+            // There may have been more when the fingers came down.
+            if std::mem::take(&mut self.held) {
+                (self.velocity, self.last_time) = (Point::ZERO, Some(now));
+                self.flinging = self.clamp(self.offset) != self.offset;
+                return true;
+            }
             return false;
         }
         let mut d = -e.delta;

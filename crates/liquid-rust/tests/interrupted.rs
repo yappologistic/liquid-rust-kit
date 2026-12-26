@@ -413,3 +413,16 @@ fn text_may_change_while_it_is_being_selected() {
     h.type_text("x");
     assert_eq!(h.state.text, "x");
 }
+
+#[test]
+fn content_may_shrink_while_it_is_being_scrolled() {
+    let mut h = harness(|s, _| scroll(column(s.rows.iter().map(|i| text(format!("line {i}")).height(60.0)))).el());
+    h.move_to(center(&h, "line 2"));
+    let y = h.get("line 0").rect.y;
+    wheel(&mut h, 0.0, 0.0, WheelPhase::Began);
+    wheel(&mut h, 0.0, -150.0, WheelPhase::Moved);
+    change(&mut h, |s| s.rows.truncate(3));
+    wheel(&mut h, 0.0, 0.0, WheelPhase::Ended);
+    h.settle();
+    assert_eq!(h.get("line 0").rect.y, y, "all of it fits now");
+}
