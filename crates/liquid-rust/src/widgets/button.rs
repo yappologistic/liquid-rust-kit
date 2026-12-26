@@ -187,6 +187,9 @@ impl<S: 'static> Button<S> {
         self.action = Some(Rc::new(f));
         self
     }
+    pub(crate) fn name(&self) -> &str {
+        &self.label
+    }
     pub fn icon(mut self, i: Icon) -> Self {
         self.icon = Some(i);
         self
