@@ -385,6 +385,10 @@ impl<S: 'static> Widget<S> for Chip<S> {
         if self.selected.is_some() {
             n.set_toggled(self.is_on().into());
         }
+        if let Some((label, _)) = &self.remove {
+            n.set_description(label.clone());
+            n.set_keyboard_shortcut("Backspace");
+        }
         Some(n)
     }
     fn hit_test(&self) -> bool {

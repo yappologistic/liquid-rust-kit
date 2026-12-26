@@ -237,3 +237,10 @@ fn a_label_names_a_control_in_either_order() {
     let both = read(|_, _| row((text("a"), button("b"))).on_tap(|_, _| {}).access_label("Both"));
     assert!(both.contains(&"Button b".to_owned()) && both.last().unwrap() == "Group Both", "{both:?}");
 }
+
+#[test]
+fn a_chip_tells_that_it_can_be_removed() {
+    let h = Harness::new((), |_, _| chip("Rust").on_remove("Remove tag", |_, _| {}).el());
+    let chip = h.get("Rust").node;
+    assert_eq!((chip.description(), chip.keyboard_shortcut()), (Some("Remove tag"), Some("Backspace")));
+}
