@@ -195,6 +195,9 @@ impl std::fmt::Debug for TextLayout {
 pub struct TextSystem {
     pub fonts: FontContext,
     pub layouts: LayoutContext<TextBrush>,
+    language: Option<parley::Language>,
+    #[cfg(not(any(windows, target_os = "macos")))]
+    emoji: Option<Option<parley::fontique::FamilyId>>,
     cache: HashMap<u64, (Arc<TextLayout>, u64)>,
     generation: u64,
 }
@@ -208,7 +211,43 @@ impl TextSystem {
     pub fn new() -> Self {
         let mut fonts = FontContext::new();
         fonts.collection.register_fonts(parley::fontique::Blob::new(Arc::new(INTER)), None);
-        TextSystem { fonts, layouts: LayoutContext::new(), cache: HashMap::new(), generation: 0 }
+        TextSystem {
+            fonts,
+            layouts: LayoutContext::new(),
+            language: None,
+            #[cfg(not(any(windows, target_os = "macos")))]
+            emoji: None,
+            cache: HashMap::new(),
+            generation: 0,
+        }
+    }
+    /// The language of the texts to come, such as `ja`. It decides between fonts and shapes for
+    /// characters that several languages share, such as those of Chinese and Japanese.
+    pub fn set_language(&mut self, tag: &str) {
+        let language = parley::Language::parse(tag).ok();
+        if self.language != language {
+            self.language = language;
+            #[cfg(not(any(windows, target_os = "macos")))]
+            self.prefer_fonts_of(language);
+        }
+    }
+    /// On Linux, the one name for emoji stands for a long list of all other fonts as well, in
+    /// no good order. Puts the fonts for interfaces after the one with emoji, and before those,
+    /// one for Chinese characters in `language`.
+    #[cfg(not(any(windows, target_os = "macos")))]
+    fn prefer_fonts_of(&mut self, language: Option<parley::Language>) {
+        use parley::fontique::{FallbackKey, Script};
+        let all = &mut self.fonts.collection;
+        let emoji = *self.emoji.get_or_insert_with(|| all.generic_families(GenericFamily::Emoji).next());
+        let mut fonts: Vec<_> = emoji.into_iter().collect();
+        if language.is_some_and(|l| matches!(l.language(), "zh" | "ja" | "ko")) {
+            fonts.extend(all.fallback_families(FallbackKey::new(Script::from_bytes(*b"Hani"), language.as_ref())));
+        }
+        fonts.extend(all.generic_families(GenericFamily::SystemUi));
+        all.set_generic_families(GenericFamily::Emoji, fonts.into_iter());
+    }
+    pub fn language(&self) -> Option<parley::Language> {
+        self.language
     }
     /// Makes a font file available by family name. Returns the names it contains.
     pub fn register_font(&mut self, data: Vec<u8>) -> Vec<String> {
@@ -281,6 +320,7 @@ impl TextSystem {
     ) -> Arc<TextLayout> {
         let mut h = DefaultHasher::new();
         text.hash(&mut h);
+        self.language.hash(&mut h);
         style.hash_into(&mut h);
         for s in spans {
             s.range.hash(&mut h);
@@ -303,6 +343,7 @@ impl TextSystem {
         for p in Self::properties(style) {
             b.push_default(p);
         }
+        b.push_default(StyleProperty::Locale(self.language));
         for s in spans {
             let (a, e) = (s.range.start.min(text.len()), s.range.end.min(text.len()));
             if a >= e || !text.is_char_boundary(a) || !text.is_char_boundary(e) {
@@ -406,6 +447,24 @@ mod tests {
         let cut = t.layout(text, &s, TextOptions::single_line(100.0));
         assert!(cut.is_truncated() && cut.line_count() == 1 && cut.size().w <= 101.0);
         assert!(Arc::ptr_eq(&one, &t.layout(text, &s, TextOptions::default())));
+    }
+
+    /// Desktops with fonts for only one of the languages have nothing to choose from.
+    #[test]
+    #[cfg(not(any(windows, target_os = "macos")))]
+    fn chinese_characters_are_drawn_by_a_font_for_the_language() {
+        use parley::fontique::Script;
+        let mut t = TextSystem::new();
+        // Some font, as if it were made for Japanese.
+        let Some(some) = t.fonts.collection.generic_families(GenericFamily::SystemUi).last() else { return };
+        let japanese = (Script::from_bytes(*b"Hani"), "ja");
+        t.fonts.collection.set_fallbacks(japanese, [some].into_iter());
+        let mut second = |tag: &str| {
+            t.set_language(tag);
+            t.fonts.collection.generic_families(GenericFamily::Emoji).nth(1)
+        };
+        let usual = second("en");
+        assert_eq!([second("ja"), second("de"), second("ja-JP")], [Some(some), usual, Some(some)]);
     }
 
     #[test]
