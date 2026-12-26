@@ -385,6 +385,10 @@ impl Scene {
         let t = self.t();
         let r = t.r(r);
         let c = match self.clips.last() {
+            // An area that fills its rounded container keeps the container's corners.
+            Some(p) if p.rect.contains_rect(&r) && r.contains_rect(&p.rect) => {
+                Clip { rect: r, radius: p.radius.max(radius * t.scale) }
+            }
             Some(p) if p.rect.contains_rect(&r) => Clip { rect: r, radius: radius * t.scale },
             Some(p) if r.contains_rect(&p.rect) => *p,
             Some(p) => {
@@ -562,6 +566,17 @@ impl Scene {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_area_that_fills_a_rounded_clip_keeps_its_corners() {
+        let mut s = Scene::new();
+        let r = rect(0.0, 0.0, 100.0, 80.0);
+        s.push_clip(r, 14.0);
+        s.push_clip(r, 0.0);
+        assert_eq!(s.clips.last().unwrap().radius, 14.0);
+        s.push_clip(rect(20.0, 20.0, 10.0, 10.0), 0.0);
+        assert_eq!(s.clips.last().unwrap().radius, 0.0);
+    }
 
     #[test]
     fn transforms_compose_from_the_outside_in() {
