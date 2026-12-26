@@ -28,7 +28,7 @@ pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
             icon_button(icons::CHECK, name)
                 .plain()
                 .on_press(change(move |s| s.accent = Some(c)))
-                .foreground(if selected { Color::WHITE } else { c })
+                .foreground(if selected { c.on_color() } else { c })
                 .size(28.0, 28.0)
                 .background(c, Corners::CAPSULE)
         });
@@ -45,13 +45,6 @@ pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
                 .items(Align::Stretch),
         ),
         card(
-            "Language",
-            cx,
-            switch("Right to left", s.direction.is_rtl(), |s, v| {
-                s.direction = if v { LayoutDirection::RightToLeft } else { LayoutDirection::LeftToRight }
-            }),
-        ),
-        card(
             "Accessibility",
             cx,
             column((
@@ -61,6 +54,13 @@ pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
             ))
             .gap(8.0)
             .items(Align::Stretch),
+        ),
+        card(
+            "Language",
+            cx,
+            switch("Right to left", s.direction.is_rtl(), |s, v| {
+                s.direction = if v { LayoutDirection::RightToLeft } else { LayoutDirection::LeftToRight }
+            }),
         ),
     ])
 }

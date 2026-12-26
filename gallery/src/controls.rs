@@ -117,12 +117,13 @@ pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
                 picker([(0, "Newest"), (1, "Oldest"), (2, "Name")], bind!(app.controls.sort)).label("Sort by"),
             )),
             radio_group(speeds, bind!(app.controls.speed)).label("Speed"),
+            setting("Tickets", stepper(0..=9, bind!(app.controls.tickets)).label("Tickets").show_value()),
         ))
         .gap(14.0)
         .items(Align::Stretch),
     );
-    let sliders = card(
-        "Sliders",
+    let values = card(
+        "Values",
         cx,
         column((
             slider(0.0..=1.0, bind!(app.controls.volume)).label("Volume").icons(icons::VOLUME, icons::VOLUME_2),
@@ -133,19 +134,10 @@ pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
                 .tint(cx.theme.colors.green),
             setting("Price", text(format!("{:.0} to {:.0} €", s.price.0, s.price.1)).secondary().tabular()),
             range_slider(0.0..=100.0, bind!(app.controls.price)).step(5.0).label("Price").tint(cx.theme.colors.orange),
-        ))
-        .gap(10.0)
-        .items(Align::Stretch),
-    );
-    let numbers = card(
-        "Numbers",
-        cx,
-        column((
-            setting("Tickets", stepper(0..=9, bind!(app.controls.tickets)).label("Tickets").show_value()),
             setting("Your rating", rating(bind!(app.controls.stars)).half_steps().label("Your rating")),
         ))
         .gap(10.0)
         .items(Align::Stretch),
     );
-    cards(vec![buttons, switches, choices, sliders, numbers])
+    cards(vec![buttons, switches, choices, values])
 }

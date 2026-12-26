@@ -47,7 +47,7 @@ pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
         ("Brown", k.brown),
     ]
     .map(|(name, c)| {
-        column((View::<Gallery>::background((), c, 14.0).fill_width().height(44.0), text(name).caption().secondary()))
+        column((View::<Gallery>::background((), c, 14.0).fill_width().height(68.0), text(name).caption().secondary()))
             .gap(4.0)
             .items(Align::Stretch)
     });

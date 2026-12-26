@@ -44,7 +44,7 @@ pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
         menu_separator(),
         menu_item("Delete").icon(icons::TRASH).destructive().on_select(|a: &mut Gallery, _| a.overlays.alert = true),
     ]);
-    let colors = [0x1F4E79, 0x4FA3A5, 0xFFC27A].map(Color::hex);
+    let colors = [0x1F4E79, 0x2F7F83, 0xB8752F].map(Color::hex);
     let menus = card(
         "Menus",
         cx,
