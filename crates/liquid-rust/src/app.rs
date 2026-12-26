@@ -928,6 +928,7 @@ impl<S: 'static> Shell<S> {
             };
         }
         self.frames += drawn as u64;
+        let unfinished = renderer.is_unfinished();
         if !w.shown {
             w.shown = true;
             w.window.set_visible(true);
@@ -959,7 +960,7 @@ impl<S: 'static> Shell<S> {
         // A window that cannot be shown, for example because its display sleeps, only checks
         // back now and then. The system tells when a hidden one can be seen again.
         w.retry = (!drawn && !w.hidden()).then_some(now + PATIENCE);
-        if w.ui.needs_frame() && drawn {
+        if (w.ui.needs_frame() || unfinished) && drawn {
             w.window.request_redraw();
         }
         self.run_commands(el, id);

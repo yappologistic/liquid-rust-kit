@@ -10,6 +10,7 @@ mod color;
 mod frame;
 mod geom;
 mod gpu;
+mod pictures;
 mod scene;
 mod svg;
 pub mod text;

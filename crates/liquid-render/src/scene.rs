@@ -276,8 +276,13 @@ impl Image {
         Some(Image(Arc::new(ImageData { id, width, height, rgba })))
     }
     /// Decodes a PNG or JPEG file held in memory.
+    ///
+    /// That takes about a tenth of a second for the photo of a phone, so do it in
+    /// `Cx::spawn` instead of in a callback. Everything after that is quick, because windows
+    /// make a large picture ready for the graphics card on another thread, and show a rough
+    /// version of it until then.
     pub fn decode(bytes: &[u8]) -> Result<Self, image::ImageError> {
-        let i = image::load_from_memory(bytes)?.to_rgba8();
+        let i = image::load_from_memory(bytes)?.into_rgba8();
         let (w, h) = i.dimensions();
         Image::from_rgba(w, h, i.into_raw()).ok_or_else(|| {
             image::ImageError::Limits(image::error::LimitError::from_kind(image::error::LimitErrorKind::DimensionError))
