@@ -1389,6 +1389,7 @@ name = "liquid-render"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "foldhash 0.2.0",
  "fontique",
  "image",
  "log",
@@ -1407,6 +1408,7 @@ dependencies = [
  "accesskit_consumer",
  "accesskit_winit",
  "arboard",
+ "foldhash 0.2.0",
  "libc",
  "liquid-render",
  "log",

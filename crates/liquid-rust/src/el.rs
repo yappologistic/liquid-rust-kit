@@ -2,14 +2,15 @@
 
 use std::any::{Any, TypeId};
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::hash::Hash;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use foldhash::{HashMap, HashSet};
+
 use crate::core::{Core, Cx};
 use crate::event::{Cursor, Event, KeyEvent, Shortcut};
-use crate::overlay::Overlay;
+use crate::overlay::{Overlay, key_of};
 use crate::{
     Animatable, Animated, Env, Point, Rect, Scene, Size, Spring, TextLayout, TextOptions, TextStyle, Theme, size,
 };
@@ -25,10 +26,8 @@ pub type OnChange<S, T> = Rc<dyn Fn(&mut S, T, &mut Cx)>;
 pub struct Id(pub u64);
 impl Id {
     pub(crate) fn child(self, k: impl Hash) -> Id {
-        let mut h = DefaultHasher::new();
-        (self.0, k).hash(&mut h);
         // Zero is reserved for "no element".
-        Id(h.finish().max(1))
+        Id(key_of((self.0, k)).max(1))
     }
 }
 
@@ -542,7 +541,7 @@ pub(crate) struct Shared<S: 'static> {
 }
 impl<S: 'static> Default for Shared<S> {
     fn default() -> Self {
-        Shared { states: HashMap::new(), overlays: Vec::new(), shortcuts: Vec::new() }
+        Shared { states: HashMap::default(), overlays: Vec::new(), shortcuts: Vec::new() }
     }
 }
 

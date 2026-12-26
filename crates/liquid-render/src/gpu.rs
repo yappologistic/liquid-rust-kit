@@ -6,11 +6,11 @@
 //! backdrop has not changed since, also in later frames, so a window full of separate
 //! glass controls usually needs a single one. See `frame.rs` for how that is decided.
 
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 
 use bytemuck::{Pod, Zeroable};
+use foldhash::HashMap;
 use parley::PositionedLayoutItem;
 
 use crate::atlas::{Atlas, AtlasFull, Coords, Entry, GlyphKey};
@@ -710,7 +710,7 @@ impl Renderer {
             quad_bind: None,
             glass_bind: None,
             no_image: no_image.expect("a 1x1 image is valid"),
-            images: HashMap::new(),
+            images: HashMap::default(),
             targets: None,
             past: None,
             frame: Frame::default(),
