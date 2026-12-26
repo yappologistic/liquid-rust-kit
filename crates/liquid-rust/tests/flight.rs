@@ -270,3 +270,35 @@ fn pages_and_their_bars_can_be_used_while_they_move() {
     }
     assert!(acted > 40, "{acted}");
 }
+
+#[test]
+fn tests_wait_for_what_they_click_and_no_longer() {
+    #[derive(Default)]
+    struct Shop {
+        asks: bool,
+        paid: usize,
+    }
+    // The spinner never comes to rest.
+    let mut h = Harness::with_size(Shop::default(), 600.0, 500.0, |s: &Shop, _| {
+        let pay = button("Pay").on_press(|s: &mut Shop, _| (s.paid, s.asks) = (s.paid + 1, false));
+        let ask = button("Buy").on_press(|s: &mut Shop, _| s.asks = true);
+        column((spinner(), ask)).sheet(s.asks, |s: &mut Shop, _| s.asks = false, move || sheet(pay)).el()
+    });
+    let start = h.now();
+    let p = h.get("Buy").rect.center();
+    h.click(p);
+    let click = h.now() - start;
+    h.key(NamedKey::Escape);
+    h.settle();
+    let start = h.now();
+    h.click_label("Buy");
+    assert!((h.now() - start - click).abs() < 0.3, "nothing was in the way");
+    // Right after it has been asked for, before anything can be seen.
+    h.key(NamedKey::Escape);
+    h.settle();
+    h.update(|s| s.asks = true);
+    let start = h.now();
+    h.click_label("Pay");
+    assert_eq!(h.state.paid, 1);
+    assert!(h.now() - start < 4.0, "{}", h.now() - start);
+}

@@ -471,10 +471,21 @@ impl<S: 'static> Harness<S> {
     pub fn focused(&self) -> Option<Found> {
         self.nodes().into_iter().find(|n| n.focused && n.role != accesskit::Role::Window)
     }
-    /// Clicks the middle of the element with this label.
+    /// Clicks the middle of the element with this label. If that is on a panel that is still
+    /// opening, or beneath one that is closing, time goes on until it can be clicked.
+    ///
+    /// # Panics
+    ///
+    /// If there is no such element, or if it still cannot be clicked after 2 seconds.
     pub fn click_label(&mut self, label: &str) {
-        let p = self.get(label).rect.center();
-        self.click(p);
+        let start = self.now;
+        loop {
+            let at = self.get(label);
+            let p = at.rect.center();
+            let Some(why) = self.ui.obstacle(at.id, p) else { return self.click(p) };
+            assert!(self.now - start < 2.0, "{label:?} cannot be clicked, because {why}");
+            self.run(1.0 / 60.0);
+        }
     }
     /// Asks for an action the way a screen reader does, on the element with this label.
     pub fn access(&mut self, label: &str, action: accesskit::Action, data: Option<accesskit::ActionData>) {
