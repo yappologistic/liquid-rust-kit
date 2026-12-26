@@ -488,6 +488,8 @@ impl Test {
 
     fn comes_back(&mut self, places: &std::path::Path) -> Result {
         let before = self.window("the window", |_| true)?;
+        self.focus("field")?;
+        self.app.wait("editing", "true")?;
         if MAC {
             self.press(&[Key::Meta, Key::Char('w')]);
         } else {
@@ -496,6 +498,7 @@ impl Test {
         }
         expect(self.app.wait_for_end()?, || "it ended with an error".into())?;
         self.app.wait("quit", "true")?;
+        self.app.wait("editing", "false")?;
         self.app = Running::start(places);
         let same = |s: &Seen| (s.x, s.y, s.w, s.h) == (before.x, before.y, before.w, before.h);
         self.window(&format!("the window to be as before, {before:?}"), same)?;

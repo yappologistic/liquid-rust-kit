@@ -197,6 +197,24 @@ impl<S: 'static> Ui<S> {
     pub fn is_moving(&self) -> bool {
         self.core.frame || self.core.rebuild || self.core.relayout || self.core.layout_moves
     }
+    /// Ends what the user is in the middle of, such as typing a date or dragging a slider,
+    /// because the window is about to close. Returns what had the focus.
+    pub fn leave(&mut self, app: &mut S, now: f64) -> Option<Id> {
+        // What closes the window has often changed something before.
+        self.core.now = now;
+        self.catch_up(app);
+        self.input(app, now, Input::WindowActive(false));
+        self.catch_up(app);
+        let focus = self.core.focus;
+        self.core.set_focus(None, false);
+        self.flush(app);
+        focus
+    }
+    /// Goes on after [`Ui::leave`], because the window stays.
+    pub fn stay(&mut self, app: &mut S, now: f64, focus: Option<Id>, active: bool) {
+        self.core.set_focus(focus, self.core.focus_visible);
+        self.input(app, now, Input::WindowActive(active));
+    }
     /// When the next frame is due if nothing else happens.
     pub fn next_wake(&self) -> Option<f64> {
         let hold = self.touch.as_ref().and_then(|t| t.hold_at);

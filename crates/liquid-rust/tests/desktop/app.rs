@@ -142,7 +142,10 @@ fn view(app: &State, cx: &ViewCx) -> El<State> {
     let controls = column((
         spot("button", button("Click").on_press(|app: &mut State, _| app.clicks += 1)),
         spot("slider", slider(0.0..=1.0, bind!(app.level)).width(200.0)),
-        spot("field", text_field(bind!(app.text)).label("Text").width(200.0)),
+        spot(
+            "field",
+            text_field(bind!(app.text)).label("Text").on_focus_change(|_, on, _| tell("editing", on)).width(200.0),
+        ),
         spot("sideways", scroll(far).horizontal().width(200.0).height(30.0)),
         spot("rows", rows.height(120.0).width(200.0)),
     ));

@@ -1151,7 +1151,13 @@ impl<S: 'static> Shell<S> {
         let main = self.windows.get_mut(&id).filter(|w| w.name.is_none());
         if let (Some(w), Some(may_close)) = (main, self.may_close.clone()) {
             let state = &mut self.state;
+            let active = w.ui.core.window_active;
+            // What it says may depend on what is just being typed.
+            let focus = w.ui.leave(state, now);
             let may = w.ui.with_cx(now, |cx| may_close(state, cx));
+            if !may {
+                w.ui.stay(state, now, focus, active);
+            }
             self.obey(el, id);
             self.refresh(|_| true);
             if !may {
@@ -1177,6 +1183,12 @@ impl<S: 'static> Shell<S> {
 
     fn close(&mut self, el: &ActiveEventLoop, id: WindowId) {
         self.remember(id);
+        let now = self.now();
+        if let Some(w) = self.windows.get_mut(&id) {
+            w.ui.leave(&mut self.state, now);
+            self.obey(el, id);
+            self.refresh(|other| other != id);
+        }
         let Some(old) = self.windows.remove(&id) else { return };
         match self.windows.values_mut().next() {
             // Timers belong to the app, whichever window they were started from.
@@ -1380,8 +1392,12 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
 
     fn exiting(&mut self, _: &ActiveEventLoop) {
         let ids: Vec<_> = self.windows.keys().copied().collect();
+        let now = self.now();
         for id in ids {
             self.remember(id);
+            if let Some(w) = self.windows.get_mut(&id) {
+                w.ui.leave(&mut self.state, now);
+            }
         }
         if let Some(quit) = self.quit.take() {
             quit(&mut self.state);
@@ -1844,6 +1860,49 @@ mod tests {
         assert_eq!(second_after(0.1, 0.0), 2);
         assert_eq!(second_after(0.6, 0.0), 1);
         assert_eq!(second_after(0.6, 0.5), 2);
+    }
+
+    #[test]
+    fn closing_a_window_ends_what_is_being_typed() {
+        use crate::{Color, Date, Harness, NamedKey, View, bind, color_panel, column, date_picker};
+        type Edited = (Date, Color);
+        let start = (Date::new(2026, 3, 4).unwrap(), Color::hex(0x336699));
+        let view =
+            |app: &Edited, _: &ViewCx| column((date_picker(bind!(app.0)).label("Day"), color_panel(bind!(app.1)))).el();
+        let close = |h: &mut Harness<Edited>| {
+            let now = h.now();
+            h.ui.leave(&mut h.state, now);
+        };
+        let mut h = Harness::with_size(start, 400.0, 700.0, view);
+        h.click_label("Day");
+        h.key(NamedKey::End);
+        h.type_text("31");
+        close(&mut h);
+        assert_eq!(h.state.0, Date::new(2031, 3, 4).unwrap());
+        h.click_label("Hex code");
+        h.type_text("f00");
+        close(&mut h);
+        assert_eq!(h.state.1, Color::hex(0xff0000));
+    }
+
+    #[test]
+    fn a_window_may_close_after_the_app_has_removed_what_has_the_focus() {
+        use crate::{Harness, View, column, text_field};
+        let view = |rows: &Vec<String>, _: &ViewCx| {
+            let field = |i: usize| {
+                let b = crate::Binding::new(rows[i].clone(), move |r: &mut Vec<String>, t, _| r[i] = t);
+                text_field(b).label(format!("Row {i}")).on_focus_change(move |r: &mut Vec<String>, _, _| r[i].push('.'))
+            };
+            column((0..rows.len()).map(field).collect::<Vec<_>>()).el()
+        };
+        let mut h = Harness::with_size(vec![String::new(); 2], 400.0, 300.0, view);
+        h.click_label("Row 1");
+        assert_eq!(h.state[1], ".");
+        // As a callback does right before it closes the window.
+        h.state.pop();
+        h.ui.invalidate();
+        h.ui.leave(&mut h.state, 0.1);
+        assert_eq!(h.state, [""]);
     }
 
     #[test]
