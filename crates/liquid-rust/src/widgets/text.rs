@@ -323,7 +323,6 @@ impl<S: 'static> View<S> for Text {
     }
 }
 
-/// The width text was last wrapped at.
 #[derive(Default)]
 pub struct Wrapped(Option<f32>, Option<Arc<TextLayout>>);
 impl<S: 'static> Widget<S> for Text {

@@ -14,7 +14,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
-use crate::core::{Clipboard, Command, Cx, Input, Proxy, TouchPhase};
+use crate::core::{Clipboard, Command, Cx, Input, Proxy, TouchPhase, Work};
 use crate::event::{ImeEvent, Key, KeyEvent, Modifiers, NamedKey, PointerButton, Shortcut, WheelPhase};
 use crate::ui::{Ui, ViewCx};
 use crate::{
@@ -88,6 +88,7 @@ impl<S: 'static> Harness<S> {
     }
     pub fn with_size(state: S, w: f32, h: f32, view: impl Fn(&S, &ViewCx) -> El<S> + 'static) -> Self {
         let (proxy, jobs) = Proxy::new(Arc::new(|| {}));
+        TEXT.with(|t| t.borrow_mut().shaped = 0);
         let ui = Ui::new(Rc::new(view), TEXT.with(Rc::clone), proxy, Clipboard::local());
         let mut h = Harness { state, ui, jobs, now: 0.0, size: Size::new(w, h), scale: 1.0, commands: Vec::new() };
         h.resize(w, h.size.h);
@@ -127,6 +128,9 @@ impl<S: 'static> Harness<S> {
 
     /// Sends raw input and draws one frame.
     pub fn input(&mut self, i: Input) {
+        if let Input::Resized { size, scale } = i {
+            (self.size, self.scale) = (size, scale);
+        }
         self.ui.input(&mut self.state, self.now, i);
         self.frame();
     }
@@ -424,6 +428,38 @@ impl<S: 'static> Harness<S> {
         self.ui.scene().drawn()
     }
 
+    /// What is wrong with the interface behind the scenes, for tests that use it at random.
+    #[doc(hidden)]
+    pub fn faults(&self) -> Vec<String> {
+        self.ui.faults()
+    }
+    #[doc(hidden)]
+    pub fn offsets(&self) -> Vec<Point> {
+        self.ui.offsets()
+    }
+    /// The number of overlays that the user can close.
+    #[doc(hidden)]
+    pub fn open_overlays(&self) -> usize {
+        self.ui.open_overlays()
+    }
+    /// Whether fingers or a pressed button hold something.
+    #[doc(hidden)]
+    pub fn is_held(&self) -> bool {
+        self.ui.is_held()
+    }
+
+    /// A new window with the same view, size and settings, which nobody has used yet.
+    #[doc(hidden)]
+    pub fn unused(&self, state: S) -> Self {
+        let (proxy, jobs) = Proxy::new(Arc::new(|| {}));
+        let mut ui = Ui::new(self.ui.view(), TEXT.with(Rc::clone), proxy, Clipboard::local());
+        ui.core.system = self.ui.core.system.clone();
+        ui.apply_settings(self.ui.core.settings.clone());
+        let mut h = Harness { state, ui, jobs, now: 0.0, size: self.size, scale: self.scale, commands: Vec::new() };
+        h.resize(self.size.w, self.size.h);
+        h
+    }
+
     /// Renders the current frame. Needs a graphics adapter; software ones will do.
     pub fn render(&mut self) -> Pixels {
         self.with_renderer(|r, scene, (w, h), k, clear| r.render_to_image(scene, w, h, k, clear))
@@ -454,9 +490,27 @@ impl<S: 'static> Harness<S> {
             f(r, self.ui.scene(), size, self.scale, self.ui.background()).expect("rendering works")
         })
     }
+    /// How long the processor needed to prepare the last frame for the graphics card.
+    #[doc(hidden)]
+    pub fn preparing(&self) -> std::time::Duration {
+        RENDERER.with(|r| r.borrow().as_ref().map(|r| r.preparing()).unwrap_or_default())
+    }
     /// What the last rendered frame cost.
     pub fn stats(&self) -> FrameStats {
         RENDERER.with(|r| r.borrow().as_ref().map(|r| r.stats()).unwrap_or_default())
+    }
+    /// What the interface has done since the last call, to find out why something takes long.
+    /// The numbers are the same each time, unlike the times.
+    ///
+    /// ```
+    /// # use liquid_rust::*;
+    /// let rows = |n: &usize, _: &ViewCx| lazy_list(*n, |_, i| text(format!("Row {i}"))).el();
+    /// let mut h = Harness::new(1_000_000, rows);
+    /// assert!(h.work().built < 200);
+    /// ```
+    pub fn work(&mut self) -> Work {
+        let shaped = std::mem::take(&mut self.ui.core.text.borrow_mut().shaped);
+        Work { shaped, ..std::mem::take(&mut self.ui.core.work) }
     }
     /// Changes the app's state from outside and shows the result.
     pub fn update<R>(&mut self, f: impl FnOnce(&mut S) -> R) -> R {

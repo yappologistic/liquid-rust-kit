@@ -1400,8 +1400,11 @@ fn titles_stand_above_sections_and_stay_at_the_top() {
     h.wheel(pt(50.0, 100.0), -100.0);
     h.settle();
     assert_eq!((top(&h, "item 3"), titles(&h)), (22.0, vec![rest, rest + 232.0]), "it stays");
+    h.wheel(pt(50.0, 100.0), -22.0);
+    h.settle();
+    assert_eq!((top(&h, "item 3"), titles(&h)), (0.0, vec![rest, rest + 210.0]), "between two rows too");
     // The next one takes its place.
-    h.wheel(pt(50.0, 100.0), -222.0);
+    h.wheel(pt(50.0, 100.0), -200.0);
     h.settle();
     assert_eq!(top(&h, "item 10"), 42.0);
     assert_eq!(titles(&h), [rest - 22.0, rest + 10.0]);
@@ -1522,6 +1525,20 @@ fn a_conversation_starts_at_its_end_and_follows_it() {
         h.resize(300.0, height);
         assert_eq!(bottom(&h, "item 1503"), height);
     }
+    // The way to another row is not interrupted.
+    h.state.list.scroll_to(490);
+    for _ in 0..20 {
+        h.update(|_| {});
+        h.step(0.016);
+    }
+    h.settle();
+    h.update(|_| {});
+    h.settle();
+    assert_eq!(top(&h, "item 1490"), 0.0);
+    h.state.list.scroll_to(503);
+    h.update(|_| {});
+    h.settle();
+    assert_eq!(bottom(&h, "item 1503"), 300.0);
     // Someone who reads further up is left alone.
     h.wheel(pt(50.0, 100.0), 400.0);
     h.settle();
@@ -1529,6 +1546,25 @@ fn a_conversation_starts_at_its_end_and_follows_it() {
     h.update(|s| s.items.push(1504));
     h.settle();
     assert_eq!(top(&h, &seen.label), seen.rect.y);
+}
+
+#[test]
+fn whoever_reads_a_long_message_to_its_end_stays_there() {
+    let mut h = harness(S { items: (0..40).collect(), ..S::default() }, |s, _| {
+        let height = move |s: &S, i: usize| if i < 40 { 40.0 } else { 500.0 + s.loads as f32 };
+        let row = move |s: &S, i| text(label(s, i)).height(height(s, i));
+        lazy_list(s.items.len(), row).row_key(|s: &S, i| s.items[i]).handle(&s.list).starts_at_end().el()
+    });
+    h.settle();
+    h.update(|s| s.items.push(40));
+    h.settle();
+    assert_eq!(top(&h, "item 40"), 0.0, "it is read from its beginning");
+    h.wheel(pt(50.0, 100.0), -900.0);
+    h.settle();
+    assert_eq!(bottom(&h, "item 40"), 300.0);
+    h.update(|s| s.loads = 30);
+    h.settle();
+    assert_eq!(bottom(&h, "item 40"), 300.0);
 }
 
 #[test]

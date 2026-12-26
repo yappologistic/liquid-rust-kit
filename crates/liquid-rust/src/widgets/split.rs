@@ -284,6 +284,12 @@ impl<S: 'static> Widget<S> for SplitBox<S> {
             });
             parts.extend([grip(true), body, handle, grip(false)]);
         }
+        let is_open_drawer = |s: &Shared| s.borrow().open && s.borrow().drawer == Some(true);
+        if st.swipe.is_active() && !st.panels.iter().any(is_open_drawer) {
+            // The app was quicker, so there is nothing left to push out.
+            st.swipe = Swipe::default();
+            st.panels.iter().for_each(|s| s.borrow_mut().dragged = false);
+        }
         if self.full_bleed {
             st.insets = st.resting_insets();
         }
@@ -390,10 +396,12 @@ impl<S: 'static> Widget<S> for SplitBox<S> {
             let (t, drawer, alpha) = {
                 let mut s = shared.borrow_mut();
                 let (t, open) = (s.shown.value(), s.open as u8 as f32);
-                if s.dragged {
+                let fade = if s.dragged {
                     s.fade.snap(1.0);
-                }
-                let fade = cx.fade(&mut s.fade, open, Spring::FADE);
+                    1.0
+                } else {
+                    cx.fade(&mut s.fade, open, Spring::FADE)
+                };
                 let drawer = s.drawer == Some(true) && !s.yields;
                 if cx.reduces_motion() && !s.dragged { (fade, drawer, fade) } else { (t, drawer, 1.0) }
             };

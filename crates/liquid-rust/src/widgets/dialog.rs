@@ -309,6 +309,9 @@ impl<S: 'static> Widget<S> for SheetPanel {
             if !self.detents.is_empty() {
                 cx.layout_child(0, Constraints::tight(size(w, (h - head).max(0.0))));
             }
+        } else {
+            // The window has become wide beneath the finger.
+            st.drag = None;
         }
         cx.place_child(0, pt(0.0, head));
         if self.title.is_some() {

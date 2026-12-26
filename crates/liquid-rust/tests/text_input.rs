@@ -345,6 +345,16 @@ fn errors_are_shown_and_announced() {
 }
 
 #[test]
+fn errors_come_to_rest_where_there_is_too_little_room() {
+    let mut h = Harness::with_size(S::default(), 220.0, 400.0, |s: &S, _| {
+        let field = text_field(bind!(s.text)).error(s.error.as_deref()).width(280.0);
+        row((field, button("Share"), spacer(), text("230 words"))).items(Align::Start).el()
+    });
+    h.update(|s| s.error = Some("This does not look like an email address.".into()));
+    h.settle();
+}
+
+#[test]
 fn focus_changes_are_reported_once() {
     let mut h = custom("", |f| f.on_focus_change(|s, on, _| s.log.push(on.to_string())));
     h.click_label("field");
@@ -1385,4 +1395,11 @@ fn styles_in_an_editor_follow_the_text() {
     h.input(Input::Ime(ImeEvent::Commit("".into())));
     h.settle();
     assert_eq!(heights(&h), now);
+    // The last ones leave nothing behind, and the first ones after that count again.
+    h.update(|s| s.text = s.text.replace('#', ""));
+    h.settle();
+    assert_eq!(heights(&h), [now[1]; 3]);
+    h.update(|s| s.text.insert(0, '#'));
+    h.settle();
+    assert_eq!(heights(&h), [now[0], now[1], now[1]]);
 }

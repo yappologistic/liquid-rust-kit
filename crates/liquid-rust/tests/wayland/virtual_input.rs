@@ -3,7 +3,7 @@
 use std::fs::File;
 use std::io::Write;
 use std::os::fd::{AsFd, FromRawFd};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_keyboard::{KeyState, KeymapFormat};
@@ -85,12 +85,25 @@ impl Hand {
         self.pointer.motion_absolute(self.time(), x as u32, y as u32, w as u32, h as u32);
         self.end_frame();
     }
-    pub fn click(&mut self) {
+    fn press(&mut self, state: ButtonState) {
         const LEFT: u32 = 0x110;
-        for state in [ButtonState::Pressed, ButtonState::Released] {
-            self.pointer.button(self.time(), LEFT, state);
-            self.end_frame();
+        self.pointer.button(self.time(), LEFT, state);
+        self.end_frame();
+    }
+    pub fn click(&mut self) {
+        self.press(ButtonState::Pressed);
+        self.press(ButtonState::Released);
+    }
+    /// Holds the button on the way.
+    pub fn drag(&mut self, (x, y): (f64, f64), (dx, dy): (f64, f64)) {
+        self.point_at((x, y));
+        self.press(ButtonState::Pressed);
+        for i in 1..=10 {
+            let part = i as f64 / 10.0;
+            self.point_at((x + dx * part, y + dy * part));
+            std::thread::sleep(Duration::from_millis(16));
         }
+        self.press(ButtonState::Released);
     }
     /// Turns the wheel by notches, down if there are more than none.
     pub fn turn_wheel(&mut self, notches: i32) {

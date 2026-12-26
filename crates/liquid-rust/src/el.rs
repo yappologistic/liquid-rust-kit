@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use foldhash::{HashMap, HashSet};
 
-use crate::core::{Core, Cx};
+use crate::core::{Core, Cx, Wishes};
 use crate::event::{Cursor, Event, KeyEvent, Shortcut};
 use crate::overlay::{Overlay, key_of};
 use crate::widgets::drag::Part;
@@ -83,7 +83,8 @@ impl Constraints {
 /// 1. [`env`](Widget::env) adjusts what descendants inherit.
 /// 2. [`build`](Widget::build) adds children and declares overlays.
 /// 3. [`layout`](Widget::layout) sizes and places children.
-/// 4. [`paint`](Widget::paint) draws, and runs for every frame.
+/// 4. [`paint`](Widget::paint) draws, and runs for every frame while something of the element
+///    can be seen.
 /// 5. [`event`](Widget::event) reacts to input.
 /// 6. [`access`](Widget::access) describes the widget to screen readers.
 #[allow(unused_variables)]
@@ -279,6 +280,9 @@ pub(crate) struct Node {
     /// The width of the window if `mirror` is not what it is in the parent, so that
     /// everything passed between the two has to be converted.
     pub turn: Option<f32>,
+    /// How far everything it drew last reaches, relative to where it is, if it would draw the
+    /// same again. While that is out of sight, there is no need to paint.
+    pub still: Option<Rect>,
 }
 impl Node {
     /// In the coordinates the widget works with.
@@ -328,9 +332,7 @@ pub struct El<S: 'static> {
     pub(crate) key: Option<u64>,
     pub(crate) flex: f32,
     pub(crate) align: Option<Align>,
-    /// Hands the children to the next element with this identity, which can then show
-    /// what the app no longer describes. See [`BuildCx::take_previous`].
-    pub(crate) keep: bool,
+    pub(crate) keep: Keep,
     /// Stands for a view that is not there, such as `None`.
     pub(crate) absent: bool,
     /// Adds something to its only child, rather than being a place for children.
@@ -340,6 +342,18 @@ pub struct El<S: 'static> {
     /// Its corners, if it has an edge that can be seen.
     pub(crate) shape: Option<crate::Corners>,
     pub(crate) node: Node,
+}
+
+/// Whether an element hands its children to the next one with its identity.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Keep {
+    #[default]
+    No,
+    /// Without their state, for showing what the app no longer describes. See
+    /// [`BuildCx::take_previous`].
+    Children,
+    /// Just as they are. See [`BuildCx::keep_previous`].
+    Whole,
 }
 
 /// Where [`States`] holds the children of an element that keeps them.
@@ -360,7 +374,7 @@ impl<S: 'static> El<S> {
             key: None,
             flex: 0.0,
             align: None,
-            keep: false,
+            keep: Keep::No,
             absent: false,
             wraps: false,
             part: None,
@@ -375,6 +389,7 @@ impl<S: 'static> El<S> {
                 text_inset: None,
                 mirror: None,
                 turn: None,
+                still: None,
             },
         }
     }
@@ -383,10 +398,12 @@ impl<S: 'static> El<S> {
         if let Some(s) = self.w.take_state() {
             out.insert(self.node.id, s);
         }
-        for c in &mut self.children {
-            c.collect_states(out);
+        if self.keep != Keep::Whole {
+            for c in &mut self.children {
+                c.collect_states(out);
+            }
         }
-        if self.keep {
+        if self.keep != Keep::No {
             out.insert(self.node.id.child(KEPT), Box::new(std::mem::take(&mut self.children)));
         }
     }
@@ -395,7 +412,7 @@ impl<S: 'static> El<S> {
         if let Some(s) = from.remove(&self.node.id) {
             self.w.set_state(Some(s));
         }
-        if self.keep
+        if self.keep != Keep::No
             && let Some(c) = from.remove(&self.node.id.child(KEPT)).and_then(|c| c.downcast().ok())
         {
             self.children = *c;
@@ -418,6 +435,7 @@ impl<S: 'static> El<S> {
     /// changes, which is at the root or at [`View::direction`](crate::View::direction), do
     /// positions, events and the scene switch from one to the other.
     pub(crate) fn attach(&mut self, parent: Id, index: usize, env: &Rc<Env>, core: &mut Core, shared: &mut Shared<S>) {
+        core.work.built += 1;
         self.node.id = match self.key {
             Some(k) => parent.child((k, self.w.state_type())),
             None => parent.child((index, self.w.state_type())),
@@ -437,7 +455,9 @@ impl<S: 'static> El<S> {
         self.w.build(&mut cx);
         distinct_keys(&[], &mut self.children);
         let shortcuts = shared.shortcuts.len();
-        for (i, c) in self.children.iter_mut().enumerate() {
+        // What was kept as a whole has been through this.
+        let new = if self.keep == Keep::Whole { &mut [] } else { &mut self.children[..] };
+        for (i, c) in new.iter_mut().enumerate() {
             c.attach(self.node.id, i, &self.node.env, core, shared);
         }
         if self.w.inert() {
@@ -445,6 +465,8 @@ impl<S: 'static> El<S> {
         }
     }
     pub(crate) fn do_layout(&mut self, c: Constraints, app: &S, core: &mut Core, shared: &mut Shared<S>) -> Size {
+        core.work.laid_out += 1;
+        self.node.still = None;
         (self.node.baseline, self.node.text_inset) = (None, None);
         let mut cx = LayoutCx { app, core, node: &mut self.node, children: &mut self.children, shared };
         let s = self.w.layout(&mut cx, c);
@@ -459,10 +481,28 @@ impl<S: 'static> El<S> {
         }
     }
     pub(crate) fn do_paint(&mut self, parent: Point, core: &mut Core, scene: &mut Scene) {
+        let before = self.node.origin;
         self.node.place(parent);
         let outside = self.node.turn.map(|_| scene.set_mirror(self.node.mirror));
-        let mut cx = PaintCx { core, node: &self.node, children: &mut self.children, scene };
-        self.w.paint(&mut cx);
+        let at = scene.in_window(self.node.rect());
+        let still = self.node.still.filter(|_| !core.repaint).zip(at).map(|(s, at)| s.translate(at.origin()));
+        if still.is_some_and(|s| scene.hides(&s)) {
+            scene.reach(still);
+            if self.node.origin != before {
+                self.children.iter_mut().for_each(|c| c.position(self.node.origin));
+            }
+        } else {
+            core.work.painted += 1;
+            let (extent, wishes) = (scene.start_extent(), core.take_wishes());
+            let mut cx = PaintCx { core, node: &self.node, children: &mut self.children, scene };
+            self.w.paint(&mut cx);
+            let extent = scene.end_extent(extent).zip(at).map(|(e, at)| e.union(&at).translate(-at.origin()));
+            core.involved |= core.involves(self.node.id);
+            let own = core.take_wishes();
+            self.node.still = extent.filter(|_| own == Wishes::default());
+            core.add_wishes(own);
+            core.add_wishes(wishes);
+        }
         if let Some(m) = outside {
             scene.set_mirror(m);
         }
@@ -487,6 +527,10 @@ impl<S: 'static> El<S> {
     /// Whether `id` is in this subtree and can receive input.
     pub(crate) fn reaches(&self, id: Id) -> bool {
         self.node.id == id || (!self.w.inert() && self.children.iter().any(|c| c.reaches(id)))
+    }
+    /// Whether any of `ids` is in this subtree.
+    pub(crate) fn has_any(&self, ids: &[Id]) -> bool {
+        !ids.is_empty() && (ids.contains(&self.node.id) || self.children.iter().any(|c| c.has_any(ids)))
     }
     /// Child indices leading to `id`.
     pub(crate) fn path_to(&self, id: Id, path: &mut Vec<usize>) -> bool {
@@ -539,6 +583,7 @@ impl<S: 'static> El<S> {
     ) {
         let turned = self.node.turn.map(|w| e.mirrored(w));
         let e = turned.as_ref().unwrap_or(e);
+        self.node.still = None;
         if let Some((i, rest)) = path.split_first() {
             if let Some(c) = self.children.get_mut(*i) {
                 c.dispatch(rest, e, bubble, app, core, stopped);
@@ -609,7 +654,7 @@ fn distinct_keys<S: 'static>(others: &[&[El<S>]], new: &mut [El<S>]) {
     }
 }
 
-fn same_env(a: &Env, b: &Env) -> bool {
+pub(crate) fn same_env(a: &Env, b: &Env) -> bool {
     Rc::ptr_eq(&a.theme, &b.theme)
         && a.tint == b.tint
         && a.foreground == b.foreground
@@ -632,10 +677,12 @@ pub(crate) struct Shared<S: 'static> {
     pub overlays: Vec<(Id, Rc<Env>, Overlay<S>)>,
     /// With the elements that declared them.
     pub shortcuts: Vec<(Id, Shortcut, Action<S>)>,
+    /// Those from before the rebuild.
+    pub old_shortcuts: Vec<(Id, Shortcut, Action<S>)>,
 }
 impl<S: 'static> Default for Shared<S> {
     fn default() -> Self {
-        Shared { states: HashMap::default(), overlays: Vec::new(), shortcuts: Vec::new() }
+        Shared { states: HashMap::default(), overlays: Vec::new(), shortcuts: Vec::new(), old_shortcuts: Vec::new() }
     }
 }
 
@@ -711,12 +758,14 @@ macro_rules! common_cx {
             }
             /// Runs layout again before the next frame.
             pub fn request_layout(&mut self) {
+                self.core.stirred.push(self.node.id);
                 self.core.relayout = true;
                 self.core.frame = true;
             }
             /// Recreates the element tree before the next frame. Needed when widget
             /// state that [`Widget::build`] depends on has changed.
             pub fn request_rebuild(&mut self) {
+                self.core.stirred.push(self.node.id);
                 self.core.rebuild = true;
                 self.core.frame = true;
             }
@@ -762,6 +811,25 @@ impl<S: 'static> BuildCx<'_, S> {
         let old = self.shared.states.remove(&self.node.id.child(KEPT));
         old.and_then(|c| c.downcast().ok()).map_or_else(Vec::new, |c| *c)
     }
+    /// Takes over the children from before the rebuild as they are, for an element with
+    /// [`Keep::Whole`], if they are still `right`, as far as the element knows, and if nothing
+    /// inside has asked for a rebuild. Returns whether it did.
+    pub(crate) fn keep_previous(&mut self, right: bool) -> bool {
+        let mut old = self.take_previous();
+        // What belongs to an overlay cannot be declared again without making it again.
+        let stirred = |c: &El<S>| c.has_any(&self.core.stirred) || c.has_any(&self.core.overlay_owners);
+        if !right || old.iter().any(stirred) {
+            old.iter_mut().for_each(|c| c.collect_states(&mut self.shared.states));
+            return false;
+        }
+        for s in &self.shared.old_shortcuts {
+            if old.iter().any(|c| c.has_any(&[s.0])) {
+                self.shared.shortcuts.push(s.clone());
+            }
+        }
+        *self.children = old;
+        true
+    }
     /// Runs `action` when the shortcut is pressed anywhere in the window.
     pub fn shortcut(&mut self, s: Shortcut, action: Action<S>) {
         if !self.node.env.disabled {
@@ -781,7 +849,23 @@ pub struct LayoutCx<'a, S: 'static> {
 impl<'a, S: 'static> LayoutCx<'a, S> {
     /// The app's state, for widgets that create children while they are laid out.
     pub fn app(&self) -> &'a S {
+        self.core.uses_app.set(true);
         self.app
+    }
+    /// Whether anything inside has asked for a new layout.
+    pub(crate) fn is_stirred(&self) -> bool {
+        self.children.iter().any(|c| c.has_any(&self.core.stirred))
+    }
+    /// Runs `f`. Also returns whether it would come to the same result the next time.
+    pub(crate) fn layout_apart(&mut self, f: impl FnOnce(&mut Self) -> Size) -> (Size, bool) {
+        let (wishes, uses_app) = (self.core.take_wishes(), self.core.uses_app.replace(false));
+        let size = f(self);
+        let own = self.core.take_wishes();
+        let lasts = own == Wishes::default() && !self.core.uses_app.get();
+        self.core.add_wishes(own);
+        self.core.add_wishes(wishes);
+        self.core.uses_app.set(uses_app || self.core.uses_app.get());
+        (size, lasts)
     }
     pub fn child_count(&self) -> usize {
         self.children.len()

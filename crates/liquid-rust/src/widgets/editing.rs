@@ -1031,6 +1031,7 @@ impl EditState {
             }
             // The menu borrows the focus. To the user and the app the text keeps it.
             Event::FocusIn if self.focused => {}
+            Event::FocusOut if !self.focused => {}
             Event::FocusOut if self.menu.is_open() => cx.set_ime_area(None),
             Event::FocusIn => {
                 self.focused = true;
@@ -1802,8 +1803,8 @@ impl EditState {
                 self.scroll.reveal(rect(0.0, r.y, 0.0, r.h), inset.top.max(4.0));
             }
             // Paragraphs on the way may turn out larger than estimated, so keep
-            // checking until the caret has been reached.
-            let moving = self.scroll.is_moving();
+            // checking until the caret has been reached. Fingers go where they want.
+            let moving = self.scroll.is_moving() && !self.scroll.is_held();
             (self.follow, self.lead) = (moving, moving && self.lead);
             if moving {
                 cx.request_frame();
@@ -2007,6 +2008,12 @@ fn cut(sys: &mut TextSystem, t: &str, max: usize) -> usize {
 /// Prepares text from outside for insertion.
 fn clean(t: &str, multiline: bool) -> String {
     if multiline {
+        // Long documents are pasted often, and nearly all of them are fine. The control characters
+        // from U+0080 on begin with 0xc2.
+        let odd = |b: u8| b < b' ' && !matches!(b, b'\n' | b'\t') || matches!(b, 0x7f | 0xc2);
+        if !t.bytes().any(odd) {
+            return t.to_owned();
+        }
         let t = t.replace("\r\n", "\n").replace('\r', "\n");
         t.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect()
     } else {
@@ -2202,5 +2209,14 @@ mod tests {
         }
         assert!(types("CA", false) && !types("A", false), "Control and Alt are AltGr");
         assert!(types("A", true) && !types("CA", true));
+    }
+    #[test]
+    fn no_control_character_can_be_pasted() {
+        for c in (0..0x300).filter_map(char::from_u32) {
+            let kept = clean(&format!("a{c}b"), true);
+            let stays = !c.is_control() || matches!(c, '\n' | '\t' | '\r');
+            let c = if c == '\r' { '\n' } else { c };
+            assert_eq!(kept, if stays { format!("a{c}b") } else { "ab".into() }, "{c:?}");
+        }
     }
 }

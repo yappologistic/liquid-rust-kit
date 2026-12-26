@@ -438,6 +438,40 @@ fn the_tab_bar_moves_with_the_size_of_the_window() {
 }
 
 #[test]
+fn the_tab_bar_ignores_what_nobody_has_scrolled() {
+    // Loading makes room for a spinner above the content.
+    let mut h = harness(390.0, 600.0, S::default(), |app, _| {
+        let page = scroll_page("News", lines("n")).on_refresh(app.side, |_: &mut S, _| {});
+        tab_view([tab(0, icons::HOUSE, "One")], bind!(app.tab), page).folds_on_scroll().el()
+    });
+    let bar = |h: &Harness<S>| h.nodes().into_iter().find(|n| n.role == Role::TabList).unwrap().rect;
+    let open = bar(&h);
+    h.update(|s| s.side = true);
+    h.settle();
+    assert_eq!(bar(&h), open);
+    // Messages arrive above what is being read, which itself may contain what scrolls.
+    let mut h = harness(390.0, 600.0, S { tab: 50, ..S::default() }, |app, _| {
+        let row = |s: &S, i: usize| {
+            let n = s.tab - i;
+            if n == 10 { scroll(text("sideways").width(900.0)).horizontal().el() } else { text(format!("m{n}")).el() }
+        };
+        let list = lazy_list(app.tab, row).row_height(40.0).row_key(|s: &S, i| s.tab - i);
+        tab_view([tab(0, icons::HOUSE, "One")], Binding::new(0, |_: &mut S, _, _| {}), list).folds_on_scroll().el()
+    });
+    h.wheel(pt(200.0, 200.0), -300.0);
+    h.settle();
+    let folded = bar(&h);
+    assert!(folded.w < open.w);
+    h.update(|s| s.tab += 5);
+    h.settle();
+    assert_eq!(bar(&h), folded);
+    while !h.exists("sideways") {
+        h.wheel(pt(200.0, 200.0), -5.0);
+        h.run(0.1);
+        assert_eq!(bar(&h), folded);
+    }
+}
+#[test]
 fn the_tab_bar_folds_while_reading_on() {
     let view = |app: &S, _: &ViewCx| {
         let t = [tab(0, icons::HOUSE, "One"), tab(1, icons::HEART, "Two").badge("3"), tab(2, icons::STAR, "Three")];

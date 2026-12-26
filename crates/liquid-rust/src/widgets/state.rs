@@ -1,9 +1,14 @@
 //! State that belongs to a part of the interface instead of the app.
 
-use std::cell::{Ref, RefCell, RefMut};
+use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::rc::Rc;
 
 use crate::{BuildCx, El, View, Widget};
+
+thread_local! {
+    /// How often any [`Local`] state may have changed.
+    pub(crate) static CHANGES: Cell<u64> = const { Cell::new(0) };
+}
 
 /// A handle to local state. Clone it into callbacks; every callback rebuilds the
 /// interface, so changes show up right away.
@@ -21,10 +26,11 @@ impl<T> Local<T> {
         self.0.borrow()
     }
     pub fn borrow_mut(&self) -> RefMut<'_, T> {
+        CHANGES.set(CHANGES.get() + 1);
         self.0.borrow_mut()
     }
     pub fn set(&self, v: T) {
-        *self.0.borrow_mut() = v;
+        *self.borrow_mut() = v;
     }
 }
 impl<T: Clone> Local<T> {

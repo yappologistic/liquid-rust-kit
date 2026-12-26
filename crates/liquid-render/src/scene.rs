@@ -4,7 +4,7 @@
 //! order is the only thing that decides what a piece of glass sees.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::text::TextLayout;
 use crate::{Color, Corners, Point, Rect, Size, Vec2, pt, rect};
@@ -276,8 +276,13 @@ impl Image {
         Some(Image(Arc::new(ImageData { id, width, height, rgba })))
     }
     /// Decodes a PNG or JPEG file held in memory.
+    ///
+    /// That takes about a tenth of a second for the photo of a phone, so do it in
+    /// `Cx::spawn` instead of in a callback. Everything after that is quick, because windows
+    /// make a large picture ready for the graphics card on another thread, and show a rough
+    /// version of it until then.
     pub fn decode(bytes: &[u8]) -> Result<Self, image::ImageError> {
-        let i = image::load_from_memory(bytes)?.to_rgba8();
+        let i = image::load_from_memory(bytes)?.into_rgba8();
         let (w, h) = i.dimensions();
         Image::from_rgba(w, h, i.into_raw()).ok_or_else(|| {
             image::ImageError::Limits(image::error::LimitError::from_kind(image::error::LimitErrorKind::DimensionError))
@@ -583,6 +588,19 @@ pub struct Scene {
     /// See [`Scene::set_mirror`].
     mirror: Option<f32>,
     pub(crate) before: Option<Before>,
+    /// Where something was drawn since [`Scene::start_extent`], even if it cannot be seen.
+    extent: Extent,
+    /// Somebody asked what can be seen, so what is drawn may depend on it.
+    asked: AtomicBool,
+}
+/// How far drawing reaches. `None` if that depends on more than where it is.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct Extent(Option<Rect>);
+impl Default for Extent {
+    fn default() -> Self {
+        Extent(Some(Rect::ZERO))
+    }
 }
 /// What a scene takes the place of bit by bit. See [`Scene::dissolve`].
 pub(crate) struct Before {
@@ -617,6 +635,7 @@ impl Scene {
         self.transforms.clear();
         self.mirror = None;
         self.before = None;
+        self.extent = Extent::default();
     }
     pub fn len(&self) -> usize {
         self.prims.len()
@@ -675,16 +694,47 @@ impl Scene {
     fn both_opacities(&self) -> (f32, f32) {
         self.opacities.last().copied().unwrap_or((1.0, 1.0))
     }
+    /// Measures how far everything reaches that is drawn until [`Scene::end_extent`], which
+    /// needs what this returns.
+    #[doc(hidden)]
+    pub fn start_extent(&mut self) -> (Extent, bool) {
+        (std::mem::take(&mut self.extent), std::mem::take(self.asked.get_mut()))
+    }
+    #[doc(hidden)]
+    pub fn end_extent(&mut self, before: (Extent, bool)) -> Option<Rect> {
+        let extent = self.extent.0.filter(|_| !*self.asked.get_mut());
+        *self.asked.get_mut() |= before.1;
+        self.extent = before.0;
+        self.reach(extent);
+        extent
+    }
+    /// Counts `r`, in window coordinates, as drawn.
+    #[doc(hidden)]
+    pub fn reach(&mut self, r: Option<Rect>) {
+        self.extent.0 = self.extent.0.and_then(|e| r.map(|r| e.union(&r)));
+    }
+    /// Where `r` is in the window, unless it is being scaled.
+    #[doc(hidden)]
+    pub fn in_window(&self, r: Rect) -> Option<Rect> {
+        let t = self.t();
+        (t.scale == 1.0).then(|| t.r(self.mr(r)))
+    }
+    /// Whether nothing of `r`, in window coordinates, can be seen.
+    #[doc(hidden)]
+    pub fn hides(&self, r: &Rect) -> bool {
+        self.clips.last().is_some_and(|c| c.rect.is_empty() || !c.rect.intersects(r))
+    }
     fn push(&mut self, bounds: Rect, kind: PrimKind) {
+        self.reach(Some(bounds));
         let (of_glass, opacity) = self.both_opacities();
         let opacity = if matches!(kind, PrimKind::Glass(_)) { of_glass } else { opacity };
         if opacity <= 0.001 {
             return;
         }
-        let clip = self.clips.last().copied();
-        if clip.is_some_and(|c| !c.rect.intersects(&bounds)) {
+        if self.hides(&bounds) {
             return;
         }
+        let clip = self.clips.last().copied();
         self.prims.push(Prim { kind, clip, opacity });
     }
 
@@ -702,6 +752,7 @@ impl Scene {
     }
     /// The visible area in window coordinates, if clipped.
     pub fn clip_bounds(&self) -> Option<Rect> {
+        self.asked.store(true, Ordering::Relaxed);
         self.clips.last().map(|c| self.mr(c.rect))
     }
     /// Multiplies the opacity of everything drawn until [`Scene::pop_opacity`].
@@ -881,6 +932,7 @@ impl Scene {
     /// `offset`, all in window coordinates. For what has to be seen in a place, or for longer,
     /// than the views it was made from.
     pub fn picture(&mut self, other: &Scene, scale: f32, anchor: Point, offset: Vec2) {
+        self.reach(None);
         let t = Transform { scale, offset: anchor * (1.0 - scale) + offset };
         for p in &other.prims {
             let mut p = p.clone();

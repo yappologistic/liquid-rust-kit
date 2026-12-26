@@ -1,11 +1,12 @@
 //! State shared by all widgets in a window, and [`Cx`], the app-facing view of it.
 
 use std::any::{Any, type_name};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::Duration;
 
 use crate::el::Id;
 use crate::event::Cursor;
@@ -60,6 +61,49 @@ impl Settings {
     }
 }
 
+/// What the interface did to get up to date. See [`Harness::work`](crate::Harness::work).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Work {
+    /// Elements that were created, by the view function, by widgets and by lists for rows that
+    /// came into view.
+    pub built: usize,
+    /// How many times an element was laid out.
+    pub laid_out: usize,
+    /// How many times an element was painted.
+    pub painted: usize,
+    /// Texts that had to be shaped and broken into lines, because they are not in the cache.
+    pub shaped: usize,
+    /// How long the view function ran, and everything that belongs to it.
+    pub building: Duration,
+    pub laying_out: Duration,
+    pub painting: Duration,
+}
+
+/// What elements may look different in, apart from their environment.
+#[derive(Clone, PartialEq)]
+pub(crate) struct Circumstances {
+    window: (Size, f32, bool),
+    filled: (bool, bool, bool),
+    files_over: bool,
+    settings: crate::Settings,
+    system: crate::SystemSettings,
+    /// How often [`Local`](crate::Local) state has changed.
+    local: u64,
+}
+
+/// What an element asks for while it is painted, other than to be drawn. If that is nothing, it
+/// will look the same the next time.
+#[derive(Default, PartialEq)]
+pub(crate) struct Wishes {
+    frame: bool,
+    endless: bool,
+    relayout: bool,
+    layout_moves: bool,
+    rebuild: bool,
+    involved: bool,
+    wake_at: Option<f64>,
+}
+
 /// Requests to whatever hosts the interface: the window shell or a test harness.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
@@ -99,7 +143,7 @@ pub(crate) struct TabFold {
     pub amount: f32,
     /// Distance scrolled in the same direction so far.
     travel: f64,
-    /// Where the areas beneath the bar were scrolled to, and when they were last seen.
+    /// How far the areas beneath the bar were scrolled, and when they were last seen.
     seen: Vec<(Id, f64, f64)>,
 }
 
@@ -178,9 +222,20 @@ pub(crate) struct Core {
     /// Something animates in layout, which has to run again in the next frame.
     pub layout_moves: bool,
     pub rebuild: bool,
+    /// The elements that asked for a rebuild or a new layout.
+    pub stirred: Vec<Id>,
+    /// The elements that overlays belong to.
+    pub overlay_owners: Vec<Id>,
+    /// The app's state was used for a layout.
+    pub uses_app: Cell<bool>,
     /// The app's state may have changed, which other windows need to know.
     pub changed: bool,
     pub wake_at: Option<f64>,
+    /// What the user is doing concerns the element that is being painted, or one inside.
+    pub involved: bool,
+    /// Everything has to be painted, also what cannot be seen, because something happened that
+    /// any element may react to.
+    pub repaint: bool,
     pub dismiss: Option<(Id, bool)>,
     /// The pointer was a finger on the screen when it was seen last.
     pub pointer_is_touch: bool,
@@ -195,6 +250,8 @@ pub(crate) struct Core {
     pub ime_restart: bool,
     /// Part of an element, relative to it, that should be scrolled into view.
     pub reveal: Option<(Id, Rect)>,
+    /// The element that has the pointer wants to hear of it again after its content moved.
+    pub point_again: Option<Id>,
     /// When a button or key was last pressed.
     pub last_press: f64,
     /// How long the event that is being handled may have waited for its turn.
@@ -220,6 +277,7 @@ pub(crate) struct Core {
     pub tabs: f32,
     pub fold: TabFold,
     pub system: SystemSettings,
+    pub work: Work,
 }
 impl Core {
     pub fn new<S: 'static>(text: Rc<RefCell<TextSystem>>, proxy: Proxy<S>, clipboard: Clipboard) -> Self {
@@ -265,8 +323,13 @@ impl Core {
             relayout: true,
             layout_moves: false,
             rebuild: true,
+            stirred: Vec::new(),
+            overlay_owners: Vec::new(),
+            uses_app: Cell::new(false),
             changed: false,
             wake_at: None,
+            involved: false,
+            repaint: true,
             dismiss: None,
             pointer_is_touch: false,
             stopped_by: None,
@@ -275,6 +338,7 @@ impl Core {
             ime_area: None,
             ime_restart: false,
             reveal: None,
+            point_again: None,
             last_press: f64::NEG_INFINITY,
             waited: 0.0,
             cursor: Cursor::Default,
@@ -289,7 +353,43 @@ impl Core {
             settings: Settings::default(),
             locale: Rc::default(),
             system: SystemSettings::default(),
+            work: Work::default(),
         }
+    }
+    pub fn circumstances(&self) -> Circumstances {
+        Circumstances {
+            window: (self.window, self.scale, self.window_active),
+            filled: (self.maximized, self.tiled, self.fullscreen),
+            files_over: self.files_over,
+            settings: self.settings.clone(),
+            system: self.system.clone(),
+            local: crate::widgets::state::CHANGES.get(),
+        }
+    }
+    pub fn take_wishes(&mut self) -> Wishes {
+        use std::mem::take;
+        Wishes {
+            frame: take(&mut self.frame),
+            endless: take(&mut self.endless),
+            relayout: take(&mut self.relayout),
+            layout_moves: take(&mut self.layout_moves),
+            rebuild: take(&mut self.rebuild),
+            involved: take(&mut self.involved),
+            wake_at: take(&mut self.wake_at),
+        }
+    }
+    pub fn add_wishes(&mut self, w: Wishes) {
+        self.frame |= w.frame;
+        self.endless |= w.endless;
+        self.relayout |= w.relayout;
+        self.layout_moves |= w.layout_moves;
+        self.rebuild |= w.rebuild;
+        self.involved |= w.involved;
+        self.wake_at = self.wake_at.into_iter().chain(w.wake_at).reduce(f64::min);
+    }
+    /// Whether an element is under the pointer or has the focus.
+    pub fn involves(&self, id: Id) -> bool {
+        self.focus == Some(id) || self.capture == Some(id) || self.hover.contains(&id)
     }
     /// Says that something in the app [cannot work](mistake).
     pub fn mistake(&mut self, m: String) {
@@ -327,16 +427,19 @@ impl Core {
         (d * self.scale).round() / self.scale
     }
     /// Tells the tab bar that the scroll area `id` in `view` shows its content from `at` on.
-    pub fn scrolled(&mut self, id: Id, view: Rect, at: f64) {
-        if !self.fold.enabled || view.bottom() <= self.window.h - self.tabs {
+    /// `shifted` is how much of that nobody has scrolled: the content above it grew.
+    pub fn scrolled(&mut self, id: Id, view: Rect, at: f64, shifted: f64) {
+        let beneath = view.bottom() > self.window.h - self.tabs;
+        // Something small that comes into view is part of what is being read.
+        if !self.fold.enabled || !beneath || view.h < self.window.h / 2.0 {
             return;
         }
         let (now, f) = (self.now, &mut self.fold);
-        let moved = f.seen.iter().find(|s| s.0 == id).map_or(0.0, |s| at - s.1);
+        let moved = f.seen.iter().find(|s| s.0 == id).map_or(0.0, |s| at - shifted - s.1);
         // Areas that have not been seen for a while belong to pages that were left.
         let fresh = !f.seen.iter().any(|s| s.0 == id && now - s.2 < 0.5);
         f.seen.retain(|s| s.0 != id && now - s.2 < 0.5);
-        f.seen.push((id, at, now));
+        f.seen.push((id, at - shifted, now));
         if moved == 0.0 && !fresh {
             return;
         }

@@ -6,6 +6,7 @@ mod drag;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 
 use crate::core::{Clipboard, Command, Core, Cx, Input, LocalJob, Proxy, TouchPhase};
 use crate::el::{Constraints, El, Id, Shared};
@@ -82,6 +83,16 @@ pub(crate) fn is_aimed(way: Point) -> bool {
     let (x, y) = (way.x.abs(), way.y.abs());
     x.max(y) >= 6.0 || x.max(y) >= 2.0 && x.max(y) >= 2.0 * x.min(y)
 }
+type Circumstances = ((Option<Id>, bool, Option<Id>, Option<Id>, Option<Id>), (bool, bool, bool, f32));
+
+/// Elements that went away while they were in use. If they come back as they were, as the page
+/// of a tab does, they hear how that ended.
+struct Lost {
+    ids: Vec<Id>,
+    events: Vec<Event>,
+}
+/// Nobody loses more than a few at once. Most never come back.
+const MAX_LOST: usize = 8;
 /// What a notched wheel turned last. It goes on turning that until it rests, so that
 /// neither the end of a list moves the page around it, nor does a list that comes under the
 /// pointer hold up the page.
@@ -132,6 +143,7 @@ pub(crate) struct Ui<S: 'static> {
     nudge: Point,
     gesture: Option<Gesture>,
     turning: Option<Turning>,
+    lost: Vec<Lost>,
     /// What an input method is composing.
     composing: String,
     /// What was kept of it when the window became inactive. Some input methods send the same
@@ -147,6 +159,8 @@ pub(crate) struct Ui<S: 'static> {
     /// What the window looked like before a change between light and dark, on which colour,
     /// and how much of that is left.
     old_look: Option<OldLook>,
+    /// Everything the last frame was painted for that no element is told about.
+    painted_in: Option<Circumstances>,
 }
 
 impl<S: 'static> Ui<S> {
@@ -170,6 +184,7 @@ impl<S: 'static> Ui<S> {
             pulls: false,
             gesture: None,
             turning: None,
+            lost: Vec::new(),
             composing: String::new(),
             kept: None,
             offer: None,
@@ -178,6 +193,7 @@ impl<S: 'static> Ui<S> {
             theme: Rc::new(Theme::light()),
             chosen_by: None,
             old_look: None,
+            painted_in: None,
         }
     }
     pub fn needs_frame(&self) -> bool {
@@ -252,13 +268,21 @@ impl<S: 'static> Ui<S> {
         // left over is picked up by the next frame.
         for _ in 0..4 {
             if self.core.rebuild {
+                let start = Instant::now();
                 self.rebuild(app);
+                self.core.work.building += start.elapsed();
             }
             if !self.core.relayout {
                 break;
             }
+            let start = Instant::now();
+            let rebuilt = self.rebuilt;
             self.layout(app);
+            self.core.work.laying_out += start.elapsed();
             self.after_layout(app);
+            if rebuilt {
+                self.tell_lost(app);
+            }
         }
         if let Some((id, r)) = self.core.reveal.take()
             && let Some(n) = self.find(id).map(|e| &e.node)
@@ -271,10 +295,17 @@ impl<S: 'static> Ui<S> {
             self.core.frame |= frame;
         }
         self.carry(app);
+        let start = Instant::now();
         self.paint();
+        self.core.work.painting += start.elapsed();
         // Scrolling moves content under the pointer without a new layout.
         if self.pointer.is_some() {
-            self.update_hover(app);
+            let again = self.core.point_again.take().filter(|id| self.core.capture == Some(*id));
+            if again.is_some() {
+                self.pointer_moved(app)
+            } else {
+                self.update_hover(app)
+            }
             self.flush(app);
         }
         self.core.text.borrow_mut().end_frame();
@@ -351,7 +382,8 @@ impl<S: 'static> Ui<S> {
         for o in &mut self.overlays {
             o.spec.content.collect_states(&mut self.shared.states);
         }
-        self.shortcuts.clear();
+        self.shared.old_shortcuts = self.shortcuts.drain(..).map(|(_, id, s, a)| (id, s, a)).collect();
+        self.core.overlay_owners = self.overlays.iter().filter(|o| !o.leaving).map(|o| o.owner).collect();
         let direction = self.core.settings.direction.unwrap_or(self.core.locale.direction());
         let cx = ViewCx {
             theme: self.theme.clone(),
@@ -380,6 +412,7 @@ impl<S: 'static> Ui<S> {
 
     fn layout(&mut self, app: &S) {
         self.core.relayout = false;
+        let stirred = self.core.stirred.len();
         let win = self.core.window;
         if let Some(root) = &mut self.root {
             root.do_layout(Constraints::tight(win), app, &mut self.core, &mut self.shared);
@@ -406,6 +439,9 @@ impl<S: 'static> Ui<S> {
         }
         self.dismiss_overlays(old);
         self.shared.states.clear();
+        self.shared.old_shortcuts.clear();
+        // Those that were added in the meantime are for the next layout.
+        self.core.stirred.drain(..stirred);
     }
 
     /// Matches newly declared overlays with the ones already shown and returns them.
@@ -490,9 +526,10 @@ impl<S: 'static> Ui<S> {
         let anchor = self.anchor(i).unwrap_or(rect(win.w / 2.0, win.h / 2.0, 0.0, 0.0));
         let o = &mut self.overlays[i];
         // How far it is from the edge says how wide it may be, and bars do not change that.
-        let lifted = if o.spec.above_tabs { self.core.tabs } else { 0.0 };
         let mut max = overlay::available(o.spec.placement, anchor, win);
-        max.h = (max.h - lifted).max(0.0);
+        if o.spec.above_tabs {
+            max.h = (max.h - self.core.tabs).max(0.0);
+        }
         let min = match o.spec.placement {
             Placement::Fill => win,
             _ if o.spec.match_width => Size::new(anchor.w.min(max.w), 0.0),
@@ -515,8 +552,7 @@ impl<S: 'static> Ui<S> {
     /// Scrolling moves what a panel belongs to without a new layout.
     fn follow_owner(&mut self, i: usize) {
         let o = &self.overlays[i];
-        if !o.spec.modal
-            && !o.leaving
+        if !o.leaving
             && matches!(o.spec.placement, Placement::Anchored { .. })
             && let Some(anchor) = self.anchor(i)
         {
@@ -547,7 +583,12 @@ impl<S: 'static> Ui<S> {
                 found = found.or_else(|| find_key(el, k));
             }
             if let Some(id) = found {
-                self.core.set_focus(Some(id), self.core.focus_visible);
+                if self.is_reachable(id) {
+                    self.core.set_focus(Some(id), self.core.focus_visible);
+                } else if let Some(i) = self.modal() {
+                    // Its turn comes when what covers it closes.
+                    self.overlays[i].restore_focus = Some(id);
+                }
             }
         }
         for i in 0..self.overlays.len() {
@@ -569,7 +610,9 @@ impl<S: 'static> Ui<S> {
         if let Some(f) = self.core.focus
             && !self.trees().any(|t| t.reaches(f))
         {
-            // The element is gone, so nothing can be told to end its text input.
+            // The element is gone, or something covers it. One that is gone cannot end its text
+            // input by itself.
+            self.core.focus_changes.push((Some(f), None));
             self.core.focus = None;
             self.core.ime_area = None;
             self.core.maximize_button = None;
@@ -587,8 +630,37 @@ impl<S: 'static> Ui<S> {
         }
     }
 
+    /// Remembers what to tell elements that are gone, from the outermost inwards.
+    fn lose(&mut self, ids: &[Id], events: Vec<Event>) {
+        let ids: Vec<Id> = ids.iter().copied().filter(|id| self.find(*id).is_none()).collect();
+        if !ids.is_empty() {
+            self.lost.truncate(MAX_LOST - 1);
+            self.lost.insert(0, Lost { ids, events });
+        }
+    }
+    fn tell_lost(&mut self, app: &mut S) {
+        let mut lost = std::mem::take(&mut self.lost);
+        let back: Vec<_> = lost.extract_if(.., |l| self.find(l.ids[0]).is_some()).collect();
+        self.lost = lost;
+        for Lost { ids, events } in back {
+            for e in &events {
+                for id in &ids {
+                    if *e != Event::FocusOut || self.core.focus != Some(*id) {
+                        self.send(app, *id, e, false);
+                    }
+                }
+            }
+        }
+    }
+
     fn paint(&mut self) {
         (self.core.frame, self.core.endless) = (false, false);
+        let c = &self.core;
+        let circumstances = (
+            (c.focus, c.focus_visible, c.capture, c.dragged, c.drop_target),
+            (c.window_active, c.files_over, c.pointer_is_touch, c.scale),
+        );
+        self.core.repaint |= self.painted_in.replace(circumstances) != Some(circumstances);
         self.scene.clear();
         for r in &mut self.core.rings {
             r.2 = false;
@@ -660,6 +732,7 @@ impl<S: 'static> Ui<S> {
         self.paint_drag();
         self.core.rings.retain(|r| r.2);
         self.core.thrown = 0.0;
+        self.core.repaint = false;
         if removed {
             self.overlays.retain(|o| !o.leaving || !o.presence.is_settled());
         }
@@ -709,6 +782,10 @@ impl<S: 'static> Ui<S> {
         }
         v
     }
+    /// Whether input can get to an element.
+    fn is_reachable(&self, id: Id) -> bool {
+        self.reachable().into_iter().filter_map(|l| self.tree(l)).any(|t| t.reaches(id))
+    }
     /// Everything at `p`, topmost first.
     fn hits(&self, p: Point) -> Vec<(Layer, Vec<usize>)> {
         let mut out = Vec::new();
@@ -731,9 +808,53 @@ impl<S: 'static> Ui<S> {
         })
     }
 
+    // ---- for tests -----------------------------------------------------------
+
+    pub fn view(&self) -> ViewFn<S> {
+        self.view.clone()
+    }
+    /// What only the user decides: how far everything is scrolled, where columns are,
+    /// how far rows are swiped and how tall sheets are. Also of what is beneath a sheet.
+    pub fn offsets(&self) -> Vec<Point> {
+        use accesskit::Role;
+        let (mut nodes, mut top) = (Vec::new(), Vec::new());
+        self.trees().for_each(|t| access_nodes(t, &self.core, &mut nodes, &mut top));
+        let at = |v: Option<f64>| v.unwrap_or(0.0) as f32;
+        let place = |(_, n): &(accesskit::NodeId, accesskit::Node)| match (n.role(), n.bounds()) {
+            (Role::ListItem | Role::ColumnHeader, Some(b)) => Some(pt(b.x0 as f32, b.width() as f32)),
+            (Role::Dialog, Some(b)) => Some(pt(b.y0 as f32, b.height() as f32)),
+            _ if n.scroll_x().or(n.scroll_y()).is_some() => Some(pt(at(n.scroll_x()), at(n.scroll_y()))),
+            _ => None,
+        };
+        nodes.iter().filter_map(place).collect()
+    }
+    pub fn open_overlays(&self) -> usize {
+        self.overlays.iter().filter(|o| !o.leaving && o.spec.dismissable).count()
+    }
+    pub fn is_held(&self) -> bool {
+        self.core.capture.is_some()
+            || self.touch.is_some()
+            || self.carries()
+            || self.gesture.as_ref().is_some_and(|g| g.left.is_none())
+    }
+    /// What must never be true after a frame.
+    pub fn faults(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(f) = self.core.focus
+            && !self.is_reachable(f)
+        {
+            let there = self.find(f).map(|e| (e.node.window_rect(), e.node.env.disabled));
+            out.push(format!("the focus is where the keyboard cannot reach: {there:?}"));
+        }
+        out
+    }
+
     // ---- input ---------------------------------------------------------------
 
     fn dispatch(&mut self, app: &mut S, at: &(Layer, Vec<usize>), e: &Event, bubble: bool) -> bool {
+        // Elements may share state, except while the pointer or the content only moves.
+        let moves = matches!(e, Event::PointerMove(_) | Event::PointerEnter | Event::PointerLeave | Event::Wheel(_));
+        self.core.repaint |= !moves || self.core.capture.is_some();
         let mut stopped = false;
         let tree = match at.0 {
             Layer::Root => self.root.as_mut(),
@@ -745,10 +866,13 @@ impl<S: 'static> Ui<S> {
         stopped
     }
     fn send(&mut self, app: &mut S, id: Id, e: &Event, bubble: bool) -> bool {
-        match self.locate(id) {
-            Some(at) => self.dispatch(app, &at, e, bubble),
-            None => false,
+        match (self.locate(id), e) {
+            (Some(at), _) => return self.dispatch(app, &at, e, bubble),
+            (None, Event::PointerUp(_) | Event::PointerCancel) => self.lose(&[id], vec![Event::PointerCancel]),
+            (None, Event::FocusOut) => self.lose(&[id], vec![Event::FocusOut]),
+            _ => {}
         }
+        false
     }
 
     /// Delivers the follow-ups of an event: focus changes and overlay dismissals.
@@ -1034,8 +1158,10 @@ impl<S: 'static> Ui<S> {
         }
         if self.coasting_at(p).is_some() {
             // A click is meant for what can be seen, so that has to stay where it is.
+            let e = WheelEvent { pos: p, precise: true, phase: WheelPhase::Ended, ..Default::default() };
+            self.cancel_gesture(app, e);
             self.begin(app, p);
-            self.lift(app, WheelEvent { pos: p, precise: true, phase: WheelPhase::Ended, ..Default::default() });
+            self.lift(app, e);
             self.gesture = None;
         }
         self.core.focus_visible = false;
@@ -1207,6 +1333,10 @@ impl<S: 'static> Ui<S> {
         }
     }
     fn lift(&mut self, app: &mut S, e: WheelEvent) {
+        for ids in self.gesture.iter().flat_map(|g| g.over.clone()).collect::<Vec<_>>() {
+            let end = Event::Wheel(WheelEvent { delta: Point::ZERO, ..e });
+            self.lose(&ids, vec![Event::PointerCancel, end]);
+        }
         if !self.uncatch(app, e) {
             self.scroll(app, e);
         }
@@ -1614,8 +1744,15 @@ impl<S: 'static> Ui<S> {
     fn access_action(&mut self, app: &mut S, r: accesskit::ActionRequest) {
         use accesskit::{Action, ActionData};
         let id = Id(r.target_node.0);
+        if self.find(id).is_some() && !self.is_reachable(id) {
+            // Something has opened above it since the screen reader looked.
+            return;
+        }
         let e = match (r.action, r.data) {
             (Action::Focus, _) => {
+                if self.find(id).is_none() {
+                    return;
+                }
                 self.core.set_focus(Some(id), true);
                 return;
             }
@@ -1881,6 +2018,7 @@ fn find_key<S: 'static>(el: &El<S>, k: u64) -> Option<Id> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::*;
 
     #[test]
     fn keys_of_the_menu_that_every_mac_app_has() {
@@ -1895,5 +2033,74 @@ mod tests {
         assert_eq!(command("w", meta, true), None, "holding it does not close one window after another");
         assert_eq!(command("w", Modifiers::NONE, false), None);
         assert_eq!(command("w", Modifiers { shift: true, ..meta }, false), None);
+    }
+
+    #[derive(Default)]
+    struct Form {
+        on: [bool; 32],
+        value: f32,
+        text: String,
+        section: usize,
+    }
+    fn long_page(app: &Form, cx: &ViewCx) -> El<Form> {
+        let blue = cx.theme.colors.blue;
+        let block = |i: usize| -> El<Form> {
+            match i % 8 {
+                0 => toggle(format!("Switch {i}"), Binding::new(app.on[i], move |a: &mut Form, v, _| a.on[i] = v)).el(),
+                1 => slider(0.0..=1.0, bind!(app.value)).el(),
+                2 => button(format!("Button {i}")).on_press(move |a: &mut Form, _| a.on[i] ^= true).el(),
+                3 => text_field(bind!(app.text)).label(format!("Field {i}")).el(),
+                4 => row((spinner(), text("Something goes on"), progress_ring(app.value))).gap(8.0).el(),
+                5 => scroll(column((0..12).map(|n| text(format!("Line {n}"))).collect::<Vec<_>>())).height(80.0).el(),
+                6 => segmented([(0, "One"), (1, "Two"), (2, "Three")], bind!(app.section)).el(),
+                _ => card(text("Shadow")).background(blue, 8.0).offset(0.0, i as f32 * 3.0).el(),
+            }
+        };
+        let blocks = (0..32).map(|i| block(i).padding(6.0).el()).collect::<Vec<_>>();
+        scroll(column(blocks).gap(10.0).padding(20.0)).el()
+    }
+
+    #[test]
+    fn what_is_out_of_sight_is_not_painted_and_nobody_can_tell() {
+        let mut state = 9u32;
+        let mut rng = |n: u32| {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            (state >> 8) % n
+        };
+        for direction in [LayoutDirection::LeftToRight, LayoutDirection::RightToLeft] {
+            let settings = Settings { direction: Some(direction), ..Default::default() };
+            let mut all = [(); 2].map(|_| Harness::with_size(Form::default(), 400.0, 500.0, long_page));
+            all.iter_mut().for_each(|h| h.settings(settings.clone()));
+            let mut painted = [0; 2];
+            for step in 0..600 {
+                let p = pt(rng(400) as f32, rng(500) as f32);
+                let (what, dy) = (rng(9), rng(1200) as f32 - 600.0);
+                for (i, h) in all.iter_mut().enumerate() {
+                    // The second one always paints everything.
+                    h.ui.core.repaint |= i == 1;
+                    match what {
+                        0..=2 => h.wheel(p, dy),
+                        3 => h.move_to(p),
+                        4 => h.click(p),
+                        5 => h.key(NamedKey::Tab),
+                        6 => h.key(NamedKey::PageDown),
+                        _ => {}
+                    }
+                    for _ in 0..4 {
+                        h.ui.core.repaint |= i == 1;
+                        h.frame();
+                    }
+                    painted[i] += h.work().painted;
+                }
+                let [a, b] = all.each_ref().map(|h| h.drawn());
+                let apart = a.iter().zip(&b).find(|(a, b)| Drawn { id: b.id, ..(*a).clone() } != **b);
+                assert!(
+                    a.len() == b.len() && apart.is_none(),
+                    "{direction:?}, step {step}, {what} at {p:?}: {apart:?}"
+                );
+            }
+            // Most steps are more than scrolling, and paint everything.
+            assert!(painted[0] * 5 < painted[1] * 4, "{painted:?}");
+        }
     }
 }
