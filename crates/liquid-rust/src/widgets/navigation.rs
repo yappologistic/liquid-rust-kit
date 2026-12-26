@@ -16,8 +16,8 @@ use crate::{
     AccessCx, Action, Align, Animated, BadgeContent, Binding, BuildCx, Button, Children, Color, Constraints, Corners,
     Cx, El, Env, Event, EventCx, Glass, GlassShape, GlassStyle, Icon, Id, Insets, LayoutCx, LazyList, MenuItem,
     NamedKey, OnChange, PaintCx, Point, PointerButton, PressState, Rect, Shortcut, Size, Spring, TextOptions,
-    TextStyle, View, Widget, WindowControlsStyle, column, icon_button, icons, key_of, menu, menu_button, pt, rect, row,
-    scroll, size, window_controls, window_drag_area,
+    TextStyle, View, WheelEvent, WheelPhase, Widget, WindowControlsStyle, column, icon_button, icons, key_of, menu,
+    menu_button, pt, rect, row, scroll, size, window_controls, window_drag_area,
 };
 
 /// Keeps `child` clear of the floating bars around it, such as a [`tab_view`]'s. Pages
@@ -795,8 +795,8 @@ pub struct NavigationStack<S: 'static, P> {
 /// out again.
 ///
 /// Every page but the root gets a button back to the page before. Alt+Left, Cmd+[, the
-/// back button of a mouse and a swipe from the left edge do the same. Pages that are
-/// covered keep their scroll offset and other local state.
+/// back button of a mouse, a swipe from the left edge and one with two fingers on a trackpad
+/// do the same. Pages that are covered keep their scroll offset and other local state.
 ///
 /// ```
 /// # use liquid_rust::*;
@@ -871,6 +871,37 @@ struct Track {
     /// From the bottom to the top. There is only one while nothing moves.
     layers: RefCell<Vec<Layer>>,
     width: Cell<f32>,
+    /// How far out the page was when the fingers caught it.
+    from: Cell<f32>,
+}
+impl Track {
+    /// Moves page `over` off page `under`. Returns whether it was thrown out.
+    fn follow(&self, over: u64, under: u64, step: SwipeStep) -> bool {
+        let mut layers = self.layers.borrow_mut();
+        if !layers.iter().any(|l| l.page == over) {
+            layers.push(Layer::new(over, 0.0));
+        }
+        if layers[0].page == over {
+            layers.insert(0, Layer::new(under, 0.0));
+        }
+        let Some(l) = layers.iter_mut().find(|l| l.page == over) else { return false };
+        let w = self.width.get().max(1.0);
+        if !std::mem::take(&mut l.dragged) {
+            self.from.set(l.out.value());
+        }
+        match step {
+            SwipeStep::Moved(d) => {
+                l.dragged = true;
+                l.out.snap((self.from.get() + d / w).clamp(0.0, 1.0));
+                false
+            }
+            SwipeStep::Ended(v) => {
+                l.out.set_velocity(v / w);
+                v > 300.0 || (v > -300.0 && l.out.value() > 0.5)
+            }
+            SwipeStep::Cancelled => false,
+        }
+    }
 }
 struct NavState<S: 'static> {
     /// The visible page and how deep it is.
@@ -881,10 +912,19 @@ struct NavState<S: 'static> {
     /// What had keyboard focus in each covered page.
     focus: Vec<Option<Id>>,
     moved: bool,
+    /// Two fingers on a trackpad that go back.
+    swipe: Swipe,
 }
 impl<S: 'static> Default for NavState<S> {
     fn default() -> Self {
-        NavState { top: None, track: Default::default(), gone: Vec::new(), focus: Vec::new(), moved: false }
+        NavState {
+            top: None,
+            track: Default::default(),
+            gone: Vec::new(),
+            focus: Vec::new(),
+            moved: false,
+            swipe: Swipe::default(),
+        }
     }
 }
 
@@ -940,6 +980,7 @@ impl<S: 'static> Widget<S> for NavBox<S> {
                 }
             }
             st.moved = true;
+            st.swipe = Swipe::default();
         }
         drop(layers);
 
@@ -1033,12 +1074,26 @@ impl<S: 'static> Widget<S> for NavBox<S> {
         cx.scene.pop_clip();
     }
 
-    fn event(&mut self, _: &mut NavState<S>, cx: &mut EventCx<S>, e: &Event) {
-        if let (Event::PointerDown(p), Some(back)) = (e, &self.back)
-            && p.button == PointerButton::Back
-        {
-            cx.stop();
-            cx.emit(back);
+    fn event(&mut self, st: &mut NavState<S>, cx: &mut EventCx<S>, e: &Event) {
+        let (Some(back), Some((over, depth))) = (&self.back, st.top) else { return };
+        let step = match e {
+            Event::PointerDown(p) if p.button == PointerButton::Back => {
+                cx.stop();
+                return cx.emit(back);
+            }
+            // A finger on the screen starts from the edge, where nothing else reacts to it.
+            Event::Wheel(w) if w.precise && !(w.phase == WheelPhase::Began && cx.core.pointer_is_touch) => {
+                st.swipe.wheel(cx, w, 1.0)
+            }
+            Event::PointerCancel => st.swipe.event(cx, e),
+            _ => None,
+        };
+        let under = depth.checked_sub(1).and_then(|i| cx.children[i].key);
+        if let (Some(step), Some(under)) = (step, under) {
+            cx.request_frame();
+            if st.track.follow(over, under, step) {
+                cx.emit(back);
+            }
         }
     }
     fn hit_test(&self) -> bool {
@@ -1114,6 +1169,8 @@ pub(crate) struct Swipe {
     active: bool,
     /// How far it went before it was recognised.
     slack: f32,
+    /// How far fingers on a trackpad have gone.
+    way: f32,
     trace: Trace,
 }
 /// How far a finger moves before it is clear what it wants.
@@ -1153,52 +1210,44 @@ impl Swipe {
             _ => None,
         }
     }
+    /// Follows fingers on a trackpad, or on something that scrolls, if they set out to the
+    /// side of `sign`.
+    pub fn wheel<S: 'static>(&mut self, cx: &mut EventCx<S>, w: &WheelEvent, sign: f32) -> Option<SwipeStep> {
+        if w.phase == WheelPhase::Began {
+            *self = Swipe::default();
+            if w.delta.x * sign > w.delta.y.abs() {
+                (self.active, self.trace) = (true, Trace::new(Point::ZERO, cx.now()));
+                cx.stop();
+            }
+            return None;
+        }
+        if !self.active {
+            return None;
+        }
+        cx.stop();
+        if w.phase == WheelPhase::Ended {
+            // Only a touch screen says how fast the finger was.
+            let v = if w.delta.x != 0.0 { w.delta.x } else { self.trace.velocity(cx.now()).x };
+            *self = Swipe::default();
+            return Some(SwipeStep::Ended(v));
+        }
+        self.way += w.delta.x;
+        self.trace.add(pt(self.way, 0.0), cx.now());
+        Some(SwipeStep::Moved(self.way))
+    }
     pub fn is_active(&self) -> bool {
         self.active
     }
 }
-#[derive(Default)]
-struct SwipeState {
-    swipe: Swipe,
-    /// How far out the page was when the finger caught it.
-    from: f32,
-}
 impl<S: 'static> Widget<S> for SwipeBack<S> {
-    type State = SwipeState;
-    fn layout(&mut self, _: &mut SwipeState, _: &mut LayoutCx<S>, c: Constraints) -> Size {
+    type State = Swipe;
+    fn layout(&mut self, _: &mut Swipe, _: &mut LayoutCx<S>, c: Constraints) -> Size {
         c.max
     }
-    fn event(&mut self, st: &mut SwipeState, cx: &mut EventCx<S>, e: &Event) {
-        let was_active = st.swipe.is_active();
-        let Some(step) = st.swipe.event(cx, e) else { return };
-        let mut layers = self.track.layers.borrow_mut();
-        if !layers.iter().any(|l| l.page == self.over) {
-            layers.push(Layer::new(self.over, 0.0));
-        }
-        if layers[0].page == self.over {
-            layers.insert(0, Layer::new(self.under, 0.0));
-        }
-        let Some(l) = layers.iter_mut().find(|l| l.page == self.over) else { return };
-        if !was_active {
-            st.from = l.out.value();
-        }
-        let w = self.track.width.get().max(1.0);
-        let mut go = false;
-        l.dragged = false;
-        match step {
-            SwipeStep::Moved(d) => {
-                l.dragged = true;
-                l.out.snap((st.from + d / w).clamp(0.0, 1.0));
-            }
-            SwipeStep::Ended(v) => {
-                l.out.set_velocity(v / w);
-                go = v > 300.0 || (v > -300.0 && l.out.value() > 0.5);
-            }
-            SwipeStep::Cancelled => {}
-        }
-        drop(layers);
+    fn event(&mut self, st: &mut Swipe, cx: &mut EventCx<S>, e: &Event) {
+        let Some(step) = st.event(cx, e) else { return };
         cx.request_frame();
-        if go {
+        if self.track.follow(self.over, self.under, step) {
             // The app changes the path, and the slide goes on from here.
             cx.emit(&self.back);
         }

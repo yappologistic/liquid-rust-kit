@@ -1415,6 +1415,10 @@ impl<S: 'static> ListBox<S> {
             let Some(i) = row.filter(|_| sideways && st.press.is_none() && st.drag.is_none()) else { return false };
             let key = self.key(cx.app, i);
             if st.swipe.is_none() {
+                // There is nothing on the other side, but maybe around the list.
+                if w.delta.x > 0.0 {
+                    return false;
+                }
                 self.actions = actions(cx.app, i);
                 if self.actions.is_empty() {
                     return false;

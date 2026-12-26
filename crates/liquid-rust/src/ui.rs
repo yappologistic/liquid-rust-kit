@@ -96,7 +96,6 @@ pub(crate) struct Ui<S: 'static> {
     rebuilt: bool,
     scene: Scene,
     pointer: Option<Point>,
-    pointer_is_touch: bool,
     mods: Modifiers,
     last_click: Option<(f64, Point, PointerButton, u32)>,
     touch: Option<TouchState>,
@@ -122,7 +121,6 @@ impl<S: 'static> Ui<S> {
             rebuilt: false,
             scene: Scene::new(),
             pointer: None,
-            pointer_is_touch: false,
             mods: Modifiers::NONE,
             last_click: None,
             touch: None,
@@ -593,7 +591,7 @@ impl<S: 'static> Ui<S> {
         for l in self.reachable() {
             if let Some(t) = self.tree(l) {
                 let mut paths = Vec::new();
-                t.hits(p, self.pointer_is_touch, &mut Vec::new(), &mut paths);
+                t.hits(p, self.core.pointer_is_touch, &mut Vec::new(), &mut paths);
                 out.extend(paths.into_iter().map(|p| (l, p)));
             }
         }
@@ -693,7 +691,7 @@ impl<S: 'static> Ui<S> {
         match input {
             Input::PointerMoved(p) => {
                 self.pointer = Some(p);
-                self.pointer_is_touch = false;
+                self.core.pointer_is_touch = false;
                 self.pointer_moved(app);
             }
             Input::PointerLeft => {
@@ -776,7 +774,7 @@ impl<S: 'static> Ui<S> {
             button,
             clicks,
             mods: self.mods,
-            touch: self.pointer_is_touch,
+            touch: self.core.pointer_is_touch,
         }
     }
 
@@ -792,7 +790,7 @@ impl<S: 'static> Ui<S> {
 
     fn update_hover(&mut self, app: &mut S) {
         let hit = match self.pointer {
-            Some(p) if !(self.pointer_is_touch && self.touch.is_none()) => self.hits(p).into_iter().next(),
+            Some(p) if !(self.core.pointer_is_touch && self.touch.is_none()) => self.hits(p).into_iter().next(),
             _ => None,
         };
         let mut ids = Vec::new();
@@ -1106,7 +1104,7 @@ impl<S: 'static> Ui<S> {
         }
         let now = self.core.now;
         self.pointer = Some(pos);
-        self.pointer_is_touch = true;
+        self.core.pointer_is_touch = true;
         let wheel = |delta, phase, mods| WheelEvent { pos, delta, precise: true, phase, mods };
         match phase {
             TouchPhase::Down => {

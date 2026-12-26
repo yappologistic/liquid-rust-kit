@@ -138,6 +138,8 @@ pub(crate) struct Core {
     pub changed: bool,
     pub wake_at: Option<f64>,
     pub dismiss: Option<(Id, bool)>,
+    /// The pointer was a finger on the screen when it was seen last.
+    pub pointer_is_touch: bool,
     /// The element that used up the last event.
     pub stopped_by: Option<Id>,
     /// A click that an element leaves to the ones around it.
@@ -199,6 +201,7 @@ impl Core {
             changed: false,
             wake_at: None,
             dismiss: None,
+            pointer_is_touch: false,
             stopped_by: None,
             passed: None,
             ime_area: None,

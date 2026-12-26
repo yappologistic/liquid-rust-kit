@@ -139,6 +139,88 @@ fn a_swipe_from_the_edge_follows_the_finger() {
     assert!(y(&h, "p1 5") < before - 80.0);
 }
 
+/// Two fingers on a trackpad that go sideways at 120 Hz, and lift.
+fn two_fingers(h: &mut Harness<S>, way: f32, seconds: f32) {
+    let n = (seconds * 120.0) as i32;
+    let mut send = |phase, x: f32| {
+        h.input(Input::Wheel { delta: pt(x, if x != 0.0 { 0.2 } else { 0.0 }), precise: true, phase });
+        h.run(1.0 / 120.0);
+    };
+    send(WheelPhase::Began, 0.0);
+    (0..n).for_each(|_| send(WheelPhase::Moved, way / n as f32));
+    send(WheelPhase::Ended, 0.0);
+}
+
+#[test]
+fn two_fingers_on_a_trackpad_go_back() {
+    let mut h = harness(400.0, 500.0, S { path: vec![1, 2], ..S::default() }, stack);
+    h.move_to(pt(250.0, 250.0));
+    h.input(Input::Wheel { delta: Point::ZERO, precise: true, phase: WheelPhase::Began });
+    for _ in 0..10 {
+        h.input(Input::Wheel { delta: pt(10.0, 0.0), precise: true, phase: WheelPhase::Moved });
+        h.run(1.0 / 120.0);
+    }
+    assert_eq!(h.get("p2 1").rect.x, 120.0, "the page moves with the fingers");
+    h.run(0.3);
+    h.input(Input::Wheel { delta: Point::ZERO, precise: true, phase: WheelPhase::Ended });
+    h.settle();
+    assert_eq!((h.get("p2 1").rect.x, h.state.path.len()), (20.0, 2), "too little");
+    two_fingers(&mut h, -200.0, 0.2);
+    h.settle();
+    assert_eq!((h.get("p2 1").rect.x, h.state.path.len()), (20.0, 2), "the wrong way");
+    // A flick goes back once, whatever macOS sends afterwards.
+    two_fingers(&mut h, 80.0, 0.08);
+    assert_eq!(h.state.path, [1]);
+    h.input(Input::Wheel { delta: pt(9.0, 0.0), precise: true, phase: WheelPhase::Began });
+    for i in 0..60 {
+        h.run(1.0 / 120.0);
+        h.input(Input::Wheel { delta: pt(9.0 * 0.95f32.powi(i), 0.0), precise: true, phase: WheelPhase::Moved });
+    }
+    h.input(Input::Wheel { delta: Point::ZERO, precise: true, phase: WheelPhase::Ended });
+    h.settle();
+    assert_eq!((h.state.path.clone(), h.get("p1 1").rect.x), (vec![1], 20.0));
+}
+
+#[test]
+fn rows_and_wide_content_come_before_going_back() {
+    let view = |s: &S, _: &ViewCx| {
+        navigation_stack(bind!(s.path), scroll_page("Home", ()), |n| match n {
+            1 => {
+                let row = |_: &S, i: usize| text(format!("row {i}")).height(40.0);
+                let action =
+                    || swipe_action(icons::TRASH, "Delete").on_press(|s: &mut S, _| s.pressed.push("gone".into()));
+                list_page("Rows", lazy_list(20, row).swipe_actions(move |_, _| vec![action()]))
+            }
+            _ => fixed_page("Wide", scroll(text("wide").width(2000.0).height(300.0)).horizontal().fill()),
+        })
+        .el()
+    };
+    let mut h = harness(400.0, 500.0, S { path: vec![1], ..S::default() }, view);
+    h.move_to(h.get("row 3").rect.center());
+    two_fingers(&mut h, -90.0, 0.3);
+    h.settle();
+    assert!(h.get("row 3").rect.x < -50.0, "the row shows its action");
+    two_fingers(&mut h, 90.0, 0.1);
+    h.settle();
+    assert_eq!((h.get("row 3").rect.x, h.state.path.len()), (0.0, 1), "and hides it");
+    two_fingers(&mut h, 90.0, 0.1);
+    h.settle();
+    assert!(h.state.path.is_empty(), "closed rows have nothing on that side");
+
+    let mut h = harness(400.0, 500.0, S { path: vec![2], ..S::default() }, view);
+    h.move_to(pt(200.0, 250.0));
+    two_fingers(&mut h, -300.0, 0.3);
+    h.settle();
+    assert!(h.get("wide").rect.x < -250.0);
+    two_fingers(&mut h, 200.0, 0.1);
+    h.settle();
+    assert_eq!(h.state.path, [2], "the content goes back to its start first");
+    two_fingers(&mut h, 900.0, 0.3);
+    h.settle();
+    two_fingers(&mut h, 200.0, 0.1);
+    assert!(h.state.path.is_empty());
+}
+
 #[test]
 fn navigation_can_be_interrupted_at_any_time() {
     let mut h = harness(400.0, 500.0, S::default(), stack);
@@ -569,6 +651,32 @@ fn narrow_windows_turn_the_sidebar_into_a_drawer() {
     h.resize(1000.0, 600.0);
     h.settle();
     assert!(h.state.side && h.exists("In sidebar") && h.exists("main 1"));
+}
+
+#[test]
+fn an_open_drawer_is_pushed_out_from_anywhere() {
+    let mut h = harness(400.0, 500.0, shown(), split);
+    h.settle();
+    let open = |h: &mut Harness<S>| {
+        h.update(|s| s.side = true);
+        h.settle();
+        assert!(h.state.side && h.exists("Close sidebar"));
+    };
+    open(&mut h);
+    // On the panel itself, with a finger and with two on a trackpad.
+    h.swipe(pt(150.0, 400.0), pt(30.0, 405.0), 0.1);
+    assert!(!h.state.side);
+    open(&mut h);
+    h.move_to(pt(100.0, 400.0));
+    two_fingers(&mut h, 100.0, 0.1);
+    h.settle();
+    assert!(h.state.side, "it does not go further that way");
+    two_fingers(&mut h, -100.0, 0.1);
+    assert!(!h.state.side);
+    open(&mut h);
+    h.move_to(pt(390.0, 400.0));
+    two_fingers(&mut h, -100.0, 0.1);
+    assert!(!h.state.side);
 }
 
 #[test]
