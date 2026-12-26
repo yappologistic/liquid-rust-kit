@@ -87,6 +87,7 @@ pub struct Text {
     max_lines: Option<usize>,
     spans: Vec<TextSpan>,
     selectable: bool,
+    heading: bool,
 }
 
 /// Text that wraps to the width it is offered. Without a role such as
@@ -117,6 +118,7 @@ pub fn text(t: impl Into<String>) -> Text {
         max_lines: None,
         spans: Vec::new(),
         selectable: false,
+        heading: false,
     }
 }
 
@@ -202,6 +204,20 @@ impl Text {
         self.spans = s;
         self
     }
+    /// Tells screen readers that a part of the page begins here, which people can jump to. It
+    /// looks as before.
+    ///
+    /// ```
+    /// # use liquid_rust::*;
+    /// # struct App;
+    /// # fn view(app: &App) -> impl View<App> {
+    /// text("Payment").title3().as_heading()
+    /// # }
+    /// ```
+    pub fn as_heading(mut self) -> Self {
+        self.heading = true;
+        self
+    }
     /// Lets people select the text and copy it. It looks the same, and the Tab key does
     /// not stop at it. Clicks and taps still reach what is around it, such as the row of a
     /// list.
@@ -278,9 +294,12 @@ impl<S: 'static> Widget<S> for Text {
         let color = self.ink(cx.env());
         cx.scene.text(&l, at, color);
     }
-    fn access(&self, _: &Wrapped, _: &AccessCx) -> Option<accesskit::Node> {
+    fn access(&self, _: &Wrapped, cx: &AccessCx) -> Option<accesskit::Node> {
         if self.text.is_empty() {
             return None;
+        }
+        if self.heading {
+            return Some(cx.node(accesskit::Role::Heading, self.text.clone()));
         }
         let mut n = accesskit::Node::new(accesskit::Role::Label);
         n.set_value(self.text.clone());

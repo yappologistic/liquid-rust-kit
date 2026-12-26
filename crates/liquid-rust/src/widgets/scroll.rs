@@ -4,8 +4,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use crate::{
-    AccessCx, Animated, Constraints, Edge, El, Event, EventCx, Insets, LayoutCx, PaintCx, Point, PointerButton, Rect,
-    ScrollStep, Size, Spring, View, WheelPhase, Widget, pt, rect, size,
+    AccessCx, Animated, Constraints, Edge, El, Env, Event, EventCx, Insets, LayoutCx, PaintCx, Point, PointerButton,
+    Rect, ScrollStep, Size, Spring, View, WheelPhase, Widget, pt, rect, size,
 };
 
 /// Makes content scrollable. Create one with [`scroll`].
@@ -18,6 +18,7 @@ pub struct Scroll<S: 'static> {
     bottom_fade: f32,
     indicators: bool,
     offset: Option<Rc<Cell<Point>>>,
+    label: String,
 }
 
 /// Scrolls vertically.
@@ -44,6 +45,7 @@ pub fn scroll<S: 'static>(child: impl View<S>) -> Scroll<S> {
         bottom_fade: 0.0,
         indicators: true,
         offset: None,
+        label: String::new(),
     }
 }
 impl<S: 'static> Scroll<S> {
@@ -69,6 +71,12 @@ impl<S: 'static> Scroll<S> {
         (self.top_fade, self.bottom_fade) = (top, bottom);
         self
     }
+    /// What screen readers call the area. Worth having if there are no controls inside, so
+    /// that the Tab key stops here.
+    pub fn label(mut self, l: impl Into<String>) -> Self {
+        self.label = l.into();
+        self
+    }
     pub fn hide_indicators(mut self) -> Self {
         self.indicators = false;
         self
@@ -82,8 +90,11 @@ impl<S: 'static> Scroll<S> {
 }
 impl<S: 'static> View<S> for Scroll<S> {
     fn el(self) -> El<S> {
-        let Scroll { child, x, y, inset, top_fade, bottom_fade, indicators, offset } = self;
-        El::with_children(ScrollBox { x, y, inset, fades: (top_fade, bottom_fade), indicators, offset }, vec![child])
+        let Scroll { child, x, y, inset, top_fade, bottom_fade, indicators, offset, label } = self;
+        El::with_children(
+            ScrollBox { x, y, inset, fades: (top_fade, bottom_fade), indicators, offset, label },
+            vec![child],
+        )
     }
 }
 
@@ -94,6 +105,7 @@ struct ScrollBox {
     fades: (f32, f32),
     indicators: bool,
     offset: Option<Rc<Cell<Point>>>,
+    label: String,
 }
 
 // ---- physics -----------------------------------------------------------------
@@ -704,7 +716,7 @@ impl<S: 'static> Widget<S> for ScrollBox {
         }
     }
     fn access(&self, st: &ScrollState, cx: &AccessCx) -> Option<accesskit::Node> {
-        let mut n = cx.node(accesskit::Role::ScrollView, "");
+        let mut n = cx.node(accesskit::Role::ScrollView, self.label.clone());
         let m = st.max_offset();
         n.set_scroll_y(st.offset.y as f64);
         n.set_scroll_y_min(0.0);
@@ -714,7 +726,7 @@ impl<S: 'static> Widget<S> for ScrollBox {
     fn hit_test(&self) -> bool {
         true
     }
-    fn focusable_alone(&self, st: &ScrollState) -> bool {
+    fn focusable_alone(&self, st: &ScrollState, _: &Env) -> bool {
         st.max_offset() != Point::ZERO
     }
     fn clips(&self) -> bool {

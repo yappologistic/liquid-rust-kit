@@ -1306,7 +1306,10 @@ fn access_nodes<S: 'static>(
     use accesskit::Role;
     let cx = crate::el::AccessCx::new(core, &el.node);
     let own = el.w.access(&cx);
+    let (one, active) = (cx.one.get(), cx.active.get());
     let (parts, description) = (cx.parts.into_inner(), cx.description.into_inner());
+    // What reacts to taps is a button, unless it is the ground that buttons are on.
+    let own = own.filter(|n| n.role() != Role::Button || n.label().is_some() || el.is_tab_stop());
     let mut kids = Vec::new();
     let (first, before) = (nodes.len(), parent.len());
     if own.is_some() {
@@ -1319,7 +1322,9 @@ fn access_nodes<S: 'static>(
     }
     if let Some(mut n) = own {
         n.set_bounds(access_rect(el.node.window_rect(), core.scale));
-        if n.label().is_none() && matches!(n.role(), Role::ListItem | Role::TreeItem | Role::Row | Role::Cell) {
+        let named_by_content =
+            matches!(n.role(), Role::ListItem | Role::TreeItem | Role::Row | Role::Cell | Role::Button | Role::Heading);
+        if n.label().is_none() && named_by_content {
             // Rows are announced as a whole, but only know their content as children.
             let parts: Vec<_> = nodes[first..]
                 .iter()
@@ -1327,7 +1332,35 @@ fn access_nodes<S: 'static>(
                 .filter_map(|(_, k)| k.label().or(k.value()))
                 .collect();
             let label = parts.join(", ");
-            n.set_label(label);
+            if !label.is_empty() {
+                n.set_label(label);
+            }
+        }
+        if n.role() == Role::Heading && n.label().is_none() {
+            return;
+        }
+        if one && !nodes[first..].iter().any(|(_, k)| does_something(k)) {
+            nodes.truncate(first);
+            kids.clear();
+        }
+        if n.role() == Role::Dialog && n.label().is_none() {
+            // The first text is the title, or all there is.
+            let first = nodes[first..].iter().find(|(_, k)| matches!(k.role(), Role::Heading | Role::Label));
+            if let Some(t) = first.and_then(|(_, k)| k.label().or(k.value())).map(str::to_owned) {
+                n.set_label(t);
+            }
+        }
+        if n.role() == Role::Table && !kids.is_empty() {
+            // The Tab key gets to the rows first, but the names of the columns explain them.
+            kids.rotate_left(1);
+        }
+        if n.role() == Role::Group && n.label().is_none() {
+            // Groups are called what their heading says.
+            let heading = nodes[first..].iter().find(|(id, k)| kids.first() == Some(id) && k.role() == Role::Heading);
+            n.set_labelled_by(heading.map(|h| h.0).into_iter().collect::<Vec<_>>());
+        }
+        if let Some(c) = active.and_then(|i| el.children.get(i)) {
+            n.set_active_descendant(accesskit::NodeId(c.node.id.0 as _));
         }
         if !kids.is_empty() {
             n.set_children(kids);
@@ -1361,6 +1394,12 @@ fn access_nodes<S: 'static>(
 }
 
 /// Assistive technology counts in device pixels.
+/// Whether there is more to do with a node than to read it.
+fn does_something(n: &accesskit::Node) -> bool {
+    use accesskit::Action::*;
+    n.live().is_some() || [Click, Focus, Increment, SetValue].iter().any(|a| n.supports_action(*a))
+}
+
 pub(crate) fn access_rect(r: Rect, scale: f32) -> accesskit::Rect {
     let k = scale as f64;
     accesskit::Rect { x0: r.x as f64 * k, y0: r.y as f64 * k, x1: r.right() as f64 * k, y1: r.bottom() as f64 * k }

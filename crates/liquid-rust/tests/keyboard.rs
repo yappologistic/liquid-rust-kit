@@ -151,3 +151,58 @@ fn lists_without_selection_scroll_too() {
     assert_eq!(press(NamedKey::End), 19_800.0);
     assert_eq!(press(NamedKey::Home), 0.0);
 }
+
+#[test]
+fn what_can_be_tapped_is_a_button() {
+    let card = |s: &str| column((text(s.to_owned()), text("2 km"))).on_tap(|s: &mut S, _| s.log.push("tap"));
+    let mut h = window(move |_, _| {
+        column((
+            card("Walk"),
+            card("Off").disabled(true),
+            // Controls on something that can be tapped are what counts.
+            column((text("Ground"), button("On it").on_press(|s: &mut S, _| s.log.push("press"))))
+                .on_tap(|s: &mut S, _| s.log.push("ground")),
+        ))
+        .el()
+    });
+    let names = |h: &Harness<S>| {
+        let all = h.nodes().into_iter().filter(|n| n.role == accesskit::Role::Button);
+        all.map(|n| n.label).collect::<Vec<_>>()
+    };
+    assert_eq!(names(&h), ["Walk, 2 km", "On it"]);
+    for _ in 0..2 {
+        h.key(NamedKey::Tab);
+        h.key(NamedKey::Space);
+        h.key(NamedKey::Enter);
+    }
+    assert_eq!(h.state.log, ["tap", "tap", "press", "press"]);
+    h.key(NamedKey::Tab);
+    assert_eq!(h.focused().unwrap().label, "Walk, 2 km");
+    h.click_label("Walk");
+    assert_eq!(h.state.log.len(), 5);
+}
+
+#[test]
+fn tab_goes_on_from_where_the_focus_was_lost() {
+    let names = ["a", "b", "c", "d"];
+    let mut h = window(move |s, _| {
+        let row = |n: &&'static str| {
+            let n = *n;
+            button(n).on_press(move |s: &mut S, _| s.log.push(n)).key(n)
+        };
+        column(names.iter().filter(|n| !s.log.contains(n)).map(row)).el()
+    });
+    let press = |h: &mut Harness<S>| {
+        h.key(NamedKey::Space);
+        h.settle();
+        assert!(h.focused().is_none());
+    };
+    h.key(NamedKey::Tab);
+    h.key(NamedKey::Tab);
+    press(&mut h);
+    h.key(NamedKey::Tab);
+    assert_eq!(h.focused().unwrap().label, "c");
+    press(&mut h);
+    h.key_with(NamedKey::Tab, Modifiers::SHIFT);
+    assert_eq!(h.focused().unwrap().label, "a");
+}

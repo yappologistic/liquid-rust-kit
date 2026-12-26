@@ -152,7 +152,7 @@ fn page(app: &Gallery, cx: &ViewCx, content: impl View<Gallery>) -> El<Gallery> 
 
 /// A titled card, the building block of most pages.
 fn card(title: &str, cx: &ViewCx, content: impl View<Gallery>) -> El<Gallery> {
-    column((text(title).headline(), content))
+    column((text(title).headline().as_heading(), content))
         .gap(14.0)
         .items(Align::Stretch)
         .padding(18.0)

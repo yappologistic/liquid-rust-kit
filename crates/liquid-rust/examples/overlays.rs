@@ -187,7 +187,7 @@ fn toolbar(app: &State, cx: &ViewCx) -> El<State> {
         (Album::Work, icons::BRIEFCASE, "Work"),
         (Album::Holidays, icons::TREE_PALM, "Holidays"),
     ];
-    let title = if cx.is_compact() { text("Papers").title2() } else { text("Wallpapers").title() };
+    let title = if cx.is_compact() { text("Papers").title2() } else { text("Wallpapers").title() }.as_heading();
     let export = icon_button(icons::SHARE, "Export").on_press(|app: &mut State, _| app.exporting = true);
     row((
         title.single_line(),

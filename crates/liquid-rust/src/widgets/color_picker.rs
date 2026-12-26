@@ -769,7 +769,8 @@ impl<S: 'static> Widget<S> for Swatches<S> {
         cx.stop();
         cx.request_frame();
     }
-    fn access(&self, _: &usize, cx: &AccessCx) -> Option<accesskit::Node> {
+    fn access(&self, st: &usize, cx: &AccessCx) -> Option<accesskit::Node> {
+        cx.set_active_child(*st);
         let any = self.colors.as_ref().is_some_and(|c| !c.is_empty());
         any.then(|| cx.node(accesskit::Role::ListBox, self.h.names.swatches.clone()))
     }

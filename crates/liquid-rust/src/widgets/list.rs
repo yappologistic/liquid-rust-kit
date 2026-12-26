@@ -1807,7 +1807,7 @@ impl<S: 'static> Widget<S> for ListBox<S> {
     fn focusable(&self) -> bool {
         self.interactive()
     }
-    fn focusable_alone(&self, st: &ListState) -> bool {
+    fn focusable_alone(&self, st: &ListState, _: &Env) -> bool {
         st.scroll.max_offset().y > 0.0
     }
     fn clips(&self) -> bool {

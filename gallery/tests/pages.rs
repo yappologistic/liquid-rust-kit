@@ -35,7 +35,7 @@ fn pages_look_right() {
 
 /// The buttons of the window, which stay where the system has them, with what has to make
 /// room for them, and media controls.
-const NOT_MIRRORED: [&str; 10] = [
+const NOT_MIRRORED: [&str; 16] = [
     "Minimize",
     "Maximize",
     "Close",
@@ -46,6 +46,13 @@ const NOT_MIRRORED: [&str; 10] = [
     "Play",
     "Pause",
     "Next",
+    // The parts of a date are read from left to right in English, whatever the window does.
+    "Month",
+    "Day",
+    "Year",
+    "Hour",
+    "Minute",
+    "AM or PM",
 ];
 
 /// A page in both directions, on which the same can be done.

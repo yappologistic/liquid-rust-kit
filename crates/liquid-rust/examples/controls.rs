@@ -162,7 +162,7 @@ fn evening(app: &Home, cx: &ViewCx) -> El<Home> {
 
 /// A titled group on its own surface.
 fn card(title: &str, cx: &ViewCx, content: Stack<Home>) -> El<Home> {
-    column((text(title).headline(), content.items(Align::Stretch)))
+    column((text(title).headline().as_heading(), content.items(Align::Stretch)))
         .gap(12.0)
         .items(Align::Stretch)
         .padding(18.0)

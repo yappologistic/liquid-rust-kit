@@ -397,8 +397,9 @@ fn paint_tile(scene: &mut Scene, i: Icon, c: Color, r: Rect) {
 /// Rows are separated by lines that start at their text. Views other than
 /// [`list_row`] and [`form_row`] get the same margins as these.
 pub fn section<S: 'static>(header: impl View<S>, rows: impl Children<S>, footer: impl View<S>) -> El<S> {
-    let mut children = vec![Note { header: true }.wrap(header), Note { header: false }.wrap(footer)];
+    let mut children = vec![Note { header: true }.wrap(header)];
     children.extend(rows.into_children());
+    children.push(Note { header: false }.wrap(footer));
     El::with_children(Section { card: Rect::ZERO, lines: Vec::new() }, children)
 }
 
@@ -435,6 +436,10 @@ impl<S: 'static> Widget<S> for Note {
         env.font = Some(if self.header { t.callout.clone().weight(600.0) } else { t.footnote.clone() });
         env.foreground = Some(Emphasis::Secondary.color(env));
     }
+    fn access(&self, _: &(), cx: &AccessCx) -> Option<accesskit::Node> {
+        cx.as_one();
+        self.header.then(|| cx.node(accesskit::Role::Heading, ""))
+    }
 }
 
 struct Section {
@@ -457,7 +462,8 @@ impl<S: 'static> Widget<S> for Section {
         }
         self.card = rect(0.0, y, w, 0.0);
         self.lines.clear();
-        let rows: Vec<usize> = (2..cx.child_count()).filter(|i| !cx.child_absent(*i)).collect();
+        let last = cx.child_count() - 1;
+        let rows: Vec<usize> = (1..last).filter(|i| !cx.child_absent(*i)).collect();
         for &i in &rows {
             let full = Constraints::new(size(w, 0.0), size(w, f32::INFINITY));
             let mut h = cx.layout_child(i, full).h;
@@ -476,8 +482,8 @@ impl<S: 'static> Widget<S> for Section {
             }
         }
         self.card.h = y - self.card.y;
-        let footer = cx.layout_child(1, text);
-        cx.place_child(1, pt(SIDE, y + 7.0));
+        let footer = cx.layout_child(last, text);
+        cx.place_child(last, pt(SIDE, y + 7.0));
         if footer.h > 0.0 && footer.w > 0.0 {
             y += footer.h + 7.0;
         }

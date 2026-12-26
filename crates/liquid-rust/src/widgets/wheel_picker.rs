@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use super::badge::also;
 use super::scroll::{rubber, unrubber};
+use crate::words::tr;
 use crate::{
     AccessCx, Animated, Binding, BuildCx, Color, Constraints, Corners, Cx, DateLocale, El, Event, EventCx, Glass,
     KeyEvent, LayoutCx, NamedKey, PaintCx, PointerButton, Rect, Size, Spring, TextOptions, TextStyle, Time, View,
@@ -807,6 +808,13 @@ impl<S: 'static> View<S> for DurationWheel<S> {
         let split = |d: Duration| (d.as_secs() / 3600, d.as_secs() / 60 % 60, d.as_secs() % 60);
         let make = |h: u64, m: u64, s: u64| Duration::from_secs(h * 3600 + m * 60 + s);
         let (hv, mv, sv) = split(value);
+        // Screen readers would spell the short forms.
+        let name = |unit: &str| match unit {
+            "h" => tr("Hours"),
+            "min" => tr("Minutes"),
+            "s" => tr("Seconds"),
+            own => own.to_owned(),
+        };
         let step = step as u64;
         let hours = part(&whole, &set, (hv as usize).min(max_hours), move |d, i| {
             let (_, m, s) = split(d);
@@ -817,9 +825,9 @@ impl<S: 'static> View<S> for DurationWheel<S> {
             make(h, i as u64 * step, s)
         });
         let mut wheels = vec![
-            wheel_picker_with(max_hours + 1, |i| i.to_string(), hours).label(&h).unit(h),
+            wheel_picker_with(max_hours + 1, |i| i.to_string(), hours).label(name(&h)).unit(h),
             wheel_picker_with(60u64.div_ceil(step) as usize, move |i| (i as u64 * step).to_string(), minutes)
-                .label(&m)
+                .label(name(&m))
                 .unit(m)
                 .looping(),
         ];
@@ -828,7 +836,7 @@ impl<S: 'static> View<S> for DurationWheel<S> {
                 let (h, m, _) = split(d);
                 make(h, m, i as u64)
             });
-            wheels.push(wheel_picker_with(60, |i| i.to_string(), secs).label(&s).unit(s).looping());
+            wheels.push(wheel_picker_with(60, |i| i.to_string(), secs).label(name(&s)).unit(s).looping());
         }
         wheel_group(wheels).el()
     }
