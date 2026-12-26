@@ -22,10 +22,12 @@ use crate::{
 /// (nothing if `None`) and `()`. Modifiers wrap the view, so their order matters:
 /// `.padding(8.0).background(c, 6.0)` pads inside the background.
 #[diagnostic::on_unimplemented(
-    message = "`{Self}` cannot be shown in an interface with the state `{S}`",
-    label = "not a view of `{S}`",
+    message = "`{Self}` is not a view",
+    label = "cannot be shown",
     note = "numbers become text with `text(n.to_string())`",
-    note = "branches of different types become one with `.el()`"
+    note = "an iterator needs a container of its own: `column(items.iter().map(..))`",
+    note = "branches of different types become one with `.el()`",
+    note = "views belong to one type of state, here `{S}`"
 )]
 pub trait View<S: 'static>: Sized {
     fn el(self) -> El<S>;

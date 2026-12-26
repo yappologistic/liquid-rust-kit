@@ -38,7 +38,7 @@ take a binding (`bind!(app.field)`), or a plain value together with `.on_change(
 | `form(sections)`, `section(header, rows, footer)`, `form_row(label, control)` | Settings and other forms |
 | `list_row(title)` | `.subtitle(..)`, `.detail(..)`, `.icon_tile(..)`, `.chevron()`, `.trailing(..)` |
 | `lazy_list(count, row)` | `.selection(..)`, `.selection_by_key(..)`, `.on_reorder(..)`, `.swipe_actions(..)`, `.on_end_reached(..)` |
-| `table(columns, count)`, `table_column(title, cell)` | `.sort(..)`, `.selection_by_key(..)`, `.zebra()`, `.on_resize(..)` |
+| `table(columns, count)`, `table_column(title, cell)` | `.sort(..)`, `.selection_by_key(..)`, `.row_menu(..)`, `.zebra()`, `.on_resize(..)`. Columns that sort need `.sortable()` |
 | `outline(roots, children, row)` | A tree. `.expanded(..)`, `.selection(..)` |
 | `disclosure(title, open, content)` | Folds away |
 
@@ -57,12 +57,14 @@ removed, so that the same things stay selected. An `outline` always works like t
 | `.alert(..)`, `.action_sheet(..)` | Built with `dialog(title)` |
 | `toast(title)`, `toasts(..)` | `.action(..)`, `.seconds(..)`, `.persistent()` |
 | `.tooltip(text)` | For any view. Screen readers read it as the description |
+| `.on_files_dropped(..)` | For any view. Lights up while files are held over the window |
 
 ## Navigation and windows
 
 | Component | Options worth knowing |
 | --- | --- |
 | `split_view(sidebar, content)` | `.inspector(..)`, `.behind(..)`. Turns into a drawer in narrow windows |
+| `.bottom_bar(bar)` | For pages and any other view: a bar that floats above the content, such as a player |
 | `toolbar_group(buttons)`, `toolbar_button(icon, label)` | Buttons without room move into a menu |
 | `sidebar(sections, selection)`, `tab_view(tabs, selection, page)`, `tab_bar(..)` | `.badge(..)`, and for tab views `.folds_on_scroll()`, which makes room while reading on a phone-sized window |
 | `navigation_stack(path, root, page)` | Goes back with a button, Alt+Left (Cmd+[ on macOS), a mouse or a swipe |
@@ -82,6 +84,7 @@ removed, so that the same things stay selected. An `outline` always works like t
 
 `Date::today()` and `DateTime::now()` follow the time zone of the system.
 `UtcOffset::set_local` replaces it, for apps with a setting of their own.
+`"2026-03-01".parse::<Date>()` reads what `to_string()` writes.
 
 ## Indicators
 

@@ -1,5 +1,6 @@
 # Guide
 
+Read the first three sections and you can build most apps; look up the rest when you need it.
 All code on this page is compiled by the test suite.
 
 ## State and views
@@ -47,7 +48,8 @@ fn main() -> Result<(), AppError> {
 - **`bind!(app.field)`** connects a control to a field, for reading and writing.
   `.and_then(|app, cx| ..)` runs something after each change. For a field inside an
   `Option`, such as a draft that is only there while its sheet is open, write
-  `bind!(app.draft?.to)`.
+  `bind!(app.draft?.to)`. The type of that field needs a `Default`, to show while there is
+  none.
 - **Write the type of the state** in callbacks that use it: `|app: &mut Todo, _| ..`. The
   compiler can rarely work it out by itself.
 - **Order of methods:** those of a component come first, such as `.placeholder(..)`, and
@@ -57,6 +59,17 @@ fn main() -> Result<(), AppError> {
   is open, out of the app's state.
 - Give items of lists that change a **`.key(id)`**, so that animations and text cursors stay
   with the right item.
+
+### When it does not compile
+
+| The compiler says | It means |
+| --- | --- |
+| expected `El<App>`, found `Stack<_>` | The view function returns a component. Write `.el()` at its end |
+| type annotations needed for `&mut _` | Write the type in the callback: `\|app: &mut App, _\|` |
+| `if` and `else` have incompatible types | Write `.el()` after both, or use `cond.then(..)` if there is no `else` |
+| no method named `gap` found for struct `El` | It belongs to the component. Call it before `.padding(..)` and the like |
+| `..` is not a list of views | A single child needs a comma: `column((child,))` |
+| borrowed data escapes outside of function | A callback uses something of the view. Clone it or copy its id, and write `move` |
 
 ## Layout
 
@@ -214,6 +227,74 @@ fn view(app: &Mail, _: &ViewCx) -> El<Mail> {
 
 For a window without the system's title bar, see [Platforms](platforms.md).
 
+## Several windows
+
+All windows show the same state, so what changes in one is up to date in the others:
+
+```rust,no_run
+use liquid_rust::*;
+#[derive(Default)]
+struct Notes {
+    text: String,
+    locked: bool,
+}
+
+fn editor(app: &Notes, _: &ViewCx) -> El<Notes> {
+    column((
+        text_editor(bind!(app.text)).disabled(app.locked).flex(1.0),
+        button("Settings").shortcut("cmd+,", |_: &mut Notes, cx| cx.open_window("settings")),
+    ))
+    .padding(16.0)
+}
+
+fn settings(app: &Notes, _: &ViewCx) -> El<Notes> {
+    form([section("", (toggle("Lock the text", bind!(app.locked)),), "")]).el()
+}
+
+fn main() -> Result<(), AppError> {
+    let small = WindowOptions { title: "Settings".into(), size: size(360.0, 240.0), ..Default::default() };
+    App::new(Notes::default(), editor).title("Notes").window("settings", small, settings).run()
+}
+```
+
+`cx.open_window` brings a window to the front if it is open already. `cx.close_window()` closes
+the one that the callback belongs to. The app ends with its last window, or with `cx.quit()`.
+
+## From one start to the next
+
+| To | Use |
+| --- | --- |
+| Load something when the app starts | `App::on_start(\|app, cx\| ..)` |
+| Keep files in a place of the app's own | `data_folder("org.example.Notes")` |
+| Open windows where they were | `App::remember_windows(file)` |
+| Save when the app ends, for whatever reason | `App::on_quit(\|app\| ..)` |
+| Ask about unsaved changes first | `App::on_close(\|app, cx\| ..)`, which returns whether the window may close |
+
+How to store your state is up to you; `serde` with JSON is a common choice. `Date`, `Time` and
+`DateTime` turn into text such as `2026-03-01` with `to_string()`, and back with `parse()`.
+
+`History` gives your own data undo and redo. Text fields have theirs already:
+
+```rust
+use liquid_rust::*;
+struct Board {
+    cards: Vec<String>,
+    history: History<Vec<String>>,
+}
+
+fn remove(app: &mut Board, card: usize) {
+    app.history.record(&app.cards); // right before each change
+    app.cards.remove(card);
+}
+
+fn undo_button(app: &Board) -> El<Board> {
+    icon_button(icons::UNDO_2, "Undo")
+        .on_press(|app: &mut Board, _| app.history.undo(&mut app.cards))
+        .disabled(!app.history.can_undo())
+        .shortcut("cmd+z", |app: &mut Board, _| app.history.undo(&mut app.cards))
+}
+```
+
 ## Menus, sheets and messages
 
 Whether something is open is part of your state:
@@ -285,6 +366,10 @@ fn songs(app: &Library) -> El<Library> {
         .el()
 }
 ```
+
+Rows are built while the list scrolls, after the view function has returned. That is why the
+closure gets the state again. Clone other things that it needs into it, such as
+`let theme = cx.theme.clone();`.
 
 ## Other languages
 
@@ -373,8 +458,25 @@ fn load(app: &mut App, cx: &mut Cx) {
 }
 ```
 
-`cx.after(seconds, ..)` runs something later. `cx.proxy()` gives you a handle that can
-update the app from any thread, for example from a network connection or an async runtime.
+`cx.after(seconds, ..)` runs something later. For news that keep coming, such as those of a
+network connection, `cx.proxy()` gives you a handle that can update the app from any thread and
+from any async runtime. It is often made in `App::on_start`:
+
+```rust
+use liquid_rust::*;
+struct Chat {
+    messages: Vec<String>,
+}
+
+fn connect(incoming: std::sync::mpsc::Receiver<String>, cx: &mut Cx) {
+    let app = cx.proxy();
+    std::thread::spawn(move || {
+        for message in incoming {
+            app.update(|app: &mut Chat, _| app.messages.push(message));
+        }
+    });
+}
+```
 
 ## Tests
 
@@ -393,7 +495,15 @@ assert!(h.exists("Count: 1"));
 ```
 
 `h.screenshot("name")` saves what it looks like to `out/name.png`, next to your `Cargo.lock`.
-`h.update(|app| ..)` changes the state from outside, and `h.settle()` waits for animations.
+Use `h.key(..)`, `h.type_text(..)` and `h.shortcut("cmd+z")` for the keyboard, and
+`Harness::with_size` for narrow windows.
+
+| To | Use |
+| --- | --- |
+| Change the state from outside | `h.update(\|app\| ..)`, or `h.with_cx(\|app, cx\| ..)` to call something that needs a `Cx` |
+| Let animations finish | `h.settle()` |
+| Wait for work on other threads | `h.wait_until(\|app\| !app.loading)` |
+| See it in dark mode | `h.set_appearance(Appearance::Dark)` |
 
 ## Build settings
 
