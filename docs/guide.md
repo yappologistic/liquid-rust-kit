@@ -378,6 +378,62 @@ Rows are built while the list scrolls, after the view function has returned. Tha
 closure gets the state again. Clone other things that it needs into it, such as
 `let theme = cx.theme.clone();`.
 
+## Dragging to other views
+
+A view that is `.draggable(value)` can be dragged to any view of the window with `.on_drop` for
+the same type of value. A type of your own keeps songs from landing where only albums belong:
+
+```rust
+use std::collections::HashSet;
+use liquid_rust::*;
+#[derive(Clone, PartialEq)]
+enum Place { Library, Playlist(u32) }
+
+#[derive(Clone)]
+struct Songs(Vec<u64>);
+
+struct App { songs: Vec<(u64, String)>, selected: HashSet<u64>, place: Place }
+
+impl App {
+    fn add(&mut self, playlist: u32, songs: Songs) { /* .. */ }
+}
+
+fn view(app: &App, _: &ViewCx) -> El<App> {
+    let songs = lazy_list(app.songs.len(), |app: &App, i| {
+        let (id, title) = app.songs[i].clone();
+        list_row(title).draggable_with(
+            // Whoever drags one of the selected songs means all of them.
+            move |app: &App| match app.selected.contains(&id) {
+                true => Songs(app.selected.iter().copied().collect()),
+                false => Songs(vec![id]),
+            },
+            |_, songs| text(format!("{} songs", songs.0.len())).el(),
+        )
+    })
+    .selection_by_key(|app: &App, i| app.songs[i].0, bind!(app.selected));
+
+    let places = [sidebar_item(Place::Library, "Library"), sidebar_item(Place::Playlist(1), "Morning")];
+    let places = sidebar([sidebar_section("", places)], bind!(app.place)).on_drop_if(
+        |_: &App, place, _: &Songs| *place != Place::Library,
+        |app, place, songs, _| {
+            if let Place::Playlist(id) = place {
+                app.add(id, songs);
+            }
+        },
+    );
+    split_view(places, songs).el()
+}
+```
+
+The place under the pointer lights up if it takes what is dragged, and lists scroll while the
+pointer is near their edge. Escape gives up. A finger has to rest on the view for a moment first,
+so that it can still scroll, and gets the context menu if it does not move after that. In a list
+with `.on_reorder`, rows change places inside it and go to other views once they leave it.
+
+Dragging needs a steady hand and a pointer. Always offer another way as well, such as a
+`.context_menu` with "Add to playlist": it opens with a right click, the keyboard and screen
+readers.
+
 ## Other languages
 
 Components bring few words of their own, such as "Back" and "Copy". `BUILT_IN_WORDS` lists

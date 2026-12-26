@@ -5,6 +5,7 @@ pub mod button;
 pub mod color_picker;
 pub mod date_picker;
 pub mod dialog;
+pub(crate) mod drag;
 mod editing;
 pub mod list;
 pub mod list_detail;

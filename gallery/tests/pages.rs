@@ -102,7 +102,7 @@ fn pages_are_mirrored_in_right_to_left() {
 #[test]
 fn what_opens_is_mirrored_in_right_to_left() {
     for (size, w, h) in [("wide", 1120.0, 760.0), ("narrow", 390.0, 800.0)] {
-        for kind in ["Long list", "Table", "Tree"] {
+        for kind in ["Long list", "Table", "Tree", "Board"] {
             let mut p = Pair::new(Page::Lists, w, h);
             p.both(|h| {
                 h.click_label(kind);
@@ -179,4 +179,30 @@ fn the_direction_can_be_switched() {
     assert_eq!(h.get("Sidebar").rect.x, 1120.0 - left.right());
     turn(&mut h);
     assert_eq!(h.get("Sidebar").rect, left);
+}
+
+#[test]
+fn a_card_is_dragged_across_the_board() {
+    for (size, w, h) in [("wide", 1120.0, 760.0), ("narrow", 390.0, 800.0)] {
+        for dark in [false, true] {
+            let mut h = open(Page::Lists, w, h).scale(2.0);
+            if dark {
+                h = h.dark();
+            }
+            h.click_label("Board");
+            h.settle();
+            let (from, to) = (h.get("Concert").rect.center(), h.get("Night train").rect.center());
+            h.move_to(from);
+            h.press();
+            for i in 1..=10 {
+                h.move_to(from.lerp(to + pt(-20.0, 230.0), i as f32 / 10.0));
+                h.run(1.0 / 60.0);
+            }
+            h.run(0.2);
+            h.screenshot(&format!("gallery-board-{size}-{}", if dark { "dark" } else { "light" }));
+            h.release();
+            h.settle();
+            assert!((h.get("Concert").rect.x - h.get("Night train").rect.x).abs() < 40.0);
+        }
+    }
 }

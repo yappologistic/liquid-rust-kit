@@ -112,9 +112,14 @@ pub(crate) struct Core {
     pub framed: bool,
     /// The user holds files over the window.
     pub files_over: bool,
+    /// What the pointer carries to another place, and what would take it.
+    pub dragged: Option<Id>,
+    pub drop_target: Option<Id>,
     pub hover: Vec<Id>,
     pub capture: Option<Id>,
     pub capture_locked: bool,
+    /// What was pressed only waits for the release, so a drag may take over.
+    pub soft_press: bool,
     /// The button whose release ends the capture.
     pub capture_button: crate::PointerButton,
     pub focus: Option<Id>,
@@ -184,6 +189,9 @@ impl Core {
             hover: Vec::new(),
             capture: None,
             capture_locked: false,
+            soft_press: false,
+            dragged: None,
+            drop_target: None,
             capture_button: Default::default(),
             focus: None,
             focus_visible: false,

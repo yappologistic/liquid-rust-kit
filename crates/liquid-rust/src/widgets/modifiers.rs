@@ -179,6 +179,9 @@ impl Decor {
         self.glass = Some(g);
         self
     }
+    pub(crate) fn radius(&self) -> Corners {
+        self.radius
+    }
     /// Cuts off children outside the shape.
     pub fn clip(mut self) -> Self {
         self.clip = true;
@@ -259,6 +262,7 @@ impl<S: 'static> Widget<S> for Tap<S> {
             Event::PointerDown(p) if p.button == PointerButton::Primary && p.clicks % self.clicks == 0 => {
                 st.0 = true;
                 cx.capture_pointer();
+                cx.core.soft_press = true;
                 cx.stop();
             }
             Event::PointerUp(p) => {

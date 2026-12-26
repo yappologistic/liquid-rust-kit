@@ -1,6 +1,7 @@
 //! Shows every component of the toolkit, and how to build a larger app with it: each
 //! page has its own file with its own state.
 
+mod board;
 mod controls;
 mod glass;
 mod indicators;
@@ -77,6 +78,7 @@ pub struct Gallery {
     text: text::State,
     overlays: overlays::State,
     lists: lists::State,
+    board: board::State,
     pickers: pickers::State,
     indicators: indicators::State,
     styles: styles::State,
@@ -94,6 +96,7 @@ impl Default for Gallery {
             text: Default::default(),
             overlays: Default::default(),
             lists: Default::default(),
+            board: Default::default(),
             pickers: Default::default(),
             indicators: Default::default(),
             styles: Default::default(),

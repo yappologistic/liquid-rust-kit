@@ -1,6 +1,8 @@
 //! Runs one window's interface: rebuilds, lays out, paints and routes input. It knows
 //! nothing about the operating system, which is what makes headless tests possible.
 
+mod drag;
+
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -83,6 +85,8 @@ pub(crate) struct Ui<S: 'static> {
     last_click: Option<(f64, Point, PointerButton, u32)>,
     touch: Option<TouchState>,
     gesture: Option<Gesture>,
+    offer: Option<drag::Offer>,
+    drag: Option<drag::Drag>,
     /// Alt is held and nothing else has been pressed since.
     alt_tap: bool,
     theme: Rc<Theme>,
@@ -108,6 +112,8 @@ impl<S: 'static> Ui<S> {
             last_click: None,
             touch: None,
             gesture: None,
+            offer: None,
+            drag: None,
             alt_tap: false,
             theme: Rc::new(Theme::light()),
             old_look: None,
@@ -173,6 +179,7 @@ impl<S: 'static> Ui<S> {
         self.core.relayout |= std::mem::take(&mut self.core.layout_moves);
         self.run_timers(app);
         self.long_press(app);
+        self.scroll_near_edges(app);
         // Reacting to the new layout can ask for another pass, for example when
         // something slides under the pointer. A few passes are plenty; anything
         // left over is picked up by the next frame.
@@ -192,6 +199,7 @@ impl<S: 'static> Ui<S> {
             let r = n.to_window(r.translate(n.origin));
             self.send(app, id, &Event::ScrollIntoView(r), true);
         }
+        self.carry(app);
         self.paint();
         // Scrolling moves content under the pointer without a new layout.
         if self.pointer.is_some() {
@@ -544,6 +552,7 @@ impl<S: 'static> Ui<S> {
                 scene.pop_transform();
             }
         }
+        self.paint_drag();
         self.core.rings.retain(|r| r.2);
         self.core.thrown = 0.0;
         if removed {
@@ -704,7 +713,7 @@ impl<S: 'static> Ui<S> {
                 self.pointer_moved(app);
             }
             Input::PointerLeft => {
-                if self.core.capture.is_none() {
+                if self.core.capture.is_none() && !self.carries() {
                     self.pointer = None;
                     self.update_hover(app);
                 }
@@ -739,6 +748,7 @@ impl<S: 'static> Ui<S> {
                 if !a {
                     self.alt_tap = false;
                     self.cancel_press(app);
+                    self.let_go(app, false);
                 }
             }
             Input::Maximized(m) => {
@@ -793,6 +803,10 @@ impl<S: 'static> Ui<S> {
     }
 
     fn pointer_moved(&mut self, app: &mut S) {
+        if self.carries() {
+            self.core.frame = true;
+            return self.carry(app);
+        }
         self.update_hover(app);
         let e = Event::PointerMove(self.pointer_event(PointerButton::Primary, 0));
         if let Some(c) = self.core.capture {
@@ -800,10 +814,12 @@ impl<S: 'static> Ui<S> {
         } else if let Some(at) = self.pointer.and_then(|p| self.hits(p).into_iter().next()) {
             self.dispatch(app, &at, &e, true);
         }
+        self.pull(app);
     }
 
     fn update_hover(&mut self, app: &mut S) {
         let hit = match self.pointer {
+            _ if self.carries() => None,
             Some(p) if !(self.pointer_is_touch && self.touch.is_none()) => self.hits(p).into_iter().next(),
             _ => None,
         };
@@ -825,7 +841,7 @@ impl<S: 'static> Ui<S> {
         if let Some(c) = self.core.capture {
             cursor = self.find(c).and_then(|e| e.w.cursor());
         }
-        self.core.cursor = cursor.unwrap_or_default();
+        self.core.cursor = if self.carries() { Cursor::Grabbing } else { cursor.unwrap_or_default() };
         if ids != self.core.hover {
             let old = std::mem::replace(&mut self.core.hover, ids.clone());
             for id in old.iter().filter(|i| !ids.contains(i)) {
@@ -840,7 +856,15 @@ impl<S: 'static> Ui<S> {
 
     fn pointer_button(&mut self, app: &mut S, button: PointerButton, pressed: bool) {
         let Some(p) = self.pointer else { return };
+        if self.carries() {
+            if button == PointerButton::Primary {
+                // A second press means that the release never came.
+                self.let_go(app, !pressed);
+            }
+            return;
+        }
         if !pressed {
+            self.offer = None;
             let clicks = self.last_click.map_or(1, |c| c.3);
             let e = Event::PointerUp(self.pointer_event(button, clicks));
             match self.core.capture {
@@ -880,8 +904,12 @@ impl<S: 'static> Ui<S> {
         }
         self.core.focus_visible = false;
         self.core.frame = true;
+        self.core.soft_press = false;
         let e = Event::PointerDown(self.pointer_event(button, clicks));
         let handled = hit.is_some_and(|at| self.dispatch(app, &at, &e, true));
+        if button == PointerButton::Primary {
+            self.offer_drag(p);
+        }
         let background = !handled && button == PointerButton::Primary;
         if background && self.core.focus.is_some() && self.modal().is_none() {
             self.core.set_focus(None, false);
@@ -938,6 +966,7 @@ impl<S: 'static> Ui<S> {
     }
 
     fn cancel_press(&mut self, app: &mut S) {
+        self.offer = None;
         if let Some(c) = self.core.capture.take() {
             self.send(app, c, &Event::PointerCancel, false);
         }
@@ -1015,6 +1044,19 @@ impl<S: 'static> Ui<S> {
         let now = self.core.now;
         self.pointer = Some(pos);
         self.pointer_is_touch = true;
+        if self.carries() {
+            match phase {
+                TouchPhase::Down => {}
+                TouchPhase::Move => self.pointer_moved(app),
+                TouchPhase::Up | TouchPhase::Cancel => {
+                    self.touch = None;
+                    self.let_go(app, phase == TouchPhase::Up);
+                    self.pointer = None;
+                    self.update_hover(app);
+                }
+            }
+            return;
+        }
         let wheel = |delta, phase, mods| WheelEvent { pos, delta, precise: true, phase, mods };
         match phase {
             TouchPhase::Down => {
@@ -1045,7 +1087,7 @@ impl<S: 'static> Ui<S> {
                     // The pressed widget sees every movement first and may claim it, even
                     // if the finger went far at once.
                     self.pointer_moved(app);
-                    if !far || held || self.core.capture_locked {
+                    if !far || held || self.core.capture_locked || self.carries() {
                         return;
                     }
                     self.cancel_press(app);
@@ -1083,6 +1125,9 @@ impl<S: 'static> Ui<S> {
         if self.touch.as_mut().and_then(|t| t.hold_at.take_if(|at| *at <= now)).is_none() || self.core.capture_locked {
             return;
         }
+        if self.pick_up(app) {
+            return;
+        }
         self.catch_up(app);
         let Some(at) = self.pointer.and_then(|p| self.hits(p).into_iter().next()) else { return };
         let press = self.core.capture.take();
@@ -1107,6 +1152,9 @@ impl<S: 'static> Ui<S> {
     }
 
     fn key(&mut self, app: &mut S, e: KeyEvent, pressed: bool) {
+        if pressed && self.carries() && e.is(NamedKey::Escape) {
+            return self.let_go(app, false);
+        }
         let alt = e.is(NamedKey::Alt);
         if pressed {
             self.alt_tap = alt;
