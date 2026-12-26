@@ -619,7 +619,8 @@ impl Cx<'_> {
         self.core.frame = true;
     }
     /// Runs `work` on another thread, then `done` with its result on this one. What `work`
-    /// needs from the app has to be copied into it.
+    /// needs from the app has to be copied into it. Each call starts a thread, so do thousands
+    /// of small things in one, which can report each by itself through a [`Cx::proxy`].
     ///
     /// ```
     /// # use liquid_rust::*;
