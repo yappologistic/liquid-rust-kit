@@ -834,6 +834,26 @@ fn typing_in_a_long_text_is_fast() {
 }
 
 #[test]
+fn styles_and_marks_in_a_long_text_are_cheap() {
+    let mut h =
+        Harness::with_size(with(&"# Heading\nSome words to find\n\n".repeat(2000)), 600.0, 400.0, |s: &S, cx| {
+            let style = cx.theme.type_.title.clone();
+            let heading = |(i, m): (usize, &str)| TextSpan { range: i..i + m.len(), style: style.clone(), color: None };
+            let spans = s.text.match_indices("# Heading").map(heading).collect();
+            let found = s.text.match_indices("find").map(|(i, m)| i..i + m.len());
+            text_editor(bind!(s.text)).label("editor").spans(spans).highlights(found).el()
+        });
+    focus(&mut h);
+    let start = std::time::Instant::now();
+    for _ in 0..60 {
+        h.type_text("x");
+    }
+    let mean = start.elapsed().as_secs_f64() / 60.0;
+    println!("2000 headings: {:.2} ms per key", mean * 1e3);
+    assert!(mean < 0.05, "{mean}");
+}
+
+#[test]
 fn the_example_works() {
     let mut h = Harness::with_size(example::Notes::default(), 860.0, 560.0, example::view);
     h.click_label("Search notes");
