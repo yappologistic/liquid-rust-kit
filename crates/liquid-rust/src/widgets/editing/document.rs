@@ -727,6 +727,13 @@ impl Document {
         Some(self.hit(sys, pt(x, y)))
     }
 
+    /// The whole character before `at`, which must not be the start of a paragraph.
+    pub fn character_before(&mut self, sys: &mut TextSystem, at: usize) -> Range<usize> {
+        let i = self.para_of(Caret { at, upstream: true });
+        let l = self.layout(sys, i);
+        let c = Cluster::from_byte_index(l.parley(), self.to_layout(i, at).saturating_sub(1));
+        c.map_or(at, |c| self.position_in_text(i, c.text_range().start))..at
+    }
     /// What the backspace key deletes at `at`.
     pub fn before(&mut self, sys: &mut TextSystem, at: usize) -> Range<usize> {
         let i = self.para_of(Caret { at, upstream: true });
@@ -820,7 +827,7 @@ fn visible(c: char) -> char {
 
 /// Offsets between user-perceived characters, including both ends. The text is not
 /// cached, because it may be a secret.
-fn characters(sys: &mut TextSystem, text: &str) -> Vec<usize> {
+pub(crate) fn characters(sys: &mut TextSystem, text: &str) -> Vec<usize> {
     if text.is_ascii() {
         return (0..=text.len()).collect();
     }

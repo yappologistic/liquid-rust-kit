@@ -149,6 +149,8 @@ pub(crate) struct Core {
     pub commands: Vec<Command>,
     pub timers: Vec<Timer>,
     pub clipboard: Clipboard,
+    /// What the classic control keys of macOS cut and insert instead of the clipboard.
+    pub killed: String,
     pub proxy: Box<dyn Any>,
     pub settings: Settings,
     /// Height of a tab bar at the bottom of the window.
@@ -203,6 +205,7 @@ impl Core {
             commands: Vec::new(),
             timers: Vec::new(),
             clipboard,
+            killed: String::new(),
             proxy,
             settings: Settings::default(),
             system: SystemSettings::default(),

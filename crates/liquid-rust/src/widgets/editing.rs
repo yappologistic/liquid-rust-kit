@@ -19,7 +19,7 @@ use crate::{
     ScrollState, Spring, TextAlign, TextOptions, TextSpan, TextStyle, TextSystem, WheelEvent, icons, menu, menu_item,
     menu_separator, pt, rect, size,
 };
-use document::{Caret, Document, Look, Preedit, diff};
+use document::{Caret, Document, Look, Preedit, characters, diff};
 use handles::{Handles, Pull, Side, Spot};
 use history::{Edit, History, Kind};
 use runs::Run;
@@ -159,7 +159,8 @@ macro_rules! editable_builders {
             self.ed.label = t.into();
             self
         }
-        /// Refuses text beyond this many characters.
+        /// Refuses text beyond this many characters. Without this, a text field takes
+        /// 32,000, and a text editor any number.
         pub fn max_length(mut self, n: usize) -> Self {
             self.ed.max_length = Some(n);
             self
@@ -210,12 +211,20 @@ enum Motion {
     LineEnd,
     ParaStart,
     ParaEnd,
+    /// Like the start and end of the paragraph, but goes on to the next one from there.
+    ParaUp,
+    ParaDown,
     Up,
     Down,
     PageUp,
     PageDown,
     Start,
     End,
+}
+impl Motion {
+    fn is_vertical(self) -> bool {
+        matches!(self, Motion::Up | Motion::Down | Motion::PageUp | Motion::PageDown)
+    }
 }
 const ALL: Do = Do::Command(EditCommand::SelectAll);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -225,6 +234,14 @@ enum Do {
     Move(Motion, bool),
     /// Deletes the selection, or up to where the motion leads.
     Delete(Motion),
+    /// Cuts the rest of the paragraph without touching the clipboard.
+    Kill,
+    /// Inserts what was killed last.
+    Yank,
+    /// Swaps the characters around the caret.
+    Transpose,
+    /// Breaks the line behind the caret.
+    OpenLine,
 }
 
 /// What a key press means in text, by the conventions of macOS or everything else.
@@ -239,7 +256,10 @@ fn binding(k: &KeyEvent, mac: bool) -> Option<Do> {
     let foreign = if mac { ctrl } else { alt || meta };
     Some(match &k.key {
         Key::Named(n) => match n {
-            NamedKey::Backspace if !mac && alt && !ctrl && !meta => Do::Command(Undo),
+            NamedKey::Backspace if !mac && alt && !ctrl && !meta => Do::Command(if shift { Redo } else { Undo }),
+            NamedKey::Backspace if mac && ctrl && !meta => Do::Delete(Left),
+            // Goes from tab to tab.
+            NamedKey::PageUp | NamedKey::PageDown if !mac && ctrl => return None,
             _ if foreign => return None,
             NamedKey::ArrowLeft if mac && meta => Do::Move(LineStart, shift),
             NamedKey::ArrowRight if mac && meta => Do::Move(LineEnd, shift),
@@ -247,8 +267,8 @@ fn binding(k: &KeyEvent, mac: bool) -> Option<Do> {
             NamedKey::ArrowDown if mac && meta => Do::Move(End, shift),
             NamedKey::ArrowLeft => Do::Move(if word { WordLeft } else { Left }, shift),
             NamedKey::ArrowRight => Do::Move(if word { WordRight } else { Right }, shift),
-            NamedKey::ArrowUp => Do::Move(if word { ParaStart } else { Up }, shift),
-            NamedKey::ArrowDown => Do::Move(if word { ParaEnd } else { Down }, shift),
+            NamedKey::ArrowUp => Do::Move(if word { ParaUp } else { Up }, shift),
+            NamedKey::ArrowDown => Do::Move(if word { ParaDown } else { Down }, shift),
             NamedKey::Home => Do::Move(if command { Start } else { LineStart }, shift),
             NamedKey::End => Do::Move(if command { End } else { LineEnd }, shift),
             NamedKey::PageUp => Do::Move(PageUp, shift),
@@ -285,7 +305,11 @@ fn binding(k: &KeyEvent, mac: bool) -> Option<Do> {
                 "n" => Do::Move(Down, shift),
                 "h" => Do::Delete(Left),
                 "d" => Do::Delete(Right),
-                "k" => Do::Delete(ParaEnd),
+                "k" => Do::Kill,
+                "y" => Do::Yank,
+                "t" => Do::Transpose,
+                "o" => Do::OpenLine,
+                "v" => Do::Move(PageDown, shift),
                 _ => return None,
             },
             _ => return None,
@@ -361,6 +385,8 @@ pub(crate) struct EditState {
     handle_until: f64,
     /// Showing all of the text would move away from what was pressed.
     stay: bool,
+    /// Nothing happened since something was killed, so that more can be added to it.
+    killing: bool,
     /// Chosen from the menu, to be run once that has closed.
     chosen: Rc<Cell<Option<EditCommand>>>,
 }
@@ -369,6 +395,9 @@ const BLINK: f64 = 0.53;
 /// Stop blinking after this long, so that an abandoned window does not keep waking up.
 const BLINK_FOR: f64 = 20.0;
 const CARET_WIDTH: f32 = 2.0;
+/// Characters that fit into a field without a limit of its own. A single line is laid out as
+/// a whole, which would take too long for a book that was pasted by mistake.
+const LONGEST_LINE: usize = 32_000;
 /// How long a lone caret has a handle.
 const HANDLE_FOR: f64 = 4.0;
 
@@ -455,7 +484,7 @@ impl EditState {
         self.place(anchor, caret);
     }
     fn place(&mut self, anchor: usize, caret: Caret) {
-        (self.anchor, self.caret) = (anchor, caret);
+        (self.anchor, self.caret, self.killing) = (anchor, caret, false);
         if let Some(p) = self.doc.preedit().cloned() {
             self.doc.set_preedit(Some(Preedit { at: caret.at, ..p }));
         }
@@ -502,6 +531,17 @@ impl EditState {
             Motion::LineStart | Motion::LineEnd => d.line_edge(sys, c, m == Motion::LineEnd),
             Motion::ParaStart => Caret::new(para.start),
             Motion::ParaEnd => Caret { at: para.end, upstream: true },
+            Motion::ParaUp if c.at > para.start => Caret::new(para.start),
+            Motion::ParaUp => {
+                let above = d.before(sys, para.start).start;
+                Caret::new(d.whole_para(above).start)
+            }
+            Motion::ParaDown if cfg!(windows) => Caret::new(d.after(sys, para.end).end),
+            Motion::ParaDown if c.at < para.end => Caret { at: para.end, upstream: true },
+            Motion::ParaDown => {
+                let below = d.after(sys, para.end).end;
+                Caret { at: d.whole_para(below).end, upstream: true }
+            }
             Motion::Start => Caret::new(0),
             Motion::End => Caret { at: d.end(), upstream: true },
             Motion::Up | Motion::Down | Motion::PageUp | Motion::PageDown => {
@@ -519,6 +559,28 @@ impl EditState {
             }
         }
     }
+    /// On macOS, a selection counts as a whole: moving starts from the side it leads to, and
+    /// extending it to an edge never makes it smaller.
+    fn prepare(&mut self, sys: &mut TextSystem, m: Motion, extend: bool) {
+        use Motion::*;
+        let rtl = self.doc.is_rtl(sys, self.caret.at);
+        let back = match m {
+            Left | WordLeft | LineStart => !rtl,
+            Right | WordRight | LineEnd => rtl,
+            Up | PageUp | ParaUp | ParaStart | Start => true,
+            Down | PageDown | ParaDown | ParaEnd | End => false,
+        };
+        let edge = matches!(m, LineStart | LineEnd | ParaUp | ParaDown | ParaStart | ParaEnd | Start | End);
+        if edge || !extend {
+            let (sel, goal) = (self.selection(), self.goal_x);
+            let (anchor, caret) = if back { (sel.end, sel.start) } else { (sel.start, sel.end) };
+            self.place(
+                anchor,
+                Caret { at: caret, upstream: if caret == self.caret.at { self.caret.upstream } else { !back } },
+            );
+            self.goal_x = goal;
+        }
+    }
     fn go(&mut self, sys: &mut TextSystem, m: Motion, extend: bool, now: f64) {
         let sel = self.selection();
         if !extend && !sel.is_empty() && matches!(m, Motion::Left | Motion::Right) {
@@ -528,10 +590,13 @@ impl EditState {
             self.move_to(Caret::new(if to_end { sel.end } else { sel.start }), false, now);
             return;
         }
+        if cfg!(target_os = "macos") && !sel.is_empty() {
+            self.prepare(sys, m, extend);
+        }
         let to = self.target(sys, m);
         let goal = self.goal_x;
         self.move_to(to, extend, now);
-        if matches!(m, Motion::Up | Motion::Down | Motion::PageUp | Motion::PageDown) {
+        if m.is_vertical() {
             self.goal_x = goal;
         }
     }
@@ -553,15 +618,14 @@ impl EditState {
         true
     }
     /// Replaces the selection with text the user typed, pasted or dictated.
-    fn insert<S>(&mut self, o: &Editable<S>, new: &str, kind: Kind, now: f64) -> bool {
+    fn insert<S: 'static>(&mut self, cx: &EventCx<S>, o: &Editable<S>, new: &str, kind: Kind) -> bool {
+        let now = cx.now();
         let new = clean(new, o.multiline);
         let sel = self.selection();
         let mut new = new.as_str();
-        if let Some(max) = o.max_length {
+        if let Some(max) = o.max_length.or((!o.multiline).then_some(LONGEST_LINE)) {
             let used = self.doc.text().chars().count() - self.doc.text()[sel.clone()].chars().count();
-            if let Some((end, _)) = new.char_indices().nth(max.saturating_sub(used)) {
-                new = &new[..end];
-            }
+            new = &new[..cut(&mut cx.text_system().borrow_mut(), new, max.saturating_sub(used))];
         }
         if new.is_empty() && kind == Kind::Typing {
             return false;
@@ -594,6 +658,31 @@ impl EditState {
             }
         };
         self.replace(r, "", kind, now)
+    }
+    /// Deletes up to the end of the paragraph, or the line break if that is all there is, and
+    /// returns what that was.
+    fn kill(&mut self, sys: &mut TextSystem, now: f64) -> String {
+        let r = self.caret.at..self.target(sys, Motion::ParaEnd).at;
+        let r = if self.selection().is_empty() { r } else { self.selection() };
+        let r = if r.is_empty() { self.doc.after(sys, r.start) } else { r };
+        let killed = self.doc.text()[r.clone()].to_owned();
+        self.replace(r, "", Kind::Single, now);
+        killed
+    }
+    /// Swaps the characters before and after the caret, or the last two of a paragraph.
+    fn transpose(&mut self, sys: &mut TextSystem, now: f64) -> bool {
+        let (at, para) = (self.caret.at, self.doc.whole_para(self.caret.at));
+        if at == para.start || !self.selection().is_empty() {
+            return false;
+        }
+        let b = if at < para.end { self.doc.after(sys, at) } else { self.doc.character_before(sys, at) };
+        if b.start == para.start {
+            return false;
+        }
+        let a = self.doc.character_before(sys, b.start);
+        let text = self.doc.text();
+        let new = format!("{}{}", &text[b.clone()], &text[a.clone()]);
+        self.replace(a.start..b.end, &new, Kind::Single, now)
     }
     /// Indents or outdents all paragraphs the selection touches.
     fn shift_lines(&mut self, indent: &str, out: bool, now: f64) -> bool {
@@ -698,7 +787,7 @@ impl EditState {
             EditCommand::Copy => false,
             EditCommand::Cut => self.replace(sel, "", Kind::Single, now),
             EditCommand::Paste => match cx.cx().clipboard() {
-                Some(t) => self.insert(o, &t, Kind::Single, now),
+                Some(t) => self.insert(cx, o, &t, Kind::Single),
                 None => false,
             },
             EditCommand::SelectAll => {
@@ -876,7 +965,7 @@ impl EditState {
                     self.doc.set_preedit(None);
                     // The input method must not go on with it elsewhere.
                     cx.core.ime_restart = true;
-                    let changed = self.insert(o, &p.text, Kind::Single, now);
+                    let changed = self.insert(cx, o, &p.text, Kind::Single);
                     self.finish(cx, o, changed);
                 }
                 self.focused = false;
@@ -894,11 +983,11 @@ impl EditState {
             }
             Event::SetValue(v) if o.is_editable() => {
                 self.place(0, Caret::new(self.doc.end()));
-                let changed = self.insert(o, v, Kind::Single, now);
+                let changed = self.insert(cx, o, v, Kind::Single);
                 self.finish(cx, o, changed);
             }
             Event::ReplaceSelection(v) if o.is_editable() => {
-                let changed = self.insert(o, v, Kind::Single, now);
+                let changed = self.insert(cx, o, v, Kind::Single);
                 self.finish(cx, o, changed);
             }
             Event::SelectText(s) => {
@@ -930,7 +1019,7 @@ impl EditState {
         let hit = self.doc.hit(&mut cx.text_system().borrow_mut(), p.pos - self.origin);
         self.move_to(hit, false, cx.now());
         self.focus(cx);
-        let changed = self.insert(o, &t, Kind::Single, cx.now());
+        let changed = self.insert(cx, o, &t, Kind::Single);
         self.finish(cx, o, changed);
     }
 
@@ -1166,7 +1255,7 @@ impl EditState {
                 let line = &self.doc.text()[line.start..self.selection().start];
                 let lead = line.len() - line.trim_start_matches([' ', '\t']).len();
                 let new = format!("\n{}", if o.indent.is_some() { &line[..lead] } else { "" });
-                let changed = self.insert(o, &new, Kind::Typing, now);
+                let changed = self.insert(cx, o, &new, Kind::Typing);
                 self.finish(cx, o, changed);
             } else if let Some(a) = o.on_submit.as_ref().filter(|_| !o.multiline && bare) {
                 cx.stop();
@@ -1188,7 +1277,7 @@ impl EditState {
                 let changed = if lines || mods.shift {
                     self.shift_lines(indent, mods.shift, now)
                 } else {
-                    self.insert(o, indent, Kind::Typing, now)
+                    self.insert(cx, o, indent, Kind::Typing)
                 };
                 self.finish(cx, o, changed);
             }
@@ -1207,7 +1296,7 @@ impl EditState {
             Some(Do::Move(m, extend)) => {
                 self.go(&mut cx.text_system().borrow_mut(), m, extend, now);
                 // Lists of suggestions around a field are driven by the arrow keys.
-                if o.multiline || !matches!(m, Motion::Up | Motion::Down | Motion::PageUp | Motion::PageDown) {
+                if o.multiline || !m.is_vertical() {
                     cx.stop();
                 }
                 if extend {
@@ -1221,11 +1310,43 @@ impl EditState {
                 let changed = self.delete(&mut cx.text_system().borrow_mut(), m, now);
                 self.finish(cx, o, changed);
             }
-            Some(Do::Delete(_)) => {}
+            Some(Do::Kill) if edit => {
+                cx.stop();
+                let more = self.killing;
+                let killed = self.kill(&mut cx.text_system().borrow_mut(), now);
+                let changed = !killed.is_empty();
+                if changed && !o.secure {
+                    if !more {
+                        cx.core.killed.clear();
+                    }
+                    cx.core.killed.push_str(&killed);
+                }
+                self.finish(cx, o, changed);
+                self.killing = more || changed;
+            }
+            Some(Do::Yank) if edit => {
+                cx.stop();
+                let killed = cx.core.killed.clone();
+                let changed = !killed.is_empty() && self.insert(cx, o, &killed, Kind::Single);
+                self.finish(cx, o, changed);
+            }
+            Some(Do::Transpose) if edit => {
+                cx.stop();
+                let changed = !o.secure && self.transpose(&mut cx.text_system().borrow_mut(), now);
+                self.finish(cx, o, changed);
+            }
+            Some(Do::OpenLine) if edit && o.multiline => {
+                cx.stop();
+                let changed = self.insert(cx, o, "\n", Kind::Single);
+                let at = self.caret.at - changed as usize;
+                self.place(at, Caret::new(at));
+                self.finish(cx, o, changed);
+            }
+            Some(_) => {}
             None => {
                 if let Some(t) = typed(k, mac).filter(|_| edit) {
                     cx.stop();
-                    let changed = self.insert(o, t, Kind::Typing, now);
+                    let changed = self.insert(cx, o, t, Kind::Typing);
                     self.finish(cx, o, changed);
                 }
             }
@@ -1254,7 +1375,7 @@ impl EditState {
             }
             ImeEvent::Commit(t) => {
                 self.doc.set_preedit(None);
-                self.insert(o, t, Kind::Typing, now)
+                self.insert(cx, o, t, Kind::Typing)
             }
         };
         cx.request_layout();
@@ -1651,6 +1772,18 @@ impl EditState {
     }
 }
 
+/// How much of a text fits into so many characters without taking apart what looks like a
+/// single one, such as a flag.
+fn cut(sys: &mut TextSystem, t: &str, max: usize) -> usize {
+    let Some((end, _)) = t.char_indices().nth(max) else { return t.len() };
+    // Only what is near the end matters.
+    let nearby = |mut i: std::str::CharIndices, n| i.nth(n).map(|(i, _)| i);
+    let from = t[..end].char_indices().nth_back(63).map_or(0, |(i, _)| i);
+    let to = nearby(t[end..].char_indices(), 64).map_or(t.len(), |i| end + i);
+    let stops = characters(sys, &t[from..to]);
+    from + stops[stops.partition_point(|s| from + s <= end) - 1]
+}
+
 /// Prepares text from outside for insertion.
 fn clean(t: &str, multiline: bool) -> String {
     if multiline {
@@ -1746,6 +1879,8 @@ mod tests {
         assert_eq!(ch(false, "y", "C"), Some(Do::Command(Redo)));
         assert_eq!(ch(false, "Z", "CS"), Some(Do::Command(Redo)));
         assert_eq!(ch(false, "e", "C"), None);
+        assert_eq!(on(false, Backspace, "AS"), Some(Do::Command(Redo)));
+        assert_eq!(on(false, NamedKey::PageDown, "C"), None, "goes to the next tab");
 
         assert_eq!(on(true, ArrowRight, "A"), Some(Do::Move(WordRight, false)));
         assert_eq!(on(true, ArrowRight, "MS"), Some(Do::Move(LineEnd, true)));
@@ -1755,7 +1890,86 @@ mod tests {
         assert_eq!(on(true, Backspace, "A"), Some(Do::Delete(WordLeft)));
         assert_eq!(ch(true, "Z", "MS"), Some(Do::Command(Redo)));
         assert_eq!(ch(true, "e", "C"), Some(Do::Move(ParaEnd, false)));
+        assert_eq!(on(true, Backspace, "C"), Some(Do::Delete(Left)));
+        assert_eq!((ch(true, "k", "C"), ch(true, "y", "C")), (Some(Do::Kill), Some(Do::Yank)));
         assert_eq!(ch(true, "c", "C"), None);
+    }
+
+    fn state(text: &str, anchor: usize, caret: usize) -> (EditState, TextSystem) {
+        let (mut st, mut sys) = (EditState::default(), TextSystem::new());
+        st.wrap_at(500.0, TextStyle::new(14.0, 400.0), TextAlign::Start, LayoutDirection::LeftToRight);
+        st.replace(0..0, text, Kind::Single, 0.0);
+        st.place(anchor, Caret::new(caret));
+        st.doc.layout(&mut sys, 0);
+        (st, sys)
+    }
+
+    #[test]
+    fn paragraphs_are_passed_one_by_one() {
+        let (mut st, mut sys) = state("one\ntwo\n\nfour", 10, 10);
+        let mut stops = |m, n| {
+            let mut to = || {
+                st.go(&mut sys, m, false, 0.0);
+                st.caret.at
+            };
+            (0..n).map(|_| to()).collect::<Vec<_>>()
+        };
+        assert_eq!(stops(Motion::ParaUp, 5), [9, 8, 4, 0, 0]);
+        let down = if cfg!(windows) { [4, 8, 9, 13, 13] } else { [3, 7, 8, 13, 13] };
+        assert_eq!(stops(Motion::ParaDown, 5), down);
+    }
+
+    #[test]
+    fn selections_on_macos_only_grow_towards_edges() {
+        let after = |anchor, caret, m, extend| {
+            let (mut st, mut sys) = state("one two\nthree four\nfive", anchor, caret);
+            st.prepare(&mut sys, m, extend);
+            let to = st.target(&mut sys, m);
+            st.move_to(to, extend, 0.0);
+            (st.anchor, st.caret.at)
+        };
+        // From the middle of a line to its start, and then to its end.
+        assert_eq!(after(12, 8, Motion::LineEnd, true), (8, 18));
+        assert_eq!(after(12, 15, Motion::LineStart, true), (15, 8));
+        assert_eq!(after(8, 12, Motion::Start, true), (12, 0));
+        // The caret goes back and forth as everywhere else.
+        assert_eq!(after(8, 13, Motion::WordLeft, true), (8, 8));
+        // Without extending, motion starts from the side it goes to.
+        assert_eq!(after(4, 10, Motion::LineStart, false), (0, 0));
+        assert_eq!(after(10, 4, Motion::LineEnd, false), (18, 18));
+        assert_eq!(after(0, 10, Motion::Up, false), (0, 0));
+        assert!(after(10, 2, Motion::Down, false).1 > 18);
+    }
+
+    #[test]
+    fn killing_and_transposing() {
+        let (mut st, mut sys) = state("one two\nthree", 3, 3);
+        assert_eq!(st.kill(&mut sys, 0.0), " two");
+        assert_eq!(st.kill(&mut sys, 0.0), "\n");
+        assert_eq!(st.text(), "onethree");
+        assert!(st.transpose(&mut sys, 0.0));
+        assert_eq!((st.text(), st.caret.at), ("ontehree", 4));
+        let (mut st, mut sys) = state("a👨\u{200d}👩e\u{301}\nb", 15, 15);
+        assert!(st.transpose(&mut sys, 0.0));
+        assert_eq!(st.text(), "ae\u{301}👨\u{200d}👩\nb");
+        for (text, at) in [("ab", 0), ("a", 1), ("a\nb", 2), ("", 0)] {
+            let (mut st, mut sys) = state(text, at, at);
+            assert!(!st.transpose(&mut sys, 0.0), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn limits_do_not_cut_characters_apart() {
+        let sys = &mut TextSystem::new();
+        assert_eq!(cut(sys, "abc", 5), 3);
+        assert_eq!(cut(sys, "abc", 2), 2);
+        assert_eq!(cut(sys, "e\u{301}x", 1), 0);
+        assert_eq!(cut(sys, "e\u{301}x", 2), 3);
+        let family = "👨\u{200d}👩\u{200d}👧";
+        assert_eq!(cut(sys, &format!("a{family}"), 4), 1);
+        assert_eq!(cut(sys, &format!("a{family}b"), 6), 1 + family.len());
+        assert_eq!(cut(sys, &"ab".repeat(1000), 999), 999);
+        assert_eq!(cut(sys, "ab", 0), 0);
     }
 
     #[test]

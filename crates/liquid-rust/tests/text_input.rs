@@ -998,3 +998,43 @@ fn a_line_of_a_megabyte_can_be_edited() {
         assert!(h.state.text.starts_with('\n') && h.state.text.matches('\n').count() == 1);
     }
 }
+
+#[test]
+fn limits_count_characters_but_leave_none_in_parts() {
+    let mut h = custom("", |f| f.max_length(6));
+    focus(&mut h);
+    let family = "👨\u{200d}👩\u{200d}👧";
+    h.set_clipboard(&format!("ab{family}"));
+    h.shortcut("cmd+v");
+    assert_eq!(h.state.text, "ab", "the family has five parts");
+    h.set_clipboard(family);
+    h.shortcut("cmd+a");
+    h.shortcut("cmd+v");
+    assert_eq!(h.state.text, family);
+}
+
+#[test]
+fn a_field_does_not_take_a_whole_book() {
+    let mut h = field("");
+    focus(&mut h);
+    h.set_clipboard(&"all work and no play ".repeat(100_000));
+    let t = std::time::Instant::now();
+    h.shortcut("cmd+v");
+    h.type_text("x");
+    h.key(NamedKey::Backspace);
+    h.frame();
+    assert!(t.elapsed().as_secs_f64() < 3.0, "{:?}", t.elapsed());
+    assert!((30_000..40_000).contains(&h.state.text.len()));
+}
+
+/// The commands that work on whole paragraphs, where they have keys.
+#[test]
+fn paragraphs_by_keyboard() {
+    let mut h = editor("one\ntwo\nthree");
+    focus(&mut h);
+    let word_shift = Modifiers { shift: true, ..WORD };
+    h.key_with(NamedKey::ArrowUp, WORD);
+    h.key_with(NamedKey::ArrowDown, word_shift);
+    h.key_with(NamedKey::ArrowDown, word_shift);
+    assert_eq!(selected(&mut h), if cfg!(windows) { "one\ntwo\n" } else { "one\ntwo" });
+}
