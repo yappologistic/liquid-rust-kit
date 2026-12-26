@@ -311,3 +311,37 @@ impl Widget<S> for Shows {
         }
     }
 }
+
+#[test]
+fn escape_does_not_reach_beneath_something_modal() {
+    let mut h = harness(|_, _| {
+        column((
+            Shows(|| Overlay::new(text("lower").padding(60.0)), "lower"),
+            Shows(|| Overlay::new(text("upper").padding(30.0)).dismissable(false), "upper"),
+        ))
+        .el()
+    });
+    h.settle();
+    h.key(NamedKey::Escape);
+    assert!(h.state.log.is_empty(), "{:?}", h.state.log);
+}
+
+#[test]
+fn closing_a_panel_leaves_the_focus_that_has_moved_on() {
+    let mut h = harness(|s, _| {
+        let panel = || Overlay::new(button("In panel").el()).modal(false).placement(Placement::At(pt(200.0, 300.0)));
+        column((
+            text_field(bind!(s.text)).label("One"),
+            text_field(bind!(s.other)).label("Two"),
+            Shows(panel, "panel").el().disabled(!s.off),
+        ))
+        .el()
+    });
+    h.click_label("One");
+    change(&mut h, |s| s.off = true);
+    assert_eq!(h.focused().unwrap().label, "In panel");
+    h.click_label("Two");
+    assert_eq!(h.focused().unwrap().label, "Two");
+    change(&mut h, |s| s.off = false);
+    assert_eq!(h.focused().unwrap().label, "Two");
+}

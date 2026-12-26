@@ -355,7 +355,9 @@ impl<S: 'static> Ui<S> {
                 if thrown > 0.0 && way > 0.0 {
                     o.presence.set_velocity(-thrown / way);
                 }
-                if let Some(f) = o.restore_focus.take() {
+                // Unless the user or the app has moved it to something that stays.
+                let stays = self.core.focus.is_some_and(|f| self.trees().any(|t| t.reaches(f)));
+                if let Some(f) = o.restore_focus.take().filter(|_| !stays) {
                     self.core.set_focus(Some(f), self.core.focus_visible);
                 }
             }
@@ -1075,7 +1077,8 @@ impl<S: 'static> Ui<S> {
             return;
         }
         if e.is(NamedKey::Escape) {
-            let top = self.overlays.iter().rev().find(|o| !o.leaving && o.spec.dismissable);
+            let within = &self.overlays[self.modal().unwrap_or(0)..];
+            let top = within.iter().rev().find(|o| !o.leaving && o.spec.dismissable);
             if let Some((owner, key)) = top.map(|o| (o.owner, o.spec.key)) {
                 self.send(app, owner, &Event::OverlayDismissed(key), false);
                 return;
