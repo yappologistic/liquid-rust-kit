@@ -696,3 +696,19 @@ fn the_chevron_of_a_disclosure_stands_where_the_content_begins() {
     let first = (0..p.width).find(|x| rows.clone().any(|y| dark(*x, y))).expect("a chevron") as f32 / K;
     assert!((first - content.x).abs() <= 0.75, "{first} instead of {}", content.x);
 }
+
+#[test]
+fn the_focus_ring_stays_on_the_glass_of_a_toolbar_group() {
+    let mut h = harness(|_, _| {
+        let group = toolbar_group((toolbar_button(icons::PLUS, "Add"), toolbar_button(icons::TRASH, "Delete")));
+        on_white(toolbar("Rows").trailing(group))
+    });
+    for _ in 0..2 {
+        h.key(NamedKey::Tab);
+        h.settle();
+        let drawn = h.drawn();
+        let glass = drawn.iter().find(|d| d.kind == "glass").unwrap().rect;
+        let ring = drawn.iter().rfind(|d| d.kind == "stroke" && d.alpha > 0.1).unwrap().rect;
+        assert!(glass.contains_rect(&ring), "{ring:?} passes {glass:?}");
+    }
+}

@@ -275,7 +275,7 @@ impl<S: 'static> Widget<S> for Group {
         for (e, hidden) in items.into_iter().chain([more]).zip(&st.hidden) {
             // Until the layout decides. Shortcuts work either way.
             hidden.set(false);
-            let e = wrap(e, EnvMod(Rc::new(|e| e.on_glass = true)));
+            let e = wrap(e, EnvMod(Rc::new(|e| (e.on_glass, e.grouped) = (true, true))));
             cx.children.push(El::with_children(Cover(hidden.clone()), vec![e]));
         }
     }

@@ -770,7 +770,7 @@ impl<S: 'static> Panel<S> {
 pub(crate) fn on_new_surface(env: &mut Env) {
     env.foreground = None;
     env.font = None;
-    env.on_glass = true;
+    (env.on_glass, env.grouped) = (true, false);
     env.safe_area = Insets::ZERO;
     (env.explained, env.sheet, env.grid) = (false, false, false);
     env.area = None;

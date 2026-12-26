@@ -432,6 +432,8 @@ pub struct Env {
     pub disabled: bool,
     /// Set inside glass containers. Controls use this to avoid stacking glass on glass.
     pub on_glass: bool,
+    /// Beside others on the same small piece of glass.
+    pub(crate) grouped: bool,
     /// Space at the edges that floating bars cover. Content may extend beneath them but
     /// should not come to rest there. See [`safe_area`](crate::safe_area()).
     pub safe_area: Insets,
@@ -464,6 +466,7 @@ impl Env {
             size: ControlSize::Regular,
             disabled: false,
             on_glass: false,
+            grouped: false,
             safe_area: Insets::ZERO,
             direction: LayoutDirection::LeftToRight,
             pickers: None,

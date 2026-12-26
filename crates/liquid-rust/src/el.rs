@@ -704,6 +704,7 @@ pub(crate) fn same_env(a: &Env, b: &Env) -> bool {
         && a.size == b.size
         && a.disabled == b.disabled
         && a.on_glass == b.on_glass
+        && a.grouped == b.grouped
         && a.safe_area == b.safe_area
         && a.direction == b.direction
         && a.row == b.row
@@ -1086,7 +1087,9 @@ impl<S: 'static> PaintCx<'_, S> {
         let t = self.core.ring(self.node.id, on, self.reduces_motion());
         if t > 0.0 {
             let c = self.node.env.ring();
-            let away = 4.0 + if self.reduces_motion() { 0.0 } else { 5.0 * (1.0 - t) };
+            // Where there is glass all around, the ring stays on it.
+            let away = if self.node.env.grouped { 0.0 } else { 4.0 };
+            let away = away + if self.reduces_motion() { 0.0 } else { 5.0 * (1.0 - t) };
             stroke_ring(self.scene, &self.node.env.theme, r.expand(away), radius + away, 2.5, c.fade(t));
         }
     }
