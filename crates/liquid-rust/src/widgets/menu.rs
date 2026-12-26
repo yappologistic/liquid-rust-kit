@@ -488,6 +488,7 @@ impl<S: 'static> Widget<S> for Panel<S> {
         let valid = |i: &usize| self.menu.items.get(*i).is_some_and(MenuItem::enabled);
         st.link.active.set(st.link.active.get().filter(valid));
         st.link.open.set(st.link.open.get().filter(valid));
+        st.over = st.over.filter(|i| *i < self.menu.items.len());
         let checks = self.menu.items.iter().any(|i| i.mark.is_some());
         let icons = self.menu.items.iter().any(|i| i.icon.is_some());
         for index in 0..self.menu.items.len() {
