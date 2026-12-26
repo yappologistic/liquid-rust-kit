@@ -51,3 +51,15 @@ fn a_narrow_window_has_a_button_for_the_sidebar() {
     h.screenshot("gallery-drawer");
     assert!(h.exists("Appearance"));
 }
+
+#[test]
+fn the_accent_colour_can_be_chosen_by_keyboard() {
+    let mut h = open(Page::Settings, 1120.0, 760.0);
+    let pink = |h: &Harness<Gallery>| h.focused().is_some_and(|f| f.label == "Pink");
+    for _ in 0..20 {
+        if !pink(&h) {
+            h.key(NamedKey::Tab);
+        }
+    }
+    assert!(pink(&h));
+}
