@@ -2,7 +2,7 @@ struct Globals {
     size: vec2f,
     atlas: vec2f,
     scale: f32,
-    pad0: f32,
+    base: f32, // first level of the pyramid
     pyramid: vec2f,
 }
 @group(0) @binding(0) var<uniform> g: Globals;

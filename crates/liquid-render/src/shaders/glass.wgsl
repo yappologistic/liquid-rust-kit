@@ -7,6 +7,7 @@ struct Glass {
     d: vec4f, // glow x, y, radius, intensity
     e: vec4u, // first shape, shape count, mode, edge
     f: vec4f, // edge blur rectangle
+    plain: vec4f, // the colour behind it, if there is only one and the lod is negative
 }
 struct Shape {
     c: vec4f, // centre, half size
@@ -40,7 +41,7 @@ struct V {
 fn tap(p: vec2f, l: f32) -> vec4f {
     // Stay half a texel of this level inside the window.
     let m = exp2(l) * 0.5;
-    return textureSampleLevel(back, samp, clamp(p, vec2f(m), g.size - m) / g.pyramid, l);
+    return textureSampleLevel(back, samp, clamp(p, vec2f(m), g.size - m) / g.pyramid, l - g.base);
 }
 // B-spline sampling hides the texel grid of the small blur levels.
 fn cubic(p: vec2f, l: f32) -> vec4f {
@@ -61,7 +62,10 @@ fn cubic(p: vec2f, l: f32) -> vec4f {
     return (tap(a, l) * g0.x + tap(vec2f(b.x, a.y), l) * g1.x) * g0.y
         + (tap(vec2f(a.x, b.y), l) * g0.x + tap(b, l) * g1.x) * g1.y;
 }
-fn blurred(p: vec2f, lod: f32) -> vec4f {
+fn blurred(p: vec2f, lod: f32, plain: vec4f) -> vec4f {
+    if lod < 0.0 {
+        return plain;
+    }
     if lod < 0.05 {
         return tap(p, 0.0);
     }
@@ -109,7 +113,7 @@ fn luma(c: vec3f) -> f32 {
         }
         t = clamp(t, 0.0, 1.0);
         let e = t * t * (3.0 - 2.0 * t);
-        let c = blurred(in.p, G.a.x * sqrt(e));
+        let c = blurred(in.p, G.a.x * sqrt(e), G.plain);
         let a = smoothstep(0.0, 0.25, t) * clip * G.c.w;
         let tinted = mix(c, vec4f(G.tint.rgb, 1.0), G.tint.a * e);
         return tinted * a;
@@ -141,11 +145,11 @@ fn luma(c: vec3f) -> f32 {
         let shift = tan(bend) * (h * 0.6 + 0.4) * G.a.z * min(glen, 1.0);
 
         let at = in.p - n * shift;
-        var c = blurred(at, G.a.x);
-        if G.a.w > 0.0 && shift > 0.5 {
+        var c = blurred(at, G.a.x, G.plain);
+        if G.a.w > 0.0 && shift > 0.5 && G.a.x >= 0.0 {
             let o = n * shift * G.a.w * 0.22;
-            c.r = blurred(at - o, G.a.x).r;
-            c.b = blurred(at + o, G.a.x).b;
+            c.r = blurred(at - o, G.a.x, G.plain).r;
+            c.b = blurred(at + o, G.a.x, G.plain).b;
         }
         // Colours come alive behind glass.
         let l = luma(c.rgb);

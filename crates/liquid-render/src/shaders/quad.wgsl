@@ -35,9 +35,11 @@ struct V {
 @vertex fn vs(@builtin(vertex_index) i: u32, in: In) -> V {
     let c = corner(i);
     var o: V;
-    o.p = in.bounds.xy + in.bounds.zw * c;
+    let p = in.bounds.xy + in.bounds.zw * c;
+    // What is clipped away need not reach the fragment shader.
+    o.p = clamp(p, in.clip.xy, in.clip.zw);
     o.pos = to_clip(o.p);
-    o.uv = in.uv.xy + in.uv.zw * c;
+    o.uv = in.uv.xy + in.uv.zw * select((o.p - in.bounds.xy) / in.bounds.zw, c, o.p == p);
     o.shape = in.shape;
     o.radii = in.radii;
     o.color = in.color;
@@ -128,12 +130,14 @@ fn shadow(p: vec2f, half: vec2f, r: f32, sigma: f32) -> f32 {
         }
         case 2: { // shadow: sigma, offset, knockout
             c = in.color;
-            let m = min(in.shape.z, in.shape.w);
-            c.a *= shadow(q - in.params.yz, in.shape.zw, min(in.radii.x, m), in.params.x);
-            if in.params.w > 0.5 {
-                c.a *= 1.0 - cov(sd_rrect(q, in.shape.zw, in.radii).x);
+            let outside = select(1.0, 1.0 - cov(sd_rrect(q, in.shape.zw, in.radii).x), in.params.w > 0.5);
+            // The middle of a card is the largest part of it, and the blur is costly.
+            var a = 0.0;
+            if outside > 0.0 {
+                let m = min(in.shape.z, in.shape.w);
+                a = shadow(q - in.params.yz, in.shape.zw, min(in.radii.x, m), in.params.x) * outside;
             }
-            c.a = max(c.a + noise(in.p) / 255.0, 0.0);
+            c.a = max(c.a * a + noise(in.p) / 255.0, 0.0);
         }
         case 3: { // coverage mask
             c = in.color;

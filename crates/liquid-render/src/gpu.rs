@@ -1,20 +1,23 @@
 //! Turns a [`Scene`] into GPU work.
 //!
-//! The frame is drawn into an offscreen target. When a glass element comes up, the
-//! area behind it is copied into a blur pyramid that the glass shader samples. One
-//! copy serves every glass element whose backdrop has not changed since, so a window
-//! full of separate glass controls usually needs a single copy.
+//! The frame is drawn into an offscreen target, which keeps it: the next frame only draws
+//! what has changed. When a glass element comes up, the area behind it is blurred into a
+//! pyramid that the glass shader samples. One such capture serves every glass element whose
+//! backdrop has not changed since, also in later frames, so a window full of separate
+//! glass controls usually needs a single one. See `frame.rs` for how that is decided.
 
 use std::collections::HashMap;
-use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 
 use bytemuck::{Pod, Zeroable};
 use parley::PositionedLayoutItem;
 
 use crate::atlas::{Atlas, AtlasFull, Coords, Entry, GlyphKey};
-use crate::scene::{Clip, Glass, ImageData, Prim, PrimKind};
+use crate::frame::{
+    Backdrop, Frame, FrameStats, GlassData, GlassQuad, Item, Kind, Op, PaintData, Quad, Region, ShapeData, Solid,
+};
+use crate::scene::{Clip, ImageData, Prim, PrimKind};
 use crate::{Color, Corners, Edge, Gradient, GradientKind, Image, Paint, Point, Rect, Scene, pt, rect};
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -45,6 +48,7 @@ pub struct Gpu {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     lost: Arc<AtomicBool>,
+    pipes: Arc<OnceLock<Pipes>>,
 }
 
 impl Gpu {
@@ -111,10 +115,13 @@ impl Gpu {
                 if !cfg!(debug_assertions) {
                     device.on_uncaptured_error(Arc::new(|e: wgpu::Error| log::error!("graphics error: {e}")));
                 }
-                return Ok(Gpu { instance, adapter, device, queue, lost });
+                return Ok(Gpu { instance, adapter, device, queue, lost, pipes: Default::default() });
             }
             Err(last)
         })
+    }
+    fn pipes(&self) -> &Pipes {
+        self.pipes.get_or_init(|| Pipes::new(&self.device))
     }
     /// Opens a device without a window, for tests and image export.
     pub fn headless() -> Result<Self, GpuError> {
@@ -124,56 +131,12 @@ impl Gpu {
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-struct Quad {
-    bounds: [f32; 4],
-    shape: [f32; 4],
-    radii: [f32; 4],
-    color: [f32; 4],
-    params: [f32; 4],
-    uv: [f32; 4],
-    clip: [f32; 4],
-    misc: [f32; 4],
-}
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct PaintData {
-    geo: [f32; 4],
-    info: [f32; 4],
-    offsets: [f32; 8],
-    colors: [[f32; 4]; 8],
-}
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct GlassQuad {
-    bounds: [f32; 4],
-    clip: [f32; 4],
-    misc: [f32; 4],
-}
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct GlassData {
-    tint: [f32; 4],
-    shadow: [f32; 4],
-    a: [f32; 4],
-    b: [f32; 4],
-    c: [f32; 4],
-    d: [f32; 4],
-    e: [u32; 4],
-    f: [f32; 4],
-}
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct ShapeData {
-    c: [f32; 4],
-    r: [f32; 4],
-}
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
 struct Globals {
     size: [f32; 2],
     atlas: [f32; 2],
     scale: f32,
-    pad: f32,
+    /// The first level that the pyramid has.
+    base: f32,
     pyramid: [f32; 2],
 }
 
@@ -208,57 +171,22 @@ impl Buf {
     }
 }
 
-enum Op {
-    Quads { range: Range<u32>, image: Option<u64> },
-    Capture(Vec<Rect>),
-    Glass(Range<u32>),
-}
-
-#[derive(Default)]
-struct Frame {
-    quads: Vec<Quad>,
-    paints: Vec<PaintData>,
-    glass_quads: Vec<GlassQuad>,
-    glasses: Vec<GlassData>,
-    shapes: Vec<ShapeData>,
-    ops: Vec<Op>,
-    /// Number of blurred levels any glass in this frame samples.
-    levels: usize,
-}
-impl Frame {
-    fn clear(&mut self) {
-        self.quads.clear();
-        self.paints.clear();
-        self.glass_quads.clear();
-        self.glasses.clear();
-        self.shapes.clear();
-        self.ops.clear();
-        self.levels = 0;
-    }
-    fn push_quad(&mut self, q: Quad, image: Option<u64>) {
-        let i = self.quads.len() as u32;
-        self.quads.push(q);
-        if let Some(Op::Quads { range, image: cur }) = self.ops.last_mut() {
-            // Quads that need no image can join a batch that has one, and vice versa.
-            if image.is_none() || cur.is_none() || *cur == image {
-                range.end = i + 1;
-                *cur = cur.or(image);
-                return;
-            }
-        }
-        self.ops.push(Op::Quads { range: i..i + 1, image });
-    }
-}
-
 struct Targets {
     width: u32,
     height: u32,
     scene: wgpu::Texture,
     scene_view: wgpu::TextureView,
     blit: wgpu::BindGroup,
-    pyramid: wgpu::Texture,
-    pyramid_view: wgpu::TextureView,
-    pyramid_size: [f32; 2],
+    pyramid: Option<Pyramid>,
+}
+/// The backdrop of glass, blurred more and more, each level half as large as the last.
+struct Pyramid {
+    /// Level 0 is the backdrop itself. Most glass has no use for it, and it takes three
+    /// quarters of the memory, so it can be left out.
+    sharp: bool,
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    size: [f32; 2],
     /// For each level after the first: the view to draw to, and what to sample.
     steps: Vec<(wgpu::TextureView, wgpu::BindGroup)>,
 }
@@ -267,16 +195,6 @@ struct CachedImage {
     bind: wgpu::BindGroup,
     levels: u32,
     source: Weak<ImageData>,
-}
-
-/// What one frame cost. Useful for tests and performance overlays.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct FrameStats {
-    pub quads: usize,
-    pub glasses: usize,
-    pub draw_calls: usize,
-    /// How many times the backdrop had to be copied and blurred.
-    pub captures: usize,
 }
 
 /// Pixels read back from the GPU: tightly packed, premultiplied RGBA.
@@ -344,7 +262,7 @@ impl WindowSurface {
             config.alpha_mode = *m;
         }
         surface.configure(&gpu.device, &config);
-        let blit = renderer.pipes.blit_pipeline(&gpu.device, format);
+        let blit = renderer.gpu.pipes().blit_pipeline(&gpu.device, format);
         Ok(WindowSurface { surface, config, blit, max, dirty: false })
     }
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -366,6 +284,8 @@ impl WindowSurface {
 
 struct Pipes {
     quad: wgpu::RenderPipeline,
+    /// Like `quad`, but replaces what is there. Rarely needed.
+    erase: OnceLock<wgpu::RenderPipeline>,
     glass: wgpu::RenderPipeline,
     blur: wgpu::RenderPipeline,
     quad_layout: wgpu::BindGroupLayout,
@@ -374,6 +294,7 @@ struct Pipes {
     blur_layout: wgpu::BindGroupLayout,
     blit_layout: wgpu::BindGroupLayout,
     blit_shader: wgpu::ShaderModule,
+    quad_shader: wgpu::ShaderModule,
 }
 
 fn entry(binding: u32, resource: wgpu::BindingResource<'_>) -> wgpu::BindGroupEntry<'_> {
@@ -435,43 +356,60 @@ impl Pipes {
                 source: wgpu::ShaderSource::Wgsl(src.into()),
             })
         };
-        let quad_s = shader("quad", format!("{common}\n{}", include_str!("shaders/quad.wgsl")));
+        let quad_shader = shader("quad", format!("{common}\n{}", include_str!("shaders/quad.wgsl")));
         let glass_s = shader("glass", format!("{common}\n{}", include_str!("shaders/glass.wgsl")));
         let blur_s = shader("blur", include_str!("shaders/blur.wgsl").into());
         let blit_shader = shader("blit", include_str!("shaders/blit.wgsl").into());
 
-        let quad_attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4,
-            4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4];
         let glass_attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4];
-        let vb = |stride: usize, attributes| wgpu::VertexBufferLayout {
-            array_stride: stride as u64,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes,
-        };
-        let quad = pipeline(
-            device,
-            "quad",
-            &[&quad_layout, &image_layout],
-            &quad_s,
-            Some(vb(size_of::<Quad>(), &quad_attrs)),
-            FORMAT,
-            true,
-        );
+        let quad = quad_pipeline(device, &quad_layout, &image_layout, &quad_shader, true);
         let glass = pipeline(
             device,
             "glass",
             &[&glass_layout],
             &glass_s,
-            Some(vb(size_of::<GlassQuad>(), &glass_attrs)),
+            Some(instances(size_of::<GlassQuad>(), &glass_attrs)),
             FORMAT,
             true,
         );
         let blur = pipeline(device, "blur", &[&blur_layout], &blur_s, None, FORMAT, false);
-        Pipes { quad, glass, blur, quad_layout, image_layout, glass_layout, blur_layout, blit_layout, blit_shader }
+        Pipes {
+            quad,
+            erase: OnceLock::new(),
+            glass,
+            blur,
+            quad_layout,
+            image_layout,
+            glass_layout,
+            blur_layout,
+            blit_layout,
+            blit_shader,
+            quad_shader,
+        }
+    }
+    fn erase(&self, device: &wgpu::Device) -> &wgpu::RenderPipeline {
+        self.erase
+            .get_or_init(|| quad_pipeline(device, &self.quad_layout, &self.image_layout, &self.quad_shader, false))
     }
     fn blit_pipeline(&self, device: &wgpu::Device, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
         pipeline(device, "blit", &[&self.blit_layout], &self.blit_shader, None, format, false)
     }
+}
+
+fn instances(stride: usize, attributes: &[wgpu::VertexAttribute]) -> wgpu::VertexBufferLayout<'_> {
+    let step_mode = wgpu::VertexStepMode::Instance;
+    wgpu::VertexBufferLayout { array_stride: stride as u64, step_mode, attributes }
+}
+fn quad_pipeline(
+    device: &wgpu::Device,
+    quad: &wgpu::BindGroupLayout,
+    image: &wgpu::BindGroupLayout,
+    shader: &wgpu::ShaderModule,
+    blend: bool,
+) -> wgpu::RenderPipeline {
+    let attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4,
+        4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4];
+    pipeline(device, "quad", &[quad, image], shader, Some(instances(size_of::<Quad>(), &attrs)), FORMAT, blend)
 }
 
 fn pipeline(
@@ -528,7 +466,6 @@ fn pipeline(
 /// Draws scenes. Create one per window.
 pub struct Renderer {
     gpu: Gpu,
-    pipes: Pipes,
     atlas: Atlas,
     sampler: wgpu::Sampler,
     globals: wgpu::Buffer,
@@ -542,14 +479,26 @@ pub struct Renderer {
     no_image: wgpu::BindGroup,
     images: HashMap<u64, CachedImage>,
     targets: Option<Targets>,
+    /// What `targets` show.
     frame: Frame,
-    stats: FrameStats,
+    /// The one before. Only kept for its memory once the new one is complete.
+    last: Frame,
+    look: Option<Look>,
+}
+/// If any of this changes, everything looks different.
+#[derive(Clone, Copy, PartialEq)]
+struct Look {
+    size: (u32, u32),
+    scale: f32,
+    clear: Color,
+    /// Glyphs may be at other places in the atlas.
+    atlas: u64,
 }
 
 impl Renderer {
     pub fn new(gpu: &Gpu) -> Self {
         let device = &gpu.device;
-        let pipes = Pipes::new(device);
+        let pipes = gpu.pipes();
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("linear"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -565,7 +514,7 @@ impl Renderer {
             mapped_at_creation: false,
         });
         let blank = Image::from_rgba(1, 1, vec![0; 4]);
-        let no_image = blank.map(|i| upload_image(gpu, &pipes, &i.0).bind);
+        let no_image = blank.map(|i| upload_image(gpu, pipes, &i.0).bind);
         Renderer {
             atlas: Atlas::new(device),
             sampler,
@@ -581,8 +530,8 @@ impl Renderer {
             images: HashMap::new(),
             targets: None,
             frame: Frame::default(),
-            stats: FrameStats::default(),
-            pipes,
+            last: Frame::default(),
+            look: None,
             gpu: gpu.clone(),
         }
     }
@@ -591,7 +540,7 @@ impl Renderer {
     }
     /// Statistics for the most recent frame.
     pub fn stats(&self) -> FrameStats {
-        self.stats
+        self.frame.stats()
     }
 
     /// Draws `scene` to a window. `scale` converts logical to device pixels.
@@ -650,7 +599,32 @@ impl Renderer {
         Ok(true)
     }
 
-    /// Draws `scene` offscreen and reads the pixels back. Sizes are device pixels.
+    /// Draws `scene` offscreen, the way a window would, and returns once that is done.
+    /// Sizes are device pixels.
+    pub fn render_offscreen(
+        &mut self,
+        scene: &Scene,
+        width: u32,
+        height: u32,
+        scale: f32,
+        clear: Color,
+    ) -> Result<FrameStats, GpuError> {
+        let mut enc = self.gpu.device.create_command_encoder(&Default::default());
+        self.draw(&mut enc, scene, width.max(1), height.max(1), scale, clear);
+        self.gpu.queue.submit([enc.finish()]);
+        self.wait()?;
+        Ok(self.stats())
+    }
+    /// Draws everything in the next frame, and not only what has changed.
+    pub fn forget_frame(&mut self) {
+        self.look = None;
+    }
+    fn wait(&self) -> Result<(), GpuError> {
+        let done = self.gpu.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
+        done.map(|_| ()).map_err(|e| GpuError::Surface(e.to_string()))
+    }
+
+    /// Draws all of `scene` offscreen and reads the pixels back. Sizes are device pixels.
     pub fn render_to_image(
         &mut self,
         scene: &Scene,
@@ -665,9 +639,15 @@ impl Renderer {
         if width.max(height) > limits.max_texture_dimension_2d || row * height as u64 > limits.max_buffer_size {
             return Err(GpuError::Surface(format!("{width} by {height} pixels are too many")));
         }
-        let row = row as u32;
+        self.forget_frame();
         let mut enc = self.gpu.device.create_command_encoder(&Default::default());
         self.draw(&mut enc, scene, width, height, scale, clear);
+        self.gpu.queue.submit([enc.finish()]);
+        self.read_back(width, height, row as u32)
+    }
+    /// Reads the last frame, whose rows take `row` bytes each when copied.
+    fn read_back(&self, width: u32, height: u32, row: u32) -> Result<Pixels, GpuError> {
+        let mut enc = self.gpu.device.create_command_encoder(&Default::default());
         let buffer = self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("readback"),
             size: row as u64 * height as u64,
@@ -687,10 +667,7 @@ impl Renderer {
         self.gpu.queue.submit([enc.finish()]);
         let slice = buffer.slice(..);
         slice.map_async(wgpu::MapMode::Read, |_| {});
-        self.gpu
-            .device
-            .poll(wgpu::PollType::Wait { submission_index: None, timeout: None })
-            .map_err(|e| GpuError::Surface(e.to_string()))?;
+        self.wait()?;
         let mapped = slice.get_mapped_range().map_err(|e| GpuError::Surface(e.to_string()))?;
         let mut data = Vec::with_capacity(width as usize * height as usize * 4);
         for y in 0..height as usize {
@@ -700,6 +677,7 @@ impl Renderer {
         Ok(Pixels { width, height, data })
     }
 
+    /// Brings the offscreen target up to date.
     fn draw(&mut self, enc: &mut wgpu::CommandEncoder, scene: &Scene, w: u32, h: u32, scale: f32, clear: Color) {
         let gpu = self.gpu.clone();
         if self.targets.as_ref().is_none_or(|t| (t.width, t.height) != (w, h)) {
@@ -711,26 +689,37 @@ impl Renderer {
             if let PrimKind::Image { image, .. } = &p.kind
                 && !self.images.contains_key(&image.0.id)
             {
-                self.images.insert(image.0.id, upload_image(&gpu, &self.pipes, &image.0));
+                self.images.insert(image.0.id, upload_image(&gpu, gpu.pipes(), &image.0));
             }
         }
+        std::mem::swap(&mut self.frame, &mut self.last);
         // Making room in the atlas moves glyphs, so start over afterwards.
         loop {
             self.frame.clear();
-            match self.encode(scene, w, h, scale) {
+            match self.encode(scene, w, h, scale, clear) {
                 Err(full) if self.atlas.make_room(&gpu.device, full) => {}
                 _ => break,
             }
         }
         self.atlas.end_frame();
+        self.fit_pyramid();
 
+        let window = rect(0.0, 0.0, w as f32, h as f32);
+        let look = Look { size: (w, h), scale, clear, atlas: self.atlas.generation };
+        let changed = match self.look.replace(look) {
+            Some(l) if l == look => self.frame.compare(&self.last),
+            _ => window,
+        };
+        self.frame.plan(changed, window, clear.to_array());
         let f = &self.frame;
+        let Some(t) = self.targets.as_ref().filter(|_| !f.damage.is_empty()) else { return };
+
         self.quads.write(&gpu, &f.quads);
         self.glass_quads.write(&gpu, &f.glass_quads);
         let new_paints = self.paints.write(&gpu, &f.paints);
         let new_glasses = self.glasses.write(&gpu, &f.glasses);
         let new_shapes = self.shapes.write(&gpu, &f.shapes);
-        let Some(t) = &self.targets else { return };
+        let pyramid = t.pyramid.as_ref();
         gpu.queue.write_buffer(
             &self.globals,
             0,
@@ -738,15 +727,16 @@ impl Renderer {
                 size: [w as f32, h as f32],
                 atlas: [self.atlas.mask.size as f32, self.atlas.color.size as f32],
                 scale,
-                pad: 0.0,
-                pyramid: t.pyramid_size,
+                base: pyramid.map_or(0.0, |p| !p.sharp as u8 as f32),
+                pyramid: pyramid.map_or([1.0; 2], |p| p.size),
             }),
         );
         use wgpu::BindingResource as R;
+        let pipes = gpu.pipes();
         if new_paints || self.quad_bind.as_ref().is_none_or(|b| b.1 != self.atlas.generation) {
             let bind = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("quad"),
-                layout: &self.pipes.quad_layout,
+                layout: &pipes.quad_layout,
                 entries: &[
                     entry(0, self.globals.as_entire_binding()),
                     entry(1, self.paints.buffer.as_entire_binding()),
@@ -758,63 +748,71 @@ impl Renderer {
             self.quad_bind = Some((bind, self.atlas.generation));
         }
         if new_glasses || new_shapes || self.glass_bind.is_none() {
+            // Glass over a single colour needs no texture, but the binding cannot be empty.
+            let back = pyramid.map_or(&self.atlas.color.view, |p| &p.view);
             self.glass_bind = Some(gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("glass"),
-                layout: &self.pipes.glass_layout,
+                layout: &pipes.glass_layout,
                 entries: &[
                     entry(0, self.globals.as_entire_binding()),
                     entry(1, self.glasses.buffer.as_entire_binding()),
                     entry(2, self.shapes.buffer.as_entire_binding()),
                     entry(3, R::Sampler(&self.sampler)),
-                    entry(4, R::TextureView(&t.pyramid_view)),
+                    entry(4, R::TextureView(back)),
                 ],
             }));
         }
         let (Some((quad_bind, _)), Some(glass_bind)) = (&self.quad_bind, &self.glass_bind) else { return };
 
-        let mut stats = FrameStats { quads: f.quads.len(), glasses: f.glass_quads.len(), ..Default::default() };
-        let c = |v: f32| (v * clear.a) as f64;
-        let mut load =
-            wgpu::LoadOp::Clear(wgpu::Color { r: c(clear.r), g: c(clear.g), b: c(clear.b), a: clear.a as f64 });
-        let mut i = 0;
-        while i < f.ops.len() || matches!(load, wgpu::LoadOp::Clear(_)) {
+        let d = f.damage;
+        let mut load = match f.clear {
+            Some([r, g, b, a]) => {
+                wgpu::LoadOp::Clear(wgpu::Color { r: r as f64, g: g as f64, b: b as f64, a: a as f64 })
+            }
+            None => wgpu::LoadOp::Load,
+        };
+        let mut ops = f.ops.iter().peekable();
+        loop {
             {
                 let mut pass = begin(enc, "scene", &t.scene_view, load);
                 load = wgpu::LoadOp::Load;
-                while let Some(op) = f.ops.get(i) {
-                    match op {
-                        Op::Quads { range, image } => {
-                            let img = image.and_then(|id| self.images.get(&id)).map_or(&self.no_image, |c| &c.bind);
-                            pass.set_pipeline(&self.pipes.quad);
-                            pass.set_bind_group(0, quad_bind, &[]);
-                            pass.set_bind_group(1, img, &[]);
-                            pass.set_vertex_buffer(0, self.quads.buffer.slice(..));
-                            pass.draw(0..4, range.clone());
-                        }
+                pass.set_scissor_rect(d.x as u32, d.y as u32, d.w as u32, d.h as u32);
+                while let Some(op) = ops.next_if(|o| !matches!(o, Op::Capture(_))) {
+                    let (range, image) = match op {
                         Op::Glass(range) => {
-                            pass.set_pipeline(&self.pipes.glass);
+                            pass.set_pipeline(&pipes.glass);
                             pass.set_bind_group(0, glass_bind, &[]);
                             pass.set_vertex_buffer(0, self.glass_quads.buffer.slice(..));
                             pass.draw(0..4, range.clone());
+                            continue;
+                        }
+                        Op::Erase(i) => {
+                            pass.set_pipeline(pipes.erase(&gpu.device));
+                            (*i..i + 1, None)
+                        }
+                        Op::Quads { range, image } => {
+                            pass.set_pipeline(&pipes.quad);
+                            (range.clone(), *image)
                         }
                         Op::Capture(_) => break,
-                    }
-                    stats.draw_calls += 1;
-                    i += 1;
+                    };
+                    let img = image.and_then(|id| self.images.get(&id)).map_or(&self.no_image, |c| &c.bind);
+                    pass.set_bind_group(0, quad_bind, &[]);
+                    pass.set_bind_group(1, img, &[]);
+                    pass.set_vertex_buffer(0, self.quads.buffer.slice(..));
+                    pass.draw(0..4, range);
                 }
             }
-            if let Some(Op::Capture(regions)) = f.ops.get(i) {
-                self.capture(enc, t, regions);
-                stats.captures += 1;
-                i += 1;
+            match (ops.next(), &t.pyramid) {
+                (Some(Op::Capture(regions)), Some(p)) => self.capture(enc, t, p, regions),
+                _ => break,
             }
         }
-        self.stats = stats;
     }
 
-    /// Copies `regions` of the scene and builds the blurred levels for them.
-    fn capture(&self, enc: &mut wgpu::CommandEncoder, t: &Targets, regions: &[Rect]) {
-        for r in regions {
+    /// Blurs `regions` of the scene for the glass above them.
+    fn capture(&self, enc: &mut wgpu::CommandEncoder, t: &Targets, p: &Pyramid, regions: &[Region]) {
+        for r in regions.iter().filter(|r| r.sharp).map(|r| r.rect) {
             let origin = wgpu::Origin3d { x: r.x as u32, y: r.y as u32, z: 0 };
             let info = |texture| wgpu::TexelCopyTextureInfo {
                 texture,
@@ -824,17 +822,18 @@ impl Renderer {
             };
             enc.copy_texture_to_texture(
                 info(&t.scene),
-                info(&t.pyramid),
+                info(&p.texture),
                 wgpu::Extent3d { width: r.w as u32, height: r.h as u32, depth_or_array_layers: 1 },
             );
         }
-        for (level, (view, bind)) in t.steps.iter().take(self.frame.levels).enumerate() {
-            let k = (2u32 << level) as f32;
-            let (lw, lh) = (t.pyramid_size[0] / k, t.pyramid_size[1] / k);
+        let levels = regions.iter().map(|r| r.levels).max().unwrap_or(0);
+        for (level, (view, bind)) in (1..=levels).zip(&p.steps) {
+            let k = (1u32 << level) as f32;
+            let (lw, lh) = (p.size[0] / k, p.size[1] / k);
             let mut pass = begin(enc, "blur", view, wgpu::LoadOp::Load);
-            pass.set_pipeline(&self.pipes.blur);
+            pass.set_pipeline(&self.gpu.pipes().blur);
             pass.set_bind_group(0, bind, &[]);
-            for r in regions {
+            for r in regions.iter().filter(|r| r.levels >= level).map(|r| r.rect) {
                 let x0 = (r.x / k).floor();
                 let y0 = (r.y / k).floor();
                 let x1 = (r.right() / k).ceil().min(lw);
@@ -847,51 +846,79 @@ impl Renderer {
         }
     }
 
-    fn make_targets(&self, w: u32, h: u32) -> Targets {
-        let device = &self.gpu.device;
+    fn texture(
+        &self,
+        label: &str,
+        (width, height): (u32, u32),
+        levels: u32,
+        copy: wgpu::TextureUsages,
+    ) -> wgpu::Texture {
         use wgpu::TextureUsages as U;
-        let texture = |label, width, height, mip_level_count, usage| {
-            device.create_texture(&wgpu::TextureDescriptor {
-                label: Some(label),
-                size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
-                mip_level_count,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: FORMAT,
-                usage,
-                texture_binding_view_dimension: None,
-                view_formats: &[],
-            })
-        };
-        let scene = texture("scene", w, h, 1, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING | U::COPY_SRC);
+        self.gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            mip_level_count: levels,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: FORMAT,
+            usage: U::RENDER_ATTACHMENT | U::TEXTURE_BINDING | copy,
+            texture_binding_view_dimension: None,
+            view_formats: &[],
+        })
+    }
+    fn make_targets(&self, w: u32, h: u32) -> Targets {
+        let scene = self.texture("scene", (w, h), 1, wgpu::TextureUsages::COPY_SRC);
+        let scene_view = scene.create_view(&Default::default());
+        let blit = self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("blit"),
+            layout: &self.gpu.pipes().blit_layout,
+            entries: &[entry(0, wgpu::BindingResource::TextureView(&scene_view))],
+        });
+        Targets { width: w, height: h, scene, scene_view, blit, pyramid: None }
+    }
+    /// Makes sure that there is a pyramid if any glass needs one, and that it has all levels.
+    fn fit_pyramid(&mut self) {
+        let mut needs = self.frame.items.iter().filter_map(|i| i.backdrop.as_ref()).map(|b| b.region.sharp).peekable();
+        let Some(t) = self.targets.as_mut().filter(|_| needs.peek().is_some()) else { return };
+        let sharp = needs.any(|s| s);
+        if t.pyramid.as_ref().is_some_and(|p| p.sharp >= sharp) {
+            return;
+        }
+        t.pyramid = None;
+        let p = self.targets.as_ref().map(|t| self.make_pyramid(t, sharp));
+        if let Some(t) = &mut self.targets {
+            t.pyramid = p;
+        }
+        self.glass_bind = None;
+        for b in self.last.items.iter_mut().filter_map(|i| i.backdrop.as_mut()) {
+            b.kept = None;
+        }
+    }
+    fn make_pyramid(&self, t: &Targets, sharp: bool) -> Pyramid {
+        let device = &self.gpu.device;
+        let (w, h) = (t.width, t.height);
         // Padding to a multiple of the coarsest texel keeps all levels aligned.
         let max = device.limits().max_texture_dimension_2d;
         let pad = 1 << (LEVELS - 1);
         let (pw, ph) = (w.next_multiple_of(pad).min(max), h.next_multiple_of(pad).min(max));
-        let pyramid = texture("pyramid", pw, ph, LEVELS, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING | U::COPY_DST);
-        let level = |i| {
-            pyramid.create_view(&wgpu::TextureViewDescriptor {
-                base_mip_level: i,
+        let base = !sharp as u32;
+        let texture = self.texture("pyramid", (pw >> base, ph >> base), LEVELS - base, wgpu::TextureUsages::COPY_DST);
+        let level = |i: u32| {
+            texture.create_view(&wgpu::TextureViewDescriptor {
+                base_mip_level: i - base,
                 mip_level_count: Some(1),
                 ..Default::default()
             })
         };
         let steps = (1..LEVELS)
             .map(|i| {
-                let src = 1u32 << (i - 1);
-                let (sw, sh) = ((pw / src).max(1) as f32, (ph / src).max(1) as f32);
+                // The first step reads the scene itself, which has no padding.
+                let (sw, sh) = if i == 1 { (w, h) } else { ((pw >> (i - 1)).max(1), (ph >> (i - 1)).max(1)) };
+                let (sw, sh) = (sw as f32, sh as f32);
                 let (tx, ty) = (1.0 / sw, 1.0 / sh);
-                let limit = |full: u32, padded: u32, t: f32| (full as f32 / padded as f32 - 0.5 * t).max(0.5 * t);
-                let data: [f32; 8] = [
-                    tx,
-                    ty,
-                    limit(w, pw, tx),
-                    limit(h, ph, ty),
-                    (pw >> i).max(1) as f32,
-                    (ph >> i).max(1) as f32,
-                    0.0,
-                    0.0,
-                ];
+                let src = (1u32 << (i - 1)) as f32;
+                let limit = |full: u32, size: f32, t: f32| (full as f32 / src / size - 0.5 * t).max(0.5 * t);
+                let data: [f32; 8] = [tx, ty, limit(w, sw, tx), limit(h, sh, ty), sw / 2.0, sh / 2.0, 0.0, 0.0];
                 let buffer = device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("blur step"),
                     size: size_of_val(&data) as u64,
@@ -899,69 +926,65 @@ impl Renderer {
                     mapped_at_creation: false,
                 });
                 self.gpu.queue.write_buffer(&buffer, 0, bytemuck::cast_slice(&data));
+                let view = if i == 1 { &t.scene_view } else { &level(i - 1) };
                 let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("blur step"),
-                    layout: &self.pipes.blur_layout,
+                    layout: &self.gpu.pipes().blur_layout,
                     entries: &[
                         entry(0, buffer.as_entire_binding()),
-                        entry(1, wgpu::BindingResource::TextureView(&level(i - 1))),
+                        entry(1, wgpu::BindingResource::TextureView(view)),
                         entry(2, wgpu::BindingResource::Sampler(&self.sampler)),
                     ],
                 });
                 (level(i), bind)
             })
             .collect();
-        let scene_view = scene.create_view(&Default::default());
-        let blit = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("blit"),
-            layout: &self.pipes.blit_layout,
-            entries: &[entry(0, wgpu::BindingResource::TextureView(&scene_view))],
-        });
-        Targets {
-            width: w,
-            height: h,
-            scene,
-            scene_view,
-            blit,
-            pyramid_view: pyramid.create_view(&Default::default()),
-            pyramid,
-            pyramid_size: [pw as f32, ph as f32],
-            steps,
-        }
+        let view = texture.create_view(&Default::default());
+        Pyramid { sharp, texture, view, size: [pw as f32, ph as f32], steps }
     }
 
-    /// Converts the scene to instance data and an operation list.
-    fn encode(&mut self, scene: &Scene, w: u32, h: u32, k: f32) -> Result<(), AtlasFull> {
+    /// Converts the scene to instance data and a list of what is where.
+    fn encode(&mut self, scene: &Scene, w: u32, h: u32, k: f32, clear: Color) -> Result<(), AtlasFull> {
         let window = rect(0.0, 0.0, w as f32, h as f32);
-        // Device-pixel bounds of everything drawn since the last capture.
-        let mut drawn: Vec<Rect> = Vec::new();
-        let mut captured: Vec<Rect> = Vec::new();
-        for (i, p) in scene.prims.iter().enumerate() {
+        let clear = [clear.r * clear.a, clear.g * clear.a, clear.b * clear.a, clear.a];
+        for p in &scene.prims {
             let clip = clip_px(p.clip, window, k);
             if clip.rect.is_empty() {
                 continue;
             }
-            if let Some(region) = backdrop_region(p, k, window) {
-                let core = backdrop_core(p, k);
-                let fresh =
-                    captured.iter().any(|c| c.contains_rect(&region)) && !drawn.iter().any(|d| d.intersects(&core));
-                if !fresh {
-                    captured = plan_capture(&scene.prims[i..], region, k, window);
-                    drawn.clear();
-                    self.frame.ops.push(Op::Capture(captured.clone()));
-                }
-                self.push_glass(p, clip, k);
-            } else {
-                self.push_prim(p, clip, k)?;
+            if matches!(p.kind, PrimKind::Glass(_) | PrimKind::EdgeBlur { .. }) {
+                self.push_glass(p, clip, k, window, clear);
+                continue;
             }
-            drawn.push(solid_bounds(p, k).intersect(&clip.rect));
+            let start = self.frame.quads.len();
+            self.push_prim(p, clip, k)?;
+            let quads = &self.frame.quads[start..];
+            let bounds = quads.iter().fold(Rect::ZERO, |a, q| a.union(&unarr(q.bounds))).intersect(&clip.rect);
+            if bounds.is_empty() {
+                self.frame.quads.truncate(start);
+                continue;
+            }
+            let solid = match &p.kind {
+                PrimKind::Fill { rect: r, radii, paint: Paint::Solid(c) } if c.a >= 1.0 && p.opacity >= 1.0 => {
+                    let radius = radii.to_array().into_iter().fold(0.0, f32::max) * k;
+                    let rect = rect(r.x * k, r.y * k, r.w * k, r.h * k);
+                    Some(Solid { rect, radius, clip, color: c.to_array() })
+                }
+                _ => None,
+            };
+            let image = if let PrimKind::Image { image, .. } = &p.kind { Some(image.0.id) } else { None };
+            let kind = Kind::Quads { range: start as u32..self.frame.quads.len() as u32, image };
+            self.frame.items.push(Item { kind, bounds, visible: bounds, solid, backdrop: None });
         }
         Ok(())
     }
 
-    fn push_glass(&mut self, p: &Prim, clip: Clip, k: f32) {
+    fn push_glass(&mut self, p: &Prim, clip: Clip, k: f32, window: Rect, clear: [f32; 4]) {
         let f = &mut self.frame;
-        let (bounds, data) = match &p.kind {
+        let px = |r: Rect| rect(r.x * k, r.y * k, r.w * k, r.h * k);
+        // The body, how far it extends beyond that to flow into its neighbours, the shadow
+        // and the blur.
+        let (body, merge, shadow, blur, mut data) = match &p.kind {
             PrimKind::Glass(gl) => {
                 let s = &gl.style;
                 let first = f.shapes.len() as u32;
@@ -981,12 +1004,12 @@ impl Renderer {
                     c: [(s.shadow_blur * k).max(0.5), s.shadow_y * k, gl.merge * k, gl.opacity * p.opacity],
                     d: glow,
                     e: [first, gl.shapes.len() as u32, 0, 0],
-                    f: [0.0; 4],
+                    ..Zeroable::zeroed()
                 };
-                (prim_bounds(p, k), data)
+                let shadow = if s.shadow.a > 0.0 { s.shadow_blur * 3.0 + s.shadow_y.abs() } else { 0.0 };
+                (gl.bounds(), gl.merge * 0.25, shadow, s.blur, data)
             }
             PrimKind::EdgeBlur { rect: r, edge, sigma, tint } => {
-                let r = rect(r.x * k, r.y * k, r.w * k, r.h * k);
                 let side = match edge {
                     Edge::Top => 0,
                     Edge::Bottom => 1,
@@ -998,27 +1021,44 @@ impl Renderer {
                     a: [lod(sigma * k), 0.0, 0.0, 0.0],
                     c: [0.0, 0.0, 0.0, p.opacity],
                     e: [0, 0, 1, side],
-                    f: arr(r),
+                    f: arr(px(*r)),
                     ..Zeroable::zeroed()
                 };
-                (r, data)
+                (*r, 0.0, 0.0, *sigma, data)
             }
             _ => return,
         };
-        let i = f.glasses.len();
-        f.levels = f.levels.max(data.a[0].ceil() as usize);
-        f.glasses.push(data);
-        let n = f.glass_quads.len() as u32;
-        f.glass_quads.push(GlassQuad {
-            bounds: arr(bounds.intersect(&clip.rect.expand(1.0))),
-            clip: ltrb(clip.rect),
-            misc: [clip.radius, i as f32, 0.0, 0.0],
-        });
-        if let Some(Op::Glass(r)) = f.ops.last_mut() {
-            r.end = n + 1;
-        } else {
-            f.ops.push(Op::Glass(n..n + 1));
+        let edge = data.e[2] == 1;
+        // The edge of a fade is sharp, but glass is smoothed over one more pixel.
+        let own = if edge { px(body) } else { px(body.expand(shadow + merge + 1.0)).expand(1.0) };
+        let bounds = own.intersect(&clip.rect.expand(1.0));
+        let seen = p.clip.map_or(body.expand(merge), |c| body.expand(merge).intersect(&c.rect));
+        // Refraction only ever looks inwards, so just the blur reaches outside.
+        let reach = px(seen).expand((blur * 3.0 + 2.0) * k).intersect(&window);
+        let mut backdrop = None;
+        if let Some(c) = f.flat(&reach, clear) {
+            data.a[0] = -1.0;
+            data.flat = c;
+        } else if !reach.is_empty() {
+            let core = body.expand(merge + blur);
+            let core = px(p.clip.map_or(core, |c| core.intersect(&c.rect)));
+            // Align to blur texels so that partly covered ones are never sampled.
+            let a = 32.0;
+            let region = Rect::from_points(
+                pt((reach.x / a).floor() * a, (reach.y / a).floor() * a),
+                pt((reach.right() / a).ceil() * a, (reach.bottom() / a).ceil() * a),
+            )
+            .intersect(&window);
+            // The faint end of a fade is hardly blurred.
+            let region = Region { rect: region, levels: data.a[0].ceil() as u32, sharp: edge || data.a[0] < 1.0 };
+            backdrop = Some(Backdrop { body: px(seen).expand(1.0), core, reach, region, kept: None });
         }
+        let i = f.glasses.len() as u32;
+        f.glasses.push(data);
+        let misc = [clip.radius, i as f32, 0.0, 0.0];
+        f.glass_quads.push(GlassQuad { bounds: arr(bounds), clip: ltrb(clip.rect), misc });
+        let visible = px(body).intersect(&clip.rect);
+        f.items.push(Item { kind: Kind::Glass(i), bounds, visible, solid: None, backdrop });
     }
 
     fn push_prim(&mut self, p: &Prim, clip: Clip, k: f32) -> Result<(), AtlasFull> {
@@ -1037,14 +1077,14 @@ impl Renderer {
             PrimKind::Fill { rect: r, radii, paint } => {
                 let mut q = shaped(*r, *radii);
                 self.set_paint(&mut q, paint);
-                self.frame.push_quad(q, None);
+                self.frame.quads.push(q);
             }
             PrimKind::Stroke { rect: r, radii, width, paint } => {
                 let mut q = shaped(*r, *radii);
                 q.misc[0] = 1.0;
                 q.params[0] = width * k;
                 self.set_paint(&mut q, paint);
-                self.frame.push_quad(q, None);
+                self.push_ring(q, width * k);
             }
             PrimKind::Shadow { rect: r, radii, sigma, offset, color, knockout } => {
                 let mut q = shaped(*r, *radii);
@@ -1053,7 +1093,11 @@ impl Renderer {
                 q.misc[0] = 2.0;
                 q.color = color.to_array();
                 q.params = [sigma * k, offset.x * k, offset.y * k, *knockout as u8 as f32];
-                self.frame.push_quad(q, None);
+                if *knockout {
+                    self.push_ring(q, 0.0);
+                } else {
+                    self.frame.quads.push(q);
+                }
             }
             PrimKind::Arc { center, radius, width, start, sweep, paint } => {
                 let side = (radius + width) * 2.0;
@@ -1062,7 +1106,7 @@ impl Renderer {
                 q.misc[0] = 6.0;
                 q.params = [radius * k, width * k, start + sweep / 2.0, (sweep.abs() / 2.0).min(std::f32::consts::PI)];
                 self.set_paint(&mut q, paint);
-                self.frame.push_quad(q, None);
+                self.frame.quads.push(q);
             }
             PrimKind::Line { a, b, width, color } => {
                 let r = Rect::from_points(*a, *b).expand(*width);
@@ -1071,14 +1115,14 @@ impl Renderer {
                 q.radii = [width * k; 4];
                 q.color = color.to_array();
                 q.params = [a.x * k, a.y * k, b.x * k, b.y * k];
-                self.frame.push_quad(q, None);
+                self.frame.quads.push(q);
             }
             PrimKind::Mesh { rect: r, radii, paint, time } => {
                 let mut q = shaped(*r, *radii);
                 q.misc[0] = 8.0;
                 q.params[0] = *time;
                 self.set_paint(&mut q, paint);
-                self.frame.push_quad(q, None);
+                self.frame.quads.push(q);
             }
             PrimKind::Image { image, rect: r, radii, uv } => {
                 let Some(img) = self.images.get(&image.0.id) else { return Ok(()) };
@@ -1089,7 +1133,7 @@ impl Renderer {
                 q.uv = [uv.x - px, uv.y - py, uv.w + 2.0 * px, uv.h + 2.0 * py];
                 let texels = (uv.w * image.0.width as f32 / (r.w * k)).max(uv.h * image.0.height as f32 / (r.h * k));
                 q.params[0] = (texels.log2() - 0.35).clamp(0.0, img.levels as f32 - 1.0);
-                self.frame.push_quad(q, Some(image.0.id));
+                self.frame.quads.push(q);
             }
             PrimKind::Icon { data, rect: r, color } => {
                 let size = (r.w * k * 4.0).round() / 4.0;
@@ -1107,6 +1151,30 @@ impl Renderer {
         Ok(())
     }
 
+    /// Adds a shape that is empty further inside than `width`. The empty part of a large one
+    /// is left out, or a hairline around the window would touch every pixel in it.
+    fn push_ring(&mut self, q: Quad, width: f32) {
+        let ([cx, cy, w, h], out) = (q.shape, unarr(q.bounds));
+        // A rounded corner reaches in by 0.3 of its radius.
+        let inset = width + 1.0 + 0.3 * q.radii.into_iter().fold(0.0, f32::max);
+        let hole = Rect::from_points(
+            pt((cx - w + inset).ceil(), (cy - h + inset).ceil()),
+            pt((cx + w - inset).floor(), (cy + h - inset).floor()),
+        );
+        if w.min(h) < inset + 16.0 || !out.contains_rect(&hole) {
+            self.frame.quads.push(q);
+            return;
+        }
+        for bounds in [
+            [out.x, out.y, out.w, hole.y - out.y],
+            [out.x, hole.y, hole.x - out.x, hole.h],
+            [hole.right(), hole.y, out.right() - hole.right(), hole.h],
+            [out.x, hole.bottom(), out.w, out.bottom() - hole.bottom()],
+        ] {
+            self.frame.quads.push(Quad { bounds, ..q });
+        }
+    }
+
     fn push_entry(&mut self, base: Quad, e: Entry, r: Rect, color: Color) {
         let s = if e.color { self.atlas.color.size } else { self.atlas.mask.size } as f32;
         let q = Quad {
@@ -1116,7 +1184,7 @@ impl Renderer {
             misc: [if e.color { 4.0 } else { 3.0 }, base.misc[1], base.misc[2], -1.0],
             ..base
         };
-        self.frame.push_quad(q, None);
+        self.frame.quads.push(q);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1197,7 +1265,7 @@ impl Renderer {
                         color: c.to_array(),
                         ..base
                     };
-                    self.frame.push_quad(q, None);
+                    self.frame.quads.push(q);
                 };
                 if let Some(d) = &style.underline {
                     rule(d.offset.unwrap_or(fm.underline_offset), d.size.unwrap_or(fm.underline_size), color);
@@ -1332,6 +1400,9 @@ fn begin<'e>(
 fn arr(r: Rect) -> [f32; 4] {
     [r.x, r.y, r.w, r.h]
 }
+fn unarr([x, y, w, h]: [f32; 4]) -> Rect {
+    rect(x, y, w, h)
+}
 fn ltrb(r: Rect) -> [f32; 4] {
     [r.x, r.y, r.right(), r.bottom()]
 }
@@ -1357,109 +1428,10 @@ fn lod(sigma: f32) -> f32 {
     (sigma / 0.95).log2().clamp(0.05, (LEVELS - 1) as f32)
 }
 
-/// Device-pixel bounds of what a primitive may touch.
-fn prim_bounds(p: &Prim, k: f32) -> Rect {
-    let r = match &p.kind {
-        PrimKind::Fill { rect, .. }
-        | PrimKind::Stroke { rect, .. }
-        | PrimKind::Mesh { rect, .. }
-        | PrimKind::Image { rect, .. }
-        | PrimKind::EdgeBlur { rect, .. } => *rect,
-        PrimKind::Icon { rect, .. } => rect.expand(rect.w * 0.1 + 1.0),
-        PrimKind::Shadow { rect, sigma, offset, .. } => rect.translate(*offset).expand(sigma * 3.0),
-        PrimKind::Arc { center, radius, width, .. } => {
-            Rect::from_center_size(*center, crate::Size::square((radius + width) * 2.0))
-        }
-        PrimKind::Line { a, b, width, .. } => Rect::from_points(*a, *b).expand(*width),
-        PrimKind::Text { layout, origin, scale, .. } => {
-            let s = layout.size();
-            rect(origin.x, origin.y, s.w * scale, s.h * scale).expand(8.0 * scale)
-        }
-        PrimKind::Glass(g) => glass_bounds(g),
-    };
-    rect(r.x * k, r.y * k, r.w * k, r.h * k).expand(1.0)
-}
-fn glass_bounds(g: &Glass) -> Rect {
-    let s = &g.style;
-    let shadow = if s.shadow.a > 0.0 { s.shadow_blur * 3.0 + s.shadow_y.abs() } else { 0.0 };
-    g.bounds().expand(shadow + g.merge * 0.25 + 1.0)
-}
-
-/// The part of the scene a glass primitive reads, in whole device pixels.
-fn backdrop_region(p: &Prim, k: f32, window: Rect) -> Option<Rect> {
-    let (r, reach) = match &p.kind {
-        // Refraction only ever looks inwards, so just the blur reaches outside.
-        PrimKind::Glass(g) => (g.bounds().expand(g.merge * 0.25), g.style.blur * 3.0 + 2.0),
-        PrimKind::EdgeBlur { rect, sigma, .. } => (*rect, sigma * 3.0 + 2.0),
-        _ => return None,
-    };
-    let r = match p.clip {
-        Some(c) => r.intersect(&c.rect),
-        None => r,
-    };
-    let r = rect(r.x * k, r.y * k, r.w * k, r.h * k).expand(reach * k);
-    // Align to blur texels so that partly covered ones are never sampled.
-    let a = 32.0;
-    let r = Rect::from_points(
-        pt((r.x / a).floor() * a, (r.y / a).floor() * a),
-        pt((r.right() / a).ceil() * a, (r.bottom() / a).ceil() * a),
-    );
-    Some(r.intersect(&window))
-}
-
-/// The part of the backdrop that visibly affects the glass. Content that only touches
-/// the faint outer reach of the blur is not worth another copy.
-fn backdrop_core(p: &Prim, k: f32) -> Rect {
-    let r = match &p.kind {
-        PrimKind::Glass(g) => g.bounds().expand(g.merge * 0.25 + g.style.blur),
-        PrimKind::EdgeBlur { rect, sigma, .. } => rect.expand(*sigma),
-        _ => Rect::ZERO,
-    };
-    let r = p.clip.map_or(r, |c| r.intersect(&c.rect));
-    rect(r.x * k, r.y * k, r.w * k, r.h * k)
-}
-/// Bounds without the soft shadow around glass, which neighbours need not refract.
-fn solid_bounds(p: &Prim, k: f32) -> Rect {
-    match &p.kind {
-        PrimKind::Glass(g) => {
-            let r = g.bounds();
-            rect(r.x * k, r.y * k, r.w * k, r.h * k)
-        }
-        _ => prim_bounds(p, k),
-    }
-}
-
-/// Finds the regions to capture now so that as many upcoming glass elements as
-/// possible can share the copy.
-fn plan_capture(prims: &[Prim], first: Rect, k: f32, window: Rect) -> Vec<Rect> {
-    let mut regions = vec![first];
-    let mut drawn: Vec<Rect> = Vec::new();
-    for p in prims {
-        if let Some(r) = backdrop_region(p, k, window)
-            && !r.is_empty()
-            && !drawn.iter().any(|d| d.intersects(&backdrop_core(p, k)))
-            && !regions.iter().any(|c| c.contains_rect(&r))
-        {
-            // Join overlapping regions so no pixel is processed twice.
-            let mut r = r;
-            while let Some(i) = regions.iter().position(|c| c.intersects(&r)) {
-                r = r.union(&regions.swap_remove(i));
-            }
-            regions.push(r);
-        }
-        let b = solid_bounds(p, k);
-        drawn.push(match p.clip {
-            Some(c) => b.intersect(&rect(c.rect.x * k, c.rect.y * k, c.rect.w * k, c.rect.h * k).expand(1.0)),
-            None => b,
-        });
-    }
-    regions.retain(|r| !r.is_empty());
-    regions
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Glass, GlassStyle};
 
     #[test]
     fn glyphs_that_are_no_longer_used_make_room_for_new_ones() {
@@ -1482,6 +1454,81 @@ mod tests {
         draw(&mut r, 0..300);
         assert!(sizes(&r).0 > 1024, "one frame needs more");
         assert_eq!(sizes(&r).1, 512, "none of the glyphs has colours");
+    }
+
+    /// Everything an app can put on the screen, at random places. Glass is always there.
+    fn anything(rng: &mut impl FnMut(f32) -> f32, image: &Image, text: &Arc<crate::TextLayout>) -> Scene {
+        let mut s = Scene::new();
+        let r = rect(rng(500.0) - 50.0, rng(400.0) - 50.0, 10.0 + rng(200.0), 10.0 + rng(150.0));
+        let color = Color::rgba(rng(1.0), rng(1.0), rng(1.0), if rng(2.0) < 1.0 { 1.0 } else { rng(1.0) });
+        let radius = if rng(2.0) < 1.0 { 0.0 } else { rng(40.0) };
+        let clipped = rng(5.0) < 1.0;
+        if clipped {
+            s.push_clip(rect(rng(300.0), rng(200.0), rng(300.0), rng(300.0)), rng(30.0));
+        }
+        match rng(12.0) as u32 {
+            0 | 1 => s.fill(r, radius, color),
+            2 => s.fill(r, radius, Gradient::diagonal(&[color, Color::WHITE, Color::BLACK])),
+            3 => s.stroke(r, radius, 1.0 + rng(8.0), color),
+            4 => s.shadow(r, radius, 1.0 + rng(20.0), pt(0.0, rng(10.0)), color, rng(2.0) < 1.0),
+            5 => s.line(r.origin(), pt(r.right(), r.bottom()), 3.0, color),
+            6 => s.image(image, r, radius, crate::ContentMode::Fill),
+            7 | 8 => s.text(text, r.origin(), color),
+            9 => s.edge_blur(r, [Edge::Top, Edge::Left][rng(2.0) as usize], 1.0 + rng(12.0), color),
+            _ => {
+                let style = [GlassStyle::LIGHT, GlassStyle::DARK, GlassStyle::CLEAR][rng(3.0) as usize];
+                s.glass(Glass::new(r, radius, style));
+            }
+        }
+        if clipped {
+            s.pop_clip();
+        }
+        s
+    }
+
+    #[test]
+    fn drawing_only_what_has_changed_looks_like_drawing_everything() {
+        let gpu = Gpu::headless().unwrap();
+        let mut state = 7u32;
+        let mut rng = |max: f32| {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            (state >> 8) as f32 / (1u32 << 24) as f32 * max
+        };
+        let style = crate::TextStyle::new(18.0, 400.0);
+        let text = crate::TextSystem::new().layout("Some words to draw", &style, Default::default());
+        let image =
+            Image::from_rgba(2, 2, vec![200, 0, 0, 255, 0, 200, 0, 255, 0, 0, 200, 255, 90, 90, 90, 100]).unwrap();
+        let (mut part, mut whole) = (Renderer::new(&gpu), Renderer::new(&gpu));
+        let (mut saved, mut steps) = (0, 0);
+        for round in 0..24 {
+            let scale = 1.0 + (round % 3) as f32 * 0.5;
+            let clear = if round % 4 == 0 { Color::rgba(0.2, 0.4, 0.6, 0.5) } else { Color::WHITE };
+            let (w, h) = ((400.0 * scale) as u32, (300.0 * scale) as u32);
+            let mut things: Vec<Scene> = (0..16).map(|_| anything(&mut rng, &image, &text)).collect();
+            for step in 0..12 {
+                let at = rng(things.len() as f32) as usize;
+                match rng(5.0) as u32 {
+                    0 => drop(things.remove(at)),
+                    1 => things.insert(at, anything(&mut rng, &image, &text)),
+                    2 | 3 => things[at] = anything(&mut rng, &image, &text),
+                    _ => {}
+                }
+                let mut scene = Scene::new();
+                scene.prims.extend(things.iter().flat_map(|s| s.prims.clone()));
+                let cost = part.render_offscreen(&scene, w, h, scale, clear).unwrap().shaded;
+                let a = part.read_back(w, h, (w * 4).next_multiple_of(256)).unwrap();
+                let b = whole.render_to_image(&scene, w, h, scale, clear).unwrap();
+                let (all, far) = a.data.iter().zip(&b.data).fold((0, 0), |(n, m), (x, y)| {
+                    let d = x.abs_diff(*y);
+                    (n + (d > 3) as usize, m.max(d))
+                });
+                // Content at the faint outer reach of the blur may or may not be in a capture.
+                assert!(all < 200 && far < 10, "round {round}, step {step}: {all} values differ, by up to {far}");
+                saved += (cost * 2 < whole.stats().shaded) as usize;
+                steps += 1;
+            }
+        }
+        assert!(saved * 3 > steps, "only {saved} of {steps} frames were cheaper");
     }
 
     #[test]
