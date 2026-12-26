@@ -459,3 +459,17 @@ fn the_focus_ring_can_be_seen_on_every_colour() {
         }
     }
 }
+
+#[test]
+fn the_selected_part_of_a_time_leaves_the_colon_visible() {
+    let mut h = harness(|_, _| on_white(time_picker(Binding::new(Time::hm(9, 41), |_, _, _| {})).label("Time")));
+    h.key(NamedKey::Tab);
+    let r = h.get("Time").rect;
+    let p = h.render();
+    let row = |y: f32| along(&p, pt(r.x + 10.0, r.center().y + y), pt(r.right() - 34.0, r.center().y + y));
+    let accent = Theme::light().colors.accent;
+    let end = row(0.0).iter().rposition(|c| close(*c, accent)).expect("a part is selected");
+    // The dots of the colon are right behind it.
+    let dots = (-6..=6).any(|y| row(y as f32)[end + 1..end + 10].iter().any(|c| c.contrast(Color::WHITE) > 3.5));
+    assert!(dots);
+}
