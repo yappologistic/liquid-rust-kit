@@ -195,10 +195,16 @@ impl std::fmt::Debug for TextLayout {
 pub struct TextSystem {
     pub fonts: FontContext,
     pub layouts: LayoutContext<TextBrush>,
+    /// How often glyphs had to be found for a text so far, which is what takes long.
+    pub shaped: usize,
     /// Different each time an app runs, so that nobody can write a text that is taken for
     /// another one.
     hasher: foldhash::quality::RandomState,
     cache: HashMap<u64, (Arc<TextLayout>, u64)>,
+    /// The last layout in the cache for each text, whatever its options were.
+    latest: HashMap<u64, u64>,
+    /// How many layouts there were after old ones had been forgotten.
+    kept: usize,
     generation: u64,
 }
 impl Default for TextSystem {
@@ -211,26 +217,38 @@ impl TextSystem {
     pub fn new() -> Self {
         let mut fonts = FontContext::new();
         fonts.collection.register_fonts(parley::fontique::Blob::new(Arc::new(INTER)), None);
+        TextSystem::with(fonts)
+    }
+    fn with(fonts: FontContext) -> Self {
         TextSystem {
             fonts,
             layouts: LayoutContext::new(),
             hasher: Default::default(),
             cache: HashMap::default(),
+            latest: HashMap::default(),
+            kept: 0,
             generation: 0,
+            shaped: 0,
         }
     }
     /// Makes a font file available by family name. Returns the names it contains.
     pub fn register_font(&mut self, data: Vec<u8>) -> Vec<String> {
         let ids = self.fonts.collection.register_fonts(parley::fontique::Blob::new(Arc::new(data)), None);
         self.cache.clear();
+        self.latest.clear();
         ids.iter().filter_map(|(id, _)| self.fonts.collection.family_name(*id).map(str::to_owned)).collect()
     }
-    /// Forgets layouts that were not requested since the last few calls. Call once per frame.
+    /// Forgets layouts that nobody holds and that were not requested since the last few calls.
+    /// Call once per frame.
     pub fn end_frame(&mut self) {
         self.generation += 1;
-        if self.generation.is_multiple_of(64) {
-            let g = self.generation;
-            self.cache.retain(|_, (_, used)| g - *used < 128);
+        // While a window is resized, every frame may bring as many new ones as there are texts.
+        let many = self.cache.len() > 2 * self.kept + 1000;
+        if many || self.generation.is_multiple_of(64) {
+            let (g, frames) = (self.generation, if many { 3 } else { 128 });
+            self.cache.retain(|_, (l, used)| g - *used < frames || Arc::strong_count(l) > 1);
+            self.latest.retain(|_, key| self.cache.contains_key(key));
+            self.kept = self.cache.len();
         }
     }
     /// The font stack for a face.
@@ -296,18 +314,26 @@ impl TextSystem {
             s.style.hash_into(&mut h);
             s.color.map(|c| c.to_array().map(f32::to_bits)).hash(&mut h);
         }
+        let content = h.finish();
         (opts.max_width.map(f32::to_bits), opts.align, opts.max_lines, opts.direction, opts.natural).hash(&mut h);
         let key = h.finish();
         if let Some((l, used)) = self.cache.get_mut(&key) {
             *used = self.generation;
             return l.clone();
         }
-        let l = Arc::new(self.build(text, style, spans, opts));
+        // Only the lines break elsewhere if the text was there with another width.
+        let known = self.latest.get(&content).and_then(|key| self.cache.get(key));
+        let whole = known.map(|(l, _)| l.layout.clone());
+        let l = Arc::new(self.build(text, style, spans, opts, whole));
+        if !l.truncated {
+            self.latest.insert(content, key);
+        }
         self.cache.insert(key, (l.clone(), self.generation));
         l
     }
 
     fn shape(&mut self, text: &str, style: &TextStyle, spans: &[TextSpan]) -> Layout<TextBrush> {
+        self.shaped += 1;
         let mut b = self.layouts.ranged_builder(&mut self.fonts, text, 1.0, false);
         for p in Self::properties(style) {
             b.push_default(p);
@@ -325,7 +351,15 @@ impl TextSystem {
         b.build(text)
     }
 
-    fn build(&mut self, text: &str, style: &TextStyle, spans: &[TextSpan], opts: TextOptions) -> TextLayout {
+    /// `whole` is the text without anything cut off, however it was wrapped.
+    fn build(
+        &mut self,
+        text: &str,
+        style: &TextStyle,
+        spans: &[TextSpan],
+        opts: TextOptions,
+        whole: Option<Layout<TextBrush>>,
+    ) -> TextLayout {
         let rtl = opts.direction.is_some_and(LayoutDirection::is_rtl);
         // Text that is being edited starts where its own language does, if it has one.
         let (start, end) = match opts.natural && (!rtl || text.contains(char::is_alphabetic)) {
@@ -348,7 +382,7 @@ impl TextSystem {
         let again = full.is_none() && opts.max_width.is_some() && align == Alignment::Right;
         let place = if again { (Alignment::Left, Alignment::Left) } else { (align, last) };
 
-        let mut l = self.shape(text, style, spans);
+        let mut l = whole.unwrap_or_else(|| self.shape(text, style, spans));
         break_lines(&mut l, opts.max_width, place, full);
         let mut truncated = false;
         if let Some(max) = opts.max_lines.map(|m| m.max(1)).filter(|m| l.len() > *m) {
@@ -415,6 +449,63 @@ mod tests {
         let cut = t.layout(text, &s, TextOptions::single_line(100.0));
         assert!(cut.is_truncated() && cut.line_count() == 1 && cut.size().w <= 101.0);
         assert!(Arc::ptr_eq(&one, &t.layout(text, &s, TextOptions::default())));
+    }
+
+    #[test]
+    fn another_width_only_breaks_lines_elsewhere() {
+        let lines = |l: &TextLayout| -> Vec<_> {
+            let line = |l: parley::Line<TextBrush>| {
+                let runs = l.items().filter_map(|i| match i {
+                    parley::PositionedLayoutItem::GlyphRun(r) => {
+                        let glyphs = r.positioned_glyphs().map(|g| (g.id, g.x.to_bits(), g.y.to_bits()));
+                        Some(glyphs.collect::<Vec<_>>())
+                    }
+                    _ => None,
+                });
+                (l.text_range(), runs.collect::<Vec<_>>())
+            };
+            l.parley().lines().map(line).collect()
+        };
+        let mut t = TextSystem::new();
+        let s = TextStyle::new(14.0, 400.0);
+        for (text, align, direction) in [LATIN, HEBREW, "one\ntwo words\n\nthree"].iter().flat_map(|t| {
+            let aligns = [TextAlign::Start, TextAlign::Center, TextAlign::End, TextAlign::Justify];
+            let directions = [None, Some(LayoutDirection::RightToLeft)];
+            aligns.into_iter().flat_map(move |a| directions.map(|d| (*t, a, d)))
+        }) {
+            let opts = TextOptions { align, direction, ..Default::default() };
+            t.layout(text, &s, opts);
+            for max_width in [Some(90.0), Some(300.0), Some(40.0), None, Some(1000.0), Some(91.0)] {
+                let opts = TextOptions { max_width, ..opts };
+                let before = t.shaped;
+                let l = t.layout(text, &s, opts);
+                assert_eq!(t.shaped, before);
+                let fresh = t.build(text, &s, &[], opts, None);
+                assert_eq!(l.size(), fresh.size(), "{text} {opts:?}");
+                assert_eq!(lines(&l), lines(&fresh), "{text} {opts:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn layouts_that_nobody_needs_do_not_pile_up() {
+        let mut t = TextSystem::new();
+        let s = TextStyle::new(14.0, 400.0);
+        let held = t.layout("held", &s, TextOptions::default());
+        // A window with many texts is resized for a while.
+        for w in 0..60 {
+            for i in 0..100 {
+                t.layout(&format!("text {i}"), &s, TextOptions::width(100.0 + w as f32));
+            }
+            t.end_frame();
+        }
+        assert!(t.cache.len() < 1500, "{}", t.cache.len());
+        for _ in 0..200 {
+            t.end_frame();
+        }
+        assert_eq!(t.cache.len(), 1);
+        // What is still shown somewhere has not to be found again.
+        assert!(Arc::ptr_eq(&held, &t.layout("held", &s, TextOptions::default())));
     }
 
     #[test]
