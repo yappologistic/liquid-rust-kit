@@ -61,6 +61,18 @@ runs again after every change. There are no signals, observers or lifetimes to t
 - [Custom widgets](docs/custom-widgets.md): your own drawing, layout and input
 - `cargo doc --open -p liquid-rust`: the full reference
 
+Read the first sections of the guide, then one of the [examples](crates/liquid-rust/examples)
+that is close to what you have in mind:
+
+| Example | Shows |
+| --- | --- |
+| `counter` | The app above |
+| `expenses` | A form that checks what is typed, a table, charts, undo, saving to a file |
+| `mail` | Three columns that turn into pages on a narrow window |
+| `files`, `navigation`, `overlays`, `notes`, `controls` | Lists and trees; pages and bars; menus and dialogs; text; every control |
+
+`cargo run -p liquid-rust --example expenses` starts one.
+
 ![A mail app in a wide window and on a narrow one](docs/images/mail.webp)
 
 This is [one file of about 400 lines](crates/liquid-rust/examples/mail.rs), for wide and narrow

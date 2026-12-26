@@ -168,7 +168,7 @@ pub fn view(app: &Mail, cx: &ViewCx) -> El<Mail> {
     let place = bind!(app.place).and_then(|app, _| app.open = None);
     let page = if cx.is_compact() {
         let tabs = [Place::Inbox, Place::Flagged, Place::Settings]
-            .map(|p| tab(p, p.name(), p.icon()).badge((p == Place::Inbox).then(|| app.unread())));
+            .map(|p| tab(p, p.icon(), p.name()).badge((p == Place::Inbox).then(|| app.unread())));
         tab_view(tabs, place, page).folds_on_scroll().el()
     } else {
         let item = |p: Place| sidebar_item(p, p.name()).icon(p.icon()).badge((p == Place::Inbox).then(|| app.unread()));
@@ -203,8 +203,9 @@ fn messages(app: &Mail, cx: &ViewCx) -> El<Mail> {
             let ids = ids.clone();
             move |i: usize| ids[i]
         };
+        let theme = cx.theme.clone();
         let (row, key, swipe) = (id(&ids), id(&ids), id(&ids));
-        let list = lazy_list(ids.len(), move |app: &Mail, i| message_row(app, row(i)))
+        let list = lazy_list(ids.len(), move |app: &Mail, i| message_row(app, row(i), &theme.colors))
             .label("Messages")
             .separators()
             .selection_by_key(move |_, i| key(i), Binding::new(app.open, |app: &mut Mail, id, _| app.show(id)))
@@ -217,7 +218,7 @@ fn messages(app: &Mail, cx: &ViewCx) -> El<Mail> {
                 let id = swipe(i);
                 vec![
                     swipe_action(icons::TRASH, "Delete")
-                        .color(Color::hex(0xFF3B30))
+                        .destructive()
                         .on_press(move |app: &mut Mail, _| app.delete(id)),
                     swipe_action(icons::ARCHIVE, "Archive").on_press(move |app: &mut Mail, _| app.archive(id)),
                 ]
@@ -231,13 +232,12 @@ fn messages(app: &Mail, cx: &ViewCx) -> El<Mail> {
         .key(app.place)
 }
 
-fn message_row(app: &Mail, id: u32) -> El<Mail> {
+fn message_row(app: &Mail, id: u32, k: &Colors) -> El<Mail> {
     let Some(m) = app.message(id) else { return ().el() };
     let from = text(&m.from).single_line();
     let from = if m.unread { from.semibold() } else { from };
-    let flag =
-        m.flagged.then(|| icon(icons::FLAG).size(13.0).filled().color(Color::hex(0xFF9500)).access_label("Flagged"));
-    let dot = m.unread.then(|| badge_dot().label("Unread").color(Color::hex(0x0A84FF)));
+    let flag = m.flagged.then(|| icon(icons::FLAG).size(13.0).filled().color(k.orange).access_label("Flagged"));
+    let dot = m.unread.then(|| badge_dot().label("Unread").color(k.accent));
     let words = column((
         row((from.flex(1.0), flag, text(&m.when).footnote().secondary())).gap(6.0),
         text(&m.subject).subheadline().secondary().single_line(),
@@ -312,12 +312,8 @@ fn settings(app: &Mail, cx: &ViewCx) -> El<Mail> {
         .label("Theme")
         .on_change(|_: &mut Mail, v, cx: &mut Cx| cx.set_appearance(v));
     column((
-        section("Appearance", (form_row("Theme", look),), "Changes apply right away."),
-        section(
-            "Writing",
-            (form_row("Signature", text_field(bind!(app.signature)).label("Signature").width(200.0)),),
-            (),
-        ),
+        section("Appearance", form_row("Theme", look), "Changes apply right away."),
+        section("Writing", form_row("Signature", text_field(bind!(app.signature)).label("Signature").width(200.0)), ()),
     ))
     .gap(24.0)
     .items(Align::Stretch)

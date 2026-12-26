@@ -92,6 +92,8 @@ pointer passes through it with everything inside, and `cursor` which cursor to s
 
 - **Nothing runs while nothing changes.** `cx.animate(..)` asks for the next frame by
   itself for as long as it moves. Never call `request_frame` unconditionally in `paint`.
+  What moves without end, such as a spinner, asks with `request_endless_frame`, so that
+  tests do not wait for it.
 - **Animate with springs**, with `Animated<T>` in the state. Interrupting one keeps its
   velocity. With *reduce motion* on, `cx.animate` jumps to the target. Use `cx.fade` for
   the opacity of something that comes or goes: it goes on fading then, but briefly.

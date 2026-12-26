@@ -65,6 +65,16 @@ pub struct Typography {
     pub caption: TextStyle,
 }
 
+/// The colours, text styles and materials for the appearance that is on. View functions get it
+/// from [`ViewCx`](crate::ViewCx), widgets from `cx.theme()`.
+///
+/// ```
+/// # use liquid_rust::*;
+/// fn warning<S: 'static>(message: &str, cx: &ViewCx) -> El<S> {
+///     let k = &cx.theme.colors;
+///     text(message).color(k.red).padding(12.0).background(k.surface, 12.0)
+/// }
+/// ```
 #[derive(Clone, Debug, PartialEq)]
 pub struct Theme {
     pub appearance: Appearance,

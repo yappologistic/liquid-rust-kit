@@ -114,9 +114,9 @@ pub fn view(app: &Guide, cx: &ViewCx) -> El<Guide> {
 
     let content = if compact {
         let tabs = [
-            tab(Section::All, "Trails", icons::MAP),
-            tab(Section::Saved, "Saved", icons::HEART).badge(app.count(Section::Saved).to_string()),
-            tab(Section::Walked, "Walked", icons::FOOTPRINTS),
+            tab(Section::All, icons::MAP, "Trails"),
+            tab(Section::Saved, icons::HEART, "Saved").badge(app.count(Section::Saved).to_string()),
+            tab(Section::Walked, icons::FOOTPRINTS, "Walked"),
         ];
         tab_view(tabs, section.clone(), pages(app, cx))
             .action(icons::DICES, "Surprise me", surprise)

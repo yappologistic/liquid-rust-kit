@@ -3,10 +3,11 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use accesskit::{Action as Act, Invalid, Role};
+use accesskit::{Action as Act, HasPopup, Invalid, Role};
 
 pub use super::editing::TextFieldStyle;
 use super::editing::{EditState, Editable, control_height, editable_builders, paint_surface};
+use super::suggestions::{self, Choose, Suggesting, Suggestions};
 use crate::words::tr;
 use crate::{
     AccessCx, Animated, Binding, BuildCx, Constraints, Corners, Cursor, Cx, El, Env, Event, EventCx, Icon, Id, Insets,
@@ -24,6 +25,7 @@ pub struct TextField<S: 'static> {
     search: bool,
     radius: Option<f32>,
     error: Option<String>,
+    suggestions: Option<Suggestions>,
 }
 
 /// Edits one line of text.
@@ -48,6 +50,7 @@ pub fn text_field<S: 'static>(value: impl Into<Binding<S, String>>) -> TextField
         search: false,
         radius: None,
         error: None,
+        suggestions: None,
     }
 }
 
@@ -108,6 +111,38 @@ impl<S: 'static> TextField<S> {
     pub fn error(mut self, message: Option<&str>) -> Self {
         self.error = message.map(str::to_owned);
         self
+    }
+    /// Offers `options` below the field, of which those that contain what was typed are
+    /// shown. The user can choose one with the arrow keys and Enter, or type something else.
+    /// The arrow at the end of the field and the Down key show all of them.
+    ///
+    /// ```
+    /// # use liquid_rust::*;
+    /// # struct App { city: String }
+    /// # fn view(app: &App) -> impl View<App> {
+    /// text_field(bind!(app.city)).placeholder("City").suggestions(["Kyoto", "Oslo", "Osaka"])
+    /// # }
+    /// ```
+    pub fn suggestions<T: Into<String>>(mut self, options: impl IntoIterator<Item = T>) -> Self {
+        let options = options.into_iter().map(Into::into).collect();
+        self.suggestions = Some(Suggestions { options, filter: true });
+        self
+    }
+    /// Like [`suggestions`](TextField::suggestions), but shows all of `options` in the order
+    /// given, for apps that pick them by themselves, such as from the answer of a server.
+    ///
+    /// ```
+    /// # use liquid_rust::*;
+    /// # struct App { query: String, answers: Vec<String> }
+    /// # impl App { fn ask_server(&mut self, _: &mut Cx) {} }
+    /// # fn view(app: &App) -> impl View<App> {
+    /// search_field(bind!(app.query).and_then(|app, cx| app.ask_server(cx))).suggestions_as_given(&app.answers)
+    /// # }
+    /// ```
+    pub fn suggestions_as_given<T: Into<String>>(self, options: impl IntoIterator<Item = T>) -> Self {
+        let mut f = self.suggestions(options);
+        f.suggestions.as_mut().unwrap().filter = false;
+        f
     }
 }
 impl<S: 'static> View<S> for TextField<S> {
@@ -175,6 +210,7 @@ struct FieldState {
     revealed: Rc<Cell<bool>>,
     /// The clear button was pressed, so the next change comes from the user.
     cleared: Rc<Cell<bool>>,
+    suggesting: Rc<Suggesting>,
 }
 
 impl<S: 'static> TextField<S> {
@@ -200,6 +236,41 @@ impl<S: 'static> TextField<S> {
 
 /// The widget behind [`TextField`]. Separate, so that its state stays private.
 struct Field<S: 'static>(TextField<S>);
+impl<S: 'static> Field<S> {
+    /// Puts a suggestion into the field, as something the user has done.
+    fn choose(&self, st: &FieldState) -> Choose<S> {
+        let (set, cleared) = (self.0.ed.set.clone(), st.cleared.clone());
+        Rc::new(move |cx, text| {
+            if let Some(set) = &set {
+                cleared.set(true);
+                cx.change(set, text);
+            }
+        })
+    }
+    /// Lets the suggestions see an event first. Returns whether that was all there is to it.
+    fn suggest(&self, st: &mut FieldState, cx: &mut EventCx<S>, e: &Event) -> bool {
+        if self.0.suggestions.is_none() || !self.0.ed.is_editable() || cx.is_disabled() {
+            return false;
+        }
+        let used = match e {
+            // While text is being composed, the keys belong to the input method.
+            Event::KeyDown(k) if st.edit.doc_mut().preedit().is_none() => st.suggesting.key(cx, k, &self.choose(st)),
+            Event::OverlayDismissed(suggestions::OVERLAY) => {
+                st.suggesting.close(cx);
+                true
+            }
+            Event::FocusOut => {
+                st.suggesting.close(cx);
+                false
+            }
+            _ => false,
+        };
+        if used {
+            cx.stop();
+        }
+        used
+    }
+}
 impl<S: 'static> Widget<S> for Field<S> {
     type State = FieldState;
 
@@ -207,6 +278,16 @@ impl<S: 'static> Widget<S> for Field<S> {
         st.edit.sync(&self.0.ed.value, st.cleared.take(), cx.now());
         st.edit.show_overlays(cx, &self.0.ed);
         let owner = cx.id();
+        if let Some(s) = self.0.suggestions.as_ref().filter(|_| self.0.ed.is_editable()) {
+            let label = if self.0.ed.label.is_empty() { &self.0.ed.placeholder } else { &self.0.ed.label };
+            st.suggesting.show(cx, s, st.edit.text(), label, self.choose(st));
+            if !self.0.search {
+                let state = st.suggesting.clone();
+                let press = Rc::new(move |cx: &mut EventCx<S>| state.toggle(cx));
+                let (icon, visible) = (Some(icons::CHEVRON_DOWN), !s.options.is_empty());
+                cx.children.push(El::new(FieldButton { owner, icon, label: "Suggestions", visible, press }));
+            }
+        }
         if self.0.clearable {
             let (set, cleared) = (self.0.ed.set.clone(), st.cleared.clone());
             let press = move |cx: &mut EventCx<S>| {
@@ -287,6 +368,9 @@ impl<S: 'static> Widget<S> for Field<S> {
     }
 
     fn event(&mut self, st: &mut FieldState, cx: &mut EventCx<S>, e: &Event) {
+        if self.suggest(st, cx, e) {
+            return;
+        }
         if let Event::KeyDown(k) = e
             && self.0.search
             && k.is(NamedKey::Escape)
@@ -308,12 +392,18 @@ impl<S: 'static> Widget<S> for Field<S> {
                 cx.request_frame();
             }
         }
+        let typed = self.0.suggestions.is_some() && matches!(e, Event::KeyDown(_) | Event::Ime(_));
+        let before = typed.then(|| st.edit.text().to_owned());
         st.edit.event(cx, e, &self.0.ed);
+        if before.is_some_and(|b| b != st.edit.text()) {
+            st.suggesting.typed(cx, st.edit.text());
+        }
     }
 
     fn access(&self, st: &FieldState, cx: &AccessCx) -> Option<accesskit::Node> {
         let role = match () {
             _ if self.0.ed.secure => Role::PasswordInput,
+            _ if self.0.suggestions.is_some() => Role::EditableComboBox,
             _ if self.0.search => Role::SearchInput,
             _ => Role::TextInput,
         };
@@ -321,6 +411,13 @@ impl<S: 'static> Widget<S> for Field<S> {
         let mut n = cx.node(role, label.clone());
         st.edit.access(cx, &self.0.ed, &mut n);
         self.0.ed.describe(&mut n);
+        if self.0.suggestions.is_some() {
+            n.set_has_popup(HasPopup::Listbox);
+            n.set_expanded(st.suggesting.is_open());
+            if let Some(row) = st.suggesting.active_row() {
+                n.set_active_descendant(accesskit::NodeId(row.0 as _));
+            }
+        }
         if let Some(e) = &self.0.error {
             n.set_invalid(Invalid::True);
             n.set_description(e.clone());

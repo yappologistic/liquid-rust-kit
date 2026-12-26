@@ -287,11 +287,11 @@ impl<S: 'static> Widget<S> for Layers {
 /// wrap_row(8.0, app.tags.iter().map(chip))
 /// # }
 /// ```
-pub fn wrap_row<S: 'static>(gap: f32, children: impl Children<S>) -> El<S> {
-    El::with_children(Flow { gap }, children.into_children())
+pub fn wrap_row<S: 'static>(gap: impl Into<Gaps>, children: impl Children<S>) -> El<S> {
+    El::with_children(Flow { gap: gap.into() }, children.into_children())
 }
 struct Flow {
-    gap: f32,
+    gap: Gaps,
 }
 impl<S: 'static> Widget<S> for Flow {
     type State = ();
@@ -311,13 +311,13 @@ impl<S: 'static> Widget<S> for Flow {
             }
             if x > 0.0 && x + s.w > c.max.w + 0.01 {
                 finish(cx, &mut line, y, line_h);
-                y += line_h + self.gap;
+                y += line_h + self.gap.lines;
                 (x, line_h) = (0.0, 0.0);
             }
             line.push((i, x));
-            x += s.w + self.gap;
+            x += s.w + self.gap.columns;
             line_h = line_h.max(s.h);
-            w = w.max(x - self.gap);
+            w = w.max(x - self.gap.columns);
         }
         finish(cx, &mut line, y, line_h);
         c.clamp(size(w, y + line_h))
@@ -349,7 +349,7 @@ pub fn grid<S: 'static>(min_width: f32, gap: impl Into<Gaps>, children: impl Chi
 pub fn grid_columns<S: 'static>(columns: usize, gap: impl Into<Gaps>, children: impl Children<S>) -> El<S> {
     El::with_children(Grid { min_width: 0.0, gap: gap.into(), columns: Some(columns.max(1)) }, children.into_children())
 }
-/// The space between the cells of a grid: the same in both directions, or `(columns, lines)`.
+/// The space between the cells of a grid, or in a flow: the same in both directions, or `(columns, lines)`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Gaps {
     pub columns: f32,
@@ -410,18 +410,18 @@ impl<S: 'static> Widget<S> for Grid {
 /// masonry(240.0, 16.0, app.notes.iter().map(|n| card(text(n))))
 /// # }
 /// ```
-pub fn masonry<S: 'static>(min_width: f32, gap: f32, children: impl Children<S>) -> El<S> {
-    El::with_children(Masonry { min_width, gap }, children.into_children())
+pub fn masonry<S: 'static>(min_width: f32, gap: impl Into<Gaps>, children: impl Children<S>) -> El<S> {
+    El::with_children(Masonry { min_width, gap: gap.into() }, children.into_children())
 }
 struct Masonry {
     min_width: f32,
-    gap: f32,
+    gap: Gaps,
 }
 impl<S: 'static> Widget<S> for Masonry {
     type State = ();
     fn layout(&mut self, _: &mut (), cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         let cells: Vec<usize> = (0..cx.child_count()).filter(|i| !cx.child_absent(*i)).collect();
-        let g = self.gap;
+        let (g, lines) = (self.gap.columns, self.gap.lines);
         let w = if c.max.w.is_finite() { c.max.w } else { (self.min_width.max(80.0) + g) * cells.len() as f32 - g };
         let fit = ((w + g) / (self.min_width + g).max(1.0)).floor().max(1.0) as usize;
         let cols = fit.min(cells.len()).max(1);
@@ -432,9 +432,9 @@ impl<S: 'static> Widget<S> for Masonry {
             // Ties go to the first column, so that the first children form the first line.
             let column = (0..cols).fold(0, |best, k| if ends[k] < ends[best] - 0.5 { k } else { best });
             cx.place_child(i, pt(column as f32 * (cell + g), ends[column]));
-            ends[column] += h + g;
+            ends[column] += h + lines;
         }
-        let h = ends.iter().fold(0f32, |a, b| a.max(*b)) - g;
+        let h = ends.iter().fold(0f32, |a, b| a.max(*b)) - lines;
         c.clamp(size(w.max(0.0), h.max(0.0)))
     }
 }

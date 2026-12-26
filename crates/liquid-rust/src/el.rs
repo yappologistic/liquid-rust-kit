@@ -281,7 +281,19 @@ impl Node {
 /// A node of the interface: a widget and its children.
 ///
 /// Elements are cheap descriptions that are thrown away and recreated whenever the
-/// app's state changes.
+/// app's state changes. Functions return them, so that views of different types become one:
+///
+/// ```
+/// # use liquid_rust::*;
+/// struct App { photo: Option<Image> }
+///
+/// fn preview(app: &App) -> El<App> {
+///     match &app.photo {
+///         Some(photo) => image(photo.clone()).el(),
+///         None => empty_state(icons::IMAGE, "No photo yet").el(),
+///     }
+/// }
+/// ```
 pub struct El<S: 'static> {
     pub(crate) w: Box<dyn AnyWidget<S>>,
     pub(crate) children: Vec<El<S>>,
@@ -610,6 +622,11 @@ macro_rules! common_cx {
             /// Draws another frame.
             pub fn request_frame(&mut self) {
                 self.core.frame = true;
+            }
+            /// Draws another frame for motion that has no end, such as that of a spinner.
+            /// Tests do not wait for it: see [`Harness::settle`](crate::Harness::settle).
+            pub fn request_endless_frame(&mut self) {
+                self.core.endless = true;
             }
             /// Runs layout again before the next frame.
             pub fn request_layout(&mut self) {

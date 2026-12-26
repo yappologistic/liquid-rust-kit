@@ -52,16 +52,24 @@ impl Notes {
     }
 }
 
-pub fn view(app: &Notes, _: &ViewCx) -> El<Notes> {
-    row((sidebar(app).width(230.0), divider().vertical(), note(app).flex(1.0))).gap(0.0).items(Align::Stretch).fill()
+pub fn view(app: &Notes, cx: &ViewCx) -> El<Notes> {
+    row((sidebar(app, cx).width(230.0), divider().vertical(), note(app).flex(1.0)))
+        .gap(0.0)
+        .items(Align::Stretch)
+        .fill()
 }
 
-fn sidebar(app: &Notes) -> El<Notes> {
+fn sidebar(app: &Notes, cx: &ViewCx) -> El<Notes> {
     let query = app.query.to_lowercase();
     let found = app.notes.iter().enumerate().filter(|(_, n)| {
         query.is_empty() || n.title.to_lowercase().contains(&query) || n.body.to_lowercase().contains(&query)
     });
-    let list: Vec<_> = found.map(|(i, n)| entry(n, i, i == app.open)).collect();
+    let list: Vec<_> = found
+        .map(|(i, n)| {
+            let fill = if i == app.open { cx.theme.colors.fill } else { Color::TRANSPARENT };
+            entry(n, i).background(fill, 9.0)
+        })
+        .collect();
     let empty = list.is_empty().then(|| text("Nothing found").callout().secondary().padding(12.0));
     column((search_field(bind!(app.query)).placeholder("Search notes"), column(list).gap(2.0), empty))
         .gap(12.0)
@@ -69,12 +77,11 @@ fn sidebar(app: &Notes) -> El<Notes> {
         .padding(14.0)
 }
 
-fn entry(n: &Note, i: usize, open: bool) -> El<Notes> {
+fn entry(n: &Note, i: usize) -> El<Notes> {
     let title = if n.title.is_empty() { "Untitled" } else { &n.title };
     let first = n.body.lines().next().unwrap_or("No text");
     let label = column((text(title).headline().single_line(), text(first).footnote().secondary().single_line()));
-    let fill = if open { Color::hex(0x8E8E93).alpha(0.2) } else { Color::TRANSPARENT };
-    label.gap(2.0).padding((10.0, 8.0)).fill_width().background(fill, 9.0).on_tap(move |app: &mut Notes, _| {
+    label.gap(2.0).padding((10.0, 8.0)).fill_width().on_tap(move |app: &mut Notes, _| {
         app.open = i;
     })
 }

@@ -302,7 +302,6 @@ fn looks_states() {
 }
 
 #[allow(dead_code)]
-#[path = "../examples/planner.rs"]
 mod planner;
 
 fn planner_app(w: f32, h: f32) -> Harness<planner::Planner> {
@@ -1236,7 +1235,7 @@ fn everything_fits_into_nothing_and_can_be_disabled() {
     }
 }
 
-// ---- the example -------------------------------------------------------------
+// ---- together ----------------------------------------------------------------
 
 #[test]
 fn the_planner_works() {

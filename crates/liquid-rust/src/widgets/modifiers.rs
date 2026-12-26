@@ -1,11 +1,12 @@
 //! Widgets behind the modifiers on [`View`](crate::View).
 
 use std::cell::Cell;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use crate::{
-    AccessCx, Action, Align, Color, Constraints, Corners, Edge, Env, Event, EventCx, Glass, GlassStyle, Insets,
-    LayoutCx, OnChange, Paint, PaintCx, Point, PointerButton, Shortcut, Size, Widget, pt, size,
+    AccessCx, Action, Align, Animated, Color, Constraints, Corners, Edge, Env, Event, EventCx, Glass, GlassStyle,
+    Insets, LayoutCx, OnChange, Paint, PaintCx, Point, PointerButton, Shortcut, Size, Spring, Widget, pt, size,
 };
 
 pub(crate) struct Empty;
@@ -283,6 +284,33 @@ impl<S: 'static> Widget<S> for Hover<S> {
             Event::PointerEnter => cx.change(&self.0, true),
             Event::PointerLeave => cx.change(&self.0, false),
             _ => {}
+        }
+    }
+    fn hit_test(&self) -> bool {
+        true
+    }
+}
+
+pub(crate) struct DropFiles<S: 'static>(pub OnChange<S, Vec<PathBuf>>);
+impl<S: 'static> Widget<S> for DropFiles<S> {
+    type State = Animated<f32>;
+    fn paint(&mut self, lit: &mut Animated<f32>, cx: &mut PaintCx<S>) {
+        cx.paint_children();
+        let over = cx.core.files_over && !cx.env().disabled;
+        let t = cx.fade(lit, over as u8 as f32, Spring::SMOOTH);
+        if t > 0.0 {
+            let (r, c) = (cx.bounds().expand(-4.0), cx.env().tint);
+            let radius = (r.h / 2.0).min(14.0);
+            cx.scene.fill(r, radius, c.alpha(0.1 * t));
+            cx.scene.stroke(r, radius, 3.0, c.alpha(t));
+        }
+    }
+    fn event(&mut self, _: &mut Animated<f32>, cx: &mut EventCx<S>, e: &Event) {
+        if let Event::FilesDropped(_, files) = e
+            && !cx.is_disabled()
+        {
+            cx.stop();
+            cx.change(&self.0, files.clone());
         }
     }
     fn hit_test(&self) -> bool {

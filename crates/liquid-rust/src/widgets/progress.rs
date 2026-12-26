@@ -2,10 +2,8 @@
 //!
 //! Indicators without an end ([`spinner`], [`indeterminate_bar`] and
 //! [`skeleton`](crate::skeleton())) draw a new frame all the time while they are visible,
-//! and only then. [`Harness::settle`](crate::Harness::settle) therefore panics while one
-//! is on screen. To test an interface around them, turn on
-//! [`Settings::reduce_motion`](crate::Settings): they then change slowly on a timer,
-//! which does not keep the interface busy.
+//! and only then. With [`Settings::reduce_motion`](crate::Settings) they change slowly on a
+//! timer instead.
 
 mod chart;
 mod donut;
@@ -30,7 +28,7 @@ pub(super) fn phase<S: 'static>(cx: &mut PaintCx<S>, r: Rect, period: f64) -> Op
         return None;
     }
     if is_visible(cx, r) {
-        cx.request_frame();
+        cx.request_endless_frame();
     }
     Some((cx.now() / period).fract() as f32)
 }

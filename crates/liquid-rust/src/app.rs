@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -17,6 +18,7 @@ use winit::window::{Fullscreen, ResizeDirection, Window, WindowId};
 
 use crate::core::{Clipboard, Command, Cx, Input, Proxy, TouchPhase};
 use crate::event::{ImeEvent, Key, KeyEvent, Modifiers, PointerButton, WheelPhase};
+use crate::places::{Place, Places};
 use crate::ui::{Ui, ViewCx, ViewFn};
 use crate::{
     Appearance, Color, Edge, El, Gpu, GpuError, Image, Rect, Renderer, Settings, Size, SystemSettings, TextSystem,
@@ -49,10 +51,18 @@ pub enum Backdrop {
     Transparent,
 }
 
+/// How a window starts out, for [`App::window`] and [`App::options`].
+///
+/// ```
+/// # use liquid_rust::*;
+/// let settings = WindowOptions { title: "Settings".into(), size: size(480.0, 360.0), ..Default::default() };
+/// ```
 #[derive(Clone, Debug)]
 pub struct WindowOptions {
     pub title: String,
+    /// In logical pixels, without the system's title bar. 960 by 640 unless you say so.
     pub size: Size,
+    /// The user cannot make it smaller than this.
     pub min_size: Size,
     pub resizable: bool,
     pub title_bar: TitleBar,
@@ -106,6 +116,8 @@ impl Identity {
 
 type Job<S> = Box<dyn FnOnce(&mut S, &mut Cx) + Send>;
 type Start<S> = Box<dyn FnOnce(&mut S, &mut Cx)>;
+type MayClose<S> = Rc<dyn Fn(&mut S, &mut Cx) -> bool>;
+type Quit<S> = Box<dyn FnOnce(&mut S)>;
 
 /// An application: its state, and the windows that show it.
 ///
@@ -127,19 +139,32 @@ pub struct App<S: 'static> {
     identity: Identity,
     fonts: Vec<Vec<u8>>,
     start: Option<Start<S>>,
+    may_close: Option<MayClose<S>>,
+    quit: Option<Quit<S>>,
+    places: Option<PathBuf>,
 }
 
-#[derive(Debug)]
+/// Why an app could not run.
 pub enum AppError {
     /// The window system is not available.
     EventLoop(winit::error::EventLoopError),
     Window(String),
     Gpu(GpuError),
 }
+/// The same as `Display`, because this is what people see when `main` returns the error.
+impl std::fmt::Debug for AppError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self}")
+    }
+}
 impl std::fmt::Display for AppError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            AppError::EventLoop(e) => write!(f, "could not connect to the window system: {e}"),
+            AppError::EventLoop(e) => {
+                // It begins with a line of code in `winit`, which helps nobody.
+                let e = e.to_string();
+                write!(f, "could not connect to the window system: {}", e.rsplit(": ").next().unwrap_or(&e))
+            }
             AppError::Window(e) => write!(f, "could not open a window: {e}"),
             AppError::Gpu(e) => e.fmt(f),
         }
@@ -157,6 +182,9 @@ impl<S: 'static> App<S> {
             identity: Identity::default(),
             fonts: Vec::new(),
             start: None,
+            may_close: None,
+            quit: None,
+            places: None,
         }
     }
     pub fn title(mut self, t: impl Into<String>) -> Self {
@@ -197,7 +225,20 @@ impl<S: 'static> App<S> {
         self.main.1 = o;
         self
     }
-    /// Registers another window, to be shown with [`Cx::open_window`].
+    /// Registers another window, to be shown with [`Cx::open_window`]. All windows show the
+    /// same state, each with a view function of its own.
+    ///
+    /// ```no_run
+    /// # use liquid_rust::*;
+    /// # struct Notes;
+    /// # fn settings(_: &Notes, _: &ViewCx) -> El<Notes> { spacer() }
+    /// fn view(_: &Notes, _: &ViewCx) -> El<Notes> {
+    ///     button("Settings").shortcut("cmd+,", |_: &mut Notes, cx| cx.open_window("settings"))
+    /// }
+    ///
+    /// App::new(Notes, view).window("settings", WindowOptions::default(), settings)
+    /// # ;
+    /// ```
     pub fn window(
         mut self,
         name: impl Into<String>,
@@ -237,6 +278,57 @@ impl<S: 'static> App<S> {
         self.start = Some(Box::new(f));
         self
     }
+    /// Runs when the user wants to close the main window, and says whether it may. An app with
+    /// unsaved changes can return `false` and ask first. [`Cx::quit`] does not ask.
+    ///
+    /// ```no_run
+    /// # use liquid_rust::*;
+    /// # struct Notes { unsaved: bool, asking: bool }
+    /// # impl Notes { fn save(&mut self) {} }
+    /// # fn editor(_: &Notes) -> El<Notes> { spacer() }
+    /// # let notes = Notes { unsaved: false, asking: false };
+    /// fn view(app: &Notes, _: &ViewCx) -> El<Notes> {
+    ///     editor(app).alert(app.asking, |app: &mut Notes, _| app.asking = false, || {
+    ///         dialog("Save your changes?")
+    ///             .destructive_action("Discard", |_: &mut Notes, cx| cx.quit())
+    ///             .cancel("Cancel")
+    ///             .action("Save", |app: &mut Notes, cx| {
+    ///                 app.save();
+    ///                 cx.quit();
+    ///             })
+    ///     })
+    /// }
+    ///
+    /// App::new(notes, view).on_close(|app, _| {
+    ///     app.asking = app.unsaved;
+    ///     !app.unsaved
+    /// })
+    /// # ;
+    /// ```
+    pub fn on_close(mut self, f: impl Fn(&mut S, &mut Cx) -> bool + 'static) -> Self {
+        self.may_close = Some(Rc::new(f));
+        self
+    }
+    /// Runs last, whether the last window was closed or the app was told to quit, also from
+    /// the menu of macOS. This is the time to save what is not saved yet. Keep it short.
+    /// Nothing runs when the system kills the app, so save what is precious earlier.
+    pub fn on_quit(mut self, f: impl FnOnce(&mut S) + 'static) -> Self {
+        self.quit = Some(Box::new(f));
+        self
+    }
+    /// Opens windows where they were when the app was last used, as large as they were. The
+    /// places are kept in `file`. On Wayland, only the size can be kept.
+    ///
+    /// ```no_run
+    /// # use liquid_rust::*;
+    /// # fn view(_: &(), _: &ViewCx) -> El<()> { spacer() }
+    /// App::new((), view).remember_windows(data_folder("org.example.Notes").join("windows"))
+    /// # ;
+    /// ```
+    pub fn remember_windows(mut self, file: impl Into<PathBuf>) -> Self {
+        self.places = Some(file.into());
+        self
+    }
     /// Shows the main window and runs until the last window is closed.
     ///
     /// For smoke tests, set the environment variable `LIQUID_EXIT_AFTER` to a number of
@@ -265,6 +357,9 @@ impl<S: 'static> App<S> {
             settings: self.settings,
             identity: self.identity,
             start: self.start,
+            may_close: self.may_close,
+            quit: self.quit,
+            places: self.places.map(Places::read),
             windows: HashMap::new(),
             gpu: None,
             instance: None,
@@ -314,11 +409,16 @@ struct Win<S: 'static> {
     ui: Ui<S>,
     name: Option<String>,
     options: WindowOptions,
+    /// Where it was before it was maximised.
+    place: Option<Place>,
     title: String,
     ime_area: Option<Rect>,
     cursor: crate::Cursor,
     mods: Modifiers,
     touches: usize,
+    /// Files that are over the window, and those that were let go. They come one by one.
+    hovered_files: Vec<PathBuf>,
+    dropped_files: Vec<PathBuf>,
     shown: bool,
     /// Whether the system has said that nothing of the window can be seen.
     hidden: bool,
@@ -356,6 +456,17 @@ impl<S: 'static> Win<S> {
         let (px, m) = (self.window.inner_size(), 2 * self.margin());
         PhysicalSize::new(px.width.saturating_sub(m).max(1), px.height.saturating_sub(m).max(1))
     }
+    /// Keeps where the window is, as long as it has a place of its own.
+    fn note_place(&mut self) {
+        if self.window.is_maximized() || self.window.fullscreen().is_some() || self.window.is_minimized() == Some(true)
+        {
+            return;
+        }
+        let m = self.margin() as i32;
+        let at = self.window.outer_position().ok().map(|p| (p.x + m, p.y + m));
+        let size = self.content().to_logical::<f32>(self.window.scale_factor());
+        self.place = Some(Place { at, size: Size::new(size.width, size.height), maximized: false });
+    }
     fn next_wake(&self) -> Option<f64> {
         let t = self.ui.next_wake().into_iter().chain(self.retry).reduce(f64::min)?;
         // Without a pause the event loop would spin until the window can be seen again.
@@ -370,6 +481,9 @@ struct Shell<S: 'static> {
     settings: Settings,
     identity: Identity,
     start: Option<Start<S>>,
+    may_close: Option<MayClose<S>>,
+    quit: Option<Quit<S>>,
+    places: Option<Places>,
     windows: HashMap<WindowId, Win<S>>,
     gpu: Option<Gpu>,
     instance: Option<wgpu::Instance>,
@@ -405,7 +519,7 @@ impl<S: 'static> Shell<S> {
             w.window.focus_window();
             return Ok(());
         }
-        let (view, options) = match &name {
+        let (view, mut options) = match &name {
             None => self.main.clone(),
             Some(n) => match self.others.get(n) {
                 Some(w) => w.clone(),
@@ -415,6 +529,10 @@ impl<S: 'static> Shell<S> {
                 }
             },
         };
+        let place = self.places.as_ref().and_then(|p| p.get(name.as_deref().unwrap_or_default()));
+        if let Some(p) = place.filter(|_| options.resizable) {
+            options.size = p.size;
+        }
         let transparent = options.see_through();
         self.look_around(el);
         let mut has_margin = self.margins && options.title_bar == TitleBar::Integrated && {
@@ -430,7 +548,10 @@ impl<S: 'static> Shell<S> {
             .with_blur(options.backdrop == Backdrop::Blurred)
             // Shown after the first frame, so that it never flashes empty.
             .with_visible(false);
-        attrs = place(attrs, el, &options, around);
+        attrs = in_the_middle(attrs, el, &options, around);
+        if let Some(p) = place {
+            attrs = back_in(attrs, el, &p, around);
+        }
         if options.title_bar == TitleBar::Integrated {
             attrs = integrated(attrs, options.backdrop);
         }
@@ -480,12 +601,15 @@ impl<S: 'static> Shell<S> {
                 access_active: false,
                 ui,
                 name,
+                place: None,
                 title: options.title.clone(),
                 options,
                 ime_area: None,
                 cursor: Default::default(),
                 mods: Modifiers::NONE,
                 touches: 0,
+                hovered_files: Vec::new(),
+                dropped_files: Vec::new(),
                 shown: false,
                 hidden: false,
                 waited: false,
@@ -578,6 +702,7 @@ impl<S: 'static> Shell<S> {
         let tiled = self.x11.as_ref().is_some_and(|x| x.is_tiled(&w.window));
         #[cfg(any(windows, target_os = "macos"))]
         let tiled = false;
+        w.note_place();
         let core = &mut w.ui.core;
         let margin = m as f32 / scale;
         if (core.fullscreen, core.tiled, core.margin) != (fullscreen, tiled, margin) {
@@ -768,12 +893,18 @@ impl<S: 'static> Shell<S> {
     }
 
     fn run_commands(&mut self, el: &ActiveEventLoop, id: WindowId) {
-        let Some(w) = self.windows.get_mut(&id) else { return };
+        if self.obey(el, id) {
+            self.ask_to_close(el, id);
+        }
+    }
+    /// Does what callbacks asked for. Returns whether the window should close, which comes
+    /// last, because another window may be opened to take its place.
+    fn obey(&mut self, el: &ActiveEventLoop, id: WindowId) -> bool {
+        let Some(w) = self.windows.get_mut(&id) else { return false };
         let mut closing = false;
         for c in w.ui.take_commands() {
-            let Some(w) = self.windows.get_mut(&id) else { return };
+            let Some(w) = self.windows.get_mut(&id) else { return closing };
             match c {
-                // Last, because another window may be opened to take its place.
                 Command::CloseWindow => closing = true,
                 Command::Minimize => w.window.set_minimized(true),
                 Command::ToggleMaximize => w.window.set_maximized(!w.window.is_maximized()),
@@ -806,12 +937,41 @@ impl<S: 'static> Shell<S> {
                 Command::Quit => el.exit(),
             }
         }
-        if closing {
-            self.close(el, id);
+        closing
+    }
+
+    /// Closes a window if the app agrees.
+    fn ask_to_close(&mut self, el: &ActiveEventLoop, id: WindowId) {
+        let now = self.now();
+        let main = self.windows.get_mut(&id).filter(|w| w.name.is_none());
+        if let (Some(w), Some(may_close)) = (main, self.may_close.clone()) {
+            let state = &mut self.state;
+            let may = w.ui.with_cx(now, |cx| may_close(state, cx));
+            self.obey(el, id);
+            self.refresh(|_| true);
+            if !may {
+                // It asks in the window, which therefore should be seen.
+                if let Some(w) = self.windows.get(&id) {
+                    w.window.set_minimized(false);
+                }
+                return;
+            }
+        }
+        self.close(el, id);
+    }
+
+    /// Notes where a window is, for the next time.
+    fn remember(&mut self, id: WindowId) {
+        let (Some(places), Some(w)) = (&mut self.places, self.windows.get_mut(&id)) else { return };
+        // Window managers add a frame without telling, which changes the position.
+        w.note_place();
+        if let Some(p) = w.place {
+            places.set(w.name.as_deref().unwrap_or_default(), Place { maximized: w.window.is_maximized(), ..p });
         }
     }
 
     fn close(&mut self, el: &ActiveEventLoop, id: WindowId) {
+        self.remember(id);
         let Some(old) = self.windows.remove(&id) else { return };
         match self.windows.values_mut().next() {
             // Timers belong to the app, whichever window they were started from.
@@ -902,12 +1062,30 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
         }
     }
 
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        let ids: Vec<_> = self.windows.keys().copied().collect();
+        for id in ids {
+            self.remember(id);
+        }
+        if let Some(quit) = self.quit.take() {
+            quit(&mut self.state);
+        }
+    }
+
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         if self.exit_after.is_some_and(|t| self.now() >= t) {
             if self.frames == 0 {
                 self.error = Some(AppError::Window("nothing was shown".into()));
             }
             return el.exit();
+        }
+        let dropped = self.windows.iter_mut().filter(|(_, w)| !w.dropped_files.is_empty());
+        let dropped: Vec<_> = dropped.map(|(id, w)| (*id, std::mem::take(&mut w.dropped_files))).collect();
+        for (id, files) in dropped {
+            if let Some(w) = self.windows.get_mut(&id) {
+                w.hovered_files.clear();
+            }
+            self.input(el, id, Input::FilesDropped(files));
         }
         let next = self.windows.values().filter_map(Win::next_wake).chain(self.exit_after).reduce(f64::min);
         el.set_control_flow(match next {
@@ -954,7 +1132,8 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
         let inside = |p: PhysicalPosition<f64>| logical(PhysicalPosition::new(p.x - m, p.y - m));
         let input = match e {
             WindowEvent::RedrawRequested => return self.redraw(el, id),
-            WindowEvent::CloseRequested => return self.close(el, id),
+            WindowEvent::CloseRequested => return self.ask_to_close(el, id),
+            WindowEvent::Moved(_) => return w.note_place(),
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
                 let px = w.window.inner_size();
                 if px.width == 0 || px.height == 0 {
@@ -1056,9 +1235,16 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
             WindowEvent::Ime(Ime::Commit(t)) => Input::Ime(ImeEvent::Commit(t)),
             // Whatever was being composed is not going to be finished.
             WindowEvent::Ime(Ime::Disabled) => Input::Ime(ImeEvent::Preedit(String::new(), None)),
-            WindowEvent::HoveredFile(p) => Input::FilesHovered(vec![p]),
-            WindowEvent::HoveredFileCancelled => Input::FilesHovered(Vec::new()),
-            WindowEvent::DroppedFile(p) => Input::FilesDropped(vec![p]),
+            WindowEvent::HoveredFile(p) => {
+                w.hovered_files.push(p);
+                Input::FilesHovered(w.hovered_files.clone())
+            }
+            WindowEvent::HoveredFileCancelled => {
+                w.hovered_files.clear();
+                Input::FilesHovered(Vec::new())
+            }
+            // The app gets them together, in `about_to_wait`.
+            WindowEvent::DroppedFile(p) => return w.dropped_files.push(p),
             _ => return,
         };
         self.input(el, id, input);
@@ -1131,7 +1317,7 @@ fn with_margin(s: Size, margin: f32) -> LogicalSize<f32> {
     LogicalSize::new(s.w + 2.0 * margin, s.h + 2.0 * margin)
 }
 /// Opens a window in the middle of the screen, and no larger than fits there.
-fn place(
+fn in_the_middle(
     a: winit::window::WindowAttributes,
     el: &ActiveEventLoop,
     o: &WindowOptions,
@@ -1151,6 +1337,32 @@ fn place(
     let middle =
         |start: i32, all: f32, own: f32| start + (((all - own).max(0.0) / 2.0 - margin) as f64 * scale).round() as i32;
     a.with_position(PhysicalPosition::new(middle(at.x, screen.width, size.w), middle(at.y, screen.height, size.h)))
+}
+/// Puts a window where it was, unless that screen is gone.
+fn back_in(
+    a: winit::window::WindowAttributes,
+    el: &ActiveEventLoop,
+    p: &Place,
+    margin: f32,
+) -> winit::window::WindowAttributes {
+    let a = a.with_maximized(p.maximized);
+    let screens = || {
+        el.available_monitors().map(|m| {
+            let (at, s) = (m.position(), m.size());
+            (Rect::new(at.x as f32, at.y as f32, s.width as f32, s.height as f32), m.scale_factor())
+        })
+    };
+    let scale = |(x, y): (i32, i32)| {
+        let on = screens().find(|(r, _)| r.contains(pt(x as f32, y as f32)));
+        on.or_else(|| screens().next()).map_or(1.0, |s| s.1)
+    };
+    match p.at {
+        Some((x, y)) if p.is_in_reach(scale((x, y)) as f32, screens().map(|s| s.0)) => {
+            let m = (margin as f64 * scale((x, y))).round() as i32;
+            a.with_position(PhysicalPosition::new(x - m, y - m))
+        }
+        _ => a,
+    }
 }
 /// Leaves room for a title bar and a taskbar.
 fn fitting(want: Size, min: Size, screen: Size) -> Size {
@@ -1230,6 +1442,14 @@ fn material(a: winit::window::WindowAttributes, _: Backdrop) -> winit::window::W
 mod tests {
     use super::*;
     use winit::keyboard::KeyCode;
+
+    #[test]
+    fn an_error_from_main_can_be_read() {
+        let e = AppError::Window("the screen is full".into());
+        assert_eq!(format!("{e:?}"), "could not open a window: the screen is full");
+        let e = AppError::EventLoop(winit::error::EventLoopError::ExitFailure(3));
+        assert!(format!("{e:?}").starts_with("could not connect to the window system: "));
+    }
 
     #[test]
     fn distant_timers_do_not_crash() {

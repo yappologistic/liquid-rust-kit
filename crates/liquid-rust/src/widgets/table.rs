@@ -6,8 +6,8 @@ use std::rc::Rc;
 use super::list::{KeySelection, ListSelection, PerRow, RowSpec, Wide};
 use crate::{
     AccessCx, Align, Animated, Binding, BuildCx, Color, Constraints, Cursor, Cx, El, Env, Event, EventCx, Glass,
-    GlassStyle, Insets, LayoutCx, LazyList, ListHandle, NamedKey, OnChange, PaintCx, Point, PointerButton, PressState,
-    Rect, Size, Spring, TextOptions, TextStyle, View, Widget, pt, rect, size,
+    GlassStyle, Insets, LayoutCx, LazyList, ListHandle, Menu, NamedKey, OnChange, PaintCx, Point, PointerButton,
+    PressState, Rect, Size, Spring, TextOptions, TextStyle, View, Widget, pt, rect, size,
 };
 
 const HEADER: f32 = 30.0;
@@ -104,7 +104,9 @@ pub struct Table<S: 'static> {
     label: String,
     sort: Option<Binding<S, Option<TableSort>>>,
     on_resize: Option<OnChange<S, (usize, f32)>>,
+    menu: Option<RowMenu<S>>,
 }
+type RowMenu<S> = Rc<dyn Fn(&S, usize) -> Menu<S>>;
 
 /// Creates a table with `count` rows, of which only the visible ones are created.
 ///
@@ -134,6 +136,7 @@ pub fn table<S: 'static>(columns: impl IntoIterator<Item = TableColumn<S>>, coun
         label: String::new(),
         sort: None,
         on_resize: None,
+        menu: None,
     }
 }
 impl<S: 'static> RowSpec<S> {
@@ -182,6 +185,24 @@ impl<S: 'static> Table<S> {
     pub fn on_activate(self, f: impl Fn(&mut S, usize, &mut Cx) + 'static) -> Self {
         self.rows(|l| l.on_activate(f))
     }
+    /// A menu for each row, on a right click, a long press or the menu key. If the row is
+    /// part of the selection, `menu` can offer something for all of it.
+    ///
+    /// ```
+    /// # use liquid_rust::*;
+    /// # struct App { songs: Vec<Song>, queue: Vec<u32> }
+    /// # struct Song { id: u32 }
+    /// # fn view(app: &App, songs: Table<App>) -> impl View<App> {
+    /// songs.row_menu(|app: &App, i| {
+    ///     let id = app.songs[i].id;
+    ///     menu([menu_item("Add to queue").on_select(move |app: &mut App, _| app.queue.push(id))])
+    /// })
+    /// # }
+    /// ```
+    pub fn row_menu(mut self, menu: impl Fn(&S, usize) -> Menu<S> + 'static) -> Self {
+        self.menu = Some(Rc::new(menu));
+        self
+    }
     /// See [`LazyList::row_key`]. With it, sorting moves rows to their new place.
     pub fn row_key<K: std::hash::Hash>(self, f: impl Fn(&S, usize) -> K + 'static) -> Self {
         self.rows(|l| l.row_key(f))
@@ -198,9 +219,9 @@ impl<S: 'static> Table<S> {
 }
 impl<S: 'static> View<S> for Table<S> {
     fn el(self) -> El<S> {
-        let Table { columns, list, label, sort, on_resize } = self;
+        let Table { columns, list, label, sort, on_resize, menu } = self;
         let count = list.count;
-        El::new(TableBox { columns, list: Some(list), count, label, sort, on_resize, top: 0.0 })
+        El::new(TableBox { columns, list: Some(list), count, label, sort, on_resize, menu, top: 0.0 })
     }
 }
 
@@ -271,6 +292,7 @@ struct TableBox<S: 'static> {
     label: String,
     sort: Option<Binding<S, Option<TableSort>>>,
     on_resize: Option<OnChange<S, (usize, f32)>>,
+    menu: Option<RowMenu<S>>,
     top: f32,
 }
 impl<S: 'static> Widget<S> for TableBox<S> {
@@ -286,12 +308,16 @@ impl<S: 'static> Widget<S> for TableBox<S> {
         list.header = self.top + HEADER;
         list.role = accesskit::Role::RowGroup;
         list.label = self.label.clone();
-        let (columns, widths) = (self.columns.clone(), st.clone());
+        let (columns, widths, menu) = (self.columns.clone(), st.clone(), self.menu.take());
         list.row = Box::new(move |app, i| {
             let cell =
                 |(index, c): (usize, &TableColumn<S>)| El::with_children(TableCell { index }, vec![(c.cell)(app, i)]);
             let cells = columns.iter().enumerate().map(cell).collect();
-            RowSpec::row(El::with_children(Cells { columns: columns.clone(), widths: widths.clone() }, cells))
+            let row = El::with_children(Cells { columns: columns.clone(), widths: widths.clone() }, cells);
+            RowSpec::row(match &menu {
+                Some(menu) => row.context_menu(menu(app, i)),
+                None => row,
+            })
         });
         let (columns, widths) = (self.columns.clone(), st.clone());
         list.wide = Some(Wide { fit: Rc::new(move |w| widths.fit(&columns, w)), offset: st.offset.clone() });

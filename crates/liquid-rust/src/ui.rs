@@ -12,7 +12,9 @@ use crate::overlay::{self, Entry, Placement, Transition};
 use crate::widgets::scroll::Trace;
 use crate::{Animated, Color, Edge, Env, Point, Rect, Scene, Settings, Size, Spring, TextSystem, Theme, pt, rect};
 
-/// What a view function can know about its surroundings.
+/// What a view function can know about its surroundings. Rows of lists are built later, so
+/// clone it, or only `cx.theme`, into their closures if they need it.
+#[derive(Clone)]
 pub struct ViewCx {
     pub theme: Rc<Theme>,
     /// What the app has chosen, for showing it in the app's own preferences. See
@@ -92,7 +94,7 @@ pub(crate) struct Ui<S: 'static> {
 impl<S: 'static> Ui<S> {
     pub fn new(view: ViewFn<S>, text: Rc<RefCell<TextSystem>>, proxy: Proxy<S>, clipboard: Clipboard) -> Self {
         Ui {
-            core: Core::new(text, Box::new(proxy), clipboard),
+            core: Core::new(text, proxy, clipboard),
             view,
             root: None,
             overlays: Vec::new(),
@@ -112,6 +114,10 @@ impl<S: 'static> Ui<S> {
         }
     }
     pub fn needs_frame(&self) -> bool {
+        self.core.endless || self.is_moving()
+    }
+    /// Whether something is on its way to where it will rest.
+    pub fn is_moving(&self) -> bool {
         self.core.frame || self.core.rebuild || self.core.relayout || self.core.layout_moves
     }
     /// When the next frame is due if nothing else happens.
@@ -384,11 +390,14 @@ impl<S: 'static> Ui<S> {
             _ => turn(self.rect_of(owner).unwrap_or(rect(win.w / 2.0, win.h / 2.0, 0.0, 0.0))),
         };
         let o = &mut self.overlays[i];
+        // How far it is from the edge says how wide it may be, and bars do not change that.
+        let lifted = if o.spec.above_tabs { self.core.tabs } else { 0.0 };
         let placement = match o.spec.placement {
-            Placement::Edge(Edge::Bottom, d) if o.spec.above_tabs => Placement::Edge(Edge::Bottom, d + self.core.tabs),
+            Placement::Edge(Edge::Bottom, d) => Placement::Edge(Edge::Bottom, d + lifted),
             p => p,
         };
-        let max = overlay::available(placement, anchor, win);
+        let mut max = overlay::available(o.spec.placement, anchor, win);
+        max.h = (max.h - lifted).max(0.0);
         let min = match o.spec.placement {
             Placement::Fill => win,
             _ if o.spec.match_width => Size::new(anchor.w.min(max.w), 0.0),
@@ -446,7 +455,7 @@ impl<S: 'static> Ui<S> {
     }
 
     fn paint(&mut self) {
-        self.core.frame = false;
+        (self.core.frame, self.core.endless) = (false, false);
         self.scene.clear();
         for r in &mut self.core.rings {
             r.2 = false;
@@ -730,12 +739,14 @@ impl<S: 'static> Ui<S> {
                 self.core.rebuild = true;
             }
             Input::FilesHovered(f) => {
+                (self.core.files_over, self.core.frame) = (!f.is_empty(), true);
                 let at = self.hits(self.pointer.unwrap_or_default());
                 if let Some(at) = at.first() {
                     self.dispatch(app, at, &Event::FilesHovered(f), true);
                 }
             }
             Input::FilesDropped(f) => {
+                (self.core.files_over, self.core.frame) = (false, true);
                 let p = self.pointer.unwrap_or(pt(self.core.window.w / 2.0, self.core.window.h / 2.0));
                 for at in self.hits(p) {
                     if self.dispatch(app, &at, &Event::FilesDropped(p, f.clone()), true) {

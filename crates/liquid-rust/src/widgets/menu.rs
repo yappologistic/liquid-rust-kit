@@ -203,13 +203,13 @@ impl<S: 'static> Menu<S> {
 // ---- geometry ------------------------------------------------------------------
 
 /// Space between the edge of a menu and its rows.
-const INSET: f32 = 6.0;
-const RADIUS: f32 = 14.0;
+pub(super) const INSET: f32 = 6.0;
+pub(super) const RADIUS: f32 = 14.0;
 /// Space inside a row, before and after its contents.
-const PAD: f32 = 9.0;
+pub(super) const PAD: f32 = 9.0;
 
-struct Metrics {
-    row: f32,
+pub(super) struct Metrics {
+    pub row: f32,
     icon: f32,
     /// Width of the checkmark column.
     check: f32,
@@ -217,7 +217,7 @@ struct Metrics {
     icon_column: f32,
 }
 impl Metrics {
-    fn new(cs: ControlSize) -> Self {
+    pub fn new(cs: ControlSize) -> Self {
         let row = match cs {
             ControlSize::Small => 24.0,
             ControlSize::Regular => 28.0,
@@ -228,7 +228,7 @@ impl Metrics {
         Metrics { row, icon, check: icon + 3.0, icon_column: icon + 8.0 }
     }
 }
-fn item_font(env: &Env) -> TextStyle {
+pub(super) fn item_font(env: &Env) -> TextStyle {
     env.theme.type_.body.clone().size(env.size.font_size()).weight(450.0)
 }
 

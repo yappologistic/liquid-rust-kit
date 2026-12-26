@@ -20,14 +20,14 @@ use crate::{
     scroll, size, window_controls, window_drag_area,
 };
 
-/// Keeps `child` clear of the floating bars around it, such as a [`tab_view`]'s. Pages
-/// made with [`scroll_page`], [`list_page`] and [`fixed_page`] do this by themselves.
+/// Keeps `child` clear of the floating bars around it, such as a [`tab_view`]'s or a
+/// [`bottom_bar`](View::bottom_bar). Pages made with [`scroll_page`], [`list_page`] and [`fixed_page`] do this by themselves.
 ///
 /// ```
 /// # use liquid_rust::*;
 /// # struct App { map: Image, tab: u32 }
 /// # fn view(app: &App) -> impl View<App> {
-/// # let tabs = [tab(0, "Map", icons::MAP_PIN)];
+/// # let tabs = [tab(0, icons::MAP_PIN, "Map")];
 /// let map = layers((image(app.map.clone()).fill(), safe_area(text("Kyoto").title())));
 /// tab_view(tabs, bind!(app.tab), map)
 /// # }
@@ -46,6 +46,35 @@ impl<S: 'static> Widget<S> for SafeArea {
 }
 fn without_safe_area<S: 'static>(child: El<S>) -> El<S> {
     wrap(child, EnvMod(Rc::new(|e| e.safe_area = Insets::ZERO)))
+}
+
+/// Floats its second child above the end of the first, which is told how much room to leave.
+pub(crate) struct BottomBar;
+impl<S: 'static> Widget<S> for BottomBar {
+    type State = f32; // the height of the bar
+    fn build(&mut self, h: &mut f32, cx: &mut BuildCx<S>) {
+        let h = *h;
+        if let Some(content) = cx.children.first_mut() {
+            let inner = std::mem::replace(content, ().el());
+            *content = wrap(inner, EnvMod(Rc::new(move |e| e.safe_area.bottom += h)));
+        }
+        // For toasts, which keep clear of whatever is at the bottom of the window.
+        cx.core.tabs = cx.core.tabs.max(cx.env().safe_area.bottom + h);
+    }
+    fn layout(&mut self, h: &mut f32, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
+        let own = c.biggest_or(size(480.0, 480.0));
+        let area = cx.env().safe_area;
+        let free = (own.w - area.horizontal()).max(0.0);
+        let bar = cx.layout_child(1, Constraints::up_to(size(free, own.h)));
+        if bar.h != *h {
+            *h = bar.h;
+            cx.request_rebuild();
+        }
+        cx.layout_child(0, Constraints::tight(own));
+        cx.place_child(0, Point::ZERO);
+        cx.place_child(1, pt(area.left + ((free - bar.w) / 2.0).round(), own.h - area.bottom - bar.h));
+        own
+    }
 }
 
 // ---- toolbar -----------------------------------------------------------------
@@ -496,6 +525,7 @@ pub struct PageView<S: 'static> {
     pub(super) toolbar: Toolbar<S>,
     body: Body<S>,
     pinned: Option<El<S>>,
+    bottom: Option<El<S>>,
     margin: f32,
 }
 
@@ -516,7 +546,7 @@ pub struct PageView<S: 'static> {
 /// # }
 /// ```
 pub fn scroll_page<S: 'static>(toolbar: impl Into<Toolbar<S>>, content: impl View<S>) -> PageView<S> {
-    PageView { toolbar: toolbar.into(), body: Body::Scroll(content.el()), pinned: None, margin: 20.0 }
+    PageView { toolbar: toolbar.into(), body: Body::Scroll(content.el()), pinned: None, bottom: None, margin: 20.0 }
 }
 /// Like [`scroll_page`], for a [`lazy_list`](crate::lazy_list()), which scrolls by itself.
 /// Its rows pass beneath the toolbar, and beneath the tab bar of a [`tab_view`].
@@ -531,7 +561,7 @@ pub fn scroll_page<S: 'static>(toolbar: impl Into<Toolbar<S>>, content: impl Vie
 /// # }
 /// ```
 pub fn list_page<S: 'static>(toolbar: impl Into<Toolbar<S>>, list: LazyList<S>) -> PageView<S> {
-    PageView { toolbar: toolbar.into(), body: Body::List(Box::new(list)), pinned: None, margin: 0.0 }
+    PageView { toolbar: toolbar.into(), body: Body::List(Box::new(list)), pinned: None, bottom: None, margin: 0.0 }
 }
 /// A page whose content takes up exactly the space below the [`toolbar`], for content
 /// that scrolls by itself or not at all.
@@ -544,7 +574,7 @@ pub fn list_page<S: 'static>(toolbar: impl Into<Toolbar<S>>, list: LazyList<S>) 
 /// # }
 /// ```
 pub fn fixed_page<S: 'static>(toolbar: impl Into<Toolbar<S>>, content: impl View<S>) -> PageView<S> {
-    PageView { toolbar: toolbar.into(), body: Body::Fixed(content.el()), pinned: None, margin: 0.0 }
+    PageView { toolbar: toolbar.into(), body: Body::Fixed(content.el()), pinned: None, bottom: None, margin: 0.0 }
 }
 impl<S: 'static> PageView<S> {
     /// Space at both sides of the content. The default is 20, or 0 for a [`fixed_page`]
@@ -559,11 +589,22 @@ impl<S: 'static> PageView<S> {
         self.pinned = Some(v.el());
         self
     }
+    /// See [`View::bottom_bar`]. This one goes with the page, also in a
+    /// [`navigation_stack`] or a [`list_detail`](crate::list_detail()).
+    pub fn bottom_bar(mut self, bar: impl View<S>) -> Self {
+        self.bottom = Some(bar.el());
+        self
+    }
 }
 impl<S: 'static> View<S> for PageView<S> {
-    fn el(self) -> El<S> {
+    fn el(mut self) -> El<S> {
         let window_bar = self.toolbar.window_bar;
-        El::new(PageBox { page: Some(self), window_bar, top: 0.0, collapses: false, pinned: false })
+        let bottom = self.bottom.take();
+        let page = El::new(PageBox { page: Some(self), window_bar, top: 0.0, collapses: false, pinned: false });
+        match bottom {
+            Some(bar) => page.bottom_bar(bar),
+            None => page,
+        }
     }
 }
 
@@ -602,7 +643,7 @@ impl<S: 'static> PageBox<S> {
 impl<S: 'static> Widget<S> for PageBox<S> {
     type State = PageState;
     fn build(&mut self, st: &mut PageState, cx: &mut BuildCx<S>) {
-        let Some(PageView { mut toolbar, body, pinned, margin }) = self.page.take() else { return };
+        let Some(PageView { mut toolbar, body, pinned, margin, .. }) = self.page.take() else { return };
         let area = cx.env().safe_area;
         // Beneath another bar this is not the top of the window.
         toolbar.window_bar &= area.top == 0.0;
@@ -1232,10 +1273,10 @@ struct TabFace {
 /// # #[derive(Clone, PartialEq)]
 /// # enum Part { Home, Saved }
 /// # fn view(app: &App) -> Tab<Part> {
-/// tab(Part::Home, "Home", icons::HOUSE).badge(app.unread)
+/// tab(Part::Home, icons::HOUSE, "Home").badge(app.unread)
 /// # }
 /// ```
-pub fn tab<T>(value: T, label: impl Into<String>, icon: Icon) -> Tab<T> {
+pub fn tab<T>(value: T, icon: Icon, label: impl Into<String>) -> Tab<T> {
     Tab { value, face: TabFace { label: label.into(), icon, badge: None } }
 }
 impl<T> Tab<T> {
@@ -1264,7 +1305,7 @@ pub struct TabBar<S: 'static, T> {
 /// # #[derive(Clone, PartialEq)]
 /// # enum Part { Home, Saved }
 /// # fn view(app: &App) -> impl View<App> {
-/// tab_bar([tab(Part::Home, "Home", icons::HOUSE), tab(Part::Saved, "Saved", icons::HEART)], bind!(app.part))
+/// tab_bar([tab(Part::Home, icons::HOUSE, "Home"), tab(Part::Saved, icons::HEART, "Saved")], bind!(app.part))
 /// # }
 /// ```
 pub fn tab_bar<S: 'static, T: Clone + PartialEq + 'static>(
@@ -1727,7 +1768,7 @@ pub struct TabView<S: 'static, T> {
 /// # fn home(_: &App) -> El<App> { spacer() }
 /// # fn saved(_: &App) -> El<App> { spacer() }
 /// # fn view(app: &App) -> impl View<App> {
-/// # let tabs = [tab(Part::Home, "Home", icons::HOUSE), tab(Part::Saved, "Saved", icons::HEART)];
+/// # let tabs = [tab(Part::Home, icons::HOUSE, "Home"), tab(Part::Saved, icons::HEART, "Saved")];
 /// tab_view(tabs, bind!(app.part), match app.part {
 ///     Part::Home => home(app),
 ///     Part::Saved => saved(app),

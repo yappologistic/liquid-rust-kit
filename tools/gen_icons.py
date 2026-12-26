@@ -2,7 +2,7 @@
 """Generates crates/liquid-rust/src/icons.rs from the lucide-static npm package.
 
     npm pack lucide-static && tar xzf lucide-static-*.tgz
-    python3 tools/gen_icons.py package/icon-nodes.json 1.96.0
+    python3 tools/gen_icons.py package 1.96.0
 """
 import json
 import re
@@ -71,7 +71,12 @@ def const(name):
     return f"N{n}" if n[0].isdigit() else n
 
 
-nodes = json.loads(Path(sys.argv[1]).read_text())
+def shapes(file):
+    return file.read_text().split(">", 2)[2]
+
+
+package = Path(sys.argv[1])
+nodes = json.loads((package / "icon-nodes.json").read_text())
 out = [
     f"//! Icons from Lucide {sys.argv[2]}, <https://lucide.dev>. ISC License, see LICENSE-LUCIDE.",
     "//!",
@@ -98,6 +103,12 @@ for n in names:
         out.append(line)
         line = "   "
     line += f" {n},"
-out += [line, "];", ""]
+out += [line, "];", "", "// Names that icons had before, which many people still know."]
+files = {f.stem: f for f in (package / "icons").glob("*.svg")}
+now = {shapes(files[name]): name for name in sorted(nodes)}
+for old in sorted(files.keys() - nodes.keys()):
+    new = const(now[shapes(files[old])])
+    out += [f"/// Now called [`{new}`].", f"pub const {const(old)}: Icon = {new};"]
+out.append("")
 
 Path(__file__).resolve().parent.parent.joinpath("crates/liquid-rust/src/icons.rs").write_text("\n".join(out))

@@ -2,17 +2,16 @@
 //! modifiers that work on all of them.
 
 use std::hash::Hash;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use crate::el::{Action, Align, El, OnChange};
 use crate::overlay::key_of;
 use crate::widgets::dialog::{Modal, Presenter, Tooltip};
-use crate::widgets::menu::ContextMenu;
+use crate::widgets::menu::{ContextMenu, Picker};
 use crate::widgets::modifiers::*;
-use crate::{
-    Color, ControlSize, Corners, Cx, Dialog, Edge, GlassStyle, Insets, Menu, Paint, Point, Popover, Sheet, Shortcut,
-    TextStyle,
-};
+use crate::widgets::navigation::BottomBar;
+use crate::*;
 
 /// Anything that can appear in an interface.
 ///
@@ -20,9 +19,10 @@ use crate::{
 /// (nothing if `None`) and `()`. Modifiers wrap the view, so their order matters:
 /// `.padding(8.0).background(c, 6.0)` pads inside the background.
 #[diagnostic::on_unimplemented(
-    message = "`{Self}` cannot be shown in an interface with the state `{S}`",
-    label = "not a view of `{S}`",
+    message = "`{Self}` is not a view",
+    label = "cannot be shown",
     note = "numbers become text with `text(n.to_string())`",
+    note = "several views need a container: `row((a, b))` or `column(items.iter().map(..))`",
     note = "branches of different types become one with `.el()`"
 )]
 pub trait View<S: 'static>: Sized {
@@ -95,6 +95,28 @@ pub trait View<S: 'static>: Sized {
         wrap(self, Position { h: horizontal, v: vertical })
     }
 
+    /// Floats `bar` above the bottom of the view, such as a player, a field for writing
+    /// messages or a line of totals. Content passes beneath it, and pages such as
+    /// [`scroll_page`](crate::scroll_page) come to rest clear of it. For other content there
+    /// is [`safe_area`](crate::safe_area()).
+    ///
+    /// ```
+    /// # use liquid_rust::*;
+    /// # struct App { songs: Vec<String> }
+    /// # fn player(_: &App) -> El<App> { spacer() }
+    /// # fn view(app: &App) -> impl View<App> {
+    /// list_page("Songs", lazy_list(app.songs.len(), |app: &App, i| list_row(&app.songs[i])))
+    ///     .bottom_bar(player(app).glass(Corners::CAPSULE).padding(12.0))
+    /// # }
+    /// ```
+    fn bottom_bar(self, bar: impl View<S>) -> El<S> {
+        let inner = self.el();
+        let (key, flex, align) = (inner.key, inner.flex, inner.align);
+        let mut e = El::with_children(BottomBar, vec![inner, bar.el()]);
+        (e.key, e.flex, e.align) = (key, flex, align);
+        e
+    }
+
     fn background(self, p: impl Into<Paint>, radius: impl Into<Corners>) -> El<S> {
         self.decor(Decor::new(radius).fill(p))
     }
@@ -136,6 +158,22 @@ pub trait View<S: 'static>: Sized {
     /// Runs `f` when the pointer enters (`true`) or leaves (`false`).
     fn on_hover(self, f: impl Fn(&mut S, bool, &mut Cx) + 'static) -> El<S> {
         wrap(self, Hover(Rc::new(f)))
+    }
+    /// Runs `f` with the files that are dropped on the view, which lights up while they are
+    /// held over the window. Put it around as much of the window as makes sense. Not all
+    /// systems have this: see the table in `docs/platforms.md`. So offer another way too,
+    /// such as a button that opens a file dialog.
+    ///
+    /// ```
+    /// # use liquid_rust::*;
+    /// # struct App { photos: Vec<std::path::PathBuf> }
+    /// # fn album(_: &App) -> El<App> { spacer() }
+    /// # fn view(app: &App) -> impl View<App> {
+    /// album(app).on_files_dropped(|app: &mut App, files, _| app.photos.extend(files))
+    /// # }
+    /// ```
+    fn on_files_dropped(self, f: impl Fn(&mut S, Vec<PathBuf>, &mut Cx) + 'static) -> El<S> {
+        wrap(self, DropFiles(Rc::new(f)))
     }
     /// Runs `f` when the shortcut, such as `"cmd+s"`, is pressed while the view exists.
     ///
@@ -393,11 +431,21 @@ macro_rules! impl_view {
                 $crate::El::new(self)
             }
         }
+        impl<S: 'static> $crate::Children<S> for $t<S> {
+            fn into_children(self) -> Vec<$crate::El<S>> {
+                vec![$crate::El::new(self)]
+            }
+        }
     };
     ($t:ident for $s:ty) => {
         impl $crate::View<$s> for $t {
             fn el(self) -> $crate::El<$s> {
                 $crate::El::new(self)
+            }
+        }
+        impl $crate::Children<$s> for $t {
+            fn into_children(self) -> Vec<$crate::El<$s>> {
+                vec![$crate::El::new(self)]
             }
         }
     };
@@ -407,15 +455,20 @@ macro_rules! impl_view {
                 $crate::El::new(self)
             }
         }
+        impl<S: 'static> $crate::Children<S> for $t {
+            fn into_children(self) -> Vec<$crate::El<S>> {
+                vec![$crate::El::new(self)]
+            }
+        }
     };
 }
 
 /// A list of views: a tuple of up to sixteen, a `Vec`, an array, what `map` and
-/// `filter_map` of an iterator return, or a single view in a one-element tuple.
+/// `filter_map` of an iterator return, or a single component.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a list of views",
     label = "expected several views",
-    note = "a single child needs a comma to become a list: `(child,)`",
+    note = "what only implements `View` becomes a list with a comma: `(child,)`",
     note = "more than sixteen children go into nested tuples or a `Vec`: `vec![a.el(), b.el()]`"
 )]
 pub trait Children<S: 'static> {
@@ -440,6 +493,30 @@ impl<S: 'static, V: View<S>, I: Iterator, F: FnMut(I::Item) -> Option<V>> Childr
     fn into_children(self) -> Vec<El<S>> {
         self.map(View::el).collect()
     }
+}
+/// Lets a component be the only child without a tuple around it. What uses [`impl_view!`]
+/// can already.
+macro_rules! only_child {
+    ($([$($bounds:tt)*] $t:ty,)+) => {
+        $(impl<S: 'static, $($bounds)*> Children<S> for $t {
+            fn into_children(self) -> Vec<El<S>> {
+                vec![self.el()]
+            }
+        })+
+    };
+}
+only_child! {
+    [] El<S>, [] &str, [] String, [] &String, [V: View<S>] Option<V>,
+    [] AvatarStack, [] Card<S>, [] Chip<S>, [] ColorPanel<S>, [] ColorWell<S>, [] Disclosure<S>, [] Divider,
+    [] DurationWheel<S>, [] EmptyState<S>, [] Label, [] LazyList<S>, [] ListDetail<S>, [] ListRow<S>, [] PageView<S>,
+    [] Scroll<S>, [] SplitView<S>, [] Stack<S>, [] Table<S>, [] Text, [] TextEditor<S>, [] TextField<S>, [] TimeWheel<S>,
+    [] Toolbar<S>, [] WheelGroup<S>, [] WheelPicker<S>, [] WindowFrame<S>,
+    [T: NumericValue] Slider<S, T>, [T: NumericValue] RangeSlider<S, T>, [T: NumericValue] Stepper<S, T>,
+    [T: Clone + PartialEq + 'static] Picker<S, T>, [T: Clone + PartialEq + 'static] RadioGroup<S, T>,
+    [T: Clone + PartialEq + 'static] Segmented<S, T>, [T: Clone + PartialEq + 'static] Sidebar<S, T>,
+    [T: Clone + PartialEq + 'static] TabBar<S, T>, [T: Clone + PartialEq + 'static] TabView<S, T>,
+    [T: Clone + Eq + Hash + 'static] Outline<S, T>, [P: Clone + 'static] NavigationStack<S, P>,
+    [V: DateValue] Calendar<S, V>, [V: PickerValue<Date>] DatePicker<S, V>, [V: PickerValue<Time>] TimePicker<S, V>,
 }
 macro_rules! tuples {
     ($($n:ident)+) => {
@@ -469,7 +546,22 @@ tuples!(A B C D E F G H I J K L M N);
 tuples!(A B C D E F G H I J K L M N O);
 tuples!(A B C D E F G H I J K L M N O P);
 
-/// A value together with the way to change it. Create one with [`bind!`](crate::bind).
+/// A value together with the way to change it. Create one with [`bind!`](crate::bind), or
+/// with [`Binding::new`] where the value is not simply a field:
+///
+/// ```
+/// # use liquid_rust::*;
+/// struct App { celsius: f32 }
+///
+/// fn view(app: &App, _: &ViewCx) -> El<App> {
+///     let fahrenheit = Binding::new(app.celsius * 1.8 + 32.0, |app: &mut App, f, _| app.celsius = (f - 32.0) / 1.8);
+///     column((
+///         slider(0.0..=100.0, bind!(app.celsius)).label("Celsius"),
+///         slider(32.0..=212.0, fahrenheit).label("Fahrenheit"),
+///     ))
+///     .el()
+/// }
+/// ```
 pub struct Binding<S: 'static, T> {
     pub value: T,
     pub set: Option<OnChange<S, T>>,

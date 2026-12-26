@@ -402,7 +402,7 @@ fn a_page_in_a_sheet_ignores_bars_beneath_it() {
             |s: &mut S, _| s.sheet = false,
             || sheet(scroll_page("Details", text("In the sheet")).height(300.0)).inset(0.0),
         );
-        tab_view([tab(0, "Home", icons::HEART), tab(1, "More", icons::LIST)], bind!(s.tab), page).el()
+        tab_view([tab(0, icons::HEART, "Home"), tab(1, icons::LIST, "More")], bind!(s.tab), page).el()
     });
     h.state.sheet = true;
     h.input(Input::WindowActive(true));

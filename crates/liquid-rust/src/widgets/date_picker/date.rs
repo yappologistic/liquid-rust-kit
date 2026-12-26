@@ -42,7 +42,15 @@ impl Weekday {
     }
 }
 
-/// A day in the calendar.
+/// A day in the calendar. As text it is written like `2026-03-01`.
+///
+/// ```
+/// # use liquid_rust::*;
+/// let day: Date = "2026-01-31".parse().unwrap();
+/// assert_eq!(day.add_months(1).to_string(), "2026-02-28");
+/// assert_eq!(day.weekday(), Weekday::Saturday);
+/// assert!(day < Date::new(2026, 2, 1).unwrap());
+/// ```
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Date {
     year: i32,
