@@ -109,7 +109,7 @@ fn pages_are_mirrored_in_right_to_left() {
 #[test]
 fn what_opens_is_mirrored_in_right_to_left() {
     for (size, w, h) in [("wide", 1120.0, 760.0), ("narrow", 390.0, 800.0)] {
-        for kind in ["Long list", "Table", "Tree"] {
+        for kind in ["Long list", "Table", "Tree", "Board"] {
             let mut p = Pair::new(Page::Lists, w, h);
             p.both(|h| {
                 h.click_label(kind);
@@ -117,7 +117,7 @@ fn what_opens_is_mirrored_in_right_to_left() {
             });
             p.check(&format!("{kind} {size}"));
         }
-        for opens in ["Arrange", "Sheet", "Popover", "Alert", "Actions", "With action"] {
+        for opens in ["Arrange", "Commands", "Sheet", "Popover", "Alert", "Actions", "With action"] {
             let mut p = Pair::new(Page::Overlays, w, h);
             p.both(|h| {
                 h.click_label(opens);
@@ -211,4 +211,50 @@ fn everything_has_a_name_and_the_tab_key_gets_to_all_of_it() {
 fn does_something(n: &Found) -> bool {
     use accesskit::Action::*;
     n.role != Role::ScrollView && [Click, Focus, Increment, SetValue].iter().any(|a| n.node.supports_action(*a))
+}
+
+#[test]
+fn the_palette_leads_to_every_page() {
+    let mut h = open(Page::Glass, 1120.0, 760.0).scale(2.0);
+    h.shortcut("cmd+k");
+    h.settle();
+    h.screenshot("gallery-palette");
+    h.type_text("lists");
+    h.key(NamedKey::Enter);
+    h.settle();
+    assert!(h.state.page == Page::Lists);
+    h.shortcut("cmd+k");
+    h.type_text("dark");
+    h.settle();
+    h.screenshot("gallery-palette-typed");
+    h.key(NamedKey::Enter);
+    h.shortcut("cmd+k");
+    h.settle();
+    h.screenshot("gallery-palette-dark");
+}
+
+#[test]
+fn a_card_is_dragged_across_the_board() {
+    for (size, w, h) in [("wide", 1120.0, 760.0), ("narrow", 390.0, 800.0)] {
+        for dark in [false, true] {
+            let mut h = open(Page::Lists, w, h).scale(2.0);
+            if dark {
+                h = h.dark();
+            }
+            h.click_label("Board");
+            h.settle();
+            let (from, to) = (h.get("Concert").rect.center(), h.get("Night train").rect.center());
+            h.move_to(from);
+            h.press();
+            for i in 1..=10 {
+                h.move_to(from.lerp(to + pt(-20.0, 230.0), i as f32 / 10.0));
+                h.run(1.0 / 60.0);
+            }
+            h.run(0.2);
+            h.screenshot(&format!("gallery-board-{size}-{}", if dark { "dark" } else { "light" }));
+            h.release();
+            h.settle();
+            assert!((h.get("Concert").rect.x - h.get("Night train").rect.x).abs() < 40.0);
+        }
+    }
 }

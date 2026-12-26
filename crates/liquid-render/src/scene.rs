@@ -537,6 +537,41 @@ impl Transform {
     }
 }
 
+impl Transform {
+    /// Transforms what has been drawn already.
+    fn apply(&self, kind: &mut PrimKind) {
+        let k = self.scale;
+        match kind {
+            PrimKind::Fill { rect, radii, .. }
+            | PrimKind::Mesh { rect, radii, .. }
+            | PrimKind::Image { rect, radii, .. } => (*rect, *radii) = (self.r(*rect), self.c(*radii)),
+            PrimKind::Stroke { rect, radii, width, .. } => {
+                (*rect, *radii, *width) = (self.r(*rect), self.c(*radii), *width * k);
+            }
+            PrimKind::Shadow { rect, radii, sigma, offset, .. } => {
+                (*rect, *radii, *sigma, *offset) = (self.r(*rect), self.c(*radii), *sigma * k, *offset * k);
+            }
+            PrimKind::Arc { center, radius, width, .. } => {
+                (*center, *radius, *width) = (self.p(*center), *radius * k, *width * k);
+            }
+            PrimKind::Line { a, b, width, .. } => (*a, *b, *width) = (self.p(*a), self.p(*b), *width * k),
+            PrimKind::Text { origin, scale, .. } => (*origin, *scale) = (self.p(*origin), *scale * k),
+            PrimKind::Icon { rect, .. } => *rect = self.r(*rect),
+            PrimKind::EdgeBlur { rect, sigma, .. } => (*rect, *sigma) = (self.r(*rect), *sigma * k),
+            PrimKind::Glass(g) => self.glass(g),
+        }
+    }
+    fn glass(&self, g: &mut Glass) {
+        for s in &mut g.shapes {
+            s.rect = self.r(s.rect);
+            s.radii = self.c(s.radii);
+        }
+        g.style = g.style.scaled(self.scale);
+        g.merge *= self.scale;
+        g.glow = g.glow.map(|(p, r, i)| (self.p(p), r * self.scale, i));
+    }
+}
+
 /// Everything to draw in one frame, back to front.
 #[derive(Default)]
 pub struct Scene {
@@ -803,13 +838,7 @@ impl Scene {
             g.glow = g.glow.map(|(p, r, i)| (self.mp(p), r, i));
         }
         if t != Transform::IDENTITY {
-            for s in &mut g.shapes {
-                s.rect = t.r(s.rect);
-                s.radii = t.c(s.radii);
-            }
-            g.style = g.style.scaled(t.scale);
-            g.merge *= t.scale;
-            g.glow = g.glow.map(|(p, r, i)| (t.p(p), r * t.scale, i));
+            t.glass(&mut g);
         }
         g.shapes.retain(|s| !s.rect.is_empty());
         if g.shapes.is_empty() || g.opacity <= 0.001 {
@@ -826,6 +855,27 @@ impl Scene {
         let edge = if self.mirror.is_some() { edge.mirrored() } else { edge };
         if !r.is_empty() {
             self.push(r, PrimKind::EdgeBlur { rect: r, edge, sigma: blur * t.scale, tint });
+        }
+    }
+    /// Draws everything in `other` as one picture, scaled around `anchor` and then moved by
+    /// `offset`, all in window coordinates. For what has to be seen in a place, or for longer,
+    /// than the views it was made from.
+    pub fn picture(&mut self, other: &Scene, scale: f32, anchor: Point, offset: Vec2) {
+        let t = Transform { scale, offset: anchor * (1.0 - scale) + offset };
+        for p in &other.prims {
+            let mut p = p.clone();
+            t.apply(&mut p.kind);
+            if let Some(c) = &mut p.clip {
+                c.rect = t.r(c.rect);
+                for r in c.rounds.iter_mut().filter(|r| r.radius > 0.0) {
+                    *r = Round { rect: t.r(r.rect), radius: r.radius * scale };
+                }
+            }
+            let (glass, rest) = self.both_opacities();
+            p.opacity *= if matches!(p.kind, PrimKind::Glass(_)) { glass } else { rest };
+            if p.opacity > 0.001 {
+                self.prims.push(p);
+            }
         }
     }
 }
@@ -887,6 +937,30 @@ impl Scene {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_is_the_same_as_drawing_transformed() {
+        let draw = |s: &mut Scene| {
+            s.push_clip(rect(10.0, 10.0, 60.0, 40.0), 9.0);
+            s.fill(rect(12.0, 8.0, 40.0, 30.0), 6.0, Color::BLACK);
+            s.stroke(rect(12.0, 8.0, 40.0, 30.0), 6.0, 2.0, Color::BLACK);
+            s.shadow(rect(12.0, 8.0, 40.0, 30.0), 6.0, 5.0, pt(1.0, 2.0), Color::BLACK, true);
+            s.arc(pt(30.0, 30.0), 8.0, 2.0, 0.0, 2.0, Color::BLACK);
+            s.line(pt(12.0, 12.0), pt(40.0, 30.0), 1.5, Color::BLACK);
+            s.pop_clip();
+            s.glass(Glass::new(rect(0.0, 0.0, 50.0, 50.0), 12.0, GlassStyle::LIGHT));
+            s.edge_blur(rect(0.0, 0.0, 50.0, 10.0), Edge::Top, 3.0, Color::WHITE);
+        };
+        let (mut plain, mut picture, mut direct) = (Scene::new(), Scene::new(), Scene::new());
+        draw(&mut plain);
+        picture.push_opacity(0.5);
+        picture.picture(&plain, 1.5, pt(20.0, 10.0), pt(100.0, 7.0));
+        direct.push_opacity(0.5);
+        direct.push_transform(1.5, pt(20.0, 10.0), pt(100.0, 7.0));
+        draw(&mut direct);
+        let all = |s: &Scene| s.prims.iter().map(|p| format!("{p:?}")).collect::<Vec<_>>();
+        assert_eq!((picture.len(), all(&picture)), (7, all(&direct)));
+    }
 
     #[test]
     fn an_area_that_fills_a_rounded_clip_keeps_its_corners() {

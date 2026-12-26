@@ -42,6 +42,7 @@ unfolded.
 | Decorate it | `.background(paint, radius)`, `.border(width, color, radius)`, `.glass(radius)`, `.glass_style(..)`, `.clip(radius)`, `.opacity(..)`, `.edge_blur(edge)`, and `.decor(..)` for shadows |
 | Set the style inside | `.font(..)`, `.foreground(color)`, `.tint(color)`, `.control_size(..)`, `.appearance(..)`, `.direction(..)`, `.disabled(..)` |
 | React | `.on_tap(..)`, `.on_double_tap(..)`, `.on_hover(..)`, `.on_files_dropped(..)`, `.shortcut("cmd+s", ..)`, `.context_menu(..)` |
+| Drag it to another view | `.draggable(value)`, or `.draggable_with(value, preview)` for several things at once, and `.on_drop(..)` or `.on_drop_if(accepts, ..)` where they land |
 | Show something above it | `.sheet(..)`, `.popover(..)`, `.alert(..)`, `.action_sheet(..)`, `.tooltip(..)`, `.bottom_bar(..)` |
 | Describe it to screen readers | `.access_label(..)`, or `.ignore_pointer()` for mere decoration |
 | Keep its state while others come and go | `.key(id)` |
@@ -68,6 +69,7 @@ removed, so that the same things stay selected. An `outline` always works like t
 | --- | --- |
 | `menu([..])`, `menu_item(label)`, `menu_separator()`, `menu_header(label)` | `.icon(..)`, `.shortcut("cmd+n")`, `.checked(..)`, `.submenu(..)` |
 | `menu_button(label, menu)`, `menu_bar(menus)`, `.context_menu(menu)` | Text fields bring their own Cut, Copy and Paste |
+| `.command_palette(open, command_palette(menus))` | Finds commands by typing, after Cmd+K or Ctrl+K. Takes the menus of a `menu_bar`. `.shortcut(..)`, `.placeholder(..)`, `.recent(..)` |
 | `.sheet(open, dismissed, ..)`, `.popover(..)` | Sheets rise from the bottom in narrow windows. `.detents(..)`. `.sheet_for(item, ..)` and `.alert_for(item, ..)` are open while there is an item |
 | `.alert(..)`, `.action_sheet(..)` | Built with `dialog(title)` |
 | `toast(title)`, `toasts(..)` | `.action(..)`, `.seconds(..)`, `.persistent()` |
@@ -80,7 +82,7 @@ removed, so that the same things stay selected. An `outline` always works like t
 | `split_view(sidebar, content)` | `.inspector(..)`, `.behind(..)`. Turns into a drawer in narrow windows |
 | `.bottom_bar(bar)` | For pages and any other view: a bar that floats above the content, such as a player |
 | `toolbar_group(buttons)`, `toolbar_button(icon, label)` | Buttons without room move into a menu |
-| `sidebar(sections, selection)` of `sidebar_section(title, items)` and `sidebar_item(value, label)`, `tab_view(tabs, selection, page)` and `tab_bar(..)` of `tab(value, icon, label)` | `.badge(..)`, and for tab views `.folds_on_scroll()`, which makes room while reading on a phone-sized window |
+| `sidebar(sections, selection)` of `sidebar_section(title, items)` and `sidebar_item(value, label)`, `tab_view(tabs, selection, page)` and `tab_bar(..)` of `tab(value, icon, label)` | `.badge(..)`, `.on_drop_if(accepts, ..)` for rows of a sidebar that take what is dragged to them, and for tab views `.folds_on_scroll()`, which makes room while reading on a phone-sized window |
 | `navigation_stack(path, root, page)` | Goes back with a button, Alt+Left (Cmd+[ on macOS), a mouse or a swipe |
 | `list_page(toolbar, lazy_list)` | `.pinned(..)`, `.margin(..)` |
 | `list_detail(list, detail, back)` | `.empty(..)`, `.list_width(..)`, `.window_bar()` |

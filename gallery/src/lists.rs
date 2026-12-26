@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use liquid_rust::*;
 
-use crate::{Gallery, bar, page};
+use crate::{Gallery, bar, board, page};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -10,6 +10,7 @@ enum Kind {
     Million,
     Table,
     Tree,
+    Board,
 }
 
 pub struct State {
@@ -57,20 +58,27 @@ const PLANETS: [(&str, f32, u32); 8] = [
 ];
 
 pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
-    let kinds = [(Kind::Form, "Form"), (Kind::Million, "Long list"), (Kind::Table, "Table"), (Kind::Tree, "Tree")];
+    let kinds = [
+        (Kind::Form, "Form"),
+        (Kind::Million, "Long list"),
+        (Kind::Table, "Table"),
+        (Kind::Tree, "Tree"),
+        (Kind::Board, "Board"),
+    ];
     // The pages are built differently, so the focus has to be told to stay.
     let kind = bind!(app.lists.kind).and_then(|_, cx| cx.focus("kinds"));
     let switch = segmented(kinds, kind).label("Kind of list").align(Align::Center).key("kinds");
     if app.lists.kind == Kind::Form {
         return page(app, cx, column((switch, settings(app, cx))).gap(20.0).items(Align::Stretch));
     }
-    let list = match app.lists.kind {
-        Kind::Table => planets(app),
-        Kind::Tree => tree(app, cx),
-        _ => million(app),
+    let framed = |list: El<Gallery>| list.decor(Decor::new(20.0).fill(cx.theme.colors.surface).clip());
+    let main = match app.lists.kind {
+        Kind::Table => framed(planets(app)),
+        Kind::Tree => framed(tree(app, cx)),
+        Kind::Board => board::view(app, cx),
+        _ => framed(million(app)),
     };
-    let framed = list.decor(Decor::new(20.0).fill(cx.theme.colors.surface).clip()).flex(1.0);
-    fixed_page(bar(app, cx).inline_title(), column((switch, framed)).gap(16.0).items(Align::Stretch).fill())
+    fixed_page(bar(app, cx).inline_title(), column((switch, main.flex(1.0))).gap(16.0).items(Align::Stretch).fill())
         .margin(24.0)
         .el()
 }

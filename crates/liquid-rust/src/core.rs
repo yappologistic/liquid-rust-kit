@@ -86,7 +86,19 @@ pub(crate) struct TabFold {
     seen: Vec<(Id, f64, f64)>,
 }
 
+/// Says that something in the app cannot work, such as a window that opens by a name which no
+/// window has. While the app is being developed, this goes to the terminal unless a logger
+/// listens, because nobody would look for it.
+pub(crate) fn mistake(m: &str) {
+    if cfg!(debug_assertions) && log::max_level() < log::Level::Error {
+        eprintln!("liquid-rust: {m}");
+    }
+    log::error!("{m}");
+}
+
 pub(crate) struct Core {
+    /// What was said about [mistakes](mistake). Once is enough.
+    pub mistakes: Vec<String>,
     pub text: Rc<RefCell<TextSystem>>,
     pub now: f64,
     /// When something last happened that motion can be the answer to.
@@ -116,9 +128,14 @@ pub(crate) struct Core {
     pub framed: bool,
     /// The user holds files over the window.
     pub files_over: bool,
+    /// What the pointer carries to another place, and what would take it.
+    pub dragged: Option<Id>,
+    pub drop_target: Option<Id>,
     pub hover: Vec<Id>,
     pub capture: Option<Id>,
     pub capture_locked: bool,
+    /// What was pressed only waits for the release, so a drag may take over.
+    pub soft_press: bool,
     /// The button whose release ends the capture.
     pub capture_button: crate::PointerButton,
     pub focus: Option<Id>,
@@ -180,6 +197,7 @@ pub(crate) struct Core {
 impl Core {
     pub fn new<S: 'static>(text: Rc<RefCell<TextSystem>>, proxy: Proxy<S>, clipboard: Clipboard) -> Self {
         Core {
+            mistakes: Vec::new(),
             text,
             now: 0.0,
             cause: f64::NEG_INFINITY,
@@ -200,6 +218,9 @@ impl Core {
             hover: Vec::new(),
             capture: None,
             capture_locked: false,
+            soft_press: false,
+            dragged: None,
+            drop_target: None,
             capture_button: Default::default(),
             focus: None,
             focus_visible: false,
@@ -236,6 +257,13 @@ impl Core {
             key_taken: false,
             settings: Settings::default(),
             system: SystemSettings::default(),
+        }
+    }
+    /// Says that something in the app [cannot work](mistake).
+    pub fn mistake(&mut self, m: String) {
+        if !self.mistakes.contains(&m) {
+            mistake(&m);
+            self.mistakes.push(m);
         }
     }
     #[must_use = "a value that moves needs another frame"]
