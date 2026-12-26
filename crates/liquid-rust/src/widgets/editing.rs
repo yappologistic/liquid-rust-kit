@@ -1465,8 +1465,8 @@ impl EditState {
             self.scroll.set_sizes(view.size(), content(&self.doc));
             self.scroll.reveal(rect(0.0, r.y, 0.0, r.h), inset.top.max(4.0));
             // Paragraphs on the way may turn out larger than estimated, so keep
-            // checking until the caret has been reached.
-            self.follow = self.scroll.is_moving();
+            // checking until the caret has been reached. Fingers go where they want.
+            self.follow = self.scroll.is_moving() && !self.scroll.is_held();
             if self.follow {
                 cx.request_frame();
             }

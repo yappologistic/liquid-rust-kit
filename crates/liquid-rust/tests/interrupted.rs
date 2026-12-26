@@ -782,6 +782,19 @@ fn a_disabled_list_notices_that_focus_has_left() {
 }
 
 #[test]
+fn an_editor_rests_beneath_still_fingers() {
+    let mut h = harness(|s, _| text_editor(bind!(s.text)).label("Text").height(90.0).el());
+    h.update(|s| s.text = "Line\n".repeat(40));
+    h.click_label("Text");
+    h.move_to(h.get("Text").rect.center());
+    for (phase, y) in [(WheelPhase::Began, 0.0), (WheelPhase::Moved, -60.0)] {
+        h.input(Input::Wheel { delta: pt(0.0, y), precise: true, phase });
+    }
+    h.type_text("a");
+    h.settle();
+}
+
+#[test]
 fn what_is_in_use_when_another_tab_opens_has_been_let_go_on_return() {
     let mut h = harness(|s, _| {
         let field = text_field(bind!(s.text)).label("Name");
