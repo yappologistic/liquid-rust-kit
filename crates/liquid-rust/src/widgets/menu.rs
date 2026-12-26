@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use accesskit::{HasPopup, Role};
 
+use crate::words::tr;
 use crate::{
     AccessCx, Action, AnchorAlign, Binding, BuildCx, Button, Choice, Color, Constraints, ControlSize, Cx, Edge, El,
     Env, Event, EventCx, Glass, Icon, Id, Insets, Key, KeyEvent, LayoutCx, Modifiers, NamedKey, OnChange, Overlay,
@@ -1107,7 +1108,7 @@ impl<S: 'static> Widget<S> for MenuBar<S> {
         let all;
         let shown = if st.collapsed {
             let items = self.menus.iter().map(|(t, m)| menu_item(t.clone()).submenu(m.clone()));
-            all = [("Menu".to_owned(), menu(items))];
+            all = [(tr("Menu"), menu(items))];
             &all[..]
         } else {
             &self.menus[..]
@@ -1310,7 +1311,7 @@ pub fn picker<S: 'static, T: Clone + PartialEq + 'static, C: Into<Choice<T>>>(
         value: value.into(),
         on_change: None,
         label: String::new(),
-        placeholder: "Choose…".into(),
+        placeholder: tr("Choose…"),
     }
 }
 impl<S: 'static, T: Clone + PartialEq + 'static> Picker<S, T> {

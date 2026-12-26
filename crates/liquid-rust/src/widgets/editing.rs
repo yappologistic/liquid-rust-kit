@@ -9,6 +9,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use super::menu::ContextMenuState;
+use crate::words::tr;
 use crate::{
     Action, Animated, BuildCx, Corners, Env, Event, EventCx, Glass, Icon, ImeEvent, Insets, Key, KeyEvent, Menu,
     Modifiers, NamedKey, OnChange, PaintCx, Point, PointerButton, PointerEvent, Rect, ScrollState, Spring, TextAlign,
@@ -578,7 +579,7 @@ impl EditState {
         }
         let item = |c: EditCommand, label: &str, icon: Icon, keys: &str| {
             let chosen = self.chosen.clone();
-            let item = menu_item(label).icon(icon).shortcut(keys).disabled(!self.can(c, o));
+            let item = menu_item(tr(label)).icon(icon).shortcut(keys).disabled(!self.can(c, o));
             item.on_select(move |_: &mut S, _| chosen.set(Some(c)))
         };
         let undo = o.is_editable().then(|| {

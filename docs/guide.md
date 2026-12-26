@@ -266,6 +266,22 @@ fn songs(app: &Library) -> El<Library> {
 }
 ```
 
+## Other languages
+
+Components bring few words of their own, such as "Back" and "Copy". `BUILT_IN_WORDS` lists
+them, and `translate` replaces them. `DateLocale` does the same for dates and times:
+
+```rust
+use liquid_rust::*;
+
+translate(|word| match word {
+    "Back" => Some("Zurück".into()),
+    "Copy" => Some("Kopieren".into()),
+    _ => None,
+});
+DateLocale { week_start: Weekday::Monday, hour12: false, ..DateLocale::default() }.set_default();
+```
+
 ## Slow work
 
 Callbacks run on the interface thread, so anything slow belongs on another one:

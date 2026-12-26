@@ -7,6 +7,7 @@ use accesskit::{Action as Act, Invalid, Role};
 
 pub use super::editing::TextFieldStyle;
 use super::editing::{EditState, Editable, control_height, editable_builders, paint_surface};
+use crate::words::tr;
 use crate::{
     AccessCx, Animated, Binding, BuildCx, Constraints, Corners, Cursor, Cx, El, Env, Event, EventCx, Icon, Id, Insets,
     LayoutCx, NamedKey, PaintCx, PressState, Rect, Size, Spring, TextAlign, TextStyle, View, Widget, icons, pt, rect,
@@ -63,7 +64,7 @@ pub fn secure_field<S: 'static>(value: impl Into<Binding<S, String>>) -> TextFie
 /// search_field(bind!(app.query)).placeholder("Search notes")
 /// ```
 pub fn search_field<S: 'static>(value: impl Into<Binding<S, String>>) -> TextField<S> {
-    let f = text_field(value).icon(icons::SEARCH).clear_button().placeholder("Search");
+    let f = text_field(value).icon(icons::SEARCH).clear_button().placeholder(tr("Search"));
     TextField { search: true, ..f }
 }
 
@@ -380,7 +381,7 @@ impl<S: 'static> Widget<S> for FieldButton<S> {
         }
     }
     fn access(&self, _: &FieldButtonState, cx: &AccessCx) -> Option<accesskit::Node> {
-        let mut n = self.visible.then(|| cx.node(Role::Button, self.label))?;
+        let mut n = self.visible.then(|| cx.node(Role::Button, tr(self.label)))?;
         n.add_action(Act::Click);
         Some(n)
     }

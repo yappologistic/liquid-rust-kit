@@ -5,6 +5,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use super::progress::phase;
+use crate::words::tr;
 use crate::{
     AccessCx, Action, Align, Animated, Binding, Color, Constraints, ContentMode, Corners, Cx, El, Emphasis, Env, Event,
     EventCx, Gradient, GradientKind, Icon, Image, Insets, LayoutCx, NamedKey, PaintCx, Point, PointerButton,
@@ -775,7 +776,7 @@ pub struct PageDots<S: 'static> {
 /// A dot for every page; a click or the arrow keys go to another one. With many pages
 /// only the dots around the current one are visible.
 pub fn page_dots<S: 'static>(count: usize, page: impl Into<Binding<S, usize>>) -> PageDots<S> {
-    PageDots { count, page: page.into(), label: "Page".into() }
+    PageDots { count, page: page.into(), label: tr("Page") }
 }
 const DOT: f32 = 7.0;
 const DOT_STEP: f32 = 15.0;

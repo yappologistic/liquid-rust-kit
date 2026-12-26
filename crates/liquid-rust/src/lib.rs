@@ -38,6 +38,7 @@ mod theme;
 mod ui;
 mod view;
 pub mod widgets;
+mod words;
 
 pub use accesskit;
 pub use liquid_render::{
@@ -86,6 +87,7 @@ pub use widgets::toast::*;
 pub use widgets::toggle::*;
 pub use widgets::wheel_picker::*;
 pub use widgets::window::*;
+pub use words::{BUILT_IN_WORDS, translate};
 
 /// Compiles the code in the documentation.
 #[cfg(doctest)]

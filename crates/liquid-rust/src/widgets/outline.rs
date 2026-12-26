@@ -6,6 +6,7 @@ use std::hash::Hash;
 use std::rc::Rc;
 
 use super::list::{KeyReply, Picker, RowSpec, Selection};
+use crate::words::tr;
 use crate::{
     AccessCx, Action, Animated, Binding, BuildCx, Color, Constraints, Cx, El, Env, Event, EventCx, LayoutCx, LazyList,
     NamedKey, OnChange, PaintCx, Point, PressState, Scene, Size, Spring, TextOptions, TextStyle, View, Widget, action,
@@ -348,7 +349,7 @@ impl<S: 'static> Widget<S> for Chevron<S> {
         }
     }
     fn access(&self, _: &ChevronState, cx: &AccessCx) -> Option<accesskit::Node> {
-        let mut n = cx.node(accesskit::Role::DisclosureTriangle, if self.open { "Collapse" } else { "Expand" });
+        let mut n = cx.node(accesskit::Role::DisclosureTriangle, tr(if self.open { "Collapse" } else { "Expand" }));
         n.set_expanded(self.open);
         n.add_action(accesskit::Action::Click);
         Some(n)

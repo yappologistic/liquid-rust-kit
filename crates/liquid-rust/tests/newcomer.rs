@@ -234,3 +234,12 @@ fn toolbar_buttons_without_room_move_into_a_menu() {
     h.settle();
     assert!(h.exists("Delete") && !h.exists("More"));
 }
+
+#[test]
+fn built_in_words_can_be_translated() {
+    translate(|w| (w == "Back").then(|| "Tilbage".into()));
+    let h = Harness::new((), |_: &(), _| {
+        navigation_stack(Binding::new(vec![1], |_, _, _| {}), fixed_page("A", "a"), |_: &i32| fixed_page("B", "b")).el()
+    });
+    assert!(h.exists("Tilbage") && !h.exists("Back"));
+}

@@ -5,6 +5,7 @@ use std::rc::Rc;
 use super::badge::also;
 use super::menu::on_new_surface;
 use super::modifiers::EnvMod;
+use crate::words::tr;
 use crate::{
     AccessCx, Align, Animated, Binding, BuildCx, Color, Constraints, Corners, Cx, Decor, El, Env, Event, EventCx,
     GlassKind, Gradient, GradientKind, Key, KeyEvent, LayoutCx, Local, NamedKey, OnChange, Overlay, PaintCx, Point,
@@ -29,11 +30,11 @@ pub struct ColorNames {
 impl Default for ColorNames {
     fn default() -> Self {
         ColorNames {
-            shades: "Saturation and brightness".into(),
-            hue: "Hue".into(),
-            opacity: "Opacity".into(),
-            code: "Hex code".into(),
-            swatches: "Swatches".into(),
+            shades: tr("Saturation and brightness"),
+            hue: tr("Hue"),
+            opacity: tr("Opacity"),
+            code: tr("Hex code"),
+            swatches: tr("Swatches"),
         }
     }
 }

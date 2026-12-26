@@ -3,6 +3,7 @@
 //! Use these with [`App::integrated_title_bar`](crate::App::integrated_title_bar).
 
 use crate::view::wrap;
+use crate::words::tr;
 use crate::{
     AccessCx, BuildCx, Color, Command, Constraints, Corners, Cursor, Edge, El, Event, EventCx, LayoutCx, PaintCx,
     Point, PointerButton, PressState, Scene, Size, Toolbar, View, Widget, impl_view, pt, rect, size, toolbar,
@@ -201,7 +202,7 @@ impl<S: 'static> Widget<S> for WindowButton {
         }
     }
     fn access(&self, _: &PressState, cx: &AccessCx) -> Option<accesskit::Node> {
-        let mut n = cx.node(accesskit::Role::Button, self.label());
+        let mut n = cx.node(accesskit::Role::Button, tr(self.label()));
         n.add_action(accesskit::Action::Click);
         Some(n)
     }

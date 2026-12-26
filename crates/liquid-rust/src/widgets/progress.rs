@@ -15,6 +15,7 @@ use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use std::ops::RangeInclusive;
 use std::rc::Rc;
 
+use crate::words::tr;
 use crate::{
     AccessCx, Animated, Color, Constraints, Corners, Env, Gradient, GradientKind, LayoutCx, Paint, PaintCx, Point,
     Rect, Size, Spring, TextOptions, TextStyle, Widget, impl_view, pt, rect, size,
@@ -218,7 +219,7 @@ pub struct Spinner {
 /// Shows that the app is busy. It takes the foreground colour of its surroundings and
 /// moves only while it is visible. See the [module](self) about its use in tests.
 pub fn spinner() -> Spinner {
-    Spinner { diameter: None, label: "Loading".into() }
+    Spinner { diameter: None, label: tr("Loading") }
 }
 impl Spinner {
     /// Diameter. The default follows the control size.

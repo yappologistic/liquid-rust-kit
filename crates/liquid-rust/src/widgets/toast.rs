@@ -5,6 +5,7 @@ use std::rc::Rc;
 use accesskit::{Live, Role};
 
 use super::menu::on_new_surface;
+use crate::words::tr;
 use crate::{
     AccessCx, Action, Align, Animated, BuildCx, Color, Constraints, ControlSize, Cx, Edge, El, Env, Event, EventCx,
     Glass, Icon, LayoutCx, Overlay, PaintCx, Placement, Point, PointerButton, Size, Spring, Theme, Transition, View,
@@ -436,7 +437,7 @@ impl<S: 'static> Toast<S> {
                 Some(b.control_size(ControlSize::Small))
             }
             None if self.seconds.is_none() => {
-                let b = icon_button(icons::X, "Dismiss").on_press(move |s, cx| remove(s, cx));
+                let b = icon_button(icons::X, tr("Dismiss")).on_press(move |s, cx| remove(s, cx));
                 Some(b.control_size(ControlSize::Small))
             }
             None => None,

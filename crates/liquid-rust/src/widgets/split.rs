@@ -6,6 +6,7 @@ use std::rc::Rc;
 use crate::view::wrap;
 use crate::widgets::modifiers::{Cover, EnvMod};
 use crate::widgets::navigation::{BAR_HEIGHT, EDGE, Swipe, SwipeStep};
+use crate::words::tr;
 use crate::{
     AccessCx, Action, Align, Animated, BadgeContent, Binding, BuildCx, Color, Constraints, Corners, Cursor, Cx, Decor,
     El, Event, EventCx, GlassKind, Icon, Id, LayoutCx, NamedKey, PaintCx, Point, PointerButton, PressState, Rect,
@@ -491,7 +492,10 @@ impl<S: 'static> Widget<S> for Handle<S> {
             return None;
         }
         let s = self.shared.borrow();
-        let mut n = cx.node(accesskit::Role::Splitter, format!("Resize {}", self.side.name()));
+        let mut n = cx.node(
+            accesskit::Role::Splitter,
+            tr(if self.side == Side::Leading { "Resize sidebar" } else { "Resize inspector" }),
+        );
         n.set_numeric_value(s.actual.round() as f64);
         n.set_min_numeric_value(s.limits.0 as f64);
         n.set_max_numeric_value(s.limits.1 as f64);
@@ -559,7 +563,10 @@ impl<S: 'static> Widget<S> for Grip<S> {
         if !(self.scrim && self.used) {
             return None;
         }
-        let mut n = cx.node(accesskit::Role::Button, format!("Close {}", self.side.name()));
+        let mut n = cx.node(
+            accesskit::Role::Button,
+            tr(if self.side == Side::Leading { "Close sidebar" } else { "Close inspector" }),
+        );
         n.add_action(accesskit::Action::Click);
         Some(n)
     }
@@ -716,7 +723,7 @@ impl<S: 'static> Widget<S> for SidebarBox<S> {
         }
     }
     fn access(&self, _: &(), cx: &AccessCx) -> Option<accesskit::Node> {
-        Some(cx.node(accesskit::Role::ListBox, "Sidebar"))
+        Some(cx.node(accesskit::Role::ListBox, tr("Sidebar")))
     }
 }
 

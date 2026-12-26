@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 use crate::view::wrap;
 use crate::widgets::modifiers::{Cover, EnvMod, Padding};
+use crate::words::tr;
 use crate::{
     AccessCx, Action, Align, Animated, BadgeContent, Binding, BuildCx, Button, Children, Color, Constraints, Corners,
     Cx, El, Env, Event, EventCx, Glass, GlassShape, GlassStyle, Icon, Id, Insets, LayoutCx, LazyList, MenuItem,
@@ -194,7 +195,7 @@ impl<S: 'static> Widget<S> for Group {
         let some = (0..items.len()).any(missing);
         let entries = items.iter().enumerate().filter(|(i, _)| !some || missing(*i));
         let entries: Vec<_> = entries.filter_map(|(_, e)| as_menu_item(e, cx.env())).collect();
-        let more = menu_button(toolbar_button(icons::ELLIPSIS, "More"), menu(entries)).el();
+        let more = menu_button(toolbar_button(icons::ELLIPSIS, tr("More")), menu(entries)).el();
         st.hidden.resize_with(items.len() + 1, Default::default);
         for (e, hidden) in items.into_iter().chain([more]).zip(&st.hidden) {
             // Until the layout decides. Shortcuts work either way.
@@ -345,7 +346,7 @@ impl<S: 'static> Widget<S> for BackButton<S> {
         }
     }
     fn access(&self, _: &PressState, cx: &AccessCx) -> Option<accesskit::Node> {
-        let mut n = cx.node(accesskit::Role::Button, "Back");
+        let mut n = cx.node(accesskit::Role::Button, tr("Back"));
         n.set_description(self.title.clone());
         n.add_action(accesskit::Action::Click);
         Some(n)

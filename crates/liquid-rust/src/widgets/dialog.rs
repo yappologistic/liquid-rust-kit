@@ -10,6 +10,7 @@ use std::rc::Rc;
 use accesskit::Role;
 
 use super::menu::on_new_surface;
+use crate::words::tr;
 use crate::{
     AccessCx, Action, AnchorAlign, Animated, BuildCx, Constraints, ControlSize, Corners, Cx, Edge, El, Env, Event,
     EventCx, Glass, GlassShape, Icon, Insets, LayoutCx, NamedKey, Overlay, PaintCx, Placement, Point, PointerButton,
@@ -145,7 +146,7 @@ impl<S: 'static> Sheet<S> {
             children.push(text(t.clone()).headline().single_line().el());
             if self.dismissable {
                 let close = dismissed.clone();
-                let b = icon_button(icons::X, "Close").on_press(move |s, cx| close(s, cx));
+                let b = icon_button(icons::X, tr("Close")).on_press(move |s, cx| close(s, cx));
                 children.push(b.control_size(ControlSize::Small));
             }
         }

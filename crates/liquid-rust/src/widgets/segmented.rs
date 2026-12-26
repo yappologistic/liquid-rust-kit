@@ -6,6 +6,7 @@ use accesskit::{Action, Role};
 
 use crate::widgets::slider::Scale;
 use crate::widgets::toggle::{Drag, INSET, Knob, Slide, also, dim, is_drag, label_style};
+use crate::words::tr;
 use crate::{
     AccessCx, Animated, Binding, BuildCx, Color, Constraints, Corners, Cx, El, Event, EventCx, Icon, KeyEvent,
     LayoutCx, NamedKey, OnChange, PaintCx, Point, PointerButton, Rect, Size, Spring, TextOptions, TextStyle, View,
@@ -422,7 +423,7 @@ pub struct Rating<S: 'static> {
 /// rating(bind!(app.stars)).half_steps().label("Your rating")
 /// ```
 pub fn rating<S: 'static>(value: impl Into<Binding<S, f32>>) -> Rating<S> {
-    Rating { value: value.into(), stars: 5, half: false, label: "Rating".into(), color: None }
+    Rating { value: value.into(), stars: 5, half: false, label: tr("Rating"), color: None }
 }
 impl_view!(Rating<S>);
 
