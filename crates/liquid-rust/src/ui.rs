@@ -1304,6 +1304,9 @@ impl<S: 'static> Ui<S> {
         if alt || self.run_shortcut(app, &e) {
             return;
         }
+        if e.is(NamedKey::F6) && !e.mods.ctrl && !e.mods.alt && !e.mods.meta {
+            return self.next_pane(e.mods.shift);
+        }
         // A sheet has to be answered first.
         let command = window_command(&e).filter(|c| *c != Command::CloseWindow || self.modal().is_none());
         if cfg!(target_os = "macos") && command.is_some() {
@@ -1386,6 +1389,39 @@ impl<S: 'static> Ui<S> {
             _ => 0,
         };
         self.core.set_focus(Some(order[next]), true);
+    }
+
+    /// Moves the focus to the next sidebar, toolbar or page, past all that is in this one.
+    fn next_pane(&mut self, back: bool) {
+        // Where each stop of the Tab key is, without the ones between panes.
+        let stops: Vec<_> = self.tab_order().into_iter().filter_map(|id| Some((self.pane_of(id)?, id))).collect();
+        let mut panes: Vec<(Id, Id)> = Vec::new();
+        for s in stops {
+            if panes.iter().all(|p| p.0 != s.0) {
+                panes.push(s);
+            }
+        }
+        let n = panes.len();
+        let now = self.core.focus.or(self.tab_from).and_then(|f| self.pane_of(f));
+        let next = match now.and_then(|now| panes.iter().position(|p| p.0 == now)) {
+            Some(i) if back => (i + n - 1) % n,
+            Some(i) => (i + 1) % n,
+            None if back => n.saturating_sub(1),
+            None => 0,
+        };
+        if let Some((_, stop)) = panes.get(next) {
+            self.core.set_focus(Some(*stop), true);
+        }
+    }
+    fn pane_of(&self, id: Id) -> Option<Id> {
+        let (layer, path) = self.locate(id)?;
+        let (mut el, mut pane) = (self.tree(layer)?, None);
+        for i in path {
+            let is_pane = el.w.pane(i);
+            el = el.children.get(i)?;
+            pane = if is_pane { Some(el.node.id) } else { pane };
+        }
+        pane
     }
 
     // ---- accessibility -------------------------------------------------------

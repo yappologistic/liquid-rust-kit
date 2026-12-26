@@ -138,6 +138,11 @@ pub trait Widget<S: 'static>: 'static {
     fn first_read(&self) -> usize {
         0
     }
+    /// Whether child `i` is a part of the window that F6 goes to as a whole, such as a sidebar,
+    /// a toolbar or a page.
+    fn pane(&self, i: usize) -> bool {
+        false
+    }
     fn cursor(&self, st: &Self::State) -> Option<Cursor> {
         None
     }
@@ -170,6 +175,7 @@ pub(crate) trait AnyWidget<S: 'static> {
     fn clips(&self) -> bool;
     fn inert(&self) -> bool;
     fn first_read(&self) -> usize;
+    fn pane(&self, i: usize) -> bool;
     fn cursor(&self) -> Option<Cursor>;
     fn is_coasting(&self) -> bool;
     fn menu_item(&self) -> Option<crate::MenuItem<S>>;
@@ -227,6 +233,9 @@ impl<S: 'static, W: Widget<S>> AnyWidget<S> for Holder<S, W> {
     }
     fn first_read(&self) -> usize {
         self.w.first_read()
+    }
+    fn pane(&self, i: usize) -> bool {
+        self.w.pane(i)
     }
     fn menu_item(&self) -> Option<crate::MenuItem<S>> {
         self.w.menu_item()
