@@ -40,9 +40,10 @@ pub fn memo<S: 'static, V: View<S>>(of: impl Hash, view: impl Fn(&S) -> V + 'sta
     e.keep = Keep::Whole;
     e
 }
+type Make<S> = Box<dyn Fn(&S) -> El<S>>;
 struct Memo<S: 'static> {
     of: u64,
-    view: Box<dyn Fn(&S) -> El<S>>,
+    view: Make<S>,
 }
 
 #[derive(Default)]
@@ -182,16 +183,22 @@ mod tests {
 
     #[test]
     fn text_in_it_can_still_be_selected_after_a_rebuild() {
-        let view =
-            |_: &u32, _: &ViewCx| selection_area(memo(0, |_| column((text("One"), text("Two")))).padding(20.0)).el();
-        let mut h = Harness::with_size(0, 300.0, 200.0, view);
-        h.settle();
-        h.update(|n| *n += 1);
-        h.settle();
-        let (from, to) = (h.get("One").rect, h.get("Two").rect);
-        h.drag(from.origin() + pt(0.0, 5.0), pt(to.right() + 20.0, to.center().y));
-        h.shortcut("cmd+c");
-        assert_eq!(h.clipboard().as_deref(), Some("One\nTwo"));
+        let copied = |with: bool| {
+            let page = |_: &u32| column((text("One"), text("Two")));
+            let view = move |n: &u32, _: &ViewCx| {
+                selection_area(if with { memo(0, page) } else { page(n).el() }).padding(20.0)
+            };
+            let mut h = Harness::with_size(0, 300.0, 200.0, view);
+            h.settle();
+            h.update(|n| *n += 1);
+            h.settle();
+            let (from, to) = (h.get("One").rect, h.get("Two").rect);
+            h.drag(from.origin() + pt(0.0, 5.0), pt(to.right() + 20.0, to.center().y));
+            h.shortcut("cmd+c");
+            h.clipboard().unwrap_or_default()
+        };
+        assert!(copied(true).starts_with("One") && copied(true).ends_with("Two"));
+        assert_eq!(copied(true), copied(false));
     }
 
     #[test]

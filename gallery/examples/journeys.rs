@@ -313,7 +313,7 @@ fn chart() -> Vec<Frame> {
 }
 fn photo() -> Image {
     let (w, h) = (4000u32, 3000u32);
-    let color = |n: u32| [(n % w / 16) as u8, (n / w / 12) as u8, ((n % w ^ n / w) >> 4) as u8, 255];
+    let color = |n: u32| [(n % w / 16) as u8, (n / w / 12) as u8, (((n % w) ^ (n / w)) >> 4) as u8, 255];
     Image::from_rgba(w, h, (0..w * h).flat_map(color).collect()).expect("the right number of pixels")
 }
 fn chat() -> Vec<Frame> {
