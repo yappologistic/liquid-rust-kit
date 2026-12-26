@@ -251,3 +251,16 @@ fn a_tooltip_casts_a_small_shadow() {
     let shade = |below: f32| color(&p, pt(r.center().x, r.bottom() + below)).contrast(Color::WHITE);
     assert!(shade(2.0) > 1.02 && shade(24.0) < 1.02, "{} {}", shade(2.0), shade(24.0));
 }
+
+#[test]
+fn quiet_badges_follow_the_wanted_contrast() {
+    for (more, least) in [(false, 4.5), (true, 7.0)] {
+        let mut h = harness(|_, cx| on_white(badge("New").color(cx.theme.colors.orange).subtle()));
+        h.settings(Settings { increase_contrast: more, reduce_motion: true, ..Default::default() });
+        let drawn = h.drawn();
+        let i = drawn.iter().position(|d| d.kind == "text").unwrap();
+        let (fill, ink) = (drawn[i - 1].color, drawn[i].color);
+        let contrast = ink.contrast(fill.over(Color::WHITE));
+        assert!(contrast >= least, "{contrast} instead of {least}");
+    }
+}

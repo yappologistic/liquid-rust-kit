@@ -125,7 +125,7 @@ impl Theme {
         glass.shadow = glass.shadow.fade(0.75);
         glass
     }
-    fn text_contrast(&self) -> f32 {
+    pub(crate) fn text_contrast(&self) -> f32 {
         if self.increase_contrast { 7.0 } else { 4.5 }
     }
     pub fn light() -> Self {

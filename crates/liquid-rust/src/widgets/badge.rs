@@ -193,7 +193,7 @@ impl<S: 'static> Widget<S> for Badge {
             let fill = color.alpha(if dark { 0.24 } else { 0.16 });
             // Bright colours such as yellow need help to stay readable as text.
             let behind = fill.over(if dark { k.raised } else { k.background });
-            (fill, color.legible_on(behind, 4.5))
+            (fill, color.legible_on(behind, env.theme.text_contrast()))
         } else {
             env.theme.fill_color(color)
         };
