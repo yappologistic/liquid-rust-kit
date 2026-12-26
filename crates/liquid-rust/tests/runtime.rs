@@ -31,10 +31,12 @@ fn buttons_work_with_pointer_keyboard_and_assistive_technology() {
     h.key(NamedKey::Space);
     h.key(NamedKey::Enter);
     assert_eq!(h.state.n, 3);
+    h.access("Add", accesskit::Action::Click, None);
+    assert_eq!(h.state.n, 4);
     // Releasing outside cancels the press.
     let r = h.get("Add").rect;
     h.drag(r.center(), pt(r.right() + 80.0, 200.0));
-    assert_eq!(h.state.n, 3);
+    assert_eq!(h.state.n, 4);
 }
 
 #[test]
