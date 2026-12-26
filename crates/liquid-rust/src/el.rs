@@ -699,6 +699,7 @@ pub(crate) fn same_env(a: &Env, b: &Env) -> bool {
         && a.row == b.row
         && a.explained == b.explained
         && a.sheet == b.sheet
+        && a.grid == b.grid
         && a.area.as_ref().map(Rc::as_ptr) == b.area.as_ref().map(Rc::as_ptr)
 }
 
@@ -1145,6 +1146,12 @@ impl<S: 'static> EventCx<'_, S> {
             self.core.capture = None;
             self.core.capture_locked = false;
         }
+    }
+    /// Whether the Tab key finds nothing inside.
+    pub(crate) fn holds_no_stops(&self) -> bool {
+        let mut inside = Vec::new();
+        self.children.iter().for_each(|c| c.focus_order(None, &mut inside));
+        inside.is_empty()
     }
     /// Takes keyboard focus.
     pub fn focus(&mut self) {

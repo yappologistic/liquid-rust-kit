@@ -283,6 +283,10 @@ impl<S: 'static> Widget<S> for Tap<S> {
             }
             Event::PointerUp(p) => {
                 if std::mem::take(&mut st.0) && cx.bounds().contains(p.pos) {
+                    // The arrow keys go on from here.
+                    if cx.env().grid && !cx.env().row && !p.touch && cx.holds_no_stops() {
+                        cx.focus();
+                    }
                     cx.emit(&self.action);
                 }
             }

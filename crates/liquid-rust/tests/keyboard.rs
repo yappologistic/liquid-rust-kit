@@ -387,22 +387,25 @@ fn arrow_keys_go_through_a_grid() {
     let mut h = window(|_, _| {
         let cell = |i: usize| match i {
             4 => text("Only text").el(),
+            8 => text("8").on_tap(|_, _| {}),
             _ => button(format!("{i}")).on_press(|_: &mut S, _| {}).el(),
         };
         scroll(column((button("Before"), grid_columns(3, 8.0, (0..9).map(cell)), lines(50)))).el()
     });
     h.key(NamedKey::Tab);
     h.key(NamedKey::Tab);
-    let mut go = |keys: &[NamedKey]| {
+    let go = |h: &mut Harness<S>, keys: &[NamedKey]| {
         keys.iter().for_each(|k| h.key(*k));
         h.focused().unwrap().label
     };
     use NamedKey::*;
-    assert_eq!(go(&[ArrowRight]), "1");
-    assert_eq!(go(&[ArrowDown]), "7", "past what cannot be focused");
-    assert_eq!(go(&[ArrowLeft, ArrowUp]), "3");
-    assert_eq!(go(&[ArrowLeft]), "2", "on to the line before");
-    assert_eq!(go(&[ArrowDown, ArrowDown]), "8");
+    assert_eq!(go(&mut h, &[ArrowRight]), "1");
+    assert_eq!(go(&mut h, &[ArrowDown]), "7", "past what cannot be focused");
+    assert_eq!(go(&mut h, &[ArrowLeft, ArrowUp]), "3");
+    assert_eq!(go(&mut h, &[ArrowLeft]), "2", "on to the line before");
+    assert_eq!(go(&mut h, &[ArrowDown, ArrowDown]), "8");
+    h.click_label("8");
+    assert_eq!(go(&mut h, &[ArrowLeft, ArrowRight]), "8", "a click is a place to go on from");
     assert_eq!(scrolled(&h), 0.0);
     h.key(ArrowDown);
     h.settle();

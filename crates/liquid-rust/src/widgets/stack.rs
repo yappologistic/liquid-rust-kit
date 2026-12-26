@@ -1,7 +1,7 @@
 //! Layout containers.
 
 use crate::{
-    Align, Animated, Children, Color, Constraints, El, Event, EventCx, Insets, Key, LayoutCx, Modifiers, NamedKey,
+    Align, Animated, Children, Color, Constraints, El, Env, Event, EventCx, Insets, Key, LayoutCx, Modifiers, NamedKey,
     PaintCx, Point, Rect, Size, Spring, View, Widget, pt, rect, size,
 };
 
@@ -446,6 +446,9 @@ impl<S: 'static> Widget<S> for Grid {
     }
     fn paint(&mut self, st: &mut Reflow, cx: &mut PaintCx<S>) {
         st.paint(cx);
+    }
+    fn env(&self, env: &mut Env) {
+        env.grid = true;
     }
     /// The arrow keys go from cell to cell, unless what is inside uses them itself.
     fn event(&mut self, st: &mut Reflow, cx: &mut EventCx<S>, e: &Event) {

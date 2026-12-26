@@ -444,6 +444,8 @@ pub struct Env {
     pub(crate) explained: bool,
     /// In a sheet, where Enter presses the prominent button.
     pub(crate) sheet: bool,
+    /// In a grid, where the arrow keys go on from what was clicked.
+    pub(crate) grid: bool,
     /// Inside of what can be selected as a whole.
     pub(crate) area: Option<Rc<crate::widgets::selection_area::Area>>,
 }
@@ -463,6 +465,7 @@ impl Env {
             row: false,
             explained: false,
             sheet: false,
+            grid: false,
             area: None,
         }
     }
