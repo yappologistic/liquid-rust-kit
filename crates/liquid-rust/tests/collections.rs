@@ -1364,8 +1364,11 @@ fn titles_stand_above_sections_and_stay_at_the_top() {
     h.wheel(pt(50.0, 100.0), -100.0);
     h.settle();
     assert_eq!((top(&h, "item 3"), titles(&h)), (22.0, vec![rest, rest + 232.0]), "it stays");
+    h.wheel(pt(50.0, 100.0), -22.0);
+    h.settle();
+    assert_eq!((top(&h, "item 3"), titles(&h)), (0.0, vec![rest, rest + 210.0]), "between two rows too");
     // The next one takes its place.
-    h.wheel(pt(50.0, 100.0), -222.0);
+    h.wheel(pt(50.0, 100.0), -200.0);
     h.settle();
     assert_eq!(top(&h, "item 10"), 42.0);
     assert_eq!(titles(&h), [rest - 22.0, rest + 10.0]);

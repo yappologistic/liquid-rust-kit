@@ -1742,7 +1742,11 @@ impl<S: 'static> ListBox<S> {
         self.list.section.as_ref()?;
         let top = self.pin();
         let at = |r: &Row| base + r.top + r.dy.value();
-        let k = st.rows.iter().position(|r| at(r) + r.h > top).filter(|k| at(&st.rows[*k]) < top)?;
+        // Between two rows of a section as well, whichever side rounding puts them on.
+        let k = st.rows.iter().position(|r| at(r) + r.h > top + 0.01)?;
+        if st.rows[k].title().is_some() && at(&st.rows[k]) > top - 0.01 {
+            return None;
+        }
         // The next title pushes this one out.
         let next = st.rows[k + 1..].iter().find(|r| r.title().is_some());
         Some((k, next.map_or(top, |r| top.min(at(r) - TITLE))))
