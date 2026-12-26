@@ -451,3 +451,35 @@ fn reduced_motion_only_fades() {
     }
     assert!(out.is_empty(), "{out}");
 }
+
+#[test]
+fn motion_is_mirrored_from_right_to_left() {
+    let mut out = String::new();
+    let mut compare = |name: &str, make: fn() -> H, act: &dyn Fn(&mut H, f64, bool)| {
+        let mut h = make();
+        let plain = film(&mut h, 60.0, 3.0, |h, t| act(h, t, false));
+        let mut h = make();
+        h.settings(Settings { direction: LayoutDirection::RightToLeft, ..Settings::default() });
+        let turned = film(&mut h, 60.0, 3.0, |h, t| act(h, t, true));
+        // Whole points are rounded towards the other side.
+        let (d, what) = plain.differs(&turned.mirrored());
+        if d > 1.0 {
+            out += &format!("{name} is off by {d:.2} px at {what}\n");
+        }
+    };
+    for s in SCENES {
+        compare(s.name, s.make, &|h, t, _| {
+            if let Some(b) = on_beat(t) {
+                (s.act)(h, b);
+            }
+        });
+    }
+    for g in GESTURES {
+        compare(g.name, g.make, &|h, t, turned| {
+            let w = if turned { Some(h.size().w) } else { None };
+            let side = |p: Point| w.map_or(p, |w| p.mirrored(w));
+            Gesture { from: side(g.from), to: side(g.to), ..*g }.act(h, t)
+        });
+    }
+    assert!(out.is_empty(), "{out}");
+}

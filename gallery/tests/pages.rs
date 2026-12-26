@@ -1,14 +1,18 @@
 //! Every page has to draw, come to rest and stay usable at desktop and phone sizes.
 
 use gallery::{Gallery, Page, view};
+use liquid_rust::accesskit::Role;
 use liquid_rust::*;
 
 fn open(page: Page, w: f32, h: f32) -> Harness<Gallery> {
+    open_in(LayoutDirection::LeftToRight, page, w, h)
+}
+fn open_in(direction: LayoutDirection, page: Page, w: f32, h: f32) -> Harness<Gallery> {
     let mut app = Gallery::default();
     app.page = page;
     let mut h = Harness::with_size(app, w, h, view);
     // Spinners never come to rest otherwise.
-    h.settings(Settings { reduce_motion: page == Page::Indicators, ..Default::default() });
+    h.settings(Settings { reduce_motion: page == Page::Indicators, direction, ..Default::default() });
     h
 }
 
@@ -26,6 +30,101 @@ fn pages_look_right() {
                 h.screenshot(&format!("gallery-{}", name.to_lowercase()));
             }
         }
+    }
+}
+
+/// The buttons of the window, which stay where the system has them, with what has to make
+/// room for them, and media controls.
+const NOT_MIRRORED: [&str; 10] = [
+    "Minimize",
+    "Maximize",
+    "Close",
+    "Show sidebar",
+    "Next wallpaper",
+    "Show optics",
+    "Previous",
+    "Play",
+    "Pause",
+    "Next",
+];
+
+/// A page in both directions, on which the same can be done.
+struct Pair {
+    width: f32,
+    ltr: Harness<Gallery>,
+    rtl: Harness<Gallery>,
+}
+impl Pair {
+    fn new(page: Page, w: f32, h: f32) -> Self {
+        let mut p =
+            Pair { width: w, ltr: open(page, w, h), rtl: open_in(LayoutDirection::RightToLeft, page, w, h).scale(2.0) };
+        p.both(|h| _ = h.settle());
+        p
+    }
+    fn both(&mut self, mut f: impl FnMut(&mut Harness<Gallery>)) {
+        f(&mut self.ltr);
+        f(&mut self.rtl);
+    }
+    /// Everything has to be exactly on the other side.
+    fn check(&mut self, name: &str) {
+        self.rtl.screenshot(&format!("gallery-{}-rtl", name.to_lowercase().replace(' ', "-")));
+        let nodes = |h: &Harness<Gallery>| -> Vec<_> {
+            let own = |n: &Found| n.role != Role::Window && !NOT_MIRRORED.contains(&n.label.as_str());
+            h.nodes().into_iter().filter(own).collect()
+        };
+        let (ltr, rtl) = (nodes(&self.ltr), nodes(&self.rtl));
+        assert_eq!(ltr.len(), rtl.len(), "{name}");
+        // The buttons of the window are above the sidebar in one of the two.
+        let sidebar = ltr.iter().find(|n| n.label == "Sidebar").map_or(Rect::ZERO, |n| n.rect);
+        for (a, b) in ltr.iter().zip(&rtl) {
+            let (want, r) = (a.rect.mirrored(self.width), b.rect);
+            let across = (want.x - r.x).abs().max((want.w - r.w).abs());
+            let down = (want.y - r.y).abs().max((want.h - r.h).abs());
+            assert!(
+                across < 1.01 && (down < 1.01 || sidebar.contains(a.rect.center())),
+                "{name}: {:?} {:?} {:?} is at {r:?} instead of {want:?}",
+                b.role,
+                b.label,
+                b.value
+            );
+        }
+    }
+}
+
+#[test]
+fn pages_are_mirrored_in_right_to_left() {
+    for page in Page::ALL {
+        Pair::new(page, 1120.0, 760.0).check(&format!("{page:?} wide"));
+        Pair::new(page, 390.0, 800.0).check(&format!("{page:?} narrow"));
+    }
+}
+
+#[test]
+fn what_opens_is_mirrored_in_right_to_left() {
+    for (size, w, h) in [("wide", 1120.0, 760.0), ("narrow", 390.0, 800.0)] {
+        for kind in ["Long list", "Table", "Tree"] {
+            let mut p = Pair::new(Page::Lists, w, h);
+            p.both(|h| {
+                h.click_label(kind);
+                h.settle();
+            });
+            p.check(&format!("{kind} {size}"));
+        }
+        for opens in ["Arrange", "Sheet", "Popover", "Alert", "Actions", "With action"] {
+            let mut p = Pair::new(Page::Overlays, w, h);
+            p.both(|h| {
+                h.click_label(opens);
+                h.settle();
+                if opens == "Arrange" {
+                    h.click_label("Share");
+                    h.settle();
+                }
+            });
+            p.check(&format!("{opens} {size}"));
+        }
+        let mut p = Pair::new(Page::Pickers, w, h);
+        p.both(|h| h.wheel(pt(w / 2.0, 500.0), -900.0));
+        p.check(&format!("pickers below {size}"));
     }
 }
 
@@ -62,4 +161,22 @@ fn the_accent_colour_can_be_chosen_by_keyboard() {
         }
     }
     assert!(pink(&h));
+}
+
+#[test]
+fn the_direction_can_be_switched() {
+    let mut h = open(Page::Settings, 1120.0, 760.0);
+    h.settle();
+    let left = h.get("Sidebar").rect;
+    let turn = |h: &mut Harness<Gallery>| {
+        // The caption next to it has the same words.
+        let on = |n: &Found| n.role == Role::Switch && n.label == "Right to left";
+        let switch = h.nodes().into_iter().find(on).unwrap();
+        h.click(switch.rect.center());
+        h.settle();
+    };
+    turn(&mut h);
+    assert_eq!(h.get("Sidebar").rect.x, 1120.0 - left.right());
+    turn(&mut h);
+    assert_eq!(h.get("Sidebar").rect, left);
 }

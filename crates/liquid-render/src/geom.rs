@@ -31,6 +31,10 @@ impl Point {
     pub fn lerp(self, o: Point, t: f32) -> Point {
         self + (o - self) * t
     }
+    /// The mirror image in an area that is `width` wide and starts at 0.
+    pub fn mirrored(self, width: f32) -> Point {
+        pt(width - self.x, self.y)
+    }
 }
 impl Add for Point {
     type Output = Point;
@@ -196,6 +200,11 @@ impl Rect {
     pub fn translate(&self, d: Vec2) -> Rect {
         rect(self.x + d.x, self.y + d.y, self.w, self.h)
     }
+    /// The mirror image in an area that is `width` wide and starts at 0. Doing it twice
+    /// leads back.
+    pub fn mirrored(&self, width: f32) -> Rect {
+        rect(width - self.x - self.w, self.y, self.w, self.h)
+    }
     /// Scales around the rectangle's own centre.
     pub fn scale_centered(&self, sx: f32, sy: f32) -> Rect {
         Rect::from_center_size(self.center(), size(self.w * sx, self.h * sy))
@@ -206,7 +215,21 @@ impl Rect {
     }
 }
 
-/// Space on each side of a rectangle.
+/// Which way an interface runs. See the guide on right-to-left languages.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum LayoutDirection {
+    #[default]
+    LeftToRight,
+    /// For Arabic, Hebrew, Persian, Urdu and others.
+    RightToLeft,
+}
+impl LayoutDirection {
+    pub fn is_rtl(self) -> bool {
+        self == LayoutDirection::RightToLeft
+    }
+}
+
+/// Space on each side of a rectangle. Left and right are swapped in a right-to-left interface.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Insets {
     pub top: f32,
@@ -232,6 +255,10 @@ impl Insets {
     }
     pub fn vertical(&self) -> f32 {
         self.top + self.bottom
+    }
+    /// With left and right swapped.
+    pub fn mirrored(self) -> Self {
+        Insets { left: self.right, right: self.left, ..self }
     }
 }
 impl From<f32> for Insets {
@@ -284,6 +311,10 @@ impl Corners {
     /// Radii for a shape inset by `d` that stays concentric with this one.
     pub fn concentric(self, d: f32) -> Self {
         self.map(|r| (r - d).max(0.0))
+    }
+    /// With left and right swapped.
+    pub fn mirrored(self) -> Self {
+        Corners::new(self.tr, self.tl, self.bl, self.br)
     }
     pub fn to_array(self) -> [f32; 4] {
         [self.tl, self.tr, self.br, self.bl]

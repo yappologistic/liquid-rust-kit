@@ -1568,7 +1568,7 @@ impl<S: 'static> Widget<S> for ListBox<S> {
                     cx.stop();
                 }
             }
-            Event::ScrollIntoView(t) if !t.is_empty() && *t != r => {
+            Event::ScrollIntoView(t) if !t.is_empty() && !cx.is_own_place(*t) => {
                 let y = (t.y - r.y) as f64;
                 let shown = t.y >= r.y + inset.top && t.bottom() <= r.bottom() - inset.bottom;
                 if !shown {

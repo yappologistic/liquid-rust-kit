@@ -426,6 +426,9 @@ fn selectable_text_looks_the_same() {
         || text("\ttabs\tand\r\nbreaks").mono(),
         || text("A title").title().bold(),
         || text("A long text that has to wrap in the space there is").text_align(TextAlign::Center),
+        || text("A long text that has to wrap in the space there is").text_align(TextAlign::End),
+        || text("A long text that has to wrap in the space there is").text_align(TextAlign::Justify),
+        || text("שלום עולם זה טקסט ארוך יותר משורה אחת"),
         || text("A long text that is cut off after two lines, because there is not more room").max_lines(2),
         || text("small").caption().italic().underline().color(Color::hex(0xaa3344)),
         || {
@@ -437,7 +440,9 @@ fn selectable_text_looks_the_same() {
         },
     ];
     let texts: Vec<fn() -> Text> = texts.into_iter().chain([(|| text("")) as fn() -> Text]).collect();
-    for scale in [1.0, 1.5] {
+    let cases =
+        [(1.0, LayoutDirection::LeftToRight), (1.5, LayoutDirection::LeftToRight), (1.5, LayoutDirection::RightToLeft)];
+    for (scale, direction) in cases {
         for (i, t) in texts.iter().copied().enumerate() {
             let shot = |selectable: bool| {
                 let mut h = Harness::with_size(S::default(), 200.0, 160.0, move |_, _| {
@@ -445,13 +450,14 @@ fn selectable_text_looks_the_same() {
                     column((row((t, text("|"))).align(Align::Baseline), text(long).max_lines(1))).padding(10.0)
                 })
                 .scale(scale);
+                h.settings(Settings { direction, ..Default::default() });
                 h.frame();
                 let rects: Vec<_> = h.nodes().iter().map(|n| (n.label.clone(), n.value.clone(), n.rect)).collect();
                 (h.render(), rects)
             };
             let (a, b) = (shot(false), shot(true));
             assert_eq!(a.1, b.1, "text {i}");
-            assert!(a.0.data == b.0.data, "text {i} looks different");
+            assert!(a.0.data == b.0.data, "text {i} looks different at {scale} {direction:?}");
         }
     }
 }

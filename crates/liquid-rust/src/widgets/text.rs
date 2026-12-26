@@ -248,11 +248,17 @@ impl<S: 'static> Widget<S> for Text {
     fn layout(&mut self, st: &mut Wrapped, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         let style = self.resolve(cx.env());
         let max_width = c.max.w.is_finite().then_some(c.max.w);
-        let mut opts = TextOptions { max_width, align: TextAlign::Start, max_lines: self.max_lines };
+        let direction = Some(cx.env().direction);
+        let mut opts = TextOptions { max_width, max_lines: self.max_lines, direction, ..Default::default() };
+        // A width that is given does not have to be found out first.
+        let given = max_width == Some(c.min.w);
+        if given {
+            opts.align = self.align;
+        }
         let sys = cx.text_system();
         let mut l = sys.borrow_mut().layout_rich(&self.text, &style, &self.spans, opts);
         let mut w = l.size().w.ceil();
-        if self.align != TextAlign::Start {
+        if self.align != TextAlign::Start && !given {
             // Aligned text is wrapped again at its final width, so that short lines
             // move within the space it really occupies.
             w = c.clamp(size(w, 0.0)).w;
@@ -265,7 +271,8 @@ impl<S: 'static> Widget<S> for Text {
     }
     fn paint(&mut self, st: &mut Wrapped, cx: &mut PaintCx<S>) {
         let style = self.resolve(cx.env());
-        let opts = TextOptions { max_width: st.0, align: self.align, max_lines: self.max_lines };
+        let (max_lines, direction) = (self.max_lines, Some(cx.env().direction));
+        let opts = TextOptions { max_width: st.0, align: self.align, max_lines, direction, ..Default::default() };
         let l = cx.text_system().borrow_mut().layout_rich(&self.text, &style, &self.spans, opts);
         let at = cx.bounds().origin();
         let color = self.ink(cx.env());
@@ -307,7 +314,9 @@ impl<S: 'static> Widget<S> for Selectable<S> {
     fn layout(&mut self, st: &mut SelectableState, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         let t = &mut self.text;
         let s = Widget::<S>::layout(t, &mut st.wrapped, cx, c);
-        let opts = TextOptions { max_width: st.wrapped.0, align: t.align, max_lines: t.max_lines };
+        let direction = Some(cx.env().direction);
+        let (max_width, align, max_lines) = (st.wrapped.0, t.align, t.max_lines);
+        let opts = TextOptions { max_width, align, max_lines, direction, ..Default::default() };
         st.edit.display(t.resolve(cx.env()), &t.spans, opts);
         s
     }

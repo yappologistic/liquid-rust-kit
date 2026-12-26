@@ -102,10 +102,10 @@ impl<S: 'static> Widget<S> for Editor<S> {
     fn layout(&mut self, st: &mut EditorState, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         let i = self.0.insets();
         let w = if c.max.w.is_finite() { c.max.w } else { c.min.w.max(320.0) };
-        let style = self.0.ed.font(cx.env(), cx.scale_factor());
+        let (style, direction) = (self.0.ed.font(cx.env(), cx.scale_factor()), cx.env().direction);
         let (lh, sys) = (style.size * style.line_height, cx.text_system());
         let sys = &mut *sys.borrow_mut();
-        st.edit.wrap_at((w - i.horizontal()).max(0.0), style, self.0.ed.align);
+        st.edit.wrap_at((w - i.horizontal()).max(0.0), style, self.0.ed.align, direction);
         let doc = st.edit.doc_mut();
         let lines = |n: usize| lh * n as f32 + i.vertical();
         let max = c.max.h.min(lines(self.0.max_lines).max(lines(1)));
@@ -153,12 +153,13 @@ impl<S: 'static> Widget<S> for Editor<S> {
             return;
         }
         if let Event::ScrollIntoView(target) = e {
-            if *target == r && r.h > cx.window_size().h / 2.0 {
+            let own = cx.is_own_place(*target);
+            if own && r.h > cx.window_size().h / 2.0 {
                 // Focus on a tall editor should lead to the caret, not to its first line.
                 cx.stop();
                 return st.edit.reveal_caret(cx);
             }
-            if *target != r && st.edit.reveal(*target) {
+            if !own && st.edit.reveal(cx.node.to_window(*target)) {
                 // A line that a screen reader is about to read.
                 cx.stop();
                 return cx.request_frame();

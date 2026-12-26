@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::core::{Core, Cx};
-use crate::event::{Cursor, Event, Shortcut};
+use crate::event::{Cursor, Event, KeyEvent, Shortcut};
 use crate::overlay::Overlay;
 use crate::{
     Animatable, Animated, Env, Point, Rect, Scene, Size, Spring, TextLayout, TextOptions, TextStyle, Theme, size,
@@ -245,10 +245,36 @@ pub(crate) struct Node {
     pub size: Size,
     pub baseline: Option<f32>,
     pub text_inset: Option<f32>,
+    /// The width of the window if left and right are swapped here. `origin` then counts
+    /// from the window's right edge. See [`El::attach`].
+    pub mirror: Option<f32>,
+    /// The width of the window if `mirror` is not what it is in the parent, so that
+    /// everything passed between the two has to be converted.
+    pub turn: Option<f32>,
 }
 impl Node {
+    /// In the coordinates the widget works with.
     pub fn rect(&self) -> Rect {
         Rect::from_origin_size(self.origin, self.size)
+    }
+    /// Where the element really is in the window.
+    pub fn window_rect(&self) -> Rect {
+        self.to_window(self.rect())
+    }
+    /// Converts between the widget's coordinates and those of the window, both ways.
+    pub fn to_window(&self, r: Rect) -> Rect {
+        self.mirror.map_or(r, |w| r.mirrored(w))
+    }
+    /// `parent` is in the parent's coordinates.
+    fn place(&mut self, parent: Point) {
+        self.origin = parent + self.pos;
+        if let Some(w) = self.turn {
+            self.origin = self.rect().mirrored(w).origin();
+        }
+    }
+    /// The rectangle in the parent's coordinates.
+    fn rect_for_parent(&self) -> Rect {
+        self.turn.map_or(self.rect(), |w| self.rect().mirrored(w))
     }
 }
 
@@ -298,6 +324,8 @@ impl<S: 'static> El<S> {
                 size: Size::ZERO,
                 baseline: None,
                 text_inset: None,
+                mirror: None,
+                turn: None,
             },
         }
     }
@@ -327,7 +355,19 @@ impl<S: 'static> El<S> {
             c.restore_states(from);
         }
     }
+    /// [`attach`](El::attach) for an element without a parent. Its position is given in real
+    /// window coordinates.
+    pub(crate) fn attach_root(&mut self, id: Id, env: &Rc<Env>, core: &mut Core, shared: &mut Shared<S>) {
+        self.attach(id, 0, env, core, shared);
+        self.node.turn = self.node.mirror;
+    }
     /// Assigns identity, environment and state, then lets the widget build children.
+    ///
+    /// Where the environment is right to left, widgets work in mirrored coordinates: `x`
+    /// counts from the right edge of the window to the left. They go on thinking from left
+    /// to right, and nothing has to be converted between them. Only where the direction
+    /// changes, which is at the root or at [`View::direction`](crate::View::direction), do
+    /// positions, events and the scene switch from one to the other.
     pub(crate) fn attach(&mut self, parent: Id, index: usize, env: &Rc<Env>, core: &mut Core, shared: &mut Shared<S>) {
         self.node.id = match self.key {
             Some(k) => parent.child((k, self.w.state_type())),
@@ -335,8 +375,14 @@ impl<S: 'static> El<S> {
         };
         let mut e = (**env).clone();
         self.w.env(&mut e);
+        let turned = e.direction != env.direction;
+        if turned {
+            e.safe_area = e.safe_area.mirrored();
+        }
         // Sharing the parent's environment is only possible when nothing changed.
         self.node.env = if same_env(&e, env) { env.clone() } else { Rc::new(e) };
+        self.node.mirror = self.node.env.direction.is_rtl().then_some(core.window.w);
+        self.node.turn = turned.then_some(core.window.w);
         self.w.set_state(shared.states.remove(&self.node.id));
         let mut cx = BuildCx { core, node: &self.node, children: &mut self.children, shared };
         self.w.build(&mut cx);
@@ -358,15 +404,19 @@ impl<S: 'static> El<S> {
     }
     /// Recomputes window positions of the subtree.
     pub(crate) fn position(&mut self, parent: Point) {
-        self.node.origin = parent + self.node.pos;
+        self.node.place(parent);
         for c in &mut self.children {
             c.position(self.node.origin);
         }
     }
     pub(crate) fn do_paint(&mut self, parent: Point, core: &mut Core, scene: &mut Scene) {
-        self.node.origin = parent + self.node.pos;
+        self.node.place(parent);
+        let outside = self.node.turn.map(|_| scene.set_mirror(self.node.mirror));
         let mut cx = PaintCx { core, node: &self.node, children: &mut self.children, scene };
         self.w.paint(&mut cx);
+        if let Some(m) = outside {
+            scene.set_mirror(m);
+        }
     }
     pub(crate) fn find(&self, id: Id) -> Option<&El<S>> {
         if self.node.id == id {
@@ -394,6 +444,7 @@ impl<S: 'static> El<S> {
     }
     /// Collects the paths of everything at `p`, topmost first.
     pub(crate) fn hits(&self, p: Point, touch: bool, path: &mut Vec<usize>, out: &mut Vec<Vec<usize>>) {
+        let p = self.node.turn.map_or(p, |w| p.mirrored(w));
         let inside = self.node.rect().contains(p);
         if self.w.clips() && !inside {
             return;
@@ -419,6 +470,8 @@ impl<S: 'static> El<S> {
         core: &mut Core,
         stopped: &mut bool,
     ) {
+        let turned = self.node.turn.map(|w| e.mirrored(w));
+        let e = turned.as_ref().unwrap_or(e);
         if let Some((i, rest)) = path.split_first() {
             if let Some(c) = self.children.get_mut(*i) {
                 c.dispatch(rest, e, bubble, app, core, stopped);
@@ -474,6 +527,7 @@ fn same_env(a: &Env, b: &Env) -> bool {
         && a.disabled == b.disabled
         && a.on_glass == b.on_glass
         && a.safe_area == b.safe_area
+        && a.direction == b.direction
         && a.row == b.row
 }
 
@@ -516,6 +570,9 @@ macro_rules! common_cx {
             }
             /// The element's rectangle in window coordinates. During layout this is
             /// still the result of the previous pass.
+            ///
+            /// In a right-to-left interface, `x` counts from the right edge of the window
+            /// for everything a widget is told and says, so there is nothing to convert.
             pub fn bounds(&self) -> Rect {
                 self.node.rect()
             }
@@ -541,7 +598,8 @@ macro_rules! common_cx {
                 self.core.window_active
             }
             /// Lays out text, using a cache that makes repeated calls free.
-            pub fn text(&mut self, text: &str, style: &TextStyle, opts: TextOptions) -> Arc<TextLayout> {
+            pub fn text(&mut self, text: &str, style: &TextStyle, mut opts: TextOptions) -> Arc<TextLayout> {
+                opts.direction = opts.direction.or(Some(self.node.env.direction));
                 self.core.text.borrow_mut().layout(text, style, opts)
             }
             /// The text system, for rich text and custom layouts.
@@ -572,7 +630,7 @@ macro_rules! common_cx {
             /// input method popups appear next to it. Call whenever the caret moves;
             /// `None` ends text input.
             pub fn set_ime_area(&mut self, r: Option<Rect>) {
-                self.core.ime_area = r;
+                self.core.ime_area = r.map(|r| self.node.to_window(r));
             }
             /// Access to app-level services such as the clipboard and windows.
             pub fn cx(&mut self) -> Cx<'_> {
@@ -792,6 +850,11 @@ pub struct EventCx<'a, S: 'static> {
     pub(crate) stopped: &'a mut bool,
 }
 impl<S: 'static> EventCx<'_, S> {
+    /// The key as it is on the keyboard. The left and right arrow keys are otherwise swapped
+    /// in a right-to-left interface, which is wrong for shortcuts and within text.
+    pub fn real_key(&self, k: &KeyEvent) -> KeyEvent {
+        if self.node.mirror.is_some() { k.mirrored() } else { k.clone() }
+    }
     /// Marks the event as handled, so that ancestors do not see it.
     pub fn stop(&mut self) {
         *self.stopped = true;
@@ -842,7 +905,7 @@ impl<S: 'static> EventCx<'_, S> {
     }
     /// Offers a key press to child `i` and what it consists of, although the focus is
     /// here. Branches are not entered, since the key could be for any of them.
-    pub(crate) fn offer_key(&mut self, i: usize, k: &crate::KeyEvent) {
+    pub(crate) fn offer_key(&mut self, i: usize, k: &KeyEvent) {
         let Some(child) = self.children.get_mut(i) else { return };
         let (mut path, mut el) = (Vec::new(), &*child);
         while let [only] = &el.children[..] {
@@ -865,6 +928,12 @@ impl<S: 'static> EventCx<'_, S> {
     pub fn dismiss_overlay_chain(&mut self) {
         self.core.dismiss = Some((self.node.id, true));
     }
+    /// Whether `r` is all of this element, up to what turning it round and back may cost.
+    pub(crate) fn is_own_place(&self, r: Rect) -> bool {
+        let own = self.node.rect();
+        let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+        near(r.x, own.x) && near(r.w, own.w) && (r.y, r.h) == (own.y, own.h)
+    }
     /// Asks scrollable ancestors to show `r`, given relative to this element, once the
     /// interface is up to date again.
     pub fn scroll_into_view(&mut self, r: Rect) {
@@ -876,7 +945,7 @@ impl<S: 'static> EventCx<'_, S> {
     }
     /// The rectangle of child `i` in window coordinates.
     pub fn child_bounds(&self, i: usize) -> Rect {
-        self.children[i].node.rect()
+        self.children[i].node.rect_for_parent()
     }
 }
 
@@ -895,7 +964,8 @@ impl<'a> AccessCx<'a> {
     pub fn env(&self) -> &Env {
         &self.node.env
     }
-    /// The element's rectangle in window coordinates.
+    /// The element's rectangle in window coordinates, which count from the right edge in a
+    /// right-to-left interface as everywhere else.
     pub fn bounds(&self) -> Rect {
         self.node.rect()
     }
@@ -905,7 +975,14 @@ impl<'a> AccessCx<'a> {
     }
     /// Adds a node below the one that is returned, for something that is drawn but has no
     /// element of its own, such as a bar in a chart. The key tells it apart from others.
-    pub fn child(&self, key: impl Hash, node: accesskit::Node) -> accesskit::NodeId {
+    ///
+    /// Its bounds are in the same coordinates as [`bounds`](AccessCx::bounds), times the
+    /// scale factor.
+    pub fn child(&self, key: impl Hash, mut node: accesskit::Node) -> accesskit::NodeId {
+        if let (Some(w), Some(b)) = (self.node.mirror, node.bounds()) {
+            let w = (w * self.core.scale) as f64;
+            node.set_bounds(accesskit::Rect { x0: w - b.x1, x1: w - b.x0, ..b });
+        }
         let id = self.child_id(key);
         self.parts.borrow_mut().push((id, node));
         id

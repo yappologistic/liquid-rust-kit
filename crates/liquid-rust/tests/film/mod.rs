@@ -10,6 +10,7 @@ use liquid_rust::*;
 /// Fast enough to tell a jump from quick motion.
 pub const FINE: f64 = 960.0;
 
+#[allow(dead_code)]
 pub struct Film {
     pub hz: f64,
     pub size: Rect,
@@ -119,6 +120,15 @@ impl Film {
             }
         }
         worst
+    }
+    /// With left and right swapped.
+    pub fn mirrored(mut self) -> Film {
+        let w = self.size.w;
+        for d in self.frames.iter_mut().flatten() {
+            d.rect = d.rect.mirrored(w);
+            d.clip = d.clip.map(|c| c.mirrored(w));
+        }
+        self
     }
     pub fn seconds(&self, i: usize) -> f64 {
         i as f64 / self.hz

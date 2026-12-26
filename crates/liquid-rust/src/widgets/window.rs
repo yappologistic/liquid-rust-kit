@@ -5,8 +5,9 @@
 use crate::view::wrap;
 use crate::words::tr;
 use crate::{
-    AccessCx, BuildCx, Color, Command, Constraints, Corners, Cursor, Edge, El, Event, EventCx, LayoutCx, PaintCx,
-    Point, PointerButton, PressState, Scene, Size, Toolbar, View, Widget, impl_view, pt, rect, size, toolbar,
+    AccessCx, BuildCx, Color, Command, Constraints, Corners, Cursor, Edge, El, Env, Event, EventCx, LayoutCx,
+    LayoutDirection, PaintCx, Point, PointerButton, PressState, Scene, Size, Toolbar, View, Widget, impl_view, pt,
+    rect, row, size, spacer, toolbar,
 };
 
 /// A title bar for a window without one: it moves the window when dragged, maximises it
@@ -122,11 +123,32 @@ impl WindowControls {
 }
 impl_view!(WindowControls);
 
+/// Whether the window's buttons are at the end where the interface starts, above a sidebar.
+/// They stay where the system has them, on the left on macOS and on the right elsewhere,
+/// whichever way the interface runs.
+pub(crate) fn controls_lead(env: &Env) -> bool {
+    cfg!(target_os = "macos") != env.direction.is_rtl()
+}
+
+/// A strip above the content of a sidebar that is beneath the window's buttons.
+pub(crate) fn sidebar_strip<S: 'static>() -> El<S> {
+    let controls = match WindowControlsStyle::platform() {
+        WindowControlsStyle::Native => return window_drag_area(().height(36.0).fill_width()),
+        WindowControlsStyle::Flush => window_controls().el(),
+        WindowControlsStyle::Round => window_controls().padding((0.0, 0.0, 0.0, 14.0)),
+    };
+    window_drag_area(row((controls, spacer())).height(36.0).fill_width())
+}
+
 /// The space macOS needs for its window buttons.
 const NATIVE: Size = size(78.0, 36.0);
 
 impl<S: 'static> Widget<S> for WindowControls {
     type State = ();
+    fn env(&self, env: &mut Env) {
+        // The order of the buttons is the system's.
+        env.direction = LayoutDirection::LeftToRight;
+    }
     fn build(&mut self, _: &mut (), cx: &mut BuildCx<S>) {
         if self.style != WindowControlsStyle::Native {
             let maximized = cx.core.maximized;
@@ -342,25 +364,29 @@ impl<S: 'static> Widget<S> for FrameBox {
 
 struct ResizeGrip(Option<Edge>, Option<Edge>);
 impl<S: 'static> Widget<S> for ResizeGrip {
-    type State = ();
-    fn layout(&mut self, _: &mut (), _: &mut LayoutCx<S>, c: Constraints) -> Size {
+    /// Whether left and right are swapped.
+    type State = bool;
+    fn layout(&mut self, rtl: &mut bool, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
+        *rtl = cx.env().direction.is_rtl();
         c.max
     }
-    fn event(&mut self, _: &mut (), cx: &mut EventCx<S>, e: &Event) {
+    fn event(&mut self, _: &mut bool, cx: &mut EventCx<S>, e: &Event) {
         if let Event::PointerDown(p) = e
             && p.button == PointerButton::Primary
         {
             cx.stop();
-            cx.cx().command(Command::ResizeWindow(self.0, self.1));
+            // The system is told about real edges.
+            let h = if cx.env().direction.is_rtl() { self.0.map(Edge::mirrored) } else { self.0 };
+            cx.cx().command(Command::ResizeWindow(h, self.1));
         }
     }
     fn hit_test(&self) -> bool {
         true
     }
-    fn cursor(&self, _: &()) -> Option<Cursor> {
+    fn cursor(&self, rtl: &bool) -> Option<Cursor> {
         use Edge::*;
         Some(match (self.0, self.1) {
-            (Some(Left), Some(Top)) | (Some(Right), Some(Bottom)) => Cursor::NwseResize,
+            (Some(h), Some(v)) if ((h, v) == (Left, Top) || (h, v) == (Right, Bottom)) != *rtl => Cursor::NwseResize,
             (Some(_), Some(_)) => Cursor::NeswResize,
             (Some(_), None) => Cursor::EwResize,
             _ => Cursor::NsResize,

@@ -43,9 +43,9 @@ mod words;
 pub use accesskit;
 pub use liquid_render::{
     Animatable, Animated, Color, ContentMode, Corners, Edge, FontFace, FrameStats, Glass, GlassShape, GlassStyle, Gpu,
-    GpuError, Gradient, GradientKind, Icon, Image, Insets, Paint, Pixels, Point, Rect, Renderer, Scene, Size, Spring,
-    TextAlign, TextBrush, TextLayout, TextOptions, TextSpan, TextStyle, TextSystem, Vec2, WindowSurface, parley, pt,
-    rect, size,
+    GpuError, Gradient, GradientKind, Icon, Image, Insets, LayoutDirection, Paint, Pixels, Point, Rect, Renderer,
+    Scene, Size, Spring, TextAlign, TextBrush, TextLayout, TextOptions, TextSpan, TextStyle, TextSystem, Vec2,
+    WindowSurface, parley, pt, rect, size,
 };
 
 #[doc(hidden)]

@@ -1,4 +1,8 @@
 //! Input events as widgets see them. Positions are logical window coordinates.
+//!
+//! In a right-to-left interface they are counted from the right edge of the window, and
+//! the left and right arrow keys are swapped, so that a widget need not know. See
+//! [`View::direction`](crate::View::direction).
 
 use crate::{Point, Rect};
 
@@ -82,6 +86,15 @@ pub struct KeyEvent {
     pub repeat: bool,
 }
 impl KeyEvent {
+    /// With the left and right arrow keys swapped.
+    pub(crate) fn mirrored(&self) -> KeyEvent {
+        let key = match self.key {
+            Key::Named(NamedKey::ArrowLeft) => Key::Named(NamedKey::ArrowRight),
+            Key::Named(NamedKey::ArrowRight) => Key::Named(NamedKey::ArrowLeft),
+            _ => self.key.clone(),
+        };
+        KeyEvent { key, ..self.clone() }
+    }
     pub fn is(&self, k: NamedKey) -> bool {
         self.key == Key::Named(k)
     }
@@ -137,6 +150,27 @@ pub enum Event {
     /// Files dropped on the window.
     FilesHovered(Vec<std::path::PathBuf>),
     FilesDropped(Point, Vec<std::path::PathBuf>),
+}
+impl Event {
+    /// The event as it looks in a mirrored window that is `width` wide: positions change
+    /// sides, and the left and right arrow keys change places.
+    pub(crate) fn mirrored(&self, width: f32) -> Event {
+        let pointer = |p: &PointerEvent| PointerEvent { pos: p.pos.mirrored(width), ..*p };
+        match self {
+            Event::PointerDown(p) => Event::PointerDown(pointer(p)),
+            Event::PointerMove(p) => Event::PointerMove(pointer(p)),
+            Event::PointerUp(p) => Event::PointerUp(pointer(p)),
+            Event::Wheel(w) => {
+                Event::Wheel(WheelEvent { pos: w.pos.mirrored(width), delta: w.delta.mirrored(0.0), ..*w })
+            }
+            Event::Pinch(p, k) => Event::Pinch(p.mirrored(width), *k),
+            Event::KeyDown(k) => Event::KeyDown(k.mirrored()),
+            Event::KeyUp(k) => Event::KeyUp(k.mirrored()),
+            Event::ScrollIntoView(r) => Event::ScrollIntoView(r.mirrored(width)),
+            Event::FilesDropped(p, f) => Event::FilesDropped(p.mirrored(width), f.clone()),
+            other => other.clone(),
+        }
+    }
 }
 
 /// A key combination such as Command-S.

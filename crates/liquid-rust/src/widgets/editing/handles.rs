@@ -4,8 +4,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use crate::{
-    BuildCx, Constraints, Corners, El, Event, EventCx, LayoutCx, Overlay, PaintCx, Placement, Point, PointerButton,
-    Rect, Size, Transition, Widget, pt, rect,
+    BuildCx, Constraints, Corners, El, Env, Event, EventCx, LayoutCx, LayoutDirection, Overlay, PaintCx, Placement,
+    Point, PointerButton, Rect, Size, Transition, Widget, pt, rect,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,6 +23,8 @@ pub(super) enum Side {
 pub(super) struct Spot {
     pub line: Rect,
     pub side: Side,
+    /// In text that runs from right to left.
+    pub rtl: bool,
 }
 impl Spot {
     const RADIUS: f32 = 6.0;
@@ -40,9 +42,10 @@ impl Spot {
     /// Leans away from the selection, so that the handles of a short word do not get in
     /// each other's way.
     fn target(&self) -> Rect {
+        let out = if self.rtl { -10.0 } else { 10.0 };
         let lean = match self.side {
-            Side::Start => pt(-10.0, -4.0),
-            Side::End => pt(10.0, 4.0),
+            Side::Start => pt(-out, -4.0),
+            Side::End => pt(out, 4.0),
             Side::Caret => pt(0.0, 8.0),
         };
         Rect::from_center_size(self.knob() + lean, Size::square(Self::TARGET))
@@ -84,6 +87,10 @@ impl Handles {
 struct Pair(Rc<Handles>);
 impl<S: 'static> Widget<S> for Pair {
     type State = ();
+    fn env(&self, env: &mut Env) {
+        // Places in text are in real window coordinates.
+        env.direction = LayoutDirection::LeftToRight;
+    }
     fn layout(&mut self, _: &mut (), cx: &mut LayoutCx<S>, _: Constraints) -> Size {
         for i in 0..2 {
             cx.layout_child(i, Constraints::tight(Size::square(Spot::TARGET)));

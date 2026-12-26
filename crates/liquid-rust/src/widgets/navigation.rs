@@ -10,6 +10,7 @@ use crate::widgets::badge::also;
 use crate::widgets::modifiers::{Cover, EnvMod, Padding};
 use crate::widgets::scroll::{Trace, catch_up};
 use crate::widgets::toggle::INERTIA;
+use crate::widgets::window::controls_lead;
 use crate::words::tr;
 use crate::{
     AccessCx, Action, Align, Animated, BadgeContent, Binding, BuildCx, Button, Children, Color, Constraints, Corners,
@@ -153,10 +154,11 @@ impl<S: 'static> View<S> for Toolbar<S> {
         }
         let items = |v: Vec<El<S>>| row(v.into_iter().map(|e| El::with_children(Item, vec![e])).collect::<Vec<_>>());
         let mut children = vec![items(leading).el(), items(trailing).el()];
+        let no_controls = Rc::new(Cell::new(false));
         if window_bar {
-            children.push(window_controls().el());
+            children.push(El::with_children(Cover(no_controls.clone()), vec![window_controls().el()]));
         }
-        let bar = El::with_children(Bar { title, height, offset }, children);
+        let bar = El::with_children(Bar { title, height, offset, no_controls }, children);
         let bar = if window_bar { window_drag_area(bar) } else { bar };
         match appearance {
             Some(a) => View::appearance(bar, a),
@@ -401,6 +403,21 @@ struct Bar {
     title: String,
     height: f32,
     offset: Option<Offset>,
+    /// The window's buttons are elsewhere, because the bar is not in their corner.
+    no_controls: Rc<Cell<bool>>,
+}
+impl Bar {
+    /// Whether the window's buttons, or the room for them, belong in this bar.
+    fn has_controls<S: 'static>(&self, env: &Env, bounds: Rect, window: Size, children: &[El<S>]) -> bool {
+        let native = WindowControlsStyle::platform() == WindowControlsStyle::Native;
+        children.len() > 2
+            && if controls_lead(env) {
+                bounds.x < 40.0
+            } else {
+                // Before the first layout nothing is known.
+                !native || bounds.is_empty() || window.w - bounds.right() < 40.0
+            }
+    }
 }
 impl<S: 'static> Widget<S> for Bar {
     /// Where the title may go, relative to the bar.
@@ -408,18 +425,28 @@ impl<S: 'static> Widget<S> for Bar {
     fn layout(&mut self, free: &mut (f32, f32), cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         let own = size(c.biggest_or(size(480.0, 0.0)).w, c.clamp(size(0.0, self.height)).h);
         let (mut left, mut right) = (BAR_MARGIN, own.w - BAR_MARGIN);
-        if cx.child_count() > 2 {
+        let controls = self.has_controls(cx.env(), cx.bounds(), cx.window_size(), cx.children);
+        self.no_controls.set(!controls);
+        if controls {
             let s = cx.layout_child(2, Constraints::up_to(own));
-            if cfg!(target_os = "macos") {
+            let lead = controls_lead(cx.env());
+            match WindowControlsStyle::platform() {
                 // Only the bar in the corner of the window has to make room.
-                let corner = cx.bounds().x < 40.0;
-                left += if corner { s.w } else { 0.0 };
-            } else {
-                // Rectangular buttons belong in the very corner.
-                let flush = WindowControlsStyle::platform() == WindowControlsStyle::Flush;
-                let at = if flush { pt(own.w - s.w, 0.0) } else { pt(right - s.w, ((own.h - s.h) / 2.0).round()) };
-                cx.place_child(2, at);
-                right = at.x - BAR_MARGIN;
+                WindowControlsStyle::Native if lead => left += s.w,
+                WindowControlsStyle::Native => right -= s.w,
+                style => {
+                    // Rectangular buttons belong in the very corner.
+                    let flush = style == WindowControlsStyle::Flush;
+                    let inset = if flush { 0.0 } else { BAR_MARGIN };
+                    let y = if flush { 0.0 } else { ((own.h - s.h) / 2.0).round() };
+                    let x = if lead { inset } else { own.w - inset - s.w };
+                    cx.place_child(2, pt(x, y));
+                    if lead {
+                        left = x + s.w + BAR_MARGIN;
+                    } else {
+                        right = x - BAR_MARGIN;
+                    }
+                }
             }
         }
         let room = |w: f32| Constraints::up_to(size(w.max(0.0), own.h));
@@ -447,7 +474,14 @@ impl<S: 'static> Widget<S> for Bar {
             let color = cx.env().label().fade(show * if cx.is_window_active() { 1.0 } else { 0.6 });
             cx.scene.text(&l, r.origin() + pt(x.round(), y), color);
         }
-        cx.paint_children();
+        for i in (0..cx.child_count()).filter(|i| *i < 2 || !self.no_controls.get()) {
+            cx.paint_child(i);
+        }
+        // Only now is it certain where the bar is.
+        let controls = self.has_controls(cx.env(), cx.bounds(), cx.window_size(), cx.children);
+        if cx.env().direction.is_rtl() && cx.child_count() > 2 && controls == self.no_controls.get() {
+            cx.request_layout();
+        }
     }
     fn access(&self, _: &(f32, f32), cx: &AccessCx) -> Option<accesskit::Node> {
         Some(cx.node(accesskit::Role::Toolbar, self.title.clone()))
@@ -650,7 +684,7 @@ impl<S: 'static> Widget<S> for PageBox<S> {
             cx.place_child(2, pt(0.0, self.pinned_at(st)));
         }
         // The window's buttons belong in its corner, above any inspector.
-        let right = if self.window_bar && !cfg!(target_os = "macos") { 0.0 } else { area.right };
+        let right = if self.window_bar && !controls_lead(cx.env()) { 0.0 } else { area.right };
         let w = (own.w - area.left - right).max(0.0);
         cx.layout_child(1, Constraints::new(size(w, 0.0), size(w, own.h)));
         cx.place_child(1, pt(area.left, area.top));
@@ -716,7 +750,8 @@ struct LargeTitle {
 }
 impl LargeTitle {
     fn text(&self, sys: &Rc<RefCell<crate::TextSystem>>, env: &Env, w: f32) -> std::sync::Arc<crate::TextLayout> {
-        let opts = TextOptions { max_width: Some(w), max_lines: Some(2), ..Default::default() };
+        let direction = Some(env.direction);
+        let opts = TextOptions { max_width: Some(w), max_lines: Some(2), direction, ..Default::default() };
         sys.borrow_mut().layout(&self.title, &env.theme.type_.large_title, opts)
     }
     fn draw<S: 'static>(&self, cx: &mut PaintCx<S>, r: Rect) {
@@ -917,7 +952,8 @@ impl<S: 'static> Widget<S> for NavBox<S> {
             cx.children.push(e);
         }
         if let Some(back) = &self.back {
-            for keys in ["alt+left", "cmd+["] {
+            let arrow = if cx.env().direction.is_rtl() { "alt+right" } else { "alt+left" };
+            for keys in [arrow, "cmd+["] {
                 cx.shortcut(Shortcut::parse(keys).expect("valid shortcut"), back.clone());
             }
             let under = cx.children[depth - 1].key.unwrap_or_default();

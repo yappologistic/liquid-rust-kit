@@ -74,8 +74,6 @@ windows alike: `cargo run --release -p liquid-rust --example mail`.
   blurred, and only by the operating system.
 - Apple's fonts, symbols and logos are not included, because their licences do not allow
   it on other systems. Inter and Lucide take their place.
-- Interfaces are not mirrored for right-to-left languages yet, though the text itself is
-  laid out correctly.
 
 ## Project layout
 

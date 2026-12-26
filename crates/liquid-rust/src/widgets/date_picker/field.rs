@@ -491,8 +491,8 @@ impl<S: 'static> Field<S> {
                 NamedKey::Enter | NamedKey::Space | NamedKey::F4 if !k.repeat => self.open(st, cx),
                 NamedKey::ArrowUp => self.step(st, cx, 1),
                 NamedKey::ArrowDown => self.step(st, cx, -1),
-                NamedKey::ArrowLeft => self.activate(st, cx, st.active.saturating_sub(1)),
-                NamedKey::ArrowRight => self.activate(st, cx, (st.active + 1).min(last)),
+                NamedKey::ArrowLeft => self.activate(st, cx, self.beside(st, false)),
+                NamedKey::ArrowRight => self.activate(st, cx, self.beside(st, true)),
                 NamedKey::Tab if k.mods.shift && st.active > 0 => self.activate(st, cx, st.active - 1),
                 NamedKey::Tab if !k.mods.shift && st.active < last => self.activate(st, cx, st.active + 1),
                 NamedKey::Backspace | NamedKey::Delete => {
@@ -529,12 +529,28 @@ impl<S: 'static> Field<S> {
     fn button(&self, r: Rect) -> Rect {
         rect(r.right() - r.h, r.y, r.h.min(r.w), r.h)
     }
+    /// Index of the part next to the active one on screen, or of the active one at the ends.
+    fn beside(&self, st: &FieldState, after: bool) -> usize {
+        let n = self.units().len();
+        if st.spans.len() != n {
+            return if after { (st.active + 1).min(n - 1) } else { st.active.saturating_sub(1) };
+        }
+        let mut order: Vec<_> = (0..n).collect();
+        order.sort_by(|a, b| st.spans[*a].0.total_cmp(&st.spans[*b].0));
+        let at = order.iter().position(|i| *i == st.active).unwrap_or(0);
+        order[if after { (at + 1).min(n - 1) } else { at.saturating_sub(1) }]
+    }
     /// Index of the part at `x`, relative to the field.
     fn part_at(&self, st: &FieldState, x: f32) -> usize {
         let away = |s: &(f32, f32)| (s.0 - x).max(x - s.1).max(0.0);
         let near = st.spans.iter().enumerate().min_by(|a, b| away(a.1).total_cmp(&away(b.1)));
         near.map_or(0, |(i, _)| i)
     }
+}
+
+/// Whether a letter belongs to Hebrew, Arabic or a related script.
+fn is_right_to_left(c: char) -> bool {
+    matches!(c, '\u{590}'..='\u{8ff}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{feff}' | '\u{10800}'..='\u{10fff}' | '\u{1e800}'..='\u{1efff}')
 }
 
 impl<S: 'static> Widget<S> for Field<S> {
@@ -593,25 +609,62 @@ impl<S: 'static> Widget<S> for Field<S> {
             let a = cx.text("a a", &font, TextOptions::default()).size().w;
             a - cx.text("aa", &font, TextOptions::default()).size().w
         };
+        let units = self.units();
+        let shown: Vec<_> = (0..units.len())
+            .map(|i| {
+                let (u, after) = units[i];
+                let active = focused && i == st.active && !env.disabled;
+                let typed = (active && !st.typed.is_empty()).then_some(st.typed.as_str());
+                let t = cx.text(&self.text(u, typed), &font, TextOptions::default());
+                let sep = cx.text(after.trim_end(), &font, TextOptions::default());
+                (t, sep, if after.ends_with(' ') { space } else { 0.0 }, active)
+            })
+            .collect();
+        // Where each part and what follows it go.
+        let mut at = vec![(0.0, 0.0); units.len()];
+        let rtl = env.direction.is_rtl();
+        let mut first = 0;
+        // Everything runs left to right if the names do, and otherwise at least numbers
+        // without a space between them, such as 10:09.
+        let names = if self.named_months() { &self.locale.short_months[0] } else { &self.locale.am };
+        let names_rtl = names.contains(is_right_to_left);
+        for group in units.chunk_by(|a, _| !names_rtl || !a.1.ends_with(' ')) {
+            let end = first + group.len();
+            for n in first..end {
+                let i = if rtl { first + end - 1 - n } else { n };
+                let (t, sep, gap, _) = &shown[i];
+                if rtl && i + 1 < end {
+                    x += gap;
+                    at[i].1 = x;
+                    x += sep.size().w;
+                }
+                at[i].0 = x;
+                x += t.size().w;
+                if !rtl {
+                    at[i].1 = x;
+                    x += sep.size().w + gap;
+                }
+            }
+            if rtl {
+                let (_, sep, gap, _) = &shown[end - 1];
+                at[end - 1].1 = x;
+                x += sep.size().w + gap;
+            }
+            first = end;
+        }
         st.spans.clear();
-        for (i, (u, after)) in self.units().iter().enumerate() {
-            let active = focused && i == st.active && !env.disabled;
-            let typed = (active && !st.typed.is_empty()).then_some(st.typed.as_str());
-            let t = cx.text(&self.text(*u, typed), &font, TextOptions::default());
+        for ((t, sep, _, active), (x, after)) in shown.iter().zip(at) {
             let s = t.size();
             let y = r.center().y - s.h / 2.0;
             let mut color = env.label();
-            if active {
+            if *active {
                 let mark = Rect::from_center_size(pt(x + s.w / 2.0, r.center().y), size(s.w + 6.0, s.h + 1.0));
                 cx.scene.fill(mark, 5.0, env.tint);
                 color = env.tint.on_color();
             }
-            cx.scene.text(&t, pt(x, y), color);
+            cx.scene.text(t, pt(x, y), color);
+            cx.scene.text(sep, pt(after, y), k.secondary_label);
             st.spans.push((x - r.x, x - r.x + s.w));
-            x += s.w;
-            let sep = cx.text(after.trim_end(), &font, TextOptions::default());
-            cx.scene.text(&sep, pt(x, y), k.secondary_label);
-            x += sep.size().w + if after.ends_with(' ') { space } else { 0.0 };
         }
         cx.scene.pop_clip();
 

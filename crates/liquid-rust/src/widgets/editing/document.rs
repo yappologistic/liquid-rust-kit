@@ -13,7 +13,10 @@ use std::sync::Arc;
 use super::runs::{Run, runs};
 use crate::parley::editing::{Cursor, Selection};
 use crate::parley::layout::{Affinity, Cluster};
-use crate::{Point, Rect, TextAlign, TextBrush, TextLayout, TextOptions, TextSpan, TextStyle, TextSystem, pt, rect};
+use crate::{
+    LayoutDirection, Point, Rect, TextAlign, TextBrush, TextLayout, TextOptions, TextSpan, TextStyle, TextSystem, pt,
+    rect,
+};
 
 pub(crate) type Parley = crate::parley::Layout<TextBrush>;
 
@@ -45,6 +48,8 @@ pub(crate) struct Look {
     /// Wraps at this width.
     pub wrap: Option<f32>,
     pub align: TextAlign,
+    /// Where empty paragraphs and those without letters start.
+    pub direction: LayoutDirection,
     /// Shows bullets instead of the text.
     pub masked: bool,
     /// Shows everything on one line, including line breaks.
@@ -281,8 +286,14 @@ impl Document {
     fn shape(&self, sys: &mut TextSystem, i: usize) -> Arc<TextLayout> {
         let r = self.para_range(i);
         let style = &self.look.style;
-        let max_lines = self.look.max_lines;
-        let opts = TextOptions { max_width: self.look.wrap, align: self.look.align, max_lines };
+        let look = &self.look;
+        let opts = TextOptions {
+            max_width: look.wrap,
+            align: look.align,
+            max_lines: look.max_lines,
+            direction: (look.verbatim || look.wrap.is_some()).then_some(look.direction),
+            natural: !look.verbatim,
+        };
         if self.look.verbatim {
             return sys.layout_rich(&self.text, style, &self.look.spans, opts);
         }
@@ -411,6 +422,11 @@ impl Document {
             x = x.clamp(0.0, w.max(0.0));
         }
         rect(x, self.paras[i].y + b.y0 as f32, 0.0, (b.y1 - b.y0) as f32)
+    }
+    /// Whether the paragraph at a position runs from right to left.
+    pub fn is_rtl(&mut self, sys: &mut TextSystem, at: usize) -> bool {
+        let i = self.para_at(at);
+        self.layout(sys, i).parley().is_rtl()
     }
     /// Index of the paragraph at a height.
     pub fn para_at_y(&self, y: f32) -> usize {

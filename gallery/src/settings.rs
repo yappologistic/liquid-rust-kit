@@ -45,6 +45,13 @@ pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
                 .items(Align::Stretch),
         ),
         card(
+            "Language",
+            cx,
+            switch("Right to left", s.direction.is_rtl(), |s, v| {
+                s.direction = if v { LayoutDirection::RightToLeft } else { LayoutDirection::LeftToRight }
+            }),
+        ),
+        card(
             "Accessibility",
             cx,
             column((

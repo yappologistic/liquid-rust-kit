@@ -131,10 +131,14 @@ fn optics(s: &State, cx: &ViewCx) -> El<Gallery> {
 /// Controls on glass, as in a media player.
 fn player(s: &State, cx: &ViewCx) -> El<Gallery> {
     let play = if s.playing { (icons::PAUSE, "Pause") } else { (icons::PLAY, "Play") };
-    row((
+    // These buttons look the same everywhere, whichever way the interface runs.
+    let transport = row((
         icon_button(icons::SKIP_BACK, "Previous").plain(),
         icon_button(play.0, play.1).plain().on_press(|a: &mut Gallery, _| a.glass.playing = !a.glass.playing),
         icon_button(icons::SKIP_FORWARD, "Next").plain(),
+    ));
+    row((
+        transport.gap(6.0).direction(LayoutDirection::LeftToRight),
         divider().vertical(),
         column((text("Refraction").footnote().semibold(), text("Drag the lenses").caption().secondary())).gap(0.0),
         icon_button(icons::HEART, "Like").plain(),

@@ -172,9 +172,10 @@ impl<S: 'static> Ui<S> {
             self.after_layout(app);
         }
         if let Some((id, r)) = self.core.reveal.take()
-            && let Some(o) = self.rect_of(id)
+            && let Some(n) = self.find(id).map(|e| &e.node)
         {
-            self.send(app, id, &Event::ScrollIntoView(r.translate(o.origin())), true);
+            let r = n.to_window(r.translate(n.origin));
+            self.send(app, id, &Event::ScrollIntoView(r), true);
         }
         self.paint();
         // Scrolling moves content under the pointer without a new layout.
@@ -243,8 +244,8 @@ impl<S: 'static> Ui<S> {
             active: self.core.window_active,
         };
         let mut root = (self.view)(app, &cx);
-        let env = Rc::new(Env::new(self.theme.clone()));
-        root.attach(ROOT, 0, &env, &mut self.core, &mut self.shared);
+        let env = Env { direction: self.core.settings.direction, ..Env::new(self.theme.clone()) };
+        root.attach_root(ROOT, &Rc::new(env), &mut self.core, &mut self.shared);
         self.take_shortcuts(None);
         self.root = Some(root);
     }
@@ -299,7 +300,7 @@ impl<S: 'static> Ui<S> {
                 o.spec.content.collect_states(&mut self.shared.states);
                 prev = Some(o);
             }
-            spec.content.attach(id, 0, &env, &mut self.core, &mut self.shared);
+            spec.content.attach_root(id, &env, &mut self.core, &mut self.shared);
             self.take_shortcuts(Some(id));
             queue.extend(std::mem::take(&mut self.shared.overlays));
             let reopened = prev.as_ref().is_some_and(|p| p.leaving);
@@ -361,9 +362,12 @@ impl<S: 'static> Ui<S> {
     fn layout_overlay(&mut self, i: usize, app: &S) {
         let win = self.core.window;
         let owner = self.overlays[i].owner;
+        // The owner's words for left and right count, so work in its coordinates.
+        let mirrored = self.overlays[i].env.direction.is_rtl();
+        let turn = |r: Rect| if mirrored { r.mirrored(win.w) } else { r };
         let anchor = match self.overlays[i].spec.placement {
             Placement::AnchoredTo { rect, .. } => rect,
-            _ => self.rect_of(owner).unwrap_or(rect(win.w / 2.0, win.h / 2.0, 0.0, 0.0)),
+            _ => turn(self.rect_of(owner).unwrap_or(rect(win.w / 2.0, win.h / 2.0, 0.0, 0.0))),
         };
         let o = &mut self.overlays[i];
         let placement = match o.spec.placement {
@@ -380,8 +384,8 @@ impl<S: 'static> Ui<S> {
         let s = o.spec.content.do_layout(Constraints::new(min, max), app, &mut self.core, &mut self.shared);
         o.shown = self.core.overlay_shown;
         let (r, pivot) = overlay::place(placement, anchor, s, win);
-        o.pivot = o.spec.grow_from.unwrap_or(pivot);
-        o.spec.content.node.pos = r.origin();
+        o.pivot = turn(Rect::from_origin_size(o.spec.grow_from.unwrap_or(pivot), Size::ZERO)).origin();
+        o.spec.content.node.pos = turn(r).origin();
         o.spec.content.position(Point::ZERO);
     }
 
@@ -475,7 +479,7 @@ impl<S: 'static> Ui<S> {
             if o.spec.scrim > 0.0 {
                 scene.fill(win, 0.0, Color::black(o.spec.scrim * fade * o.shown));
             }
-            let r = o.spec.content.node.rect();
+            let r = o.spec.content.node.window_rect();
             let (scale, pivot, offset, alpha) = match transition {
                 Transition::Pop => (0.72 + 0.28 * t, o.pivot, Point::ZERO, (fade * 1.8).min(1.0)),
                 Transition::Zoom => (1.12 - 0.12 * t, r.center(), Point::ZERO, fade),
@@ -483,7 +487,7 @@ impl<S: 'static> Ui<S> {
                 Transition::None => (1.0, Point::ZERO, Point::ZERO, if o.leaving { 0.0 } else { 1.0 }),
                 Transition::Slide(e) => {
                     let k = 1.0 - t;
-                    let d = match e {
+                    let d = match if o.env.direction.is_rtl() { e.mirrored() } else { e } {
                         Edge::Top => pt(0.0, -r.bottom() * k),
                         Edge::Bottom => pt(0.0, (win.h - r.y) * k),
                         Edge::Left => pt(-r.right() * k, 0.0),
@@ -528,7 +532,7 @@ impl<S: 'static> Ui<S> {
         self.trees().find_map(|t| t.find(id))
     }
     fn rect_of(&self, id: Id) -> Option<Rect> {
-        self.find(id).map(|e| e.node.rect())
+        self.find(id).map(|e| e.node.window_rect())
     }
     fn locate(&self, id: Id) -> Option<(Layer, Vec<usize>)> {
         let mut path = Vec::new();
@@ -872,7 +876,7 @@ impl<S: 'static> Ui<S> {
                 break;
             }
             // Clicks on plain content inside the overlay are not outside clicks.
-            let inside = self.pointer.is_some_and(|p| o.spec.content.node.rect().contains(p));
+            let inside = self.pointer.is_some_and(|p| o.spec.content.node.window_rect().contains(p));
             if inside {
                 break;
             }
@@ -1212,7 +1216,7 @@ fn access_nodes<S: 'static>(
         }
     }
     if let Some(mut n) = own {
-        n.set_bounds(access_rect(el.node.rect(), core.scale));
+        n.set_bounds(access_rect(el.node.window_rect(), core.scale));
         if n.label().is_none() && matches!(n.role(), Role::ListItem | Role::TreeItem | Role::Row | Role::Cell) {
             // Rows are announced as a whole, but only know their content as children.
             let parts: Vec<_> = nodes[first..]
@@ -1246,7 +1250,7 @@ fn access_nodes<S: 'static>(
         // Nothing else says what this is, as with a lone icon.
         let mut n = accesskit::Node::new(Role::Group);
         n.set_label(t);
-        n.set_bounds(access_rect(el.node.rect(), core.scale));
+        n.set_bounds(access_rect(el.node.window_rect(), core.scale));
         let id = accesskit::NodeId(el.node.id.0 as _);
         nodes.push((id, n));
         parent.push(id);

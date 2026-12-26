@@ -15,7 +15,7 @@ pub mod text;
 
 pub use anim::{Animatable, Animated, Spring};
 pub use color::Color;
-pub use geom::{Corners, Insets, Point, Rect, Size, Vec2, pt, rect, size};
+pub use geom::{Corners, Insets, LayoutDirection, Point, Rect, Size, Vec2, pt, rect, size};
 pub use gpu::{FrameStats, Gpu, GpuError, Pixels, Renderer, WindowSurface};
 #[doc(hidden)]
 pub use scene::Drawn;

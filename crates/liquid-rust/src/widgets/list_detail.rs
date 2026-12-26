@@ -4,6 +4,7 @@ use std::rc::Rc;
 
 use crate::view::wrap;
 use crate::widgets::modifiers::EnvMod;
+use crate::widgets::window::controls_lead;
 use crate::{
     Action, Binding, BuildCx, Constraints, Cx, El, Env, LayoutCx, PageView, PaintCx, Point, Size, View, Widget,
     fixed_page, navigation_stack, pt, rect, size, toolbar,
@@ -85,12 +86,12 @@ impl<S: 'static> Widget<S> for ListDetailBox<S> {
         let Some(mut list) = self.0.list.take() else { return };
         let mut detail = self.0.detail.take();
         let narrow = *st.narrow.get_or_insert(cx.window_size().w < NARROW);
-        let mac = cfg!(target_os = "macos");
+        // Whether the window's buttons are above the list or above the detail page.
+        let lead = controls_lead(cx.env());
         if self.0.window_bar {
-            // The window's buttons are on the left on macOS, and on the right elsewhere.
-            list.toolbar.window_bar |= narrow || mac;
+            list.toolbar.window_bar |= narrow || lead;
             if let Some(d) = &mut detail {
-                d.toolbar.window_bar |= narrow || !mac;
+                d.toolbar.window_bar |= narrow || !lead;
             }
         }
         if narrow {
@@ -109,7 +110,7 @@ impl<S: 'static> Widget<S> for ListDetailBox<S> {
         }
         let detail = detail.unwrap_or_else(|| {
             let mut bar = toolbar("").inline_title();
-            bar.window_bar = self.0.window_bar && !mac;
+            bar.window_bar = self.0.window_bar && !lead;
             fixed_page(bar, self.0.empty.take().map(|e| e.center()))
         });
         let side = |v: PageView<S>, f: fn(&mut Env)| wrap(v, EnvMod(Rc::new(f)));
