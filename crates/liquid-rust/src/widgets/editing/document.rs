@@ -560,23 +560,23 @@ impl Document {
         for (n, line) in p.lines().enumerate() {
             let text = line.text_range();
             let continues = if n == last { sel.end > own.end } else { b > text.end };
+            let mut mine: Vec<Rect> = found.iter().filter(|(_, k)| *k == n).map(|(r, _)| *r).collect();
             if continues && a <= text.end && b >= text.start {
                 let m = line.metrics();
+                let (x0, x1) = if p.is_rtl() { (0.0, m.offset) } else { (m.offset + m.advance, width) };
                 let (top, h) = (y + m.block_min_coord, m.block_max_coord - m.block_min_coord);
-                // Reaches from the outermost selected character to the edge.
-                let mine = found.iter().filter(|(_, k)| *k == n).map(|(r, _)| *r);
-                let r = if p.is_rtl() {
-                    let end = mine.map(|r| r.right()).reduce(f32::max).unwrap_or(m.offset);
-                    rect(0.0, top, end, h)
-                } else {
-                    let end = m.offset + m.advance;
-                    let start = mine.map(|r| r.x).reduce(f32::min).unwrap_or(end);
-                    rect(start, top, (width - start).max(0.0), h)
-                };
-                f(r);
-            } else {
-                found.iter().filter(|(_, k)| *k == n).for_each(|(r, _)| f(*r));
+                mine.push(rect(x0, top, (x1 - x0).max(0.0), h));
             }
+            // Text in both directions can be selected in several places on a line.
+            mine.sort_by(|a, b| a.x.total_cmp(&b.x));
+            mine.dedup_by(|next, r| {
+                let touch = next.x <= r.right() + 0.5;
+                if touch {
+                    r.w = next.right().max(r.right()) - r.x;
+                }
+                touch
+            });
+            mine.into_iter().for_each(&mut f);
         }
     }
     /// The rectangles of the part of the preedit that is being converted.
@@ -905,6 +905,20 @@ mod tests {
         d.replace(0..n, "");
         check(&d);
         assert_eq!(d.para_count(), 1);
+    }
+
+    #[test]
+    fn only_what_is_selected_is_marked_in_mixed_directions() {
+        let (mut d, mut sys) = doc("abc שלום def\nnext", Some(300.0));
+        // From within the Hebrew word, whose first half is on the right, to the next line.
+        let half = "abc של".len();
+        let mut marked = Vec::new();
+        d.selection_rects(&mut sys, 0, &(half..d.end()), 300.0, |r| marked.push(r));
+        let [a, b] = marked[..] else { panic!("{marked:?}") };
+        let word =
+            [Caret::new(half), Caret { at: "abc שלום".len(), upstream: true }].map(|c| d.caret_rect(&mut sys, c).x);
+        assert!((a.right() - word[0]).abs() < 1.5 && (a.x - word[1]).abs() < 1.5, "{a:?} {word:?}");
+        assert!(b.x > a.right() + 5.0 && b.right() == 300.0, "{b:?}");
     }
 
     #[test]
