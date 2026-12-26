@@ -1900,8 +1900,12 @@ fn cut(sys: &mut TextSystem, t: &str, max: usize) -> usize {
 /// Prepares text from outside for insertion.
 fn clean(t: &str, multiline: bool) -> String {
     if multiline {
-        let t = t.replace("\r\n", "\n").replace('\r', "\n");
-        t.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect()
+        let fits = |c: char| !c.is_control() || matches!(c, '\n' | '\t');
+        // Long documents are pasted often, and nearly all of them are fine.
+        if t.chars().all(fits) {
+            return t.to_owned();
+        }
+        t.replace("\r\n", "\n").replace('\r', "\n").chars().filter(|c| fits(*c)).collect()
     } else {
         let t = t.trim_end_matches(['\r', '\n']).replace("\r\n", " ");
         t.chars().map(|c| if matches!(c, '\r' | '\n' | '\t') { ' ' } else { c }).filter(|c| !c.is_control()).collect()
