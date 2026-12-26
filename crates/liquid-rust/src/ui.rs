@@ -6,6 +6,7 @@ mod drag;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 
 use crate::core::{Clipboard, Command, Core, Cx, Input, LocalJob, Proxy, TouchPhase};
 use crate::el::{Constraints, El, Id, Shared};
@@ -218,12 +219,16 @@ impl<S: 'static> Ui<S> {
         // left over is picked up by the next frame.
         for _ in 0..4 {
             if self.core.rebuild {
+                let start = Instant::now();
                 self.rebuild(app);
+                self.core.work.building += start.elapsed();
             }
             if !self.core.relayout {
                 break;
             }
+            let start = Instant::now();
             self.layout(app);
+            self.core.work.laying_out += start.elapsed();
             self.after_layout(app);
         }
         if let Some((id, r)) = self.core.reveal.take()
@@ -233,7 +238,9 @@ impl<S: 'static> Ui<S> {
             self.send(app, id, &Event::ScrollIntoView(r), true);
         }
         self.carry(app);
+        let start = Instant::now();
         self.paint();
+        self.core.work.painting += start.elapsed();
         // Scrolling moves content under the pointer without a new layout.
         if self.pointer.is_some() {
             self.update_hover(app);

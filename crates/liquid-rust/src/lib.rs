@@ -57,7 +57,7 @@ pub use liquid_render::{
 #[doc(hidden)]
 pub use liquid_render::Drawn;
 
-pub use crate::core::{Command, Cx, Input, Proxy, Settings, TouchPhase};
+pub use crate::core::{Command, Cx, Input, Proxy, Settings, TouchPhase, Work};
 pub use app::{App, AppError, Backdrop, TitleBar, WindowOptions};
 pub use el::{AccessCx, Action, Align, BuildCx, Constraints, El, EventCx, Id, LayoutCx, OnChange, PaintCx, Widget};
 pub use event::{

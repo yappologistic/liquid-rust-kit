@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::Duration;
 
 use crate::el::Id;
 use crate::event::Cursor;
@@ -41,6 +42,24 @@ impl Settings {
             self.increase_contrast || system.increase_contrast,
         )
     }
+}
+
+/// What the interface did to get up to date. See [`Harness::work`](crate::Harness::work).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Work {
+    /// Elements that were created, by the view function, by widgets and by lists for rows that
+    /// came into view.
+    pub built: usize,
+    /// How many times an element was laid out.
+    pub laid_out: usize,
+    /// How many times an element was painted.
+    pub painted: usize,
+    /// Texts that had to be shaped and broken into lines, because they are not in the cache.
+    pub shaped: usize,
+    /// How long the view function ran, and everything that belongs to it.
+    pub building: Duration,
+    pub laying_out: Duration,
+    pub painting: Duration,
 }
 
 /// Requests to whatever hosts the interface: the window shell or a test harness.
@@ -195,6 +214,7 @@ pub(crate) struct Core {
     pub tabs: f32,
     pub fold: TabFold,
     pub system: SystemSettings,
+    pub work: Work,
 }
 impl Core {
     pub fn new<S: 'static>(text: Rc<RefCell<TextSystem>>, proxy: Proxy<S>, clipboard: Clipboard) -> Self {
@@ -260,6 +280,7 @@ impl Core {
             can_carry: false,
             settings: Settings::default(),
             system: SystemSettings::default(),
+            work: Work::default(),
         }
     }
     /// Says that something in the app [cannot work](mistake).

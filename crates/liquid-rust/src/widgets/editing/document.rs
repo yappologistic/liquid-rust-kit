@@ -840,6 +840,7 @@ pub(crate) fn characters(sys: &mut TextSystem, text: &str) -> Vec<usize> {
     if text.is_ascii() {
         return (0..=text.len()).collect();
     }
+    sys.shaped += 1;
     let mut l: Parley = sys.layouts.ranged_builder(&mut sys.fonts, text, 1.0, false).build(text);
     l.break_all_lines(None);
     let ends = l.lines().flat_map(|l| l.runs()).flat_map(|r| r.clusters().map(|c| c.text_range().end));

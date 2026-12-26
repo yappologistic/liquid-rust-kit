@@ -406,6 +406,7 @@ impl<S: 'static> El<S> {
     /// changes, which is at the root or at [`View::direction`](crate::View::direction), do
     /// positions, events and the scene switch from one to the other.
     pub(crate) fn attach(&mut self, parent: Id, index: usize, env: &Rc<Env>, core: &mut Core, shared: &mut Shared<S>) {
+        core.work.built += 1;
         self.node.id = match self.key {
             Some(k) => parent.child((k, self.w.state_type())),
             None => parent.child((index, self.w.state_type())),
@@ -433,6 +434,7 @@ impl<S: 'static> El<S> {
         }
     }
     pub(crate) fn do_layout(&mut self, c: Constraints, app: &S, core: &mut Core, shared: &mut Shared<S>) -> Size {
+        core.work.laid_out += 1;
         (self.node.baseline, self.node.text_inset) = (None, None);
         let mut cx = LayoutCx { app, core, node: &mut self.node, children: &mut self.children, shared };
         let s = self.w.layout(&mut cx, c);
@@ -449,6 +451,7 @@ impl<S: 'static> El<S> {
     pub(crate) fn do_paint(&mut self, parent: Point, core: &mut Core, scene: &mut Scene) {
         self.node.place(parent);
         let outside = self.node.turn.map(|_| scene.set_mirror(self.node.mirror));
+        core.work.painted += 1;
         let mut cx = PaintCx { core, node: &self.node, children: &mut self.children, scene };
         self.w.paint(&mut cx);
         if let Some(m) = outside {
