@@ -390,3 +390,38 @@ fn odd_grids_do_not_panic() {
         h.settle();
     }
 }
+
+#[test]
+fn what_lists_can_do_also_works_in_grids() {
+    let mut h = harness(items(5000), |s| {
+        grid_of(s)
+            .selection(bind!(s.one))
+            .type_to_select(|s, i| format!("cell {}", s.items[i]))
+            .on_delete(|s, _| {
+                if let Some(i) = s.one.take() {
+                    s.items.remove(i);
+                }
+            })
+            .on_refresh(!s.opened.is_empty(), |s, _| s.opened.push(0))
+    });
+    h.key(NamedKey::Tab);
+    h.type_text("cell 4321");
+    go(&mut h);
+    assert_eq!(h.state.one, Some(4321));
+    check(&h, 4);
+    assert!(place(&h, "cell 4321").bottom() <= 300.0);
+    // The next one takes its place.
+    h.key(NamedKey::Delete);
+    h.settle();
+    assert_eq!((h.state.one, h.state.items[4321]), (Some(4321), 4322));
+
+    h.state.list.jump_to(0);
+    go(&mut h);
+    for (phase, y) in [(TouchPhase::Down, 60.0), (TouchPhase::Move, 160.0), (TouchPhase::Move, 290.0)] {
+        h.input(Input::Touch { id: 1, phase, pos: pt(150.0, y) });
+        h.step(1.0 / 60.0);
+    }
+    h.input(Input::Touch { id: 1, phase: TouchPhase::Up, pos: pt(150.0, 290.0) });
+    h.run(1.5);
+    assert_eq!((h.state.opened.len(), at(&h, "cell 0")), (1, (0.0, 52.0)), "it waits below the spinner");
+}
