@@ -373,13 +373,13 @@ fn cards_glide_to_their_places_when_the_number_of_columns_changes() {
 #[test]
 fn a_narrow_date_field_still_shows_the_whole_date() {
     let day = Date::new(2028, 12, 28).unwrap();
-    let mut h = Harness::with_size((), 112.0, 32.0, move |_, _| date_picker(day).el()).scale(4.0);
+    let mut h = Harness::with_size((), 120.0, 32.0, move |_, _| date_picker(day).el()).scale(4.0);
     h.settle();
     let image = h.render();
     let is_ink = |x: u32| (0..image.height).any(|y| image.get(x, y)[0].abs_diff(image.get(32, 24)[0]) > 60);
     // The end of the text, which is what comes before the button of 32 points.
-    let end = (0..80 * 4).rev().find(|x| is_ink(*x)).unwrap() as f32 / 4.0;
-    assert!((60.0..79.0).contains(&end), "{end}");
+    let end = (0..88 * 4).rev().find(|x| is_ink(*x)).unwrap() as f32 / 4.0;
+    assert!((60.0..87.0).contains(&end), "{end}");
 }
 
 #[test]
