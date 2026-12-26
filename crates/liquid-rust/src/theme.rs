@@ -282,37 +282,44 @@ impl Theme {
     }
     /// The same preferences in light or dark.
     pub fn with_appearance(&self, appearance: Appearance) -> Self {
-        let same = |t: Self| t.accessibility(self.reduce_motion, self.reduce_transparency, self.increase_contrast);
+        let same = |t: Self| {
+            let mut t = Theme { reduce_motion: self.reduce_motion, ..t };
+            if self.reduce_transparency {
+                t = t.reduce_transparency();
+            }
+            if self.increase_contrast { t.increase_contrast() } else { t }
+        };
         let t = same(Self::new(appearance));
         let usual = same(Self::new(self.appearance)).colors.accent == self.colors.accent;
         if usual { t } else { t.accent(self.colors.accent) }
     }
-    /// Applies accessibility preferences to colours and materials.
-    pub fn accessibility(mut self, reduce_motion: bool, reduce_transparency: bool, increase_contrast: bool) -> Self {
-        (self.reduce_motion, self.reduce_transparency, self.increase_contrast) =
-            (reduce_motion, reduce_transparency, increase_contrast);
-        if reduce_transparency {
-            let solid = if self.is_dark() { Color::hex(0x2B2B2F) } else { Color::hex(0xFBFBFD) };
-            for g in [&mut self.glass, &mut self.glass_panel, &mut self.glass_clear] {
-                g.tint = solid.alpha(0.97);
-                g.thickness = 0.0;
-                g.dispersion = 0.0;
-            }
+    /// Replaces glass with surfaces that hide what is behind them.
+    pub fn reduce_transparency(mut self) -> Self {
+        self.reduce_transparency = true;
+        let solid = if self.is_dark() { Color::hex(0x2B2B2F) } else { Color::hex(0xFBFBFD) };
+        for g in [&mut self.glass, &mut self.glass_panel, &mut self.glass_clear] {
+            g.tint = solid.alpha(0.97);
+            g.thickness = 0.0;
+            g.dispersion = 0.0;
         }
-        if increase_contrast {
-            let dark = self.is_dark();
-            let c = &mut self.colors;
-            c.label = c.label.alpha(1.0);
-            c.secondary_label = c.secondary_label.alpha(0.85);
-            c.tertiary_label = c.tertiary_label.alpha(0.7);
-            c.separator = c.separator.alpha(0.45);
-            for g in [&mut self.glass, &mut self.glass_panel, &mut self.glass_clear] {
-                g.tint = g.tint.alpha(g.tint.a.max(0.85));
-                // Light on the rim would hide the dark line where everything is light.
-                (g.edge, g.rim) = if dark { (-0.75, 0.0) } else { (0.75, 0.0) };
-            }
-            self.colors.accent = self.fill_color(self.colors.accent).0;
+        self
+    }
+    /// Makes text and lines stand out more. Comes after
+    /// [`reduce_transparency`](Self::reduce_transparency), if both are wanted.
+    pub fn increase_contrast(mut self) -> Self {
+        self.increase_contrast = true;
+        let dark = self.is_dark();
+        let c = &mut self.colors;
+        c.label = c.label.alpha(1.0);
+        c.secondary_label = c.secondary_label.alpha(0.85);
+        c.tertiary_label = c.tertiary_label.alpha(0.7);
+        c.separator = c.separator.alpha(0.45);
+        for g in [&mut self.glass, &mut self.glass_panel, &mut self.glass_clear] {
+            g.tint = g.tint.alpha(g.tint.a.max(0.85));
+            // Light on the rim would hide the dark line where everything is light.
+            (g.edge, g.rim) = if dark { (-0.75, 0.0) } else { (0.75, 0.0) };
         }
+        self.colors.accent = self.fill_color(self.colors.accent).0;
         self
     }
 }
@@ -459,7 +466,7 @@ mod tests {
     fn every_colour_can_be_told_from_what_is_behind_it() {
         for base in [Theme::light(), Theme::dark()] {
             for more in [false, true] {
-                let t = base.clone().accessibility(false, false, more);
+                let t = if more { base.clone().increase_contrast() } else { base.clone() };
                 let k = &t.colors;
                 let (text, mark) = if more { (7.0, 4.5) } else { (4.5, 3.0) };
                 let behind = [k.background, k.surface, k.raised];

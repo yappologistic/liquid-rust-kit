@@ -406,7 +406,7 @@ impl ScrollState {
         if to == self.offset && !self.is_moving() {
             return false;
         }
-        self.scroll_to(to, false);
+        self.scroll_to(to);
         true
     }
     /// Scrolls just far enough to show `r`, given in content coordinates.
@@ -424,7 +424,7 @@ impl ScrollState {
             axis(self.offset.x, self.viewport.w, r.x, r.right()),
             axis(self.offset.y, self.viewport.h, r.y, r.bottom()),
         );
-        self.scroll_to(to, false);
+        self.scroll_to(to);
     }
     /// Moves the position without disturbing motion or a gesture, because content above
     /// what is visible became `dy` taller.
@@ -495,7 +495,7 @@ impl ScrollState {
         }
         let to = self.glide.as_ref().and_then(Animated::target);
         if let Some(to) = to.filter(|to| self.clamp(*to) != *to) {
-            self.scroll_to(to, false);
+            self.scroll_to(to);
         }
         if !self.is_moving() {
             self.offset = self.clamp(self.offset);
@@ -638,7 +638,7 @@ impl ScrollState {
                     self.glide.take_if(|_| back);
                     return back;
                 }
-                self.scroll_to(to, false);
+                self.scroll_to(to);
                 // Trackpads that pretend to be a wheel send many small steps, which should
                 // stay close to the fingers.
                 let size = d.x.abs().max(d.y.abs());
@@ -747,7 +747,7 @@ impl ScrollState {
         // Some of what was visible stays, to read on.
         let page = if v { self.viewport.h - inset.vertical() } else { self.viewport.w - inset.horizontal() } * 0.9;
         let d = page.max(20.0) * side as f32;
-        self.scroll_to(to + if v { pt(0.0, d) } else { pt(d, 0.0) }, false);
+        self.scroll_to(to + if v { pt(0.0, d) } else { pt(d, 0.0) });
     }
     /// Blurs content within these distances of the top and bottom of `view`. Call after
     /// painting the content.
@@ -1053,7 +1053,7 @@ mod tests {
     fn content_growing_above_does_not_disturb_a_glide() {
         let (mut a, mut b) = (st(), st());
         for s in [&mut a, &mut b] {
-            s.scroll_to(pt(0.0, 400.0), false);
+            s.scroll_to(pt(0.0, 400.0));
             s.tick(0.0);
             s.tick(0.05);
         }

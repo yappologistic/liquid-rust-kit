@@ -570,10 +570,10 @@ pub struct Gauge {
 /// # use liquid_rust::*;
 /// # struct App { spent: f32 }
 /// # fn view(app: &App) -> impl View<App> {
-/// gauge(app.spent, 0.0..=500.0).label("Budget").format(|v| format!("${v:.0}"))
+/// gauge(0.0..=500.0, app.spent).label("Budget").format(|v| format!("${v:.0}"))
 /// # }
 /// ```
-pub fn gauge(value: f32, range: RangeInclusive<f32>) -> Gauge {
+pub fn gauge(range: RangeInclusive<f32>, value: f32) -> Gauge {
     let ok = |v: f32| if v.is_finite() { v } else { 0.0 };
     let (a, b) = (ok(*range.start()), ok(*range.end()));
     let (lo, hi) = (a.min(b), a.max(b));

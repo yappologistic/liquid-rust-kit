@@ -526,7 +526,7 @@ impl<S: 'static> Widget<S> for Results<S> {
         let now = (self.shared.active.get(), self.shared.query.borrow().clone());
         if st.shown.as_ref() != Some(&now) {
             if st.shown.as_ref().is_none_or(|s| s.1 != now.1) {
-                st.scroll.scroll_to(Point::ZERO, true);
+                st.scroll.jump_to(Point::ZERO);
             } else if let Some(i) = self.found.commands.get(now.0) {
                 // The title above the first row comes into view with it.
                 let first = if now.0 == 0 { 0.0 } else { st.starts[*i] };

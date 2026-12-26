@@ -53,7 +53,7 @@ unfolded.
 
 | Component | Options worth knowing |
 | --- | --- |
-| `form(sections)`, `section(header, rows, footer)`, `form_row(label, control)` | Settings and other forms |
+| `form(sections)`, `section(title, rows)` with a `.footer(..)`, `form_row(label, control)` | Settings and other forms |
 | `list_row(title)` | `.subtitle(..)`, `.detail(..)`, `.icon_tile(..)`, `.chevron()`, `.trailing(..)` |
 | `lazy_list(count, row)` | `.selection(..)`, `.selection_by_key(..)`, `.section_title(..)`, `.on_reorder(..)`, `.swipe_actions(..)` with `swipe_action(icon, label)`, `.on_end_reached(..)`, `.starts_at_end()` for conversations, `.on_refresh(..)`, `.type_to_select(..)` |
 | `table(columns, count)`, `table_column(title, cell)` | `.sort(..)`, `.selection_by_key(..)`, `.row_menu(..)`, `.zebra()`, `.order(..)`, `.on_resize(..)`. Columns that sort need `.sortable()` |
@@ -109,7 +109,7 @@ removed, so that the same things stay selected. An `outline` always works like t
 | Component | Options worth knowing |
 | --- | --- |
 | `progress_bar(0.4)`, `indeterminate_bar()`, `spinner()`, `progress_ring(..)` | `.label(..)`, `.show_percent()` |
-| `gauge(value, range)`, `goal_rings(goals)` | `.colors(..)` |
+| `gauge(range, value)`, `goal_rings(goals)` | `.colors(..)` |
 | `bar_chart(values)`, `line_chart(values)` | `.series(names)`, `.stacked()`, `.area()`, `.colors(..)`, `.format(..)` |
 | `donut_chart(parts)`, `sparkline(values)` | `.format(..)`, `.colors(..)` |
 | `badge(3)`, `badge_dot()`, `chip(label)`, `kbd("cmd+k")` | `.over(view)`, `.on_remove(..)` |

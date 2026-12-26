@@ -52,11 +52,14 @@ impl Settings {
         if let Some(c) = self.accent {
             t = t.accent(c);
         }
-        t.accessibility(
-            self.reduce_motion || system.reduce_motion,
-            self.reduce_transparency || system.reduce_transparency,
-            self.increase_contrast || system.increase_contrast,
-        )
+        t.reduce_motion = self.reduce_motion || system.reduce_motion;
+        if self.reduce_transparency || system.reduce_transparency {
+            t = t.reduce_transparency();
+        }
+        if self.increase_contrast || system.increase_contrast {
+            t = t.increase_contrast();
+        }
+        t
     }
 }
 
@@ -539,11 +542,13 @@ impl Cx<'_> {
         }
     }
     /// Forces light or dark, or follows the system with `None`.
-    pub fn set_appearance(&mut self, a: Option<Appearance>) {
-        self.update_settings(|s| s.appearance = a);
+    pub fn set_appearance(&mut self, a: impl Into<Option<Appearance>>) {
+        self.update_settings(|s| s.appearance = a.into());
     }
-    pub fn set_accent(&mut self, c: Option<Color>) {
-        self.update_settings(|s| s.accent = c);
+    /// Changes the colour of prominent controls and of what is selected, or goes back to blue
+    /// with `None`.
+    pub fn set_accent(&mut self, c: impl Into<Option<Color>>) {
+        self.update_settings(|s| s.accent = c.into());
     }
     /// Draws everything larger or smaller, for commands such as "Zoom in". See
     /// [`Settings::zoom`](field@Settings::zoom).
@@ -569,8 +574,8 @@ impl Cx<'_> {
     ///         .el()
     /// }
     /// ```
-    pub fn set_language(&mut self, tag: Option<&str>) {
-        self.update_settings(|s| s.language = tag.map(str::to_owned));
+    pub fn set_language<'a>(&mut self, tag: impl Into<Option<&'a str>>) {
+        self.update_settings(|s| s.language = tag.into().map(str::to_owned));
     }
     pub fn clipboard(&mut self) -> Option<String> {
         self.core.clipboard.get()

@@ -1893,7 +1893,7 @@ impl<S: 'static> Widget<S> for ListBox<S> {
                 if goal == Goal::Jump || far {
                     // Glide over the last bit only; nobody can follow more than that.
                     let short = if goal == Goal::Jump { 0.0 } else { view as f64 * (to - at).signum() };
-                    st.scroll.scroll_to(st.scroll.offset, true);
+                    st.scroll.jump_to(st.scroll.offset);
                     at = to - short;
                     fixed = if goal == Goal::Jump { (i, st.heights.top(i)) } else { anchor(st, at) };
                     st.step = 0.0;

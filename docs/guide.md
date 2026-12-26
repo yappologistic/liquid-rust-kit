@@ -120,7 +120,7 @@ fn badge_on_photo(photo: Image) -> El<App> {
 }
 ```
 
-`.glass_style(radius, style)` takes a `GlassStyle`, where you can set blur, thickness, rim,
+`.glass_style(style, radius)` takes a `GlassStyle`, where you can set blur, thickness, rim,
 colour fringes and tint. The first page of the gallery has a slider for each.
 
 Glass looks best over content that is worth seeing through it, and is easiest to read when

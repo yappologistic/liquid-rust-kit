@@ -560,7 +560,7 @@ impl<S: 'static> Widget<S> for Panel<S> {
             st.since = Some(cx.now());
             if let Start::Row(i) = self.start {
                 st.link.active.set(Some(i));
-                st.scroll.scroll_to(pt(0.0, start - own.h / 2.0), true);
+                st.scroll.jump_to(pt(0.0, start - own.h / 2.0));
             }
         }
         self.place(st.scroll.offset.y, &m, |i, at| cx.place_child(i, at));

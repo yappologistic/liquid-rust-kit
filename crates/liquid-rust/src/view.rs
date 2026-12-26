@@ -136,7 +136,7 @@ pub trait View<S: 'static>: Sized {
         self.decor(Decor::new(radius).glass(GlassKind::Regular))
     }
     /// Puts the view on a custom glass.
-    fn glass_style(self, radius: impl Into<Corners>, s: GlassStyle) -> El<S> {
+    fn glass_style(self, s: GlassStyle, radius: impl Into<Corners>) -> El<S> {
         self.decor(Decor::new(radius).glass(GlassKind::Custom(s)))
     }
     /// Cuts off everything outside a rounded rectangle.

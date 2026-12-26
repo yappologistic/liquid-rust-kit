@@ -869,7 +869,7 @@ fn sample_table(app: &S) -> Table<S> {
     }))
     .selection(bind!(app.many))
     .row_key(|app: &S, i| app.items[i])
-    .on_resize(|s, (i, w), _| s.log.push(format!("{i}: {w}")))
+    .on_resize(|s, i, w, _| s.log.push(format!("{i}: {w}")))
 }
 
 #[test]
@@ -1080,7 +1080,7 @@ fn a_double_click_makes_a_column_as_wide_as_its_content() {
         let name = move |_: &S, i: usize| text(if i == 2 { long } else { "short" }).single_line();
         let wide = |_: &S, _: usize| text("x").fill_width();
         let columns = [table_column("Name", name).width(80.0), table_column("Fill", wide).width(100.0)];
-        table(columns, s.items.len()).on_resize(|s, (i, w), _| s.log.push(format!("{i} {w}"))).el()
+        table(columns, s.items.len()).on_resize(|s, i, w, _| s.log.push(format!("{i} {w}"))).el()
     });
     let width = |h: &Harness<S>, l: &str| h.get(l).rect.w;
     let edge = |h: &Harness<S>, l: &str| pt(h.get(l).rect.right(), 15.0);

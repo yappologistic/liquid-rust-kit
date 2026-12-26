@@ -181,8 +181,8 @@ impl<S: 'static> Table<S> {
     }
     /// Runs `f` with a column's index and new width after the user has resized it, for
     /// apps that want to remember it.
-    pub fn on_resize(mut self, f: impl Fn(&mut S, (usize, f32), &mut Cx) + 'static) -> Self {
-        self.on_resize = Some(Rc::new(f));
+    pub fn on_resize(mut self, f: impl Fn(&mut S, usize, f32, &mut Cx) + 'static) -> Self {
+        self.on_resize = Some(Rc::new(move |s, (column, width), cx| f(s, column, width, cx)));
         self
     }
     /// Gives every other row a background, which helps the eye in wide tables.
