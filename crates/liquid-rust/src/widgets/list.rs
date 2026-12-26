@@ -503,8 +503,6 @@ struct ListState {
     /// Rows have been given new keys because the user moved one.
     moved: bool,
     swipe: Option<Swipe>,
-    /// Row under a gesture that has not chosen a direction yet.
-    maybe_swipe: Option<usize>,
     /// Number of rows for which the end has been reported.
     end_seen: Option<usize>,
     last_frame: f64,
@@ -720,7 +718,6 @@ impl<S: 'static> ListBox<S> {
         let follow = |i: usize| st.row(i).and_then(|r| find(i, &|new| self.key(app, new) == r.key));
         let press = st.press.as_ref().and_then(|p| follow(p.index));
         let drag = st.drag.as_ref().and_then(|d| follow(d.from));
-        st.maybe_swipe = st.maybe_swipe.and_then(follow);
         if let (Some(p), Some(i)) = (&mut st.press, press) {
             p.index = i;
         } else {
@@ -1249,27 +1246,20 @@ impl<S: 'static> ListBox<S> {
         let Some(actions) = &self.list.swipe else { return false };
         let (now, width) = (cx.now(), cx.bounds().w);
         if w.phase == WheelPhase::Began {
-            st.maybe_swipe = st.row_at(w.pos.y - cx.bounds().y);
+            let row = st.row_at(w.pos.y - cx.bounds().y);
             // A swipe that continues on the same row picks it up where it is.
             if let Some(s) = &mut st.swipe
-                && st.maybe_swipe.and_then(|i| i.checked_sub(st.start)).is_none_or(|k| st.rows[k].key != s.key)
+                && row.and_then(|i| i.checked_sub(st.start)).is_none_or(|k| st.rows[k].key != s.key)
             {
                 s.raw = 0.0;
-                st.maybe_swipe = None;
                 cx.request_frame();
+                return false;
             }
-            return false;
-        }
-        if w.phase == WheelPhase::Moved
-            && w.delta != Point::ZERO
-            && let Some(i) = st.maybe_swipe.take()
+            let sideways = w.delta.x.abs() > w.delta.y.abs();
             // Not while a button holds a row.
-            && st.press.is_none()
-            && st.drag.is_none()
-            && w.delta.x.abs() > w.delta.y.abs()
-        {
+            let Some(i) = row.filter(|_| sideways && st.press.is_none() && st.drag.is_none()) else { return false };
             let key = self.key(cx.app, i);
-            if st.swipe.as_ref().is_none_or(|s| s.key != key) {
+            if st.swipe.is_none() {
                 self.actions = actions(cx.app, i);
                 if self.actions.is_empty() {
                     return false;
@@ -1294,6 +1284,7 @@ impl<S: 'static> ListBox<S> {
             // The list had already been told that a gesture started.
             let end = WheelEvent { delta: Point::ZERO, phase: WheelPhase::Ended, ..*w };
             st.scroll.wheel(&end, true, true, now);
+            return true;
         }
         let Some(s) = st.swipe.as_mut().filter(|s| s.held) else { return false };
         cx.request_frame();
@@ -1758,7 +1749,6 @@ impl<S: 'static> Widget<S> for ListBox<S> {
                     let from = d.from;
                     self.drop_row(st, cx, Drag { to: from, ..d });
                 }
-                st.maybe_swipe = None;
                 if let Some(s) = &mut st.swipe {
                     s.pressed = None;
                     if std::mem::take(&mut s.held) {
@@ -1799,6 +1789,9 @@ impl<S: 'static> Widget<S> for ListBox<S> {
     }
     fn clips(&self) -> bool {
         true
+    }
+    fn is_coasting(&self, st: &ListState) -> bool {
+        st.scroll.is_coasting()
     }
 }
 

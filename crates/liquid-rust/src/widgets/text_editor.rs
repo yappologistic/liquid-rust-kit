@@ -181,6 +181,9 @@ impl<S: 'static> Widget<S> for Editor<S> {
     fn focusable(&self) -> bool {
         true
     }
+    fn is_coasting(&self, st: &EditorState) -> bool {
+        st.edit.scroll.is_coasting()
+    }
     fn cursor(&self, _: &EditorState) -> Option<Cursor> {
         Some(Cursor::Text)
     }

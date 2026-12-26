@@ -299,7 +299,8 @@ impl<S: 'static> Widget<S> for Field<S> {
         }
         if let Event::Wheel(w) = e {
             // Only sideways, so that a page can be scrolled with the pointer over a field.
-            let sideways = w.delta.x.abs() > w.delta.y.abs() && cx.is_focused();
+            let begins = w.phase == WheelPhase::Began && w.delta == Default::default();
+            let sideways = (w.delta.x.abs() > w.delta.y.abs() || begins) && cx.is_focused();
             let real = if cx.env().direction.is_rtl() { w.delta.mirrored(0.0) } else { w.delta };
             // The end of a gesture has no direction.
             let ends = w.phase == WheelPhase::Ended && st.edit.scroll.is_held();

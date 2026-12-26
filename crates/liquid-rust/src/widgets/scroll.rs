@@ -128,6 +128,8 @@ fn rest(to: f32, max: f32, view: f32) -> f32 {
 const FRICTION: f32 = 2.0;
 /// Content that is slower than this stops, in pixels per second.
 const STOP: f32 = 12.0;
+/// Repeated flicks do not get faster than this.
+const MAX_SPEED: f32 = 16_000.0;
 /// Returns content from beyond an end.
 const BOUNCE: Spring = Spring::new(0.42, 1.0);
 
@@ -215,20 +217,70 @@ pub struct ScrollState {
     beyond: (f64, f64),
     /// Where a notched wheel or a programmatic scroll is heading.
     glide: Option<Animated<Point>>,
+    /// The response of the spring that moves it there.
+    pace: f32,
     velocity: Point,
     flinging: bool,
     /// A finger or trackpad gesture is in progress.
     held: bool,
-    /// The gesture in progress goes in a direction this area does not scroll.
+    /// The gesture in progress goes where this area does not scroll.
     declined: bool,
+    /// When a gesture last turned out to go across the direction of scrolling.
+    across_at: Option<f64>,
+    lock: Option<Lock>,
+    /// How fast the content was when fingers caught it, and when that was.
+    caught: (Point, f64),
     /// Momentum from the system has led to an end and is of no more use.
     spent: bool,
     last_time: Option<f64>,
     last_wheel: f64,
     active_until: f64,
     bar_alpha: Animated<f32>,
-    bar_width: Animated<f32>,
+    /// How wide the vertical and the horizontal indicator are, from 0 to 1.
+    bar_width: [Animated<f32>; 2],
+    /// The indicator under the pointer, `true` for the vertical one.
+    bar_hover: Option<bool>,
     drag: Option<(bool, f32)>,
+    paging: Option<Paging>,
+}
+/// The pointer holds the track of an indicator, which scrolls towards it page by page.
+struct Paging {
+    vertical: bool,
+    /// Where the pointer is along the track.
+    at: f32,
+    /// When the next page is due.
+    next: f64,
+}
+/// Distance from the edge that belongs to an indicator, and widths of the indicator itself.
+const BAR_AREA: f32 = 14.0;
+const BAR: f32 = 6.0;
+const WIDE_BAR: f32 = 9.0;
+
+/// Keeps content that scrolls both ways on the axis along which a gesture began, until the
+/// fingers clearly turn.
+#[derive(Clone, Copy)]
+struct Lock {
+    vertical: bool,
+    /// The way of the last moments along and across that axis.
+    along: f32,
+    across: f32,
+}
+impl Lock {
+    fn new(way: Point) -> Option<Self> {
+        let (x, y) = (way.x.abs(), way.y.abs());
+        (x.max(y) > 2.0 * x.min(y)).then_some(Lock { vertical: y > x, along: 0.0, across: 0.0 })
+    }
+    /// Returns whether the fingers still go along the axis.
+    fn holds(&mut self, d: Point) -> bool {
+        let (along, across) = if self.vertical { (d.y, d.x) } else { (d.x, d.y) };
+        let k = (-d.length() / 60.0).exp();
+        self.along = self.along * k + along;
+        self.across = self.across * k + across;
+        self.across.abs() < 16.0 || self.across.abs() < self.along.abs()
+    }
+    fn apply(&self, d: Point) -> Point {
+        if self.vertical { pt(0.0, d.y) } else { pt(d.x, 0.0) }
+    }
 }
 
 impl ScrollState {
@@ -242,6 +294,16 @@ impl ScrollState {
     pub fn is_moving(&self) -> bool {
         self.glide.is_some() || self.flinging || self.held
     }
+    /// Whether the content still moves noticeably after a gesture, a turn of the wheel or
+    /// [`scroll_to`](ScrollState::scroll_to). See
+    /// [`Widget::is_coasting`](crate::Widget::is_coasting).
+    pub fn is_coasting(&self) -> bool {
+        let left = self.glide.as_ref().and_then(|g| Some(g.target()? - g.value()));
+        let away = self.offset - self.clamp(self.offset);
+        !self.held
+            && (left.is_some_and(|d| d.length() > 4.0)
+                || self.flinging && (self.velocity.length() > 25.0 || away.length() > 2.0))
+    }
     /// Whether fingers are scrolling.
     pub(crate) fn is_held(&self) -> bool {
         self.held
@@ -254,6 +316,7 @@ impl ScrollState {
             self.offset = to;
             self.glide = None;
         } else if to != self.offset {
+            self.pace = 0.3;
             let mut a = self.glide.take().unwrap_or_else(|| Animated::new(self.offset));
             a.set_target(to);
             self.glide = Some(a);
@@ -340,7 +403,16 @@ impl ScrollState {
             d = pt(d.y, 0.0);
         }
         if e.phase == WheelPhase::Began {
-            self.declined = x != y && if x { d.y.abs() > d.x.abs() } else { d.x.abs() > d.y.abs() };
+            // Without a direction, it is asked again unless something else takes it.
+            let known = d != Point::ZERO;
+            let vertical = if known && x && y { d.y.abs() > d.x.abs() } else { y };
+            let across = known && x != y && if x { d.y.abs() > d.x.abs() } else { d.x.abs() > d.y.abs() };
+            let (d, off, max) = if vertical { (d.y, self.offset.y, m.y) } else { (d.x, self.offset.x, m.x) };
+            // What is around may go on where this one ends.
+            let at_end = known && (d < 0.0 && off.abs() < 0.5 || d > 0.0 && (off - max).abs() < 0.5);
+            let still_across = !known && self.across_at == Some(now);
+            self.across_at = across.then_some(now);
+            self.declined = across || at_end || still_across;
         }
         if self.declined && e.precise {
             let ends = std::mem::take(&mut self.held);
@@ -348,16 +420,26 @@ impl ScrollState {
             self.declined = e.phase != WheelPhase::Ended;
             return false;
         }
-        let d = pt(if x { d.x } else { 0.0 }, if y { d.y } else { 0.0 });
+        let mut d = pt(if x { d.x } else { 0.0 }, if y { d.y } else { 0.0 });
         self.active_until = now + 0.9;
         match e.phase {
             WheelPhase::Began => {
+                if self.flinging {
+                    self.caught = (self.velocity, now);
+                }
+                self.lock = Lock::new(d).filter(|_| x && y);
                 (self.held, self.flinging, self.glide) = (true, false, None);
                 (self.velocity, self.last_wheel, self.spent) = (Point::ZERO, now, false);
                 true
             }
             WheelPhase::Ended => {
-                self.held = false;
+                if !std::mem::take(&mut self.held) {
+                    // Momentum from the system ends, or a gesture that was never for this one.
+                    return false;
+                }
+                if let Some(l) = self.lock.take() {
+                    d = l.apply(d);
+                }
                 // Touch screens report a release velocity. Trackpads do not, and only
                 // macOS keeps sending momentum events by itself.
                 let v = if e.delta != Point::ZERO {
@@ -373,30 +455,36 @@ impl ScrollState {
                     if over == 0.0 { 1.0 } else { SLACK * left * left }
                 };
                 let over = self.offset - self.clamp(self.offset);
+                let v = pt(self.speed_up(v.x, self.caught.0.x, now), self.speed_up(v.y, self.caught.0.y, now));
                 self.velocity = pt(v.x * slope(over.x, self.viewport.w), v.y * slope(over.y, self.viewport.h));
                 self.last_time = Some(now);
                 self.flinging = v.length() > 40.0 || self.clamp(self.offset) != self.offset;
                 true
             }
             WheelPhase::Moved if e.precise => {
+                if let Some(l) = self.lock.as_mut().filter(|_| self.held) {
+                    if l.holds(d) { d = l.apply(d) } else { self.lock = None }
+                }
                 let pause = now - self.last_wheel;
                 let dt = pause.clamp(0.002, 0.1) as f32;
                 self.last_wheel = now;
-                self.velocity = self.velocity.lerp(d / dt, 1.0 - (-dt / 0.03).exp());
                 self.glide = None;
+                // Momentum that macOS adds after the fingers have left. It has done its part
+                // once the content bounces off an end, or springs back from beyond it.
+                if !self.held {
+                    if self.spent && pause < 0.1 {
+                        return true;
+                    }
+                    self.spent = self.flinging && self.clamp(self.offset) != self.offset;
+                    if self.spent {
+                        return true;
+                    }
+                }
+                self.velocity = self.velocity.lerp(d / dt, 1.0 - (-dt / 0.03).exp());
                 if self.held {
                     let pull = |off: f32, d: f32, max: f32, view: f32| rest(free(off, max, view) + d, max, view);
                     self.offset.x = pull(self.offset.x, d.x, m.x, self.viewport.w);
                     self.offset.y = pull(self.offset.y, d.y, m.y, self.viewport.h);
-                    return true;
-                }
-                // Momentum that macOS adds after the fingers have left. It has done its part
-                // once the content bounces off an end, or springs back from beyond it.
-                if self.spent && pause < 0.1 {
-                    return true;
-                }
-                self.spent = self.flinging && self.clamp(self.offset) != self.offset;
-                if self.spent {
                     return true;
                 }
                 let to = self.clamp(self.offset + d);
@@ -420,12 +508,21 @@ impl ScrollState {
                 used
             }
             WheelPhase::Moved => {
-                let from = self.glide.as_ref().and_then(Animated::target).unwrap_or(self.offset);
+                let goal = self.glide.as_ref().and_then(Animated::target).unwrap_or(self.offset);
+                // Turning back means from what can be seen, not from where it would have gone.
+                let ahead = goal - self.offset;
+                let back = ahead.x * d.x + ahead.y * d.y < 0.0;
+                let from = if back { self.offset } else { goal };
                 let to = self.clamp(from + d);
                 if to == from {
-                    return false;
+                    self.glide.take_if(|_| back);
+                    return back;
                 }
                 self.scroll_to(to, false);
+                // Trackpads that pretend to be a wheel send many small steps, which should
+                // stay close to the fingers.
+                let size = d.x.abs().max(d.y.abs());
+                self.pace = (0.08 + 0.22 * size / 60.0).min(0.3);
                 if let Some(g) = &mut self.glide {
                     g.begin_at(now);
                 }
@@ -433,12 +530,20 @@ impl ScrollState {
             }
         }
     }
+    /// Flicking again and again in one direction becomes faster, for getting far.
+    fn speed_up(&self, v: f32, before: f32, now: f64) -> f32 {
+        let since = (now - self.caught.1) as f32;
+        if v * before <= 0.0 || v.abs() < 300.0 || since > 0.3 {
+            return v;
+        }
+        (v + before * (-FRICTION * since).exp()).clamp(-MAX_SPEED, MAX_SPEED)
+    }
     /// Advances momentum. Returns `true` while another frame is needed.
     pub fn tick(&mut self, now: f64) -> bool {
         let dt = self.last_time.map_or(0.0, |l| (now - l).clamp(0.0, 0.05)) as f32;
         self.last_time = Some(now);
         if let Some(g) = &mut self.glide {
-            let moving = g.tick(now, Spring::new(0.3, 1.0));
+            let moving = g.tick(now, Spring::new(self.pace, 1.0));
             self.offset = g.value();
             if !moving {
                 self.glide = None;
@@ -457,28 +562,72 @@ impl ScrollState {
         }
         moving
     }
-    /// The indicator's rectangle, if the content is larger than the viewport.
-    fn bar(&self, view: Rect, vertical: bool, inset: Insets, width: f32) -> Option<Rect> {
+    /// The space in which an indicator moves, if the content is larger than the viewport.
+    fn track(&self, view: Rect, vertical: bool, inset: Insets, width: f32) -> Option<Rect> {
         let m = self.max_offset();
-        let (track, len, content, off, max) = if vertical {
-            let beyond = (self.beyond.0 + self.beyond.1) as f32;
-            let (content, max) = (self.content.h + beyond, m.y + beyond);
-            (view.h - inset.vertical() - 6.0, self.viewport.h, content, self.position() as f32, max)
+        let (own, other) = if vertical { (m.y, m.x) } else { (m.x, m.y) };
+        // Two indicators do not meet in the corner.
+        let corner = if other > 0.5 { WIDE_BAR + 3.0 } else { 0.0 };
+        let r = if vertical {
+            let h = view.h - inset.vertical() - 6.0 - corner;
+            rect(view.right() - width - 3.0, view.y + inset.top + 3.0, width, h)
         } else {
-            (view.w - inset.horizontal() - 6.0, self.viewport.w, self.content.w, self.offset.x, m.x)
+            let w = view.w - inset.horizontal() - 6.0 - corner;
+            rect(view.x + inset.left + 3.0, view.bottom() - width - 3.0, w, width)
         };
-        if max <= 0.5 || track <= 30.0 {
-            return None;
-        }
+        (own > 0.5 && r.w.max(r.h) > 30.0).then_some(r)
+    }
+    /// The indicator's rectangle when scrolled to `off` in the described part.
+    fn bar_at(&self, view: Rect, vertical: bool, inset: Insets, width: f32, off: f32) -> Option<Rect> {
+        let track = self.track(view, vertical, inset, width)?;
+        let m = self.max_offset();
+        let (track_len, len, content, off, max) = if vertical {
+            let beyond = (self.beyond.0 + self.beyond.1) as f32;
+            let off = (self.beyond.0 + off as f64) as f32;
+            (track.h, self.viewport.h, self.content.h + beyond, off, m.y + beyond)
+        } else {
+            (track.w, self.viewport.w, self.content.w, off, m.x)
+        };
         // The indicator is squeezed against the end while rubber banding.
         let over = (-off).max(off - max).max(0.0);
-        let bar = (track * len / content - over).max(24.0);
-        let at = (off / max).clamp(0.0, 1.0) * (track - bar);
-        Some(if vertical {
-            rect(view.right() - width - 3.0, view.y + inset.top + 3.0 + at, width, bar)
+        let bar = (track_len * len / content - over).max(24.0);
+        let at = (off / max).clamp(0.0, 1.0) * (track_len - bar);
+        Some(if vertical { rect(track.x, track.y + at, width, bar) } else { rect(track.x + at, track.y, bar, width) })
+    }
+    fn bar(&self, view: Rect, vertical: bool, inset: Insets, width: f32) -> Option<Rect> {
+        self.bar_at(view, vertical, inset, width, if vertical { self.offset.y } else { self.offset.x })
+    }
+    /// The indicator whose track is at `p`.
+    fn track_at(&self, view: Rect, inset: Insets, p: Point) -> Option<bool> {
+        let near = |v: &bool| self.track(view, *v, inset, BAR_AREA - 3.0).is_some_and(|t| t.expand(3.0).contains(p));
+        [true, false].into_iter().find(near)
+    }
+    /// Puts the middle of an indicator that was grabbed at `grab` under the pointer.
+    fn drag_bar(&mut self, view: Rect, inset: Insets, (v, grab): (bool, f32), p: Point) {
+        let (Some(track), Some(r)) = (self.track(view, v, inset, WIDE_BAR), self.bar(view, v, inset, WIDE_BAR)) else {
+            return;
+        };
+        let m = self.max_offset();
+        if v {
+            let t = (p.y - grab - track.y) / (track.h - r.h).max(1.0);
+            let max = self.beyond.0 + m.y as f64 + self.beyond.1;
+            self.offset.y = (t.clamp(0.0, 1.0) as f64 * max - self.beyond.0) as f32;
         } else {
-            rect(view.x + inset.left + 3.0 + at, view.bottom() - width - 3.0, bar, width)
-        })
+            let t = (p.x - grab - track.x) / (track.w - r.w).max(1.0);
+            self.offset.x = t.clamp(0.0, 1.0) * m.x;
+        }
+    }
+    /// Scrolls a page towards the pointer that holds the track, unless it is there.
+    fn turn_page(&mut self, view: Rect, inset: Insets) {
+        let Some(Paging { vertical: v, at, .. }) = self.paging else { return };
+        let to = self.glide.as_ref().and_then(Animated::target).unwrap_or(self.offset);
+        let Some(bar) = self.bar_at(view, v, inset, BAR, if v { to.y } else { to.x }) else { return };
+        let (start, end) = if v { (bar.y, bar.bottom()) } else { (bar.x, bar.right()) };
+        let side = (at > end) as i32 - (at < start) as i32;
+        // Some of what was visible stays, to read on.
+        let page = if v { self.viewport.h - inset.vertical() } else { self.viewport.w - inset.horizontal() } * 0.9;
+        let d = page.max(20.0) * side as f32;
+        self.scroll_to(to + if v { pt(0.0, d) } else { pt(d, 0.0) }, false);
     }
     /// Blurs content within these distances of the top and bottom of `view`. Call after
     /// painting the content.
@@ -501,81 +650,90 @@ impl ScrollState {
     /// [`Widget::paint`] after the content.
     pub fn paint_bars<S: 'static>(&mut self, cx: &mut PaintCx<S>, view: Rect, inset: Insets) {
         let now = cx.now();
-        let visible = self.held || self.drag.is_some() || self.active_until > now;
-        if visible && !self.held && self.drag.is_none() {
+        if let Some(next) = self.paging.as_ref().map(|p| p.next) {
+            if next <= now {
+                self.turn_page(view, inset);
+                self.paging.iter_mut().for_each(|p| p.next = now + 0.08);
+                cx.request_frame();
+            } else {
+                cx.wake_after(next - now);
+            }
+        }
+        let used = self.drag.map(|d| d.0).or(self.paging.as_ref().map(|p| p.vertical));
+        let wide = used.or(self.bar_hover);
+        let visible = self.held || wide.is_some() || self.active_until > now;
+        if visible && !self.held && wide.is_none() {
             cx.wake_after(self.active_until - now + 0.01);
         }
-        let mut alpha = std::mem::take(&mut self.bar_alpha);
-        let mut width = std::mem::take(&mut self.bar_width);
-        let a = cx.fade(&mut alpha, if visible { 1.0 } else { 0.0 }, Spring::new(0.25, 1.0));
-        let w = cx.animate(&mut width, if self.drag.is_some() { 9.0 } else { 6.0 }, Spring::QUICK);
-        (self.bar_alpha, self.bar_width) = (alpha, width);
-        if a <= 0.01 {
-            return;
-        }
-        let c = cx.theme().colors.label.alpha(0.42 * a);
+        let a = cx.fade(&mut self.bar_alpha, if visible { 1.0 } else { 0.0 }, Spring::new(0.25, 1.0));
         for v in [true, false] {
-            if let Some(r) = self.bar(view, v, inset, w) {
-                cx.scene.fill(r, crate::Corners::CAPSULE, c);
+            let k = cx.animate(&mut self.bar_width[!v as usize], (wide == Some(v)) as u8 as f32, Spring::QUICK);
+            let width = BAR + (WIDE_BAR - BAR) * k;
+            let Some(r) = self.bar(view, v, inset, width).filter(|_| a > 0.01) else { continue };
+            let c = cx.theme().colors.label;
+            if let Some(track) = self.track(view, v, inset, width).filter(|_| k > 0.01) {
+                cx.scene.fill(track, crate::Corners::CAPSULE, c.alpha(0.07 * a * k));
             }
+            let strength = if self.drag.is_some_and(|d| d.0 == v) { 0.55 } else { 0.42 };
+            cx.scene.fill(r, crate::Corners::CAPSULE, c.alpha(strength * a));
         }
     }
     /// Forgets that an indicator is being dragged.
     pub(crate) fn let_go(&mut self) {
-        self.drag = None;
+        (self.drag, self.paging, self.bar_hover) = (None, None, None);
     }
-    /// Handles dragging an indicator, and shows it when the pointer comes near.
-    /// Returns whether the event was used.
+    /// Handles pressing and dragging the indicators, and shows them when the pointer comes
+    /// near. Returns whether the event was used.
     pub fn bar_event<S: 'static>(&mut self, cx: &mut EventCx<S>, e: &Event, view: Rect, inset: Insets) -> bool {
         match e {
             Event::PointerDown(p) if p.button == PointerButton::Primary && !p.touch => {
                 if self.bar_alpha.value() < 0.3 {
                     return false;
                 }
-                for v in [true, false] {
-                    if let Some(r) = self.bar(view, v, inset, 9.0)
-                        && r.expand(4.0).contains(p.pos)
-                    {
-                        self.drag = Some((v, if v { p.pos.y - r.y } else { p.pos.x - r.x }));
-                        self.glide = None;
-                        self.flinging = false;
-                        cx.lock_pointer();
-                        cx.request_frame();
-                        cx.stop();
-                        return true;
-                    }
+                let Some(v) = self.track_at(view, inset, p.pos) else { return false };
+                let Some(r) = self.bar(view, v, inset, WIDE_BAR) else { return false };
+                let (at, start, len) = if v { (p.pos.y, r.y, r.h) } else { (p.pos.x, r.x, r.w) };
+                let on_bar = (start - 4.0..start + len + 4.0).contains(&at);
+                (self.glide, self.flinging) = (None, false);
+                if on_bar || p.mods.shift || p.mods.alt {
+                    // Straight to the pointer, if a key asks for it.
+                    self.drag = Some((v, if on_bar { at - start } else { len / 2.0 }));
+                    self.drag_bar(view, inset, (v, if on_bar { at - start } else { len / 2.0 }), p.pos);
+                } else {
+                    self.paging = Some(Paging { vertical: v, at, next: cx.now() + 0.4 });
+                    self.turn_page(view, inset);
                 }
-                false
+                cx.lock_pointer();
+                cx.request_frame();
+                cx.stop();
+                true
             }
             Event::PointerMove(p) => {
-                if let Some((v, grab)) = self.drag {
-                    let (r, m) = (self.bar(view, v, inset, 9.0), self.max_offset());
-                    if let Some(r) = r {
-                        if v {
-                            let track = view.h - inset.vertical() - 6.0 - r.h;
-                            let t = (p.pos.y - grab - view.y - inset.top - 3.0) / track.max(1.0);
-                            let max = self.beyond.0 + m.y as f64 + self.beyond.1;
-                            self.offset.y = (t.clamp(0.0, 1.0) as f64 * max - self.beyond.0) as f32;
-                        } else {
-                            let track = view.w - inset.horizontal() - 6.0 - r.w;
-                            let t = (p.pos.x - grab - view.x - inset.left - 3.0) / track.max(1.0);
-                            self.offset.x = t.clamp(0.0, 1.0) * m.x;
-                        }
-                    }
+                if let Some(d) = self.drag {
+                    self.drag_bar(view, inset, d, p.pos);
                     cx.request_frame();
                     return true;
                 }
-                let m = self.max_offset();
-                let near =
-                    (m.y > 0.0 && view.right() - p.pos.x < 14.0) || (m.x > 0.0 && view.bottom() - p.pos.y < 14.0);
-                if near {
+                if let Some(g) = &mut self.paging {
+                    g.at = if g.vertical { p.pos.y } else { p.pos.x };
+                    return true;
+                }
+                let over = self.track_at(view, inset, p.pos).filter(|_| !p.touch && !cx.has_pointer());
+                if over.is_some() || over != self.bar_hover {
                     self.active_until = cx.now() + 0.9;
+                    cx.request_frame();
+                }
+                self.bar_hover = over;
+                false
+            }
+            Event::PointerLeave => {
+                if self.bar_hover.take().is_some() {
                     cx.request_frame();
                 }
                 false
             }
-            Event::PointerUp(_) | Event::PointerCancel if self.drag.is_some() => {
-                self.drag = None;
+            Event::PointerUp(_) | Event::PointerCancel if self.drag.is_some() || self.paging.is_some() => {
+                (self.drag, self.paging) = (None, None);
                 self.active_until = cx.now() + 0.9;
                 cx.request_frame();
                 true
@@ -671,6 +829,9 @@ impl<S: 'static> Widget<S> for ScrollBox {
     }
     fn clips(&self) -> bool {
         true
+    }
+    fn is_coasting(&self, st: &ScrollState) -> bool {
+        st.is_coasting()
     }
 }
 
