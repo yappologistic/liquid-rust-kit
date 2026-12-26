@@ -64,10 +64,13 @@ impl Notes {
         self.selected = 0..0;
     }
     /// Selects the next match in the open note. The editor scrolls there by itself.
-    fn find_next(&mut self) {
+    fn find_next(&mut self, cx: &mut Cx) {
         let all = matches(&self.notes[self.open].body, &self.query);
-        let next = all.iter().find(|r| r.start >= self.selected.end).or(all.first());
-        self.selected = next.cloned().unwrap_or(self.selected.clone());
+        if !all.is_empty() {
+            let next = all.iter().position(|r| r.start >= self.selected.end).unwrap_or(0);
+            self.selected = all[next].clone();
+            cx.announce(format!("Match {} of {}", next + 1, all.len()));
+        }
     }
     fn share(&mut self) {
         let valid = self.email.split_once('@').is_some_and(|(name, host)| !name.is_empty() && host.contains('.'));
@@ -90,7 +93,7 @@ pub fn view(app: &Notes, _: &ViewCx) -> El<Notes> {
 fn sidebar(app: &Notes) -> El<Notes> {
     let search = search_field(bind!(app.query))
         .placeholder("Search notes")
-        .on_submit(|app: &mut Notes, _| app.find_next())
+        .on_submit(|app: &mut Notes, cx| app.find_next(cx))
         .key("search");
     let found = std::rc::Rc::new(app.found());
     if found.is_empty() {

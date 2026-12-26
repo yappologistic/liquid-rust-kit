@@ -202,3 +202,15 @@ fn a_toast_is_announced_once() {
     let spoken: Vec<_> = spoken.iter().map(|n| (n.role, n.label.as_str())).collect();
     assert_eq!(spoken, [(accesskit::Role::Button, "Undo"), (accesskit::Role::Status, "Deleted. It is gone.")]);
 }
+
+#[test]
+fn announcements_are_new_each_time() {
+    let mut h = Harness::new((), |_, _| button("Search").on_press(|_: &mut (), cx| cx.announce("No results")).el());
+    let said = |h: &Harness<()>| h.nodes().into_iter().find(|n| n.label == "No results").map(|n| (n.id, n.node.live()));
+    assert!(said(&h).is_none());
+    h.click_label("Search");
+    let first = said(&h).unwrap();
+    assert_eq!(first.1, Some(accesskit::Live::Polite));
+    h.click_label("Search");
+    assert_ne!(said(&h).unwrap().0, first.0, "or the same words would not be read again");
+}

@@ -135,6 +135,8 @@ pub(crate) struct Core {
     pub rings: Vec<(Id, Animated<f32>, bool)>,
     /// Element key that should receive focus after the next layout.
     pub focus_key: Option<u64>,
+    /// What screen readers were last asked to say, and how many times they were.
+    pub announcement: (u64, String),
     pub frame: bool,
     /// The next frame is only for motion that has no end.
     pub endless: bool,
@@ -209,6 +211,7 @@ impl Core {
             grows: None,
             rings: Vec::new(),
             focus_key: None,
+            announcement: (0, String::new()),
             tabs: 0.0,
             fold: TabFold::default(),
             frame: true,
@@ -499,6 +502,21 @@ impl Cx<'_> {
     /// Moves keyboard focus to the element with this [`key`](crate::View::key).
     pub fn focus(&mut self, key: impl std::hash::Hash) {
         self.core.focus_key = Some(key_of(key));
+        self.core.frame = true;
+    }
+    /// Lets screen readers say something that others can see and that the focus does not lead
+    /// to, such as how many results a search has. Toasts, errors of fields and everything that
+    /// changes under the focus are announced without it.
+    ///
+    /// ```
+    /// # use liquid_rust::*;
+    /// # struct App { found: usize }
+    /// # fn search(app: &mut App, cx: &mut Cx) {
+    /// cx.announce(format!("{} results", app.found));
+    /// # }
+    /// ```
+    pub fn announce(&mut self, text: impl Into<String>) {
+        self.core.announcement = (self.core.announcement.0 + 1, text.into());
         self.core.frame = true;
     }
     /// Runs `f` on the interface thread after a delay.

@@ -45,7 +45,7 @@ unfolded.
 | Set the style inside | `.font(..)`, `.foreground(color)`, `.tint(color)`, `.control_size(..)`, `.appearance(..)`, `.direction(..)`, `.disabled(..)` |
 | React | `.on_tap(..)`, `.on_double_tap(..)`, `.on_hover(..)`, `.on_files_dropped(..)`, `.shortcut("cmd+s", ..)`, `.context_menu(..)` |
 | Show something above it | `.sheet(..)`, `.popover(..)`, `.alert(..)`, `.action_sheet(..)`, `.tooltip(..)`, `.bottom_bar(..)` |
-| Describe it to screen readers | `.access_label(..)`, or `.ignore_pointer()` for mere decoration |
+| Describe it to screen readers | `.access_label(..)`, or `.ignore_pointer()` for mere decoration. `cx.announce(..)` says something that the focus does not lead to |
 | Keep its state while others come and go | `.key(id)` |
 
 ## Lists

@@ -850,6 +850,7 @@ fn the_example_works() {
         })
         .collect();
     h.screenshot("notes-search");
+    assert!(h.exists("Match 4 of 6"), "screen readers are told");
     assert_eq!(found, ["the5", "the48", "the103", "The130"]);
     h.key(NamedKey::Escape);
     h.click_label("Reading list");

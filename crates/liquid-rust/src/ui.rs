@@ -1489,6 +1489,16 @@ impl<S: 'static> Ui<S> {
                 access_nodes(t, &self.core, &mut nodes, &mut top);
             }
         }
+        let (n, said) = &self.core.announcement;
+        if !said.is_empty() {
+            let mut status = Node::new(Role::Status);
+            status.set_label(said.clone());
+            status.set_live(accesskit::Live::Polite);
+            // What appears is read, also when it is the same again.
+            let id = NodeId(ROOT.child(("announcement", n)).0 as _);
+            nodes.push((id, status));
+            top.push(id);
+        }
         let mut root = Node::new(Role::Window);
         root.set_label(title);
         root.set_children(top);
