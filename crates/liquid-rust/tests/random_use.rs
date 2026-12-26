@@ -6,6 +6,9 @@ use liquid_rust::*;
 #[path = "../examples/controls.rs"]
 mod controls;
 #[allow(dead_code)]
+#[path = "../examples/expenses.rs"]
+mod expenses;
+#[allow(dead_code)]
 #[path = "../examples/files.rs"]
 mod files;
 #[allow(dead_code)]
@@ -22,14 +25,13 @@ mod notes;
 #[path = "../examples/overlays.rs"]
 mod overlays;
 #[allow(dead_code)]
-#[path = "../examples/planner.rs"]
 mod planner;
 
 fn number(name: &str, usual: u64) -> u64 {
     std::env::var(name).ok().and_then(|n| n.parse().ok()).unwrap_or(usual)
 }
 /// `MONKEY` sets the number of runs, `MONKEY_FROM` the seed of the first one.
-fn play<S: 'static>(name: &str, state: fn() -> S, view: fn(&S, &ViewCx) -> El<S>) {
+fn play<S: 'static>(name: &str, state: impl Fn() -> S, view: fn(&S, &ViewCx) -> El<S>) {
     for seed in number("MONKEY_FROM", 0)..number("MONKEY_FROM", 0) + number("MONKEY", 4) {
         let mut h = Harness::with_size(state(), 1000.0, 700.0, view);
         if seed % 2 == 1 {
@@ -42,6 +44,11 @@ fn play<S: 'static>(name: &str, state: fn() -> S, view: fn(&S, &ViewCx) -> El<S>
 #[test]
 fn nothing_breaks_the_controls() {
     play("controls", Default::default, controls::view);
+}
+#[test]
+fn nothing_breaks_the_expenses() {
+    let today = Date::new(2027, 3, 18).unwrap();
+    play("expenses", move || expenses::Book::new(today, expenses::samples(today)), expenses::view);
 }
 #[test]
 fn nothing_breaks_the_files() {

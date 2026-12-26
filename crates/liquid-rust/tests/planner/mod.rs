@@ -1,6 +1,4 @@
-//! Plans small events: dates, times, colours, guests and a budget.
-//!
-//! `cargo run -p liquid-rust --example planner`
+//! An app that plans small events, with most of the pickers and indicators in one window.
 
 use std::time::Duration;
 
@@ -171,8 +169,4 @@ fn numbers(app: &Planner, cx: &ViewCx) -> El<Planner> {
 pub fn view(app: &Planner, cx: &ViewCx) -> El<Planner> {
     let page = row((sidebar(app).width(300.0), details(app).flex(1.0), numbers(app, cx).width(290.0)));
     scroll(page.gap(24.0).items(Align::Start).padding(24.0)).el()
-}
-
-fn main() -> Result<(), AppError> {
-    App::new(Planner::new(Date::today()), view).title("Planner").size(1040.0, 760.0).run()
 }
