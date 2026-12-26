@@ -565,12 +565,19 @@ impl Prim {
 impl PrimKind {
     /// Whether all of it can be seen within `r`.
     fn lies_in(&self, r: &Rect) -> bool {
-        r.contains_rect(&match self {
+        let free = matches!(self, PrimKind::Shadow { .. } | PrimKind::Glass(_) | PrimKind::EdgeBlur { .. });
+        !free && r.contains_rect(&self.bounds())
+    }
+    fn bounds(&self) -> Rect {
+        match self {
             PrimKind::Fill { rect, .. }
             | PrimKind::Stroke { rect, .. }
+            | PrimKind::Shadow { rect, .. }
             | PrimKind::Mesh { rect, .. }
             | PrimKind::Icon { rect, .. }
-            | PrimKind::Image { rect, .. } => *rect,
+            | PrimKind::Image { rect, .. }
+            | PrimKind::EdgeBlur { rect, .. } => *rect,
+            PrimKind::Glass(g) => g.bounds(),
             PrimKind::Arc { center, radius, width, .. } => {
                 Rect::from_center_size(*center, Size::square((radius + width) * 2.0))
             }
@@ -578,8 +585,7 @@ impl PrimKind {
             PrimKind::Text { layout, origin, scale, .. } => {
                 rect(origin.x, origin.y, layout.size().w * scale, layout.size().h * scale)
             }
-            PrimKind::Shadow { .. } | PrimKind::Glass(_) | PrimKind::EdgeBlur { .. } => return false,
-        })
+        }
     }
 }
 
@@ -981,6 +987,41 @@ impl Scene {
         }
         Some((glass, Scene { prims: rest, ..Scene::default() }))
     }
+    /// A copy of `items`, counted by [`len`](Scene::len), as they are in the window.
+    pub fn part(&self, items: std::ops::Range<usize>) -> Scene {
+        Scene { prims: self.prims[items].to_vec(), ..Scene::default() }
+    }
+    /// Takes out `items`, counted by [`len`](Scene::len), each as a scene of its own, to draw
+    /// them elsewhere with [`picture`](Scene::picture).
+    pub fn take(&mut self, items: std::ops::Range<usize>) -> Vec<Scene> {
+        // What is left keeps its number.
+        let taken = self.prims[items].iter_mut().map(|p| std::mem::replace(p, Prim::NOTHING));
+        let alone = |p| Scene { prims: vec![p], ..Scene::default() };
+        taken.filter(|p| p.opacity > 0.0).map(alone).collect()
+    }
+    /// Adds what is in `other` exactly as it is there.
+    pub fn append(&mut self, mut other: Scene) {
+        self.prims.append(&mut other.prims);
+    }
+    /// Whether both start with the same text or icon in the same colour, wherever it is.
+    pub fn starts_like(&self, other: &Scene) -> bool {
+        let (Some(a), Some(b)) = (self.prims.first(), other.prims.first()) else { return false };
+        a.opacity == b.opacity
+            && match (&a.kind, &b.kind) {
+                (PrimKind::Text { layout: a, color: x, .. }, PrimKind::Text { layout: b, color: y, .. }) => {
+                    x == y && a.looks_like(b)
+                }
+                (PrimKind::Icon { data: a, color: x, .. }, PrimKind::Icon { data: b, color: y, .. }) => {
+                    a == b && x == y
+                }
+                _ => false,
+            }
+    }
+    /// The smallest rectangle around everything in it.
+    pub fn bounds(&self) -> Rect {
+        let all = self.prims.iter().map(|p| p.kind.bounds());
+        all.reduce(|a, b| a.union(&b)).unwrap_or(Rect::ZERO)
+    }
     /// Draws everything in `other` as one picture, scaled around `anchor` and then moved by
     /// `offset`, all in window coordinates. For what has to be seen in a place, or for longer,
     /// than the views it was made from.
@@ -1097,6 +1138,26 @@ mod tests {
         draw(&mut direct);
         let all = |s: &Scene| s.prims.iter().map(|p| format!("{p:?}")).collect::<Vec<_>>();
         assert_eq!((picture.len(), all(&picture)), (7, all(&direct)));
+    }
+
+    #[test]
+    fn parts_can_be_taken_out_and_put_back() {
+        let mut s = Scene::new();
+        s.fill(rect(0.0, 0.0, 50.0, 50.0), 0.0, Color::BLACK);
+        s.push_opacity(0.5);
+        let plus = Icon { name: "plus", path: "M5 12h14M12 5v14", view_box: 24 };
+        let icon = |s: &mut Scene, x: f32, c| s.icon(plus, rect(x, 0.0, 20.0, 20.0), 2.0, c);
+        icon(&mut s, 0.0, Color::BLACK);
+        icon(&mut s, 30.0, Color::BLACK);
+        icon(&mut s, 30.0, Color::WHITE);
+        let before = s.drawn();
+        let mut parts = s.take(1..4);
+        assert_eq!((s.len(), parts.len()), (4, 3));
+        assert!(s.drawn()[1..].iter().all(|d| d.alpha == 0.0));
+        assert!(parts[0].starts_like(&parts[1]) && !parts[1].starts_like(&parts[2]));
+        assert_eq!(parts[1].bounds(), rect(30.0, 0.0, 20.0, 20.0));
+        parts.drain(..).for_each(|p| s.append(p));
+        assert_eq!(s.drawn()[4..], before[1..]);
     }
 
     #[test]

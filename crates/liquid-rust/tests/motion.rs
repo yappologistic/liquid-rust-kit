@@ -117,6 +117,63 @@ fn wheel() -> H {
     })
 }
 
+/// A stack of pages whose toolbars all have something else.
+fn bars() -> H {
+    harness(400.0, 500.0, |s, _| {
+        let few = || toolbar_group((toolbar_button(icons::PLUS, "Add"), toolbar_button(icons::ELLIPSIS, "More")));
+        let many = || {
+            let like = toolbar_button(icons::HEART, "Like");
+            toolbar_group((like, toolbar_button(icons::SHARE, "Share"), toolbar_button(icons::ELLIPSIS, "More")))
+        };
+        let push = |n: u32| button(format!("Open {n}")).on_press(move |s: &mut S, _| s.path.push(n));
+        let root = toolbar("Home").inline_title().leading(icon_button(icons::MENU, "Side")).trailing(few());
+        navigation_stack(bind!(s.path), scroll_page(root, column((push(1), lines("home", 40)))), move |n| {
+            let bar = toolbar(format!("Page {n}")).inline_title();
+            let bar = match n {
+                1 => bar.trailing(icon_button(icons::SEARCH, "Find")).trailing(many()),
+                2 => bar.trailing(button("Done").prominent()),
+                _ => bar,
+            };
+            scroll_page(bar, column((push(n + 1), lines("line", 40))))
+        })
+        .el()
+    })
+}
+/// A toolbar that has other controls while something is chosen.
+fn choosing() -> H {
+    harness(400.0, 300.0, |s, _| {
+        let more = toolbar_button(icons::ELLIPSIS, "More");
+        let bar = toolbar("Inbox").inline_title();
+        let bar = if s.on {
+            let few = (toolbar_button(icons::SHARE, "Share"), toolbar_button(icons::TRASH, "Delete"));
+            bar.leading(button("Cancel")).trailing(toolbar_group(few)).trailing(toolbar_group(more))
+        } else {
+            bar.trailing(toolbar_group((toolbar_button(icons::SEARCH, "Find"), more)))
+        };
+        scroll_page(bar, lines("line", 40)).el()
+    })
+}
+/// Forward and back in a stack of pages.
+fn wander(h: &mut H, beat: u32) {
+    match beat {
+        2 => click(h, "Open 1"),
+        30 => {
+            h.update(|s| s.path.push(2));
+        }
+        // Back before the page has arrived, and forth again.
+        35 => {
+            h.update(|s| s.path.pop());
+        }
+        39 => {
+            h.update(|s| s.path.push(3));
+        }
+        70 => {
+            h.update(|s| s.path.clear());
+        }
+        _ => {}
+    }
+}
+
 const SCENES: &[Scene] = &[
     Scene {
         name: "controls that are clicked",
@@ -235,25 +292,15 @@ const SCENES: &[Scene] = &[
             }
         },
     },
+    Scene { name: "pages", make: stack, act: wander },
+    Scene { name: "pages with bars", make: bars, act: wander },
     Scene {
-        name: "pages",
-        make: stack,
-        act: |h, beat| match beat {
-            2 => click(h, "Open 1"),
-            30 => {
-                h.update(|s| s.path.push(2));
+        name: "choosing",
+        make: choosing,
+        act: |h, beat| {
+            if matches!(beat, 2 | 40 | 43 | 46) {
+                h.update(|s| s.on ^= true);
             }
-            // Back before the page has arrived, and forth again.
-            35 => {
-                h.update(|s| s.path.pop());
-            }
-            39 => {
-                h.update(|s| s.path.push(3));
-            }
-            70 => {
-                h.update(|s| s.path.clear());
-            }
-            _ => {}
         },
     },
     Scene { name: "sidebar", make: || split(1100.0), act: show_and_hide },
@@ -546,6 +593,36 @@ fn a_menu_flows_out_of_its_button_and_back() {
     click(&mut h, "File");
     h.step(1.0 / 60.0);
     assert!(!glass(&h)[1].intersects(&button));
+}
+
+#[test]
+fn toolbars_stay_while_pages_move() {
+    let icon = |h: &H, i: Icon| {
+        let mut l = harness(50.0, 50.0, move |_, _| icon(i).el());
+        l.settle();
+        let id = l.drawn()[0].id;
+        h.drawn().into_iter().filter(|d| d.id == id && d.alpha > 0.01).collect::<Vec<_>>()
+    };
+    let mut h = bars();
+    let home = icon(&h, icons::ELLIPSIS)[0].clone();
+    for push in [true, false] {
+        h.update(|s| if push { s.path.push(1) } else { s.path.clear() });
+        while h.is_animating() {
+            h.step(1.0 / 120.0);
+            // What both have is there all the time, once.
+            let there = icon(&h, icons::ELLIPSIS);
+            assert!(there.len() == 1 && there[0].alpha == home.alpha, "{there:?}");
+            assert!((there[0].rect.center() - home.rect.center()).length() < 14.0, "{there:?}");
+        }
+    }
+    // The button can be pressed where it is seen, as soon as it can be seen.
+    h.update(|s| s.path.push(1));
+    h.run(0.2);
+    let seen = h.drawn().into_iter().find(|d| d.kind == "icon" && d.alpha > 0.1 && d.rect.x < 40.0);
+    let back = seen.unwrap().rect.center();
+    press(&mut h, back);
+    h.release();
+    assert!(h.state.path.is_empty());
 }
 
 /// The largest picture of a label or icon that can be seen.

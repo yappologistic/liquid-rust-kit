@@ -109,6 +109,29 @@ fn a_menu_costs_no_more_while_it_grows() {
 }
 
 #[test]
+fn toolbars_cost_no_more_glass_while_pages_move() {
+    struct Path(Vec<u32>);
+    let view = |s: &Path, _: &ViewCx| {
+        let page = |name: &str, n: usize| {
+            let buttons = (0..n).map(|i| toolbar_button(icons::PLUS, format!("Add {i}"))).collect::<Vec<_>>();
+            let bar = toolbar(name).trailing(toolbar_group(buttons)).trailing(icon_button(icons::SEARCH, "Find"));
+            scroll_page(bar, column((0..40).map(|i| text(format!("line {i}"))).collect::<Vec<_>>()))
+        };
+        navigation_stack(bind!(s.0), page("Home", 2), move |_| page("Page", 3)).el()
+    };
+    let mut h = Harness::with_size(Path(Vec::new()), 600.0, 500.0, view);
+    h.update(|s| s.0.push(1));
+    h.settle();
+    let rest = h.draw();
+    h.update(|s| s.0.clear());
+    while h.is_animating() {
+        h.step(1.0 / 60.0);
+        let s = h.draw();
+        assert!(s.captures <= rest.captures, "{s:?} after {rest:?}");
+    }
+}
+
+#[test]
 fn a_hairline_around_the_window_does_not_touch_the_middle() {
     let mut s = Scene::new();
     let r = rect(0.0, 0.0, 1000.0, 700.0);

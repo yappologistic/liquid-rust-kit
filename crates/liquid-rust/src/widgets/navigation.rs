@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 use crate::view::wrap;
 use crate::widgets::badge::also;
+use crate::widgets::bars::{self, BarPicture, Morph, Stage};
 use crate::widgets::modifiers::{Cover, EnvMod, Padding};
 use crate::widgets::scroll::{Refresh, Trace, catch_up};
 use crate::widgets::toggle::{INERTIA, LENS};
@@ -15,7 +16,7 @@ use crate::words::tr;
 use crate::{
     AccessCx, Action, Align, Animated, BadgeContent, Binding, BuildCx, Button, Children, Color, Constraints, Corners,
     Cx, El, Env, Event, EventCx, Glass, GlassShape, GlassStyle, Icon, Id, Insets, LayoutCx, LazyList, MenuItem,
-    NamedKey, OnChange, PaintCx, Point, PointerButton, PressState, Rect, Shortcut, Size, Spring, TextOptions,
+    NamedKey, OnChange, PaintCx, Point, PointerButton, PressState, Rect, Scene, Shortcut, Size, Spring, TextOptions,
     TextStyle, View, WheelEvent, WheelPhase, Widget, WindowControlsStyle, column, icon_button, icons, key_of, menu,
     menu_button, pt, rect, row, scroll, size, window_controls, window_drag_area,
 };
@@ -90,6 +91,7 @@ pub struct Toolbar<S: 'static> {
     height: f32,
     offset: Option<Offset>,
     appearance: Option<crate::Appearance>,
+    stage: Option<Rc<Stage>>,
 }
 /// Where a page is scrolled to, for the things that move with it.
 type Offset = Rc<Cell<Point>>;
@@ -103,7 +105,9 @@ const BAR_MARGIN: f32 = 12.0;
 /// A bar with a title in the middle and controls floating on glass at both ends.
 ///
 /// Usually passed to [`scroll_page`], which lets content scroll beneath it. Group
-/// related buttons with [`toolbar_group`].
+/// related buttons with [`toolbar_group`]. When the controls change, or another page of a
+/// [`navigation_stack`] takes over, the groups flow into the new ones, and an icon that is in
+/// both stays.
 ///
 /// ```
 /// # use liquid_rust::*;
@@ -129,6 +133,7 @@ pub fn toolbar<S: 'static>(title: impl Into<String>) -> Toolbar<S> {
         height: BAR_HEIGHT,
         offset: None,
         appearance: None,
+        stage: None,
     }
 }
 impl<S: 'static> From<&str> for Toolbar<S> {
@@ -177,7 +182,7 @@ impl<S: 'static> Toolbar<S> {
 }
 impl<S: 'static> View<S> for Toolbar<S> {
     fn el(self) -> El<S> {
-        let Toolbar { title, mut leading, trailing, back, window_bar, height, offset, appearance, .. } = self;
+        let Toolbar { title, mut leading, trailing, back, window_bar, height, offset, appearance, stage, .. } = self;
         if let Some((title, go)) = back {
             leading.insert(0, El::new(BackButton { title, go }));
         }
@@ -187,7 +192,7 @@ impl<S: 'static> View<S> for Toolbar<S> {
         if window_bar {
             children.push(El::with_children(Cover(no_controls.clone()), vec![window_controls().el()]));
         }
-        let bar = El::with_children(Bar { title, height, offset, no_controls }, children);
+        let bar = El::with_children(Bar { title, height, offset, no_controls, stage }, children);
         let bar = if window_bar { window_drag_area(bar) } else { bar };
         match appearance {
             Some(a) => View::appearance(bar, a),
@@ -434,6 +439,8 @@ struct Bar {
     offset: Option<Offset>,
     /// The window's buttons are elsewhere, because the bar is not in their corner.
     no_controls: Rc<Cell<bool>>,
+    /// The stack that it is part of.
+    stage: Option<Rc<Stage>>,
 }
 impl Bar {
     /// Whether the window's buttons, or the room for them, belong in this bar.
@@ -448,10 +455,31 @@ impl Bar {
             }
     }
 }
-impl<S: 'static> Widget<S> for Bar {
+#[derive(Default)]
+struct BarState {
     /// Where the title may go, relative to the bar.
-    type State = (f32, f32);
-    fn layout(&mut self, free: &mut (f32, f32), cx: &mut LayoutCx<S>, c: Constraints) -> Size {
+    free: (f32, f32),
+    morph: Morph,
+}
+/// The names of all controls in a part of a toolbar.
+fn name_controls<S: 'static>(e: &El<S>, names: &mut Vec<String>) {
+    match e.w.menu_item() {
+        Some(i) => names.push(i.label),
+        None if e.w.focusable() => names.push(String::new()),
+        None => e.children.iter().for_each(|c| name_controls(c, names)),
+    }
+}
+impl<S: 'static> Widget<S> for Bar {
+    type State = BarState;
+    fn build(&mut self, st: &mut BarState, cx: &mut BuildCx<S>) {
+        let mut names = Vec::new();
+        for end in &cx.children[..2] {
+            name_controls(end, &mut names);
+            names.push(String::from("|"));
+        }
+        st.morph.set_controls(names, cx.env().direction.is_rtl());
+    }
+    fn layout(&mut self, st: &mut BarState, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         let own = size(c.biggest_or(size(480.0, 0.0)).w, c.clamp(size(0.0, self.height)).h);
         let (mut left, mut right) = (BAR_MARGIN, own.w - BAR_MARGIN);
         let controls = self.has_controls(cx.env(), cx.bounds(), cx.window_size(), cx.children);
@@ -486,11 +514,13 @@ impl<S: 'static> Widget<S> for Bar {
         let l = cx.layout_child(0, room(right - left - t.w - 8.0));
         cx.place_child(0, pt(left, y(l)));
         let gap = |w: f32| if w > 0.0 { w + BAR_MARGIN } else { 0.0 };
-        *free = (left + gap(l.w), right - gap(t.w));
+        st.free = (left + gap(l.w), right - gap(t.w));
         own
     }
-    fn paint(&mut self, free: &mut (f32, f32), cx: &mut PaintCx<S>) {
+    fn paint(&mut self, st: &mut BarState, cx: &mut PaintCx<S>) {
+        let free = st.free;
         // The title takes over once the large one has moved beneath the bar.
+        let mut ends = [cx.scene.len(); 5];
         let show = self.offset.as_ref().map_or(1.0, |o| ((o.get().y - 24.0) / 16.0).clamp(0.0, 1.0));
         let room = free.1 - free.0;
         if show > 0.0 && room > 20.0 {
@@ -503,8 +533,22 @@ impl<S: 'static> Widget<S> for Bar {
             let color = cx.env().label().fade(show * if cx.is_window_active() { 1.0 } else { 0.6 });
             cx.scene.text(&l, r.origin() + pt(x.round(), y), color);
         }
-        for i in (0..cx.child_count()).filter(|i| *i < 2 || !self.no_controls.get()) {
-            cx.paint_child(i);
+        for i in 0..3 {
+            ends[i + 1] = cx.scene.len();
+            if i < cx.child_count() && (i < 2 || !self.no_controls.get()) {
+                cx.paint_child(i);
+            }
+        }
+        ends[4] = cx.scene.len();
+        let parts = std::array::from_fn(|i| ends[i]..ends[i + 1]);
+        st.morph.note(cx.scene, &parts);
+        match self.stage.as_ref().filter(|s| s.shift.get().is_some()) {
+            Some(stage) => {
+                let picture = BarPicture::take(cx.scene, parts, cx.env().direction.is_rtl());
+                stage.bar.replace(Some(picture));
+                st.morph.finish();
+            }
+            None => st.morph.paint(cx, parts),
         }
         // Only now is it certain where the bar is.
         let controls = self.has_controls(cx.env(), cx.bounds(), cx.window_size(), cx.children);
@@ -512,7 +556,7 @@ impl<S: 'static> Widget<S> for Bar {
             cx.request_layout();
         }
     }
-    fn access(&self, _: &(f32, f32), cx: &AccessCx) -> Option<accesskit::Node> {
+    fn access(&self, _: &BarState, cx: &AccessCx) -> Option<accesskit::Node> {
         Some(cx.node(accesskit::Role::Toolbar, self.title.clone()))
     }
 }
@@ -628,7 +672,8 @@ impl<S: 'static> View<S> for PageView<S> {
     fn el(mut self) -> El<S> {
         let window_bar = self.toolbar.window_bar;
         let bottom = self.bottom.take();
-        let page = El::new(PageBox { page: Some(self), window_bar, top: 0.0, collapses: false, pinned: false });
+        let page =
+            El::new(PageBox { page: Some(self), window_bar, top: 0.0, collapses: false, pinned: false, stage: None });
         match bottom {
             Some(bar) => page.bottom_bar(bar),
             None => page,
@@ -660,6 +705,7 @@ struct PageBox<S: 'static> {
     top: f32,
     collapses: bool,
     pinned: bool,
+    stage: Option<Rc<Stage>>,
 }
 impl<S: 'static> PageBox<S> {
     /// Where the pinned controls are now.
@@ -676,6 +722,7 @@ impl<S: 'static> Widget<S> for PageBox<S> {
         // Beneath another bar this is not the top of the window.
         toolbar.window_bar &= area.top == 0.0;
         self.window_bar = toolbar.window_bar;
+        self.stage = toolbar.stage.clone();
         self.pinned = pinned.is_some();
         let top = area.top + toolbar.height;
         self.top = top;
@@ -781,6 +828,11 @@ impl<S: 'static> Widget<S> for PageBox<S> {
             }
             cx.place_child(2, pt(0.0, y));
             cx.paint_child(2);
+        }
+        if let Some(stage) = &self.stage {
+            // While pages move, their toolbars stay.
+            let area = cx.env().safe_area;
+            cx.place_child(1, pt(area.left - stage.shift.get().unwrap_or(0.0), area.top));
         }
         cx.paint_child(1);
     }
@@ -991,6 +1043,7 @@ struct NavState<S: 'static> {
     moved: bool,
     /// Two fingers on a trackpad that go back.
     swipe: Swipe,
+    stage: Rc<Stage>,
 }
 impl<S: 'static> Default for NavState<S> {
     fn default() -> Self {
@@ -1001,6 +1054,7 @@ impl<S: 'static> Default for NavState<S> {
             focus: Vec::new(),
             moved: false,
             swipe: Swipe::default(),
+            stage: Default::default(),
         }
     }
 }
@@ -1067,6 +1121,7 @@ impl<S: 'static> Widget<S> for NavBox<S> {
             // Only the top page can be reached, so all back buttons do the same.
             page.toolbar.back = self.back.clone().filter(|_| i > 0).map(|b| (title, b));
             title = name;
+            page.toolbar.stage = Some(st.stage.clone());
             let mut e = El::with_children(NavPage { covered: i < depth }, vec![page.el()]);
             e.key = Some(key);
             cx.children.push(e);
@@ -1125,6 +1180,7 @@ impl<S: 'static> Widget<S> for NavBox<S> {
         let bg = cx.theme().colors.background;
         let k = if cx.theme().is_dark() { 2.6 } else { 1.0 };
         cx.scene.push_clip(r, 0.0);
+        let mut bars = Vec::new();
         for (i, l) in layers.iter().enumerate() {
             let out = l.out.value();
             let covered = 1.0 - layers[i + 1..].iter().map(|l| l.out.value()).product::<f32>();
@@ -1146,7 +1202,28 @@ impl<S: 'static> Widget<S> for NavBox<S> {
                 cx.scene.shadow(over, 0.0, 22.0, Point::ZERO, Color::black(0.16 * k * shown), true);
                 cx.scene.fill(over, 0.0, bg);
             }
+            // On glass, toolbars have none of their own that others could come out of.
+            st.stage.shift.set((!see_through).then_some(at));
             paint_page(cx, &mut st.gone, l.page, at);
+            st.stage.shift.set(None);
+            if let Some(bar) = st.stage.bar.take() {
+                let shift = if cx.env().direction.is_rtl() { -at } else { at };
+                let there = if i == 0 { 1.0 } else { (1.0 - out).clamp(0.0, 1.0) };
+                bars.push((bar, there * (1.0 - covered.clamp(0.0, 1.0)), shift));
+            }
+        }
+        if !bars.is_empty() {
+            // Their parts are where they belong in the window already.
+            let mut all = Scene::new();
+            let mirror = cx.scene.set_mirror(None);
+            if let Some(clip) = cx.scene.clip_bounds() {
+                all.push_clip(clip, 0.0);
+            }
+            cx.scene.set_mirror(mirror);
+            let layers: Vec<_> =
+                bars.iter().map(|(bar, share, shift)| bars::Layer { bar, share: *share, shift: *shift }).collect();
+            bars::blend(&mut all, &layers, false);
+            cx.scene.append(all);
         }
         cx.scene.pop_clip();
     }

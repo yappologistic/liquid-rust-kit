@@ -1,6 +1,7 @@
 //! Built-in components.
 
 pub mod badge;
+mod bars;
 pub mod button;
 pub mod color_picker;
 pub mod date_picker;
