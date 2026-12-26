@@ -1,5 +1,5 @@
-//! What winit does not cover on Windows: wheels and trackpads, and the choice of layouts that
-//! appears at the button that maximises a window.
+//! What winit does not cover on Windows: wheels and trackpads, characters that other programs
+//! type, and the choice of layouts that appears at the button that maximises a window.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -15,9 +15,9 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::Input::{GetCurrentInputMessageSource, IMDT_TOUCHPAD, INPUT_MESSAGE_SOURCE};
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    HTMAXBUTTON, MSG, SPI_GETWHEELSCROLLCHARS, SPI_GETWHEELSCROLLLINES, SystemParametersInfoW, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN,
-    WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE,
+    HTMAXBUTTON, MSG, SPI_GETWHEELSCROLLCHARS, SPI_GETWHEELSCROLLLINES, SystemParametersInfoW, WM_CHAR, WM_KEYDOWN,
+    WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_NCHITTEST,
+    WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE,
 };
 use winit::event_loop::EventLoopBuilder;
 use winit::platform::windows::EventLoopBuilderExtWindows;
@@ -30,25 +30,54 @@ use crate::{Rect, Size, pt};
 thread_local! {
     /// Whether the message at hand comes from two fingers that pinch.
     static PINCHES: Cell<bool> = const { Cell::new(false) };
+    /// The first half of a character, and whether its key has been let go since.
+    static HALF: Cell<Option<(u16, bool)>> = const { Cell::new(None) };
+    /// Characters that came in halves, for [`take_text`].
+    static TEXT: RefCell<String> = const { RefCell::new(String::new()) };
     /// The buttons that maximise windows.
     static BUTTONS: RefCell<HashMap<HWND, Button>> = RefCell::default();
 }
 
-/// Looks at messages before winit does. For apps that know nothing of pinches, Windows turns
-/// them into turns of the wheel with Control, which nobody holds then.
-pub(crate) fn look_for_pinches<T>(b: &mut EventLoopBuilder<T>) {
-    const MK_CONTROL: usize = 8;
+/// Looks at messages before winit does.
+pub(crate) fn listen<T>(b: &mut EventLoopBuilder<T>) {
     b.with_msg_hook(|m: *const c_void| {
         // SAFETY: winit passes the message that it has just received.
         let m = unsafe { &*m.cast::<MSG>() };
-        // SAFETY: no conditions.
-        let held = || unsafe { GetKeyState(VK_CONTROL as i32) } < 0;
-        PINCHES.set(m.message == WM_MOUSEWHEEL && m.wParam & MK_CONTROL != 0 && !held());
+        look_for_pinches(m);
+        look_for_halves(m);
         false
     });
 }
+/// For apps that know nothing of pinches, Windows turns them into turns of the wheel with
+/// Control, which nobody holds then.
+fn look_for_pinches(m: &MSG) {
+    const MK_CONTROL: usize = 8;
+    // SAFETY: no conditions.
+    let held = || unsafe { GetKeyState(VK_CONTROL as i32) } < 0;
+    PINCHES.set(m.message == WM_MOUSEWHEEL && m.wParam & MK_CONTROL != 0 && !held());
+}
 pub(crate) fn pinches() -> bool {
     PINCHES.get()
+}
+/// Programs type an emoji as two keys, one for each half in UTF-16. To winit neither is a
+/// character. It only knows halves that belong to the same key.
+fn look_for_halves(m: &MSG) {
+    let half = m.wParam as u16;
+    match m.message {
+        WM_KEYDOWN | WM_KEYUP => HALF.set(HALF.get().map(|(first, _)| (first, true))),
+        WM_CHAR if (0xd800..0xdc00).contains(&half) => HALF.set(Some((half, false))),
+        WM_CHAR => {
+            if let Some((first, true)) = HALF.take() {
+                let whole = char::decode_utf16([first, half]).next();
+                TEXT.with_borrow_mut(|t| t.extend(whole.and_then(Result::ok)));
+            }
+        }
+        _ => {}
+    }
+}
+/// What was typed since the last call that winit does not know about.
+pub(crate) fn take_text() -> Option<String> {
+    Some(TEXT.take()).filter(|t| !t.is_empty())
 }
 
 /// Whether the message at hand comes from a trackpad, going by how far it scrolls sideways.
