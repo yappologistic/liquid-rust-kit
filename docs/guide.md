@@ -136,6 +136,8 @@ followed as well. With `cx.update_settings(..)` an app can also turn them on by 
 Bright colours such as `colors.orange` are made for shapes and too pale for words.
 `cx.theme.text_color(c)` gives the shade of a colour that can be read, and
 `cx.theme.fill_color(c)` the one to put text on, together with the colour for that text.
+The accent colour and `.tint(c)` go through the latter by themselves, so that any colour will
+do: a pale one gets dark text, and black turns white in dark mode.
 
 ## Navigation
 
