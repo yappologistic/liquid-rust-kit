@@ -267,6 +267,7 @@ impl<S: 'static> App<S> {
             start: self.start,
             windows: HashMap::new(),
             gpu: None,
+            without_gpu: None,
             text: Rc::new(RefCell::new(text)),
             clipboard: Clipboard::system(),
             proxy,
@@ -352,6 +353,8 @@ fn margin_px(has: bool, scale: f64) -> u32 {
 
 /// Seconds to wait for the system to let a window draw.
 const PATIENCE: f64 = 0.25;
+/// Seconds to wait for a new graphics device, for example while its driver is updated.
+const REPLACE_WITHIN: f64 = 30.0;
 
 impl<S: 'static> Win<S> {
     fn margin(&self) -> u32 {
@@ -398,6 +401,8 @@ struct Shell<S: 'static> {
     start: Option<Start<S>>,
     windows: HashMap<WindowId, Win<S>>,
     gpu: Option<Gpu>,
+    /// Since when there has been no graphics device, after one was lost.
+    without_gpu: Option<f64>,
     text: Rc<RefCell<TextSystem>>,
     system: SystemSettings,
     /// New system settings on Linux. Elsewhere they are read when needed.
@@ -683,9 +688,26 @@ impl<S: 'static> Shell<S> {
         self.resized(id);
     }
 
-    /// Starts over with a new graphics device after the old one was lost.
-    fn replace_gpu(&mut self, el: &ActiveEventLoop) -> Result<(), AppError> {
+    /// Starts over with a new graphics device after the old one was lost. If there is none
+    /// yet, the windows stay as they are and it is tried again.
+    fn replace_gpu(&mut self, el: &ActiveEventLoop) {
         log::warn!("replacing the graphics device");
+        let now = self.now();
+        let since = *self.without_gpu.get_or_insert(now);
+        match self.new_graphics(el) {
+            Ok(()) => self.without_gpu = None,
+            Err(e) if now - since > REPLACE_WITHIN => self.fail(el, e),
+            Err(e) => {
+                log::warn!("no graphics device yet: {e}");
+                self.gpu = None;
+                for w in self.windows.values_mut() {
+                    (w.asked, w.retry) = (None, Some(now + PATIENCE));
+                }
+            }
+        }
+    }
+
+    fn new_graphics(&mut self, el: &ActiveEventLoop) -> Result<(), AppError> {
         // A window can only have one surface at a time.
         for w in self.windows.values_mut() {
             w.graphics = None;
@@ -697,8 +719,10 @@ impl<S: 'static> Shell<S> {
             let (window, transparent) = (w.window.clone(), w.options.see_through());
             let g = self.graphics(el, &window, transparent)?;
             if let Some(w) = self.windows.get_mut(&id) {
-                w.graphics = Some(g);
+                (w.graphics, w.retry) = (Some(g), None);
             }
+            // The new surface does not know the margin yet.
+            self.resized(id);
             window.request_redraw();
         }
         Ok(())
@@ -711,11 +735,8 @@ impl<S: 'static> Shell<S> {
     }
 
     fn redraw(&mut self, el: &ActiveEventLoop, id: WindowId) {
-        if self.gpu.as_ref().is_some_and(Gpu::is_lost) {
-            if let Err(e) = self.replace_gpu(el) {
-                self.fail(el, e);
-            }
-            return;
+        if self.gpu.as_ref().is_none_or(Gpu::is_lost) {
+            return self.replace_gpu(el);
         }
         let start = Instant::now();
         let Some(w) = self.windows.get_mut(&id) else { return };
