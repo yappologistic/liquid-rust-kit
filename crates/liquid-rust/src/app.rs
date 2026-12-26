@@ -836,6 +836,15 @@ impl<S: 'static> Shell<S> {
                     w.window.set_fullscreen(on.then_some(Fullscreen::Borderless(None)));
                 }
                 Command::DragWindow => log_err(w.window.drag_window()),
+                Command::ShowWindowMenu => {
+                    #[cfg(not(any(windows, target_os = "macos")))]
+                    if let Some(x) = &self.x11 {
+                        x.show_window_menu(&w.window);
+                    }
+                    if let Some(p) = w.ui.pointer() {
+                        w.window.show_window_menu(LogicalPosition::new(p.x, p.y));
+                    }
+                }
                 Command::ResizeWindow(h, v) => {
                     if let Some(d) = direction(h, v) {
                         log_err(w.window.drag_resize_window(d));
@@ -1256,6 +1265,7 @@ fn watch_system(_: Sender<SystemSettings>, _: EventLoopProxy<UserEvent>) {}
 
 fn instance(el: &ActiveEventLoop, see_through: bool, backends: wgpu::Backends) -> wgpu::Instance {
     let mut d = wgpu::InstanceDescriptor::new_with_display_handle(Box::new(el.owned_display_handle()));
+    d.backends = backends;
     if cfg!(windows) && see_through {
         // The only combination that reliably shows what is behind a window.
         d.backends = wgpu::Backends::DX12;

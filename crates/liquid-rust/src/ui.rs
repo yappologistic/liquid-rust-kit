@@ -1108,12 +1108,20 @@ impl<S: 'static> Ui<S> {
                 return;
             }
         }
-        if !alt {
-            self.run_shortcut(app, &e);
+        if !alt && !self.run_shortcut(app, &e) && cfg!(target_os = "macos") {
+            // A sheet has to be answered first.
+            let command = window_command(&e).filter(|c| *c != Command::CloseWindow || self.modal().is_none());
+            self.core.commands.extend(command);
         }
     }
 
-    fn run_shortcut(&mut self, app: &mut S, e: &KeyEvent) {
+    /// Where the pointer is, if it is in the window.
+    pub(crate) fn pointer(&self) -> Option<Point> {
+        self.pointer
+    }
+
+    /// Returns whether there was one.
+    fn run_shortcut(&mut self, app: &mut S, e: &KeyEvent) -> bool {
         let modal = self.modal();
         let allowed = |layer: &Option<Id>| match (modal, layer) {
             (None, _) => true,
@@ -1122,12 +1130,11 @@ impl<S: 'static> Ui<S> {
         };
         // Rows that were scrolled away are gone, and so are their shortcuts.
         let hit = self.shortcuts.iter().find(|(l, id, s, _)| allowed(l) && s.matches(e) && self.find(*id).is_some());
-        let hit = hit.map(|s| s.3.clone());
-        if let Some(a) = hit {
-            a(app, &mut Cx { core: &mut self.core });
-            self.core.changed = true;
-            self.core.rebuild = true;
-        }
+        let Some(a) = hit.map(|s| s.3.clone()) else { return false };
+        a(app, &mut Cx { core: &mut self.core });
+        self.core.changed = true;
+        self.core.rebuild = true;
+        true
     }
 
     fn move_focus(&mut self, back: bool) {
@@ -1287,6 +1294,17 @@ fn access_nodes<S: 'static>(
     }
 }
 
+/// What a key does in every app on macOS, where it belongs to the menu of the window.
+fn window_command(e: &KeyEvent) -> Option<Command> {
+    let is = |s: &str| !e.repeat && Shortcut::parse(s).is_some_and(|s| s.matches(e));
+    match () {
+        _ if is("meta+w") => Some(Command::CloseWindow),
+        _ if is("meta+m") => Some(Command::Minimize),
+        _ if is("ctrl+meta+f") => Some(Command::ToggleFullscreen),
+        _ => None,
+    }
+}
+
 /// Assistive technology counts in device pixels.
 pub(crate) fn access_rect(r: Rect, scale: f32) -> accesskit::Rect {
     let k = scale as f64;
@@ -1301,4 +1319,24 @@ fn find_key<S: 'static>(el: &El<S>, k: u64) -> Option<Id> {
         return order.first().copied();
     }
     el.children.iter().find_map(|c| find_key(c, k))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_of_the_menu_that_every_mac_app_has() {
+        let command = |key: &str, mods, repeat| {
+            window_command(&KeyEvent { key: Key::Character(key.into()), text: None, mods, repeat })
+        };
+        let meta = Modifiers { meta: true, ..Modifiers::NONE };
+        let both = Modifiers { ctrl: true, ..meta };
+        assert_eq!(command("w", meta, false), Some(Command::CloseWindow));
+        assert_eq!(command("m", meta, false), Some(Command::Minimize));
+        assert_eq!(command("f", both, false), Some(Command::ToggleFullscreen));
+        assert_eq!(command("w", meta, true), None, "holding it does not close one window after another");
+        assert_eq!(command("w", Modifiers::NONE, false), None);
+        assert_eq!(command("w", Modifiers { shift: true, ..meta }, false), None);
+    }
 }

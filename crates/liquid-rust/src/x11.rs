@@ -10,7 +10,8 @@ use x11rb::protocol::Event;
 use x11rb::protocol::shape::{ConnectionExt as _, SK, SO};
 use x11rb::protocol::xfixes::{ConnectionExt as _, SelectionEventMask};
 use x11rb::protocol::xproto::{
-    Atom, AtomEnum, ChangeWindowAttributesAux, ClipOrdering, ConnectionExt as _, EventMask, PropMode, Rectangle,
+    Atom, AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ClipOrdering, ConnectionExt as _, EventMask,
+    PropMode, Rectangle,
 };
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
@@ -19,6 +20,7 @@ x11rb::atom_manager! {
     Atoms: AtomsCookie {
         _GTK_EDGE_CONSTRAINTS,
         _GTK_FRAME_EXTENTS,
+        _GTK_SHOW_WINDOW_MENU,
         _NET_CURRENT_DESKTOP,
         _NET_SUPPORTED,
         _NET_SUPPORTING_WM_CHECK,
@@ -126,6 +128,22 @@ impl X11 {
         let own = number(id, a._NET_WM_DESKTOP).filter(|d| *d != u32::MAX);
         let elsewhere = own.zip(number(self.root, a._NET_CURRENT_DESKTOP)).is_some_and(|(own, now)| own != now);
         elsewhere || self.atoms_in(id, a._NET_WM_STATE).contains(&a._NET_WM_STATE_HIDDEN)
+    }
+    /// Asks the window manager for its menu at the pointer.
+    pub fn show_window_menu(&self, w: &Window) {
+        let Some(id) = id(w) else { return };
+        let ask = || -> Result<()> {
+            let at = self.conn.query_pointer(self.root)?.reply()?;
+            // The first one is the pointer device: the one that is always there.
+            let data = [2, at.root_x as u32, at.root_y as u32, 0, 0];
+            let e = ClientMessageEvent::new(32, id, self.atoms._GTK_SHOW_WINDOW_MENU, data);
+            let to = EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY;
+            self.conn.send_event(false, self.root, to, e)?;
+            Ok(self.conn.flush()?)
+        };
+        if let Err(e) = ask() {
+            log::warn!("no menu for the window: {e}");
+        }
     }
     /// From now on, changes to this window count too.
     pub fn watch(&self, w: &Window) {

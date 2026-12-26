@@ -1,6 +1,7 @@
 //! What the user has chosen for all apps in the settings of their system.
 
 use crate::Appearance;
+use crate::core::Command;
 
 /// Preferences that apply to all apps. The toolkit reads them by itself; an app's own
 /// [`Settings`](crate::Settings) come on top.
@@ -33,6 +34,22 @@ pub(crate) fn read(appearance: Appearance) -> SystemSettings {
         reduce_transparency: w.accessibilityDisplayShouldReduceTransparency(),
         increase_contrast: w.accessibilityDisplayShouldIncreaseContrast(),
     }
+}
+
+/// What a double click on the title bar does.
+#[cfg(target_os = "macos")]
+pub(crate) fn on_double_click() -> Option<Command> {
+    let defaults = objc2_foundation::NSUserDefaults::standardUserDefaults();
+    let chosen = defaults.stringForKey(objc2_foundation::ns_string!("AppleActionOnDoubleClick"));
+    match chosen.map(|c| c.to_string()).as_deref() {
+        Some("Minimize") => Some(Command::Minimize),
+        Some("None") => None,
+        _ => Some(Command::ToggleMaximize),
+    }
+}
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn on_double_click() -> Option<Command> {
+    Some(Command::ToggleMaximize)
 }
 
 #[cfg(windows)]

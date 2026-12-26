@@ -668,12 +668,13 @@ fn title_bars_move_and_control_the_window() {
     }
     h.input(Input::Maximized(true));
     h.click_label("Restore");
+    h.right_click(pt(200.0, 20.0));
     use Command::*;
-    let expected = [DragWindow, ToggleMaximize, Minimize, ToggleMaximize, CloseWindow, ToggleMaximize];
+    let expected = [DragWindow, ToggleMaximize, Minimize, ToggleMaximize, CloseWindow, ToggleMaximize, ShowWindowMenu];
     assert_eq!(h.commands, expected);
     // Controls in the bar keep working.
     h.click_label("Share");
-    assert_eq!((h.state.pressed.len(), h.commands.len()), (1, 6));
+    assert_eq!((h.state.pressed.len(), h.commands.len()), (1, 7));
 }
 
 #[test]

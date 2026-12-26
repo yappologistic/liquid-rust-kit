@@ -56,6 +56,7 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSWindow",
     "NSWorkspace",
 ] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSString", "NSUserDefaults"] }
 
 # Text shaping and rasterisation are slow without optimisation, so keep the
 # dependencies optimised even in debug builds.

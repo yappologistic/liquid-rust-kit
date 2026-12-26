@@ -52,6 +52,8 @@ pub enum Command {
     ToggleFullscreen,
     /// Lets the user move the window; valid while the primary button is pressed.
     DragWindow,
+    /// Opens the system's menu for the window at the pointer. macOS has none.
+    ShowWindowMenu,
     /// Lets the user resize the window from an edge or corner.
     ResizeWindow(Option<Edge>, Option<Edge>),
     SetTitle(String),

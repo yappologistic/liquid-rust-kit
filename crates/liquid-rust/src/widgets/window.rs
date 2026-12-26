@@ -30,7 +30,8 @@ pub fn title_bar<S: 'static>(title: impl Into<String>) -> Toolbar<S> {
 }
 
 /// Lets the user move the window by dragging the empty parts of `child`, and maximise it
-/// with a double click.
+/// with a double click, or do what they have chosen for that in the settings of macOS. A
+/// right click opens the system's menu for the window.
 ///
 /// ```
 /// # use liquid_rust::*;
@@ -51,12 +52,19 @@ impl<S: 'static> Widget<S> for DragArea {
             Event::PointerDown(p) if p.button == PointerButton::Primary => {
                 cx.stop();
                 if p.clicks == 2 {
-                    cx.cx().command(Command::ToggleMaximize);
+                    if let Some(c) = crate::system::on_double_click() {
+                        cx.cx().command(c);
+                    }
                 } else {
                     *st = Some(p.pos);
                     cx.capture_pointer();
                 }
             }
+            Event::PointerDown(p) if p.button == PointerButton::Secondary => {
+                cx.stop();
+                cx.capture_pointer();
+            }
+            Event::PointerUp(p) if p.button == PointerButton::Secondary => cx.cx().command(Command::ShowWindowMenu),
             Event::PointerMove(p) if st.is_some_and(|s| s.distance(p.pos) > 3.0) => {
                 *st = None;
                 // The window system takes over, and the release never arrives here.
