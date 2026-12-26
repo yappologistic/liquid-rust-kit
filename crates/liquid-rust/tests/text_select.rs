@@ -511,10 +511,8 @@ fn selecting_inside_a_scroll_view() {
     // Dragging out of view scrolls.
     h.move_to(pt(30.0, 300.0));
     h.press();
-    for _ in 0..30 {
-        h.move_to(pt(60.0, 430.0));
-        h.run(0.05);
-    }
+    h.move_to(pt(60.0, 430.0));
+    h.run(1.5);
     h.release();
     h.settle();
     assert!(y(&h) < scrolled - 40.0, "{} {scrolled}", y(&h));
@@ -767,15 +765,19 @@ fn a_selection_goes_on_past_the_edge_of_the_window() {
     let from = h.get("Part 1").rect;
     h.move_to(from.origin() + pt(1.0, 8.0));
     h.press();
-    for i in 0..40 {
-        h.move_to(pt(150.0 + (i % 2) as f32, 310.0));
-        h.run(0.05);
-    }
+    // The pointer rests below the window, and the text goes on.
+    h.move_to(pt(150.0, 310.0));
+    h.run(2.0);
     h.screenshot("selection-area-long");
     h.release();
+    h.settle();
     h.shortcut("cmd+c");
     let t = h.clipboard().unwrap();
     assert!(t.starts_with("Part 1\nWords") && t.contains("them.\n\nPart 6\n"), "{t}");
+    // Neither the copy nor a press moved the page to its top, where the area starts.
+    assert!(h.get("Part 1").rect.y < -100.0);
+    h.click(pt(30.0, 150.0));
+    assert!(h.get("Part 1").rect.y < -100.0);
     // A link in it is still a link.
     let link = h.nodes().into_iter().filter(|n| n.role == Role::Link).find(|n| n.rect.y > 100.0).unwrap().rect;
     h.click(link.center());

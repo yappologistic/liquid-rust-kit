@@ -474,6 +474,8 @@ impl<S: 'static> Widget<S> for LinkedText<S> {
             cx.scene.fill(r.translate(o).expand_xy(2.0, 0.0), 4.0, c);
         }
         Widget::<S>::paint(&mut self.text, &mut st.wrapped, cx);
+        // They draw nothing, but learn where scrolling took them.
+        cx.paint_children();
         for (i, lines) in st.places.iter().enumerate() {
             let child = cx.children[i].node.id;
             let on = cx.core.focus_visible && cx.core.focus == Some(child);

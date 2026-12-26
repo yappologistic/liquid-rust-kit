@@ -119,6 +119,8 @@ pub(crate) struct Ui<S: 'static> {
     mods: Modifiers,
     last_click: Option<(f64, Point, PointerButton, u32)>,
     touch: Option<TouchState>,
+    /// What has the pointer made something scroll that has not arrived yet.
+    pulls: bool,
     /// From where the last finger came down to the small control that it was meant for.
     nudge: Point,
     gesture: Option<Gesture>,
@@ -156,6 +158,7 @@ impl<S: 'static> Ui<S> {
             last_click: None,
             touch: None,
             nudge: Point::ZERO,
+            pulls: false,
             gesture: None,
             turning: None,
             composing: String::new(),
@@ -228,6 +231,10 @@ impl<S: 'static> Ui<S> {
         self.run_timers(app);
         self.long_press(app);
         self.scroll_near_edges(app);
+        if std::mem::take(&mut self.pulls) && self.core.capture.is_some() {
+            self.pointer_moved(app);
+            self.flush(app);
+        }
         // Reacting to the new layout can ask for another pass, for example when
         // something slides under the pointer. A few passes are plenty; anything
         // left over is picked up by the next frame.
@@ -245,7 +252,11 @@ impl<S: 'static> Ui<S> {
             && let Some(n) = self.find(id).map(|e| &e.node)
         {
             let r = n.to_window(r.translate(n.origin));
+            let frame = std::mem::take(&mut self.core.frame);
             self.send(app, id, &Event::ScrollIntoView(r), true);
+            // A pointer that rests beyond the edge while it selects gets on as well.
+            self.pulls = self.core.frame && self.core.capture == Some(id);
+            self.core.frame |= frame;
         }
         self.carry(app);
         self.paint();
