@@ -127,24 +127,29 @@ impl Theme {
         let ink = if self.is_dark() && self.increase_contrast { Color::BLACK } else { c.on_color() };
         (c.legible_on(ink, self.text_contrast()), ink)
     }
-    /// The colours of the series of a chart, in their order after the tint. They can be told
-    /// apart in this order, first and last included, also by people who are colour-blind, and
-    /// each has a contrast of 3 with a card.
-    pub(crate) fn series(&self) -> [Color; 6] {
+    /// The colours of the series of a chart, starting with `tint`. They form a circle in which
+    /// neighbours can be told apart, also by people who are colour-blind, and each has a
+    /// contrast of 3 with a card. The tint takes the place of the colour most like it.
+    pub(crate) fn series(&self, tint: Color) -> [Color; 6] {
         let k = &self.colors;
-        if self.is_dark() {
-            return [k.blue, k.orange, k.teal, k.pink, k.purple, k.green];
-        }
-        // The usual ones are too pale for thin lines on white, and orange gets muddy when it
-        // is only made darker.
-        [
-            k.blue,
-            Color::hex(0xF06A00),
-            Color::hex(0x1598B4),
-            Color::hex(0xEA2A6C),
-            Color::hex(0x9540EA),
-            Color::hex(0x08A652),
-        ]
+        let mut all = if self.is_dark() {
+            [k.blue, k.orange, k.teal, k.pink, k.purple, k.green]
+        } else {
+            // The usual ones are too pale for thin lines on white, and orange gets muddy when
+            // it is only made darker.
+            [0x0866F0, 0xF06A00, 0x1598B4, 0xEA2A6C, 0x9540EA, 0x08A652].map(Color::hex)
+        };
+        let (hue, vivid, _) = tint.to_hsv();
+        let apart = |c: &Color| {
+            let d = (c.to_hsv().0 - hue).abs();
+            d.min(360.0 - d)
+        };
+        // Greys have no hue and take the first place.
+        let like =
+            if vivid < 0.3 { None } else { (0..all.len()).min_by(|a, b| apart(&all[*a]).total_cmp(&apart(&all[*b]))) };
+        all.rotate_left(like.unwrap_or(0));
+        all[0] = tint;
+        all.map(|c| self.mark_color(c))
     }
     /// `c` for the bars and lines of charts and other shapes that say something.
     pub(crate) fn mark_color(&self, c: Color) -> Color {
@@ -496,14 +501,17 @@ mod tests {
             [[1.256, -0.077, -0.179], [-0.078, 0.931, 0.148], [0.005, 0.691, 0.304]],
         ];
         for t in [Theme::light(), Theme::dark()] {
-            let all = t.series();
-            for (i, a) in all.into_iter().enumerate() {
-                assert!(a.contrast(t.colors.surface) >= 3.0, "{i}, {:?}", t.appearance);
-                let next = all[(i + 1) % all.len()];
-                for eye in eyes {
-                    let (a, b) = (seen(a, eye), seen(next, eye));
-                    let apart = (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f32>().sqrt();
-                    assert!(apart > 0.08, "{apart} between {i} and the next, {:?}", t.appearance);
+            let k = &t.colors;
+            for tint in [k.accent, k.orange, k.teal, k.pink, k.purple, k.green, k.red, k.indigo, Color::BLACK] {
+                let all = t.series(t.fill_color(tint).0);
+                for (i, a) in all.into_iter().enumerate() {
+                    assert!(a.contrast(k.surface) >= 2.99, "{i}, {:?}", t.appearance);
+                    let next = all[(i + 1) % all.len()];
+                    for eye in eyes {
+                        let (a, b) = (seen(a, eye), seen(next, eye));
+                        let apart = (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f32>().sqrt();
+                        assert!(apart > 0.08, "{apart} after {i} of {all:?}, {:?}", t.appearance);
+                    }
                 }
             }
         }

@@ -308,20 +308,12 @@ pub(super) fn number(format: Option<&Format>, v: f32, step: f32) -> String {
     }
 }
 
-/// The colours of series, starting with the tint. Neighbours differ enough for people who
-/// are colour-blind, and what is close to the tint is left out.
+/// The colour of series `i`, starting with the tint.
 pub(super) fn series_color(chosen: &[Color], env: &Env, i: usize) -> Color {
-    if !chosen.is_empty() {
-        return chosen[i % chosen.len()];
+    match chosen {
+        [] => env.theme.series(env.tint)[i % 6],
+        chosen => chosen[i % chosen.len()],
     }
-    let (hue, vivid, _) = env.tint.to_hsv();
-    let differs = |c: &Color| {
-        let d = (c.to_hsv().0 - hue).abs();
-        vivid < 0.3 || d.min(360.0 - d) > 18.0
-    };
-    let others = env.theme.series().into_iter().filter(differs);
-    let all: Vec<_> = std::iter::once(env.tint).chain(others).take(6).collect();
-    env.theme.mark_color(all[i % all.len()])
 }
 
 /// Ends of the value axis, and what is written along it.
