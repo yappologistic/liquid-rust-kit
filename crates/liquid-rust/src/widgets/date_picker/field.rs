@@ -6,6 +6,7 @@ use super::super::badge::also;
 use super::super::menu::on_new_surface;
 use super::super::modifiers::EnvMod;
 use super::super::text_field::FieldButton;
+use super::locale::latin_digits;
 use super::{Date, DateLocale, DateOrder, DateTime, Time, calendar, days_in_month};
 use crate::words::tr;
 use crate::{
@@ -587,16 +588,16 @@ impl<S: 'static> Field<S> {
             Kind::Time { .. } => self.value.time.to_string(),
         }
     }
-    fn set_iso(&mut self, st: &mut FieldState, cx: &mut EventCx<S>, t: &str) {
+    fn set_text(&mut self, st: &mut FieldState, cx: &mut EventCx<S>, t: &str) {
         if t.is_empty() && self.optional {
             return self.clear(st, cx);
         }
         let DateTime { date, time } = self.value;
         let v = match self.kind {
-            Kind::Date { .. } => t.parse().map(|d: Date| d.at(time)),
-            Kind::Time { .. } => t.parse().map(|t: Time| date.at(t)),
+            Kind::Date { .. } => t.parse().ok().or_else(|| self.locale.read_date(t)).map(|d: Date| d.at(time)),
+            Kind::Time { .. } => t.parse().ok().or_else(|| self.locale.read_time(t)).map(|t: Time| date.at(t)),
         };
-        if let Ok(v) = v {
+        if let Some(v) = v {
             st.typed.clear();
             self.change(cx, v);
         }
@@ -612,7 +613,7 @@ impl<S: 'static> Field<S> {
                 }
                 Key::Character(c) if c.eq_ignore_ascii_case("v") => {
                     if let Some(t) = cx.cx().clipboard().filter(|t| !t.is_empty()) {
-                        self.set_iso(st, cx, &t);
+                        self.set_text(st, cx, &t);
                     }
                 }
                 _ => return false,
@@ -645,7 +646,7 @@ impl<S: 'static> Field<S> {
                 }
             },
             Key::Character(c) => {
-                for c in c.chars() {
+                for c in latin_digits(c).chars() {
                     if c.is_alphanumeric() {
                         self.type_char(st, cx, c);
                     } else if !st.typed.is_empty() {
@@ -679,6 +680,37 @@ impl<S: 'static> Field<S> {
         order.sort_by(|a, b| st.spans[*a].0.total_cmp(&st.spans[*b].0));
         let at = order.iter().position(|i| *i == st.active).unwrap_or(0);
         order[if after { (at + 1).min(n - 1) } else { at.saturating_sub(1) }]
+    }
+    /// What screen readers say about a part while the arrow keys go through them.
+    fn describe(&self, u: Unit, st: &FieldState, i: usize, cx: &AccessCx) -> accesskit::Node {
+        let l = &self.locale;
+        let name = match u {
+            Unit::Year => &l.year,
+            Unit::Month => &l.month,
+            Unit::Day => &l.day,
+            Unit::Hour => &l.hour,
+            Unit::Minute => &l.minute,
+            Unit::Second => &l.second,
+            Unit::Half => &l.period,
+        };
+        let mut n = cx.node(accesskit::Role::SpinButton, name.clone());
+        let (lo, hi) = self.range(u);
+        n.set_numeric_value(self.get(u) as f64);
+        n.set_min_numeric_value(lo as f64);
+        n.set_max_numeric_value(hi as f64);
+        n.set_value(match u {
+            Unit::Month if self.named_months() => l.month(self.value.date).to_owned(),
+            _ => self.text(u, (i == st.active).then_some(st.typed.as_str())),
+        });
+        if i == st.active {
+            n.add_action(accesskit::Action::Increment);
+            n.add_action(accesskit::Action::Decrement);
+        }
+        if let Some((a, b)) = st.spans.get(i) {
+            let r = cx.bounds();
+            n.set_bounds(crate::ui::access_rect(rect(r.x + a, r.y, b - a, r.h), cx.scale_factor()));
+        }
+        n
     }
     /// Index of the part at `x`, relative to the field.
     fn part_at(&self, st: &FieldState, x: f32) -> usize {
@@ -754,6 +786,10 @@ impl<S: 'static> Widget<S> for Field<S> {
         let hover = cx.animate(&mut st.hover, hovered as u8 as f32, Spring::QUICK);
         let focused = cx.is_focused();
         cx.scene.push_opacity(if env.disabled { 0.42 } else { 1.0 });
+        if env.disabled {
+            // Nobody is going to finish it.
+            st.typed.clear();
+        }
         cx.scene.fill(r, Corners::CAPSULE, k.tertiary_fill.mix(k.secondary_fill, hover));
         if env.theme.increase_contrast {
             cx.scene.stroke(r, Corners::CAPSULE, 1.0, k.separator);
@@ -879,7 +915,7 @@ impl<S: 'static> Widget<S> for Field<S> {
             Event::Activate => self.open(st, cx),
             Event::Increment => self.step(st, cx, 1),
             Event::Decrement => self.step(st, cx, -1),
-            Event::SetValue(v) => self.set_iso(st, cx, v),
+            Event::SetValue(v) => self.set_text(st, cx, v),
             _ => {}
         }
     }
@@ -902,6 +938,14 @@ impl<S: 'static> Widget<S> for Field<S> {
             accesskit::Action::SetValue,
         ] {
             n.add_action(a);
+        }
+        let units: &[(Unit, &str)] = if self.empty { &[] } else { self.units() };
+        for (i, (u, _)) in units.iter().enumerate() {
+            let part = self.describe(*u, st, i, cx);
+            let id = cx.child(i, part);
+            if i == st.active {
+                n.set_active_descendant(id);
+            }
         }
         Some(n)
     }

@@ -1255,3 +1255,60 @@ fn the_planner_works() {
     h.settle();
     assert!(!h.is_animating());
 }
+
+#[test]
+fn a_disabled_field_forgets_what_was_half_typed() {
+    let mut h = one((Color::hex(0x3E9BFF), false), |s: &(Color, bool), _| {
+        color_panel(bind!(s.0)).el().disabled(s.1).padding(20.0)
+    });
+    h.click_label("Hex code");
+    h.type_text("34c7");
+    assert_eq!(h.get("Hex code").value.as_deref(), Some("#34C7"), "read as it is typed");
+    h.state.1 = true;
+    h.input(Input::WindowActive(true));
+    h.settle();
+    assert_eq!(h.get("Hex code").value.as_deref(), Some("#3E9BFF"));
+    h.state.1 = false;
+    h.input(Input::WindowActive(true));
+    h.click_label("Hex code");
+    assert_eq!(h.get("Hex code").value.as_deref(), Some("#3E9BFF"));
+
+    let mut h = one((day(2026, 3, 18), false), |s: &(Date, bool), _| {
+        date_picker(bind!(s.0)).label("Due").el().disabled(s.1).padding(20.0)
+    });
+    h.key(NamedKey::Tab);
+    h.key(NamedKey::ArrowRight);
+    h.key(NamedKey::ArrowRight);
+    h.type_text("19");
+    h.state.1 = true;
+    h.input(Input::WindowActive(true));
+    h.settle();
+    assert_eq!(h.state.0, day(2026, 3, 18));
+}
+
+#[test]
+fn the_parts_of_a_date_are_read_one_by_one() {
+    use accesskit_consumer::Tree;
+    let heard = |h: &Harness<Date>| {
+        let t = Tree::new(h.access_tree(), true);
+        let f = t.state().focus().unwrap();
+        (f.label().unwrap_or_default(), f.value().unwrap_or_default())
+    };
+    let is = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+    let mut h =
+        one(day(2026, 3, 18), |d, _| date_picker(own(d)).label("Due").today(day(2026, 3, 12)).el().padding(20.0));
+    h.key(NamedKey::Tab);
+    assert_eq!(heard(&h), is("Month", "March"));
+    h.key(NamedKey::ArrowUp);
+    assert_eq!(heard(&h), is("Month", "April"));
+    h.key(NamedKey::ArrowRight);
+    assert_eq!(heard(&h), is("Day", "18"));
+    h.access("Day", Action::Increment, None);
+    assert_eq!((h.state, heard(&h)), (day(2026, 4, 19), is("Day", "19")));
+    // Digits of any script, and dates as people write them.
+    h.type_text("٢٧");
+    assert_eq!(h.state, day(2026, 4, 27));
+    h.set_clipboard("Saturday, February 7, 2026");
+    h.shortcut("cmd+v");
+    assert_eq!(h.state, day(2026, 2, 7));
+}
