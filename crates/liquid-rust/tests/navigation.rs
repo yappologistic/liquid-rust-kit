@@ -741,8 +741,12 @@ fn content_comes_to_rest_above_a_bottom_bar() {
         let player = player.glass(Corners::CAPSULE).padding(12.0);
         let page = list_page("Songs", list);
         let page = if cx.is_compact() {
-            tab_view([tab(0, "Songs", icons::MUSIC), tab(1, "More", icons::MENU)], bind!(app.tab), page.bottom_bar(player))
-                .el()
+            tab_view(
+                [tab(0, "Songs", icons::MUSIC), tab(1, "More", icons::MENU)],
+                bind!(app.tab),
+                page.bottom_bar(player),
+            )
+            .el()
         } else {
             let items = [sidebar_item(0, "Songs").icon(icons::MUSIC)];
             split_view(sidebar([sidebar_section("Music", items)], bind!(app.tab)), page).bottom_bar(player)

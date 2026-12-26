@@ -6,6 +6,7 @@ pub struct State {
     name: String,
     email: String,
     password: String,
+    country: String,
     search: String,
     notes: String,
 }
@@ -14,6 +15,7 @@ impl Default for State {
         State {
             name: String::new(),
             email: "ada@lovelace".into(),
+            country: String::new(),
             password: "correct horse".into(),
             search: String::new(),
             notes: "Text can hold any script: English, Ελληνικά, 日本語, हिन्दी, العربية and emoji 👩‍🚀🌈.\n\n\
@@ -22,6 +24,23 @@ impl Default for State {
         }
     }
 }
+
+const COUNTRIES: [&str; 14] = [
+    "Argentina",
+    "Australia",
+    "Brazil",
+    "Canada",
+    "Egypt",
+    "France",
+    "Germany",
+    "Iceland",
+    "India",
+    "Japan",
+    "Kenya",
+    "New Zealand",
+    "Norway",
+    "Portugal",
+];
 
 pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
     let s = &app.text;
@@ -39,6 +58,11 @@ pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
                 .clear_button()
                 .error(error),
             secure_field(bind!(app.text.password)).placeholder("Password").label("Password").icon(icons::LOCK),
+            text_field(bind!(app.text.country))
+                .placeholder("Country")
+                .label("Country")
+                .icon(icons::GLOBE)
+                .suggestions(COUNTRIES),
             search_field(bind!(app.text.search)).placeholder("Search").label("Search"),
             button("Create account").prominent().fill_width().disabled(s.name.is_empty() || !valid),
         ))

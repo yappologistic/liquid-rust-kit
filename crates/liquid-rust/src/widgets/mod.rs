@@ -19,6 +19,7 @@ pub mod slider;
 pub mod split;
 pub mod stack;
 pub mod state;
+mod suggestions;
 pub mod table;
 pub mod text;
 pub mod text_editor;

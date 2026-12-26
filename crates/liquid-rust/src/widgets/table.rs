@@ -6,8 +6,8 @@ use std::rc::Rc;
 use super::list::{KeySelection, ListSelection, PerRow, RowSpec, Wide};
 use crate::{
     AccessCx, Align, Animated, Binding, BuildCx, Color, Constraints, Cursor, Cx, El, Env, Event, EventCx, Glass,
-    GlassStyle, Insets, LayoutCx, LazyList, ListHandle, Menu, NamedKey, OnChange, PaintCx, Point, PointerButton, PressState,
-    Rect, Size, Spring, TextOptions, TextStyle, View, Widget, pt, rect, size,
+    GlassStyle, Insets, LayoutCx, LazyList, ListHandle, Menu, NamedKey, OnChange, PaintCx, Point, PointerButton,
+    PressState, Rect, Size, Spring, TextOptions, TextStyle, View, Widget, pt, rect, size,
 };
 
 const HEADER: f32 = 30.0;
