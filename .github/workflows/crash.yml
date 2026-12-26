@@ -38,3 +38,53 @@ jobs:
             dumps/*.dmp
           if-no-files-found: ignore
           retention-days: 3
+
+  # Temporary as well: how reliable the test on the desktop is.
+  repeat:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -yq mesa-vulkan-drivers libxkbcommon-x11-0 fonts-noto-color-emoji xvfb xfwm4 labwc imagemagick
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - shell: bash
+        run: |
+          export LIQUID_DESKTOP_TEST=1 RUST_BACKTRACE=1
+          test="cargo test --locked -q -p liquid-rust --test desktop"
+          $test --no-run
+          mkdir -p failures
+          for i in $(seq 15); do
+            rm -f out/desktop*
+            echo "######## run $i"
+            if [ "$RUNNER_OS" = Linux ]; then
+              xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session bash -c "xfwm4 2>/dev/null & $test" > log 2>&1 || true
+            else
+              $test > log 2>&1 || true
+            fi
+            grep -A1 "^FAILED\|steps failed\|panicked\|by .*, scaled" log || cat log
+            for f in out/desktop-failed*; do [ -e "$f" ] && mv "$f" "failures/$i-$(basename "$f")"; done
+          done
+      - if: always() && runner.os == 'Linux'
+        run: |
+          export LIQUID_DESKTOP_TEST=1 WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1
+          echo 'cargo test --locked -q -p liquid-rust --test wayland; echo $? > status; labwc --exit' > operate
+          for i in $(seq 8); do
+            export XDG_RUNTIME_DIR=$(mktemp -d)
+            labwc -s "bash operate" 2>&1 | grep -v "EGL\|MESA\|^$" | tail -4
+            echo "######## $i ended with $(cat status)"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: failures-${{ matrix.os }}
+          path: failures/*.png
+          if-no-files-found: ignore
+          retention-days: 3
