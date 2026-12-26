@@ -305,6 +305,18 @@ fn controls_and_buttons_share_one_shade_of_the_accent() {
 }
 
 #[test]
+fn the_knob_of_a_switch_stands_out_from_its_track_with_every_accent() {
+    for accent in [Color::BLACK, Color::WHITE, Color::hex(0xFFCC00)] {
+        let mut h = harness(|_, _| column((toggle("Switch", true).hide_label(),)).el()).dark();
+        h.settings(Settings { accent: Some(accent), reduce_motion: true, ..Default::default() });
+        let p = h.render();
+        let r = h.get("Switch").rect;
+        let [track, knob] = [8.0, r.w - 14.0].map(|x| color(&p, pt(r.x + x, r.center().y)));
+        assert!(track.contrast(knob) > 1.4, "{track:?}, {knob:?}, accent: {accent:?}");
+    }
+}
+
+#[test]
 fn words_can_be_read_while_light_turns_into_dark() {
     let mut h = Harness::with_size((), 800.0, 600.0, |_, _| {
         let words = (0..48).map(|i| text(format!("Word {i}")).height(40.0).center());

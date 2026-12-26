@@ -289,9 +289,11 @@ impl<S: 'static> Widget<S> for Toggle<S> {
             cx.scene.stroke(track, Corners::CAPSULE, 1.0, k.secondary_label);
         }
         cx.scene.pop_opacity();
+        // A white knob would vanish on a white track, which a black accent has in dark mode.
+        let pale = env.tint.contrast(Color::WHITE) < 1.3;
         Knob {
             rect: rect(track.x + INSET + path * pos, track.y + INSET, knob.w, knob.h),
-            color: Color::WHITE,
+            color: if pale { Color::WHITE.mix(k.surface, on) } else { Color::WHITE },
             lift,
             grow: size(knob.h * 0.62, knob.h * 0.58),
             speed: st.slide.speed(path),
