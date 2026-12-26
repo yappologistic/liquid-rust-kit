@@ -18,7 +18,6 @@ jobs:
         # Minutes on macOS cost most.
         include:
           - { os: windows-latest, runs: 8, minutes: 20 }
-          - { os: macos-latest, runs: 6, minutes: 15 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.minutes }}
     steps:
