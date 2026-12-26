@@ -38,6 +38,11 @@ fn main() -> Result<(), AppError> {
 
 On macOS the real window buttons stay where they are, and all of this leaves room for them.
 
+The bar behaves as others do on the same system. A double click maximises the window, or does
+what the user has chosen in the settings of macOS. A right click opens the menu of the window
+on Windows and Linux. On macOS, Command with W, M and Control-F close, minimise and fill the
+screen in every app; a shortcut of your own with the same keys goes first.
+
 ## Building
 
 Rust is all you need, on every system. To build for Linux on a server without a desktop,
