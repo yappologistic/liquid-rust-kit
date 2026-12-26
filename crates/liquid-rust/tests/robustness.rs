@@ -305,3 +305,32 @@ fn animated_layout_runs_once_per_frame() {
     h.settle();
     assert_eq!(h.get("end").rect.y, 108.0);
 }
+
+#[test]
+fn content_that_fits_again_comes_back() {
+    let long = |_: &i32, _: &ViewCx| scroll(column(page(20))).el();
+    let wheel = |h: &mut Harness<i32>, dy: f32, precise: bool, phase: WheelPhase| {
+        h.input(Input::Wheel { delta: pt(0.0, dy), precise, phase });
+        h.run(0.02);
+    };
+    // In the middle of a gesture, whose end the area then no longer cares about.
+    let mut h = Harness::with_size(0, 300.0, 200.0, long);
+    h.move_to(pt(100.0, 100.0));
+    wheel(&mut h, 0.0, true, WheelPhase::Began);
+    wheel(&mut h, -150.0, true, WheelPhase::Moved);
+    assert!(h.get("row 0").rect.y < -100.0);
+    h.resize(300.0, 900.0);
+    wheel(&mut h, 0.0, true, WheelPhase::Ended);
+    h.settle();
+    assert_eq!(h.get("row 0").rect.y, 0.0);
+    // While it glides to a place that is no longer there.
+    for (height, last) in [(700.0, 670.0), (500.0, 470.0)] {
+        let mut h = Harness::with_size(0, 300.0, 200.0, long);
+        h.move_to(pt(100.0, 100.0));
+        wheel(&mut h, -5000.0, false, WheelPhase::Moved);
+        h.run(0.05);
+        h.resize(300.0, height);
+        h.settle();
+        assert_eq!(h.get("row 19").rect.y, last, "in a window {height} tall");
+    }
+}

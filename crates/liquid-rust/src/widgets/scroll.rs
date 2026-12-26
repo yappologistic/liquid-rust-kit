@@ -299,7 +299,20 @@ impl ScrollState {
     pub fn set_sizes(&mut self, viewport: Size, content: Size) {
         let changed = self.viewport != viewport || self.content != content;
         (self.viewport, self.content) = (viewport, content);
-        if changed && !self.is_moving() {
+        if changed {
+            self.fit();
+        }
+    }
+    fn fit(&mut self) {
+        if self.max_offset() == Point::ZERO {
+            // There is nothing left to scroll, so whatever was going on is over.
+            (self.glide, self.flinging, self.held) = (None, false, false);
+        }
+        let to = self.glide.as_ref().and_then(Animated::target);
+        if let Some(to) = to.filter(|to| self.clamp(*to) != *to) {
+            self.scroll_to(to, false);
+        }
+        if !self.is_moving() {
             self.offset = self.clamp(self.offset);
         }
     }
@@ -587,10 +600,9 @@ impl<S: 'static> Widget<S> for ScrollBox {
         own
     }
     fn paint(&mut self, st: &mut ScrollState, cx: &mut PaintCx<S>) {
+        st.fit();
         if st.tick(cx.now()) {
             cx.request_frame();
-        } else if !st.is_moving() {
-            st.offset = st.clamp(st.offset);
         }
         if let Some(o) = &self.offset {
             o.set(st.offset);
