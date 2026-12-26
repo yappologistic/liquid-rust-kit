@@ -13,13 +13,16 @@ use crate::{Animated, Color, Edge, Env, Point, Rect, Scene, Settings, Size, Text
 /// What a view function can know about its surroundings.
 pub struct ViewCx {
     pub theme: Rc<Theme>,
+    /// What the app has chosen, for showing it in the app's own preferences. See
+    /// [`Cx::apply_settings`](crate::Cx::apply_settings).
+    pub settings: Settings,
     /// Size of the window in logical pixels.
     pub size: Size,
     pub maximized: bool,
     pub active: bool,
 }
 impl ViewCx {
-    /// Too narrow for a sidebar next to the content.
+    /// Narrower than 640 pixels, too narrow for a sidebar next to the content.
     pub fn is_compact(&self) -> bool {
         self.size.w < 640.0
     }
@@ -182,6 +185,7 @@ impl<S: 'static> Ui<S> {
         self.core.rebuild = false;
         self.core.relayout = true;
         self.core.framed = false;
+        self.core.tabs = 0.0;
         self.rebuilt = true;
         let theme = self.core.settings.theme(&self.core.system);
         if *self.theme != theme {
@@ -196,6 +200,7 @@ impl<S: 'static> Ui<S> {
         self.shortcuts.clear();
         let cx = ViewCx {
             theme: self.theme.clone(),
+            settings: self.core.settings.clone(),
             size: self.core.window,
             maximized: self.core.maximized,
             active: self.core.window_active,
@@ -305,14 +310,18 @@ impl<S: 'static> Ui<S> {
             _ => self.rect_of(owner).unwrap_or(rect(win.w / 2.0, win.h / 2.0, 0.0, 0.0)),
         };
         let o = &mut self.overlays[i];
-        let max = overlay::available(o.spec.placement, anchor, win);
+        let placement = match o.spec.placement {
+            Placement::Edge(Edge::Bottom, d) if o.spec.above_tabs => Placement::Edge(Edge::Bottom, d + self.core.tabs),
+            p => p,
+        };
+        let max = overlay::available(placement, anchor, win);
         let min = match o.spec.placement {
             Placement::Fill => win,
             _ if o.spec.match_width => Size::new(anchor.w.min(max.w), 0.0),
             _ => Size::ZERO,
         };
         let s = o.spec.content.do_layout(Constraints::new(min, max), app, &mut self.core, &mut self.shared);
-        let (r, pivot) = overlay::place(o.spec.placement, anchor, s, win);
+        let (r, pivot) = overlay::place(placement, anchor, s, win);
         o.pivot = o.spec.grow_from.unwrap_or(pivot);
         o.spec.content.node.pos = r.origin();
         o.spec.content.position(Point::ZERO);
@@ -324,6 +333,7 @@ impl<S: 'static> Ui<S> {
         if !self.shared.overlays.is_empty() {
             self.core.relayout = true;
         }
+        let before = self.core.focus;
         if let Some(k) = self.core.focus_key.take() {
             let mut found = None;
             for el in self.trees() {
@@ -344,6 +354,8 @@ impl<S: 'static> Ui<S> {
                 if !inside {
                     o.restore_focus = o.restore_focus.or(prev);
                     self.core.set_focus(order.first().copied(), self.core.focus_visible);
+                } else if before != prev {
+                    o.restore_focus = o.restore_focus.or(before);
                 }
             }
         }

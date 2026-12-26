@@ -97,6 +97,8 @@ pub(crate) struct Core {
     pub clipboard: Clipboard,
     pub proxy: Box<dyn Any>,
     pub settings: Settings,
+    /// Height of a tab bar at the bottom of the window.
+    pub tabs: f32,
     pub system: SystemSettings,
 }
 impl Core {
@@ -118,6 +120,7 @@ impl Core {
             focus_visible: false,
             focus_changes: Vec::new(),
             focus_key: None,
+            tabs: 0.0,
             frame: true,
             relayout: true,
             rebuild: true,

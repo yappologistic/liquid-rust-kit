@@ -109,7 +109,8 @@ impl<S: 'static> Widget<S> for Line {
     fn layout(&mut self, _: &mut (), cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         let n = cx.child_count();
         let (min, max) = (self.s(c.min), self.s(c.max));
-        let gaps = self.gap * n.saturating_sub(1) as f32;
+        let present = (0..n).filter(|i| !cx.child_absent(*i)).count();
+        let gaps = self.gap * present.saturating_sub(1) as f32;
         let tight_cross = min.h == max.h;
         let stretch = |cx: &LayoutCx<S>, i: usize| cx.child_align(i).unwrap_or(self.align) == Align::Stretch;
         let cross_min = |cx: &LayoutCx<S>, i: usize| if tight_cross && stretch(cx, i) { max.h } else { 0.0 };
@@ -188,7 +189,7 @@ impl<S: 'static> Widget<S> for Line {
             Justify::Start => (0.0, 0.0),
             Justify::Center => (free / 2.0, 0.0),
             Justify::End => (free, 0.0),
-            Justify::SpaceBetween if n > 1 => (0.0, free / (n - 1) as f32),
+            Justify::SpaceBetween if present > 1 => (0.0, free / (present - 1) as f32),
             Justify::SpaceBetween => (0.0, 0.0),
         };
         let mut baseline = None;
@@ -205,7 +206,9 @@ impl<S: 'static> Widget<S> for Line {
             if baseline.is_none() {
                 baseline = cx.child_baseline(i).map(|b| b + p.y);
             }
-            at += s.w + self.gap + extra;
+            if !cx.child_absent(i) {
+                at += s.w + self.gap + extra;
+            }
         }
         cx.set_baseline(baseline);
         c.clamp(self.s(size(main, cross)))
@@ -244,6 +247,9 @@ impl<S: 'static> Widget<S> for Flow {
         let (mut x, mut y, mut line_h, mut w) = (0f32, 0f32, 0f32, 0f32);
         for i in 0..cx.child_count() {
             let s = cx.layout_child(i, Constraints::up_to(size(c.max.w, f32::INFINITY)));
+            if cx.child_absent(i) {
+                continue;
+            }
             if x > 0.0 && x + s.w > c.max.w + 0.01 {
                 y += line_h + self.gap;
                 (x, line_h) = (0.0, 0.0);
@@ -274,25 +280,25 @@ struct Grid {
 impl<S: 'static> Widget<S> for Grid {
     type State = ();
     fn layout(&mut self, _: &mut (), cx: &mut LayoutCx<S>, c: Constraints) -> Size {
-        let n = cx.child_count();
+        let cells: Vec<usize> = (0..cx.child_count()).filter(|i| !cx.child_absent(*i)).collect();
+        let n = cells.len();
         let g = self.gap;
         let w = if c.max.w.is_finite() { c.max.w } else { (self.min_width.max(80.0) + g) * n as f32 - g };
         let fit = ((w + g) / (self.min_width + g).max(1.0)).floor().max(1.0) as usize;
         let cols = self.columns.unwrap_or(fit);
         let cell = ((w - g * (cols - 1) as f32) / cols as f32).max(0.0);
         let mut y = 0.0;
-        for start in (0..n).step_by(cols) {
-            let line = start..(start + cols).min(n);
+        for line in cells.chunks(cols) {
             let mut h = 0f32;
-            for i in line.clone() {
+            for &i in line {
                 h = h.max(cx.layout_child(i, Constraints::new(size(cell, 0.0), size(cell, f32::INFINITY))).h);
             }
-            for i in line {
+            for (column, &i) in line.iter().enumerate() {
                 // Cells in a line have equal height, so that cards line up.
                 if cx.child_size(i).h != h {
                     cx.layout_child(i, Constraints::tight(size(cell, h)));
                 }
-                cx.place_child(i, pt((i - start) as f32 * (cell + g), y));
+                cx.place_child(i, pt(column as f32 * (cell + g), y));
             }
             y += h + g;
         }

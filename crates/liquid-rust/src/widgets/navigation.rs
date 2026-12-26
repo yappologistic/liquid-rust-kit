@@ -8,10 +8,11 @@ use std::rc::Rc;
 use crate::view::wrap;
 use crate::widgets::modifiers::{EnvMod, Padding};
 use crate::{
-    AccessCx, Action, Align, Animated, Binding, BuildCx, Button, Children, Color, Constraints, Corners, Cx, El, Env,
-    Event, EventCx, Glass, GlassShape, GlassStyle, Icon, Id, Insets, LayoutCx, NamedKey, OnChange, PaintCx, Point,
-    PointerButton, PressState, Rect, Shortcut, Size, Spring, TextOptions, TextStyle, View, Widget, WindowControlsStyle,
-    column, icon_button, icons, key_of, pt, rect, row, scroll, size, window_controls, window_drag_area,
+    AccessCx, Action, Align, Animated, BadgeContent, Binding, BuildCx, Button, Children, Color, Constraints, Corners,
+    Cx, El, Env, Event, EventCx, Glass, GlassShape, GlassStyle, Icon, Id, Insets, LayoutCx, LazyList, NamedKey,
+    OnChange, PaintCx, Point, PointerButton, PressState, Rect, Shortcut, Size, Spring, TextOptions, TextStyle, View,
+    Widget, WindowControlsStyle, column, icon_button, icons, key_of, pt, rect, row, scroll, size, window_controls,
+    window_drag_area,
 };
 
 /// Keeps `child` clear of the floating bars around it, such as a [`tab_view`]'s. Pages
@@ -337,11 +338,12 @@ impl<S: 'static> Widget<S> for Bar {
 
 // ---- pages -------------------------------------------------------------------
 
-/// A page with a toolbar. Create one with [`scroll_page`] or [`fixed_page`].
+/// A page with a toolbar. Create one with [`scroll_page`], [`list_page`] or
+/// [`fixed_page`].
 pub struct PageView<S: 'static> {
     toolbar: Toolbar<S>,
-    content: El<S>,
-    scrolls: bool,
+    body: Body<S>,
+    pinned: Option<El<S>>,
     margin: f32,
 }
 
@@ -353,68 +355,160 @@ pub struct PageView<S: 'static> {
 /// scroll_page(toolbar("Inbox").trailing(..), messages(app))
 /// ```
 pub fn scroll_page<S: 'static>(toolbar: impl Into<Toolbar<S>>, content: impl View<S>) -> PageView<S> {
-    PageView { toolbar: toolbar.into(), content: content.el(), scrolls: true, margin: 20.0 }
+    PageView { toolbar: toolbar.into(), body: Body::Scroll(content.el()), pinned: None, margin: 20.0 }
+}
+/// Like [`scroll_page`], for a [`lazy_list`](crate::lazy_list()), which scrolls by itself.
+/// Its rows pass beneath the toolbar, and beneath the tab bar of a [`tab_view`].
+///
+/// ```ignore
+/// list_page("Inbox", lazy_list(app.mail.len(), |app: &App, i| mail_row(&app.mail[i])))
+///     .pinned(search_field(bind!(app.query)))
+/// ```
+pub fn list_page<S: 'static>(toolbar: impl Into<Toolbar<S>>, list: LazyList<S>) -> PageView<S> {
+    PageView { toolbar: toolbar.into(), body: Body::List(Box::new(list)), pinned: None, margin: 0.0 }
 }
 /// A page whose content takes up exactly the space below the [`toolbar`], for content
 /// that scrolls by itself or not at all.
 pub fn fixed_page<S: 'static>(toolbar: impl Into<Toolbar<S>>, content: impl View<S>) -> PageView<S> {
-    PageView { scrolls: false, margin: 0.0, ..scroll_page(toolbar, content) }
+    PageView { toolbar: toolbar.into(), body: Body::Fixed(content.el()), pinned: None, margin: 0.0 }
 }
 impl<S: 'static> PageView<S> {
-    /// Space at both sides of the content. The default is 20, or 0 for a [`fixed_page`].
+    /// Space at both sides of the content. The default is 20, or 0 for a [`fixed_page`]
+    /// or [`list_page`].
     pub fn margin(mut self, m: f32) -> Self {
         self.margin = m;
+        self
+    }
+    /// A single line of controls beneath the title that stays in view while the content
+    /// scrolls, such as a search field or a segmented control.
+    pub fn pinned(mut self, v: impl View<S>) -> Self {
+        self.pinned = Some(v.el());
         self
     }
 }
 impl<S: 'static> View<S> for PageView<S> {
     fn el(self) -> El<S> {
         let window_bar = self.toolbar.window_bar;
-        El::new(PageBox { page: Some(self), window_bar })
+        El::new(PageBox { page: Some(self), window_bar, top: 0.0, collapses: false, pinned: false })
     }
+}
+
+enum Body<S: 'static> {
+    Scroll(El<S>),
+    Fixed(El<S>),
+    List(Box<LazyList<S>>),
+}
+
+/// Height of the line of pinned controls.
+const PINNED: f32 = 48.0;
+
+/// What a page and its parts tell each other.
+#[derive(Clone, Default)]
+struct PageState {
+    offset: Offset,
+    /// Height of the large title.
+    title: Rc<Cell<f32>>,
 }
 
 struct PageBox<S: 'static> {
     page: Option<PageView<S>>,
     window_bar: bool,
+    /// Bottom of the toolbar, and whether the title above pinned controls scrolls away.
+    top: f32,
+    collapses: bool,
+    pinned: bool,
+}
+impl<S: 'static> PageBox<S> {
+    /// Where the pinned controls are now.
+    fn pinned_at(&self, st: &PageState) -> f32 {
+        let title = if self.collapses { st.title.get() } else { 0.0 };
+        self.top + if title > 0.0 { (title - st.offset.get().y).max(0.0) } else { 0.0 }
+    }
 }
 impl<S: 'static> Widget<S> for PageBox<S> {
-    type State = Offset;
-    fn build(&mut self, offset: &mut Offset, cx: &mut BuildCx<S>) {
-        let Some(PageView { mut toolbar, content, scrolls, margin }) = self.page.take() else { return };
+    type State = PageState;
+    fn build(&mut self, st: &mut PageState, cx: &mut BuildCx<S>) {
+        let Some(PageView { mut toolbar, body, pinned, margin }) = self.page.take() else { return };
         let area = cx.env().safe_area;
         // Beneath another bar this is not the top of the window.
         toolbar.window_bar &= area.top == 0.0;
         self.window_bar = toolbar.window_bar;
+        self.pinned = pinned.is_some();
         let top = area.top + toolbar.height;
+        self.top = top;
         let left = area.left + margin;
-        let content = without_safe_area(content);
-        let body = if scrolls {
-            let mut parts = Vec::new();
-            if toolbar.large_title {
-                toolbar.offset = Some(offset.clone());
-                parts.push(El::new(LargeTitle { title: toolbar.title.clone(), offset: offset.clone() }));
+        let extra = if self.pinned { PINNED } else { 0.0 };
+        self.collapses = toolbar.large_title && !matches!(body, Body::Fixed(_));
+        let title = LargeTitle { title: toolbar.title.clone(), state: st.clone(), painted: true };
+        if self.collapses {
+            toolbar.offset = Some(st.offset.clone());
+        }
+        let below = if area.bottom > 0.0 { area.bottom + 16.0 } else { 0.0 };
+        let fades = (top + extra + 12.0, below);
+        let mut hidden = None;
+        let body = match body {
+            Body::Scroll(content) => {
+                let mut parts = Vec::new();
+                if self.collapses {
+                    parts.push(El::new(title));
+                }
+                if self.pinned {
+                    parts.push(View::<S>::height((), extra));
+                }
+                parts.push(without_safe_area(content));
+                scroll(column(parts).gap(0.0).items(Align::Stretch))
+                    .content_inset((top, margin, area.bottom + 20.0, left))
+                    .edge_fade(fades.0, fades.1)
+                    .offset_into(st.offset.clone())
+                    .el()
             }
-            parts.push(content);
-            let bottom = if area.bottom > 0.0 { area.bottom + 16.0 } else { 0.0 };
-            scroll(column(parts).gap(0.0).items(Align::Stretch))
-                .content_inset((top, margin, area.bottom + 20.0, left))
-                .edge_fade(top + 12.0, bottom)
-                .offset_into(offset.clone())
-                .el()
-        } else {
-            wrap(content, Padding(Insets::new(top, margin, area.bottom, left)))
+            Body::Fixed(content) => {
+                let inset = Insets::new(top + extra, margin, area.bottom, left);
+                wrap(without_safe_area(content), Padding(inset))
+            }
+            Body::List(list) => {
+                let given = list.inset;
+                let mut list = list.edge_fade(fades.0, fades.1).content_inset(Insets {
+                    top: top + given.top,
+                    right: margin + given.right,
+                    bottom: area.bottom + 12.0 + given.bottom,
+                    left: left + given.left,
+                });
+                if self.collapses {
+                    // The list draws the title, and this speaks for it.
+                    hidden = Some(El::new(LargeTitle { painted: false, ..title.clone() }));
+                }
+                let title = self.collapses.then_some(title);
+                list.lead = Some(Lead { title, state: st.clone(), base: list.inset.top, extra, x: left + 14.0 });
+                without_safe_area(list.el())
+            }
         };
         cx.children.extend([body, toolbar.el()]);
+        // One line, whatever the view would like.
+        cx.children.extend(
+            pinned.map(|v| wrap(v, Padding(Insets::new(0.0, margin.max(14.0), 0.0, area.left + margin.max(14.0))))),
+        );
+        cx.children.extend(hidden);
     }
     fn first_read(&self) -> usize {
         1
     }
-    fn layout(&mut self, _: &mut Offset, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
+    fn layout(&mut self, st: &mut PageState, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         let own = c.biggest_or(size(480.0, 480.0));
         let area = cx.env().safe_area;
+        let hidden = 2 + self.pinned as usize;
+        if cx.child_count() > hidden {
+            let w = own.w - area.horizontal() - 40.0;
+            cx.layout_child(hidden, Constraints::up_to(size(w.max(1.0), f32::INFINITY)));
+            cx.place_child(hidden, pt(area.left + 20.0, self.top));
+        }
         // Content passes beneath bars at every side but the one with the scroll indicator.
         cx.layout_child(0, Constraints::tight(size((own.w - area.right).max(0.0), own.h)));
+        if self.pinned {
+            let s = cx.layout_child(2, Constraints::tight(size((own.w - area.right).max(0.0), PINNED - 12.0)));
+            debug_assert!(s.h <= PINNED);
+            cx.place_child(2, pt(0.0, self.pinned_at(st)));
+        }
         // The window's buttons belong in its corner, above any inspector.
         let right = if self.window_bar && !cfg!(target_os = "macos") { 0.0 } else { area.right };
         let w = (own.w - area.left - right).max(0.0);
@@ -422,33 +516,89 @@ impl<S: 'static> Widget<S> for PageBox<S> {
         cx.place_child(1, pt(area.left, area.top));
         own
     }
+    fn paint(&mut self, st: &mut PageState, cx: &mut PaintCx<S>) {
+        cx.paint_child(0);
+        if self.pinned {
+            // The content has just told how far it is scrolled.
+            let y = self.pinned_at(st);
+            let title = if self.collapses { st.title.get() } else { 0.0 };
+            let beneath = ((st.offset.get().y - title) / 16.0).clamp(0.0, 1.0);
+            if beneath > 0.0 {
+                // Controls are hard to read with text right behind them.
+                let r = cx.bounds();
+                let cover = rect(r.x, r.y, r.w, y + PINNED + 28.0);
+                let tint = cx.theme().colors.background.alpha(0.96 * beneath);
+                cx.scene.edge_blur(cover, crate::Edge::Top, 10.0 * beneath, tint);
+            }
+            cx.place_child(2, pt(0.0, y));
+            cx.paint_child(2);
+        }
+        cx.paint_child(1);
+    }
 }
 
+/// The part of a [`list_page`] that scrolls above the rows.
+pub(crate) struct Lead {
+    title: Option<LargeTitle>,
+    state: PageState,
+    /// Bottom of the toolbar.
+    base: f32,
+    /// Height of what is pinned below the title.
+    extra: f32,
+    x: f32,
+}
+impl Lead {
+    /// Space above the rows.
+    pub fn top(&self) -> f32 {
+        self.base + self.title.as_ref().map_or(0.0, |_| self.state.title.get()) + self.extra
+    }
+    /// Where the scroll indicator starts.
+    pub fn base(&self) -> f32 {
+        self.base
+    }
+    pub fn paint<S: 'static>(&self, cx: &mut PaintCx<S>, scrolled: f64) {
+        self.state.offset.set(pt(0.0, scrolled as f32));
+        let (r, h) = (cx.bounds(), self.state.title.get());
+        let y = self.base - scrolled as f32;
+        if let Some(t) = self.title.as_ref().filter(|_| y + h > 0.0) {
+            t.draw(cx, rect(r.x + self.x, r.y + y, (r.w - self.x - 20.0).max(1.0), h));
+        }
+    }
+}
+
+#[derive(Clone)]
 struct LargeTitle {
     title: String,
-    offset: Offset,
+    state: PageState,
+    painted: bool,
 }
 impl LargeTitle {
     fn text(&self, sys: &Rc<RefCell<crate::TextSystem>>, env: &Env, w: f32) -> std::sync::Arc<crate::TextLayout> {
         let opts = TextOptions { max_width: Some(w), max_lines: Some(2), ..Default::default() };
         sys.borrow_mut().layout(&self.title, &env.theme.type_.large_title, opts)
     }
+    fn draw<S: 'static>(&self, cx: &mut PaintCx<S>, r: Rect) {
+        let l = self.text(&cx.text_system(), cx.env(), r.w);
+        // Pulling the page down stretches the title a little.
+        let pull = 1.0 + (-self.state.offset.get().y / 900.0).clamp(0.0, 0.12);
+        cx.scene.push_transform(pull, pt(r.x, r.bottom()), Point::ZERO);
+        let color = cx.env().label();
+        cx.scene.text(&l, r.origin(), color);
+        cx.scene.pop_transform();
+    }
 }
 impl<S: 'static> Widget<S> for LargeTitle {
     type State = ();
     fn layout(&mut self, _: &mut (), cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         let h = self.text(&cx.text_system(), cx.env(), c.max.w).size().h;
-        c.clamp(size(c.max.w, h.ceil() + 12.0))
+        let s = c.clamp(size(c.max.w, h.ceil() + 12.0));
+        self.state.title.set(s.h);
+        s
     }
     fn paint(&mut self, _: &mut (), cx: &mut PaintCx<S>) {
-        let r = cx.bounds();
-        let l = self.text(&cx.text_system(), cx.env(), r.w);
-        // Pulling the page down stretches the title a little.
-        let pull = 1.0 + (-self.offset.get().y / 900.0).clamp(0.0, 0.12);
-        cx.scene.push_transform(pull, pt(r.x, r.bottom()), Point::ZERO);
-        let color = cx.env().label();
-        cx.scene.text(&l, r.origin(), color);
-        cx.scene.pop_transform();
+        if self.painted {
+            self.draw(cx, cx.bounds());
+        }
     }
     fn access(&self, _: &(), cx: &AccessCx) -> Option<accesskit::Node> {
         Some(cx.node(accesskit::Role::Heading, self.title.clone()))
@@ -854,10 +1004,10 @@ pub fn tab<T>(value: T, label: impl Into<String>, icon: Icon) -> Tab<T> {
     Tab { value, face: TabFace { label: label.into(), icon, badge: None } }
 }
 impl<T> Tab<T> {
-    /// A short text in a red capsule, such as a number of new messages. An empty text
-    /// shows a dot.
-    pub fn badge(mut self, b: impl ToString) -> Self {
-        self.face.badge = Some(b.to_string());
+    /// A short text in a red capsule, such as a number of new messages. Zero and `None`
+    /// show nothing, and an empty text shows a dot.
+    pub fn badge(mut self, b: impl Into<BadgeContent>) -> Self {
+        self.face.badge = b.into().short();
         self
     }
 }
@@ -1158,7 +1308,11 @@ fn paint_tab<S: 'static>(cx: &mut PaintCx<S>, t: &TabFace, r: Rect, font: &TextS
     }
     if let Some(b) = &t.badge {
         let red = cx.theme().colors.red;
-        let at = pt(icon_box.right() + 1.0, icon_box.y + 2.0);
+        // Next to the icon, or after the label where that is beside the icon.
+        let at = match &label {
+            Some(_) if !compact => pt(text_at.x + text.w + 5.0, c.y - 8.0),
+            _ => pt(icon_box.right() + 1.0, icon_box.y + 2.0),
+        };
         if b.is_empty() {
             cx.scene.fill(Rect::from_center_size(at, Size::square(8.0)), Corners::CAPSULE, red);
             return;
@@ -1336,6 +1490,9 @@ impl<S: 'static> Widget<S> for TabPages {
                 e.safe_area.top += TAB_HEIGHT.1 + TAB_MARGIN;
             }
         }));
+        if compact {
+            cx.core.tabs = cx.env().safe_area.bottom + TAB_HEIGHT.0 + TAB_MARGIN;
+        }
         let mut page = El::with_children(env, vec![cx.children.remove(0)]);
         page.key = Some(self.key);
         cx.children.insert(0, page);

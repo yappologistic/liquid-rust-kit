@@ -426,7 +426,8 @@ impl<S: 'static> Widget<S> for Section {
         }
         self.card = rect(0.0, y, w, 0.0);
         self.lines.clear();
-        for i in 2..cx.child_count() {
+        let rows: Vec<usize> = (2..cx.child_count()).filter(|i| !cx.child_absent(*i)).collect();
+        for &i in &rows {
             let full = Constraints::new(size(w, 0.0), size(w, f32::INFINITY));
             let mut h = cx.layout_child(i, full).h;
             let inset = cx.child_text_inset(i);
@@ -439,7 +440,7 @@ impl<S: 'static> Widget<S> for Section {
                 cx.place_child(i, pt(SIDE, y + 10.0));
             }
             y += h;
-            if i + 1 < cx.child_count() && h > 0.0 {
+            if Some(&i) != rows.last() && h > 0.0 {
                 self.lines.push((inset.unwrap_or(SIDE), y));
             }
         }

@@ -6,6 +6,7 @@ use std::hash::Hash;
 use std::ops::Range;
 use std::rc::Rc;
 
+use super::navigation::Lead;
 use crate::{
     AccessCx, Action, Animated, Color, Constraints, Corners, Cx, El, Env, Event, EventCx, Icon, Id, Insets, KeyEvent,
     LayoutCx, NamedKey, OnChange, PaintCx, Point, PointerButton, PointerEvent, Rect, ScrollState, Size, Spring,
@@ -57,6 +58,8 @@ pub struct LazyList<S: 'static> {
     on_end: Option<Action<S>>,
     swipe: Option<PerRow<S, Vec<SwipeAction<S>>>>,
     handle: Option<ListHandle>,
+    /// What a page shows above the rows.
+    pub(crate) lead: Option<Lead>,
 }
 pub(crate) type Prepare<S> = Box<dyn Fn(&S) -> (usize, Selection)>;
 /// Computes something for the row at an index.
@@ -157,6 +160,7 @@ impl<S: 'static> LazyList<S> {
             on_end: None,
             swipe: None,
             handle: None,
+            lead: None,
         }
     }
     /// Identifies rows by something that stays the same when the data changes, such as
@@ -472,6 +476,10 @@ impl ListState {
 }
 
 impl<S: 'static> ListBox<S> {
+    /// The scroll indicators also go along a title that scrolls.
+    fn bar_inset(&self) -> Insets {
+        Insets { top: self.list.lead.as_ref().map_or(self.list.inset.top, Lead::base), ..self.list.inset }
+    }
     fn interactive(&self) -> bool {
         self.list.picker.is_some() || self.list.on_activate.is_some()
     }
@@ -1188,6 +1196,9 @@ impl<S: 'static> Widget<S> for ListBox<S> {
 
     fn layout(&mut self, st: &mut ListState, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         st.scroll.tick(cx.now());
+        if let Some(l) = &self.list.lead {
+            self.list.inset.top = l.top();
+        }
         let old_count = st.heights.len();
         let old_start = st.start;
         let old = (!self.ready).then(|| self.refresh(st, cx.app()));
@@ -1348,6 +1359,9 @@ impl<S: 'static> Widget<S> for ListBox<S> {
 
         let header = if cx.env().on_glass { self.list.header.min(r.h) } else { 0.0 };
         cx.scene.push_clip(rect(r.x, r.y + header, r.w, r.h - header), 0.0);
+        if let Some(l) = &self.list.lead {
+            l.paint(cx, at);
+        }
         let mut on_top = None;
         let (mut first, mut last) = (None, 0);
         for k in 0..st.rows.len() {
@@ -1404,7 +1418,7 @@ impl<S: 'static> Widget<S> for ListBox<S> {
         }
         st.scroll.paint_fades(cx, r, self.list.fades);
         if self.list.indicators {
-            st.scroll.paint_bars(cx, r, inset);
+            st.scroll.paint_bars(cx, r, self.bar_inset());
         }
         if self.interactive() && st.cursor.is_none() && cx.is_focus_visible() {
             cx.scene.stroke(r.expand(-1.0), RADIUS, 2.0, cx.env().tint.fade(0.65));
@@ -1436,7 +1450,7 @@ impl<S: 'static> Widget<S> for ListBox<S> {
                 }
             }
             _ if cx.is_disabled() => {}
-            _ if self.list.indicators && st.scroll.bar_event(cx, e, r, inset) => {
+            _ if self.list.indicators && st.scroll.bar_event(cx, e, r, self.bar_inset()) => {
                 st.goal = None;
             }
             Event::PointerDown(p) if p.button == PointerButton::Primary => self.pointer_down(st, cx, p),
@@ -1512,6 +1526,7 @@ struct Shell<S: 'static> {
 impl<S: 'static> Widget<S> for Shell<S> {
     type State = ();
     fn env(&self, env: &mut Env) {
+        env.row = true;
         if self.focused && self.selected == Some(true) {
             env.foreground = Some(env.tint.on_color());
         }

@@ -7,9 +7,9 @@ use crate::view::wrap;
 use crate::widgets::modifiers::EnvMod;
 use crate::widgets::navigation::{BAR_HEIGHT, EDGE, Swipe, SwipeStep};
 use crate::{
-    AccessCx, Action, Align, Animated, Binding, BuildCx, Color, Constraints, Corners, Cursor, Cx, Decor, El, Event,
-    EventCx, GlassKind, Icon, Id, LayoutCx, NamedKey, PaintCx, Point, PointerButton, PressState, Rect, Shortcut, Size,
-    Spring, TextOptions, View, Widget, column, key_of, pt, rect, scroll, size, window_drag_area,
+    AccessCx, Action, Align, Animated, BadgeContent, Binding, BuildCx, Color, Constraints, Corners, Cursor, Cx, Decor,
+    El, Event, EventCx, GlassKind, Icon, Id, LayoutCx, NamedKey, PaintCx, Point, PointerButton, PressState, Rect,
+    Shortcut, Size, Spring, TextOptions, View, Widget, column, key_of, pt, rect, scroll, size, window_drag_area,
 };
 
 /// Space between a panel and the edges of the window.
@@ -600,9 +600,9 @@ impl<T> SidebarItem<T> {
         self.face.icon = Some(i);
         self
     }
-    /// A short text at the trailing end, such as a count.
-    pub fn badge(mut self, b: impl ToString) -> Self {
-        self.face.badge = Some(b.to_string()).filter(|b: &String| !b.is_empty());
+    /// A short text at the trailing end, such as a count. Zero and `None` show nothing.
+    pub fn badge(mut self, b: impl Into<BadgeContent>) -> Self {
+        self.face.badge = b.into().short().map(|b| if b.is_empty() { "•".into() } else { b });
         self
     }
 }

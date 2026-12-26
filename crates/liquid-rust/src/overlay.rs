@@ -83,6 +83,8 @@ pub struct Overlay<S: 'static> {
     pub(crate) match_width: bool,
     pub(crate) menu: bool,
     pub(crate) grow_from: Option<Point>,
+    /// Moves up when there is a tab bar at the bottom of the window.
+    pub(crate) above_tabs: bool,
 }
 impl<S: 'static> Overlay<S> {
     /// A modal overlay below its owner that closes on an outside click.
@@ -99,6 +101,7 @@ impl<S: 'static> Overlay<S> {
             match_width: false,
             menu: false,
             grow_from: None,
+            above_tabs: false,
         }
     }
     /// Tells apart several overlays of one owner. Passed back when dismissed.

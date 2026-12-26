@@ -331,12 +331,22 @@ impl<S: 'static> Harness<S> {
     pub fn stats(&self) -> FrameStats {
         RENDERER.with(|r| r.borrow().as_ref().map(|r| r.stats()).unwrap_or_default())
     }
-    /// Renders to `out/<name>.png` in the workspace and returns the pixels.
+    /// Changes the app's state from outside and shows the result.
+    pub fn update<R>(&mut self, f: impl FnOnce(&mut S) -> R) -> R {
+        let r = f(&mut self.state);
+        self.ui.invalidate();
+        self.frame();
+        r
+    }
+    /// Renders to `out/<name>.png` next to your project's `Cargo.lock`, and returns the
+    /// pixels.
     pub fn screenshot(&mut self, name: &str) -> Pixels {
         let p = self.render();
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../out");
-        if let Err(e) = p.save_png(dir.join(format!("{name}.png"))) {
-            log::error!("could not save {name}: {e}");
+        let here = std::env::current_dir().unwrap_or_default();
+        let project = here.ancestors().find(|d| d.join("Cargo.lock").exists()).unwrap_or(&here);
+        let file = project.join("out").join(format!("{name}.png"));
+        if let Err(e) = p.save_png(&file) {
+            eprintln!("could not save {}: {e}", file.display());
         }
         p
     }

@@ -305,6 +305,8 @@ pub struct Env {
     /// Space at the edges that floating bars cover. Content may extend beneath them but
     /// should not come to rest there. See [`safe_area`](crate::safe_area()).
     pub safe_area: Insets,
+    /// Inside a row of a list.
+    pub(crate) row: bool,
 }
 impl Env {
     pub fn new(theme: Rc<Theme>) -> Self {
@@ -317,6 +319,7 @@ impl Env {
             disabled: false,
             on_glass: false,
             safe_area: Insets::ZERO,
+            row: false,
         }
     }
     pub(crate) fn set_appearance(&mut self, appearance: Appearance) {

@@ -298,16 +298,23 @@ impl<S: 'static> View<S> for String {
         crate::text(self).el()
     }
 }
+impl<S: 'static> View<S> for &String {
+    fn el(self) -> El<S> {
+        crate::text(self).el()
+    }
+}
 impl<S: 'static> View<S> for () {
     fn el(self) -> El<S> {
-        El::new(Empty)
+        let mut e = El::new(Empty);
+        e.absent = true;
+        e
     }
 }
 impl<S: 'static, V: View<S>> View<S> for Option<V> {
     fn el(self) -> El<S> {
         match self {
             Some(v) => v.el(),
-            None => El::new(Empty),
+            None => ().el(),
         }
     }
 }
@@ -344,8 +351,8 @@ macro_rules! impl_view {
     };
 }
 
-/// A list of views: a tuple of up to sixteen, a `Vec`, an array or a single view in a
-/// one-element tuple.
+/// A list of views: a tuple of up to sixteen, a `Vec`, an array, what `map` and
+/// `filter_map` of an iterator return, or a single view in a one-element tuple.
 pub trait Children<S: 'static> {
     fn into_children(self) -> Vec<El<S>>;
 }
@@ -357,6 +364,16 @@ impl<S: 'static, V: View<S>> Children<S> for Vec<V> {
 impl<S: 'static, V: View<S>, const N: usize> Children<S> for [V; N] {
     fn into_children(self) -> Vec<El<S>> {
         self.into_iter().map(View::el).collect()
+    }
+}
+impl<S: 'static, V: View<S>, I: Iterator, F: FnMut(I::Item) -> V> Children<S> for std::iter::Map<I, F> {
+    fn into_children(self) -> Vec<El<S>> {
+        self.map(View::el).collect()
+    }
+}
+impl<S: 'static, V: View<S>, I: Iterator, F: FnMut(I::Item) -> Option<V>> Children<S> for std::iter::FilterMap<I, F> {
+    fn into_children(self) -> Vec<El<S>> {
+        self.map(View::el).collect()
     }
 }
 macro_rules! tuples {
@@ -443,6 +460,17 @@ impl<S: 'static, T> From<T> for Binding<S, T> {
 macro_rules! bind {
     ($s:ident . $($f:tt).+) => {
         $crate::Binding::of(&*$s, $s.$($f).+.clone(), |__s, __v, _| __s.$($f).+ = __v)
+    };
+    ($s:ident . $f:ident ? . $($g:tt).+) => {
+        $crate::Binding::of(
+            &*$s,
+            $s.$f.as_ref().map(|__f| __f.$($g).+.clone()).unwrap_or_default(),
+            |__s, __v, _| {
+                if let Some(__f) = &mut __s.$f {
+                    __f.$($g).+ = __v
+                }
+            },
+        )
     };
 }
 

@@ -1006,6 +1006,13 @@ impl<S: 'static> Widget<S> for ContextMenu<S> {
     fn build(&mut self, st: &mut ContextMenuState, cx: &mut BuildCx<S>) {
         st.show(cx, &self.0);
     }
+    fn paint(&mut self, st: &mut ContextMenuState, cx: &mut PaintCx<S>) {
+        cx.paint_children();
+        if st.is_open() && cx.env().row {
+            // Shows which row the menu is about, whatever is selected.
+            cx.scene.stroke(cx.bounds().expand_xy(-6.0, -1.0), 8.0, 2.0, cx.env().tint.fade(0.65));
+        }
+    }
     fn event(&mut self, st: &mut ContextMenuState, cx: &mut EventCx<S>, e: &Event) {
         if self.0.items.is_empty() && !matches!(e, Event::OverlayDismissed(_)) {
             return;
