@@ -86,6 +86,8 @@ struct Turning {
 }
 /// Seconds without a notch after which a wheel counts as resting.
 const WHEEL_RESTS: f64 = 0.4;
+/// How large anything is at least that a finger presses.
+const FINGER: f32 = 44.0;
 /// Seconds until a resting finger counts as a long press.
 const LONG_PRESS: f64 = 0.5;
 
@@ -117,6 +119,8 @@ pub(crate) struct Ui<S: 'static> {
     mods: Modifiers,
     last_click: Option<(f64, Point, PointerButton, u32)>,
     touch: Option<TouchState>,
+    /// From where the last finger came down to the small control that it was meant for.
+    nudge: Point,
     gesture: Option<Gesture>,
     turning: Option<Turning>,
     /// What an input method is composing.
@@ -151,6 +155,7 @@ impl<S: 'static> Ui<S> {
             mods: Modifiers::NONE,
             last_click: None,
             touch: None,
+            nudge: Point::ZERO,
             gesture: None,
             turning: None,
             composing: String::new(),
@@ -1228,13 +1233,51 @@ impl<S: 'static> Ui<S> {
         ids
     }
 
+    /// A place in the small control that a finger just missed. Everything that can be pressed
+    /// is as large as a fingertip that way, whatever it looks like.
+    fn meant(&self, p: Point) -> Option<Point> {
+        let at = self.hit(p);
+        let (layer, path) = match &at {
+            Some((layer, path)) => (*layer, &path[..]),
+            // Beside what is open, a tap closes it.
+            None if self.overlays.is_empty() => (Layer::Root, &[][..]),
+            None => return None,
+        };
+        let tree = self.tree(layer)?;
+        if at.is_some() && path.iter().try_fold(tree, |el, i| el.children.get(*i)).is_none_or(|el| el.w.focusable()) {
+            return None;
+        }
+        let mut controls = Vec::new();
+        tree.focus_order(None, &mut controls);
+        // A tap beside the text that is being edited ends that.
+        controls.retain(|id| self.core.ime_area.is_none() || self.core.focus != Some(*id));
+        let near = controls.into_iter().filter_map(|id| {
+            let mut to = Vec::new();
+            // What lies behind the finger must not get in the way.
+            let el = tree.path_to(id, &mut to).then(|| to.iter().fold(tree, |el, i| &el.children[*i]))?;
+            let r = el.node.window_rect();
+            let room = |size: f32| ((FINGER - size) / 2.0).max(0.0);
+            if r.w < 1.0 || r.h < 1.0 || !to.starts_with(path) || !r.expand_xy(room(r.w), room(r.h)).contains(p) {
+                return None;
+            }
+            let inner = pt(p.x.clamp(r.x + 0.5, r.right() - 0.5), p.y.clamp(r.y + 0.5, r.bottom() - 0.5));
+            let reached = self.hit(inner).is_some_and(|(l, hit)| l == layer && hit.starts_with(&to));
+            reached.then_some((inner, inner.distance(p)))
+        });
+        near.min_by(|a, b| a.1.total_cmp(&b.1)).map(|n| n.0)
+    }
+
     fn touch(&mut self, app: &mut S, id: u64, phase: TouchPhase, pos: Point) {
         if self.touch.as_ref().is_some_and(|t| t.id != id) {
             return;
         }
         let now = self.core.now;
-        self.pointer = Some(pos);
         self.core.pointer_is_touch = true;
+        if phase == TouchPhase::Down {
+            self.nudge = self.meant(pos).map_or(Point::ZERO, |to| to - pos);
+        }
+        let pos = pos + self.nudge;
+        self.pointer = Some(pos);
         if self.carries() {
             match phase {
                 TouchPhase::Down => {}
@@ -1395,6 +1438,9 @@ impl<S: 'static> Ui<S> {
         if alt || self.run_shortcut(app, &e) {
             return;
         }
+        if e.is(NamedKey::F6) && !e.mods.ctrl && !e.mods.alt && !e.mods.meta {
+            return self.next_pane(e.mods.shift);
+        }
         // A sheet has to be answered first.
         let command = window_command(&e).filter(|c| *c != Command::CloseWindow || self.modal().is_none());
         if cfg!(target_os = "macos") && command.is_some() {
@@ -1484,6 +1530,39 @@ impl<S: 'static> Ui<S> {
         self.core.set_focus(Some(order[next]), true);
     }
 
+    /// Moves the focus to the next sidebar, toolbar or page, past all that is in this one.
+    fn next_pane(&mut self, back: bool) {
+        // Where each stop of the Tab key is, without the ones between panes.
+        let stops: Vec<_> = self.tab_order().into_iter().filter_map(|id| Some((self.pane_of(id)?, id))).collect();
+        let mut panes: Vec<(Id, Id)> = Vec::new();
+        for s in stops {
+            if panes.iter().all(|p| p.0 != s.0) {
+                panes.push(s);
+            }
+        }
+        let n = panes.len();
+        let now = self.core.focus.or(self.tab_from).and_then(|f| self.pane_of(f));
+        let next = match now.and_then(|now| panes.iter().position(|p| p.0 == now)) {
+            Some(i) if back => (i + n - 1) % n,
+            Some(i) => (i + 1) % n,
+            None if back => n.saturating_sub(1),
+            None => 0,
+        };
+        if let Some((_, stop)) = panes.get(next) {
+            self.core.set_focus(Some(*stop), true);
+        }
+    }
+    fn pane_of(&self, id: Id) -> Option<Id> {
+        let (layer, path) = self.locate(id)?;
+        let (mut el, mut pane) = (self.tree(layer)?, None);
+        for i in path {
+            let is_pane = el.w.pane(i);
+            el = el.children.get(i)?;
+            pane = if is_pane { Some(el.node.id) } else { pane };
+        }
+        pane
+    }
+
     // ---- accessibility -------------------------------------------------------
 
     fn access_action(&mut self, app: &mut S, r: accesskit::ActionRequest) {
@@ -1531,6 +1610,14 @@ impl<S: 'static> Ui<S> {
         Some((owner, Rect::from_points(pt(v(b.x0), v(b.y0)), pt(v(b.x1), v(b.y1)))))
     }
 
+    /// Describes the whole window in the way that the system understands best.
+    pub fn access_tree_for_system(&self, title: &str) -> accesskit::TreeUpdate {
+        let tree = self.access_tree(title);
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let tree = crate::at_spi::put_into_words(tree);
+        tree
+    }
+
     /// Describes the whole window to assistive technology.
     pub fn access_tree(&self, title: &str) -> accesskit::TreeUpdate {
         use accesskit::{Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
@@ -1540,6 +1627,16 @@ impl<S: 'static> Ui<S> {
             if let Some(t) = self.tree(l) {
                 access_nodes(t, &self.core, &mut nodes, &mut top);
             }
+        }
+        let (n, said) = &self.core.announcement;
+        if !said.is_empty() {
+            let mut status = Node::new(Role::Status);
+            status.set_label(said.clone());
+            status.set_live(accesskit::Live::Polite);
+            // What appears is read, also when it is the same again.
+            let id = NodeId(ROOT.child(("announcement", n)).0 as _);
+            nodes.push((id, status));
+            top.push(id);
         }
         let mut root = Node::new(Role::Window);
         root.set_label(title);
@@ -1572,10 +1669,24 @@ fn access_nodes<S: 'static>(
     let own = el.w.access(&cx);
     let (one, active) = (cx.one.get(), cx.active.get());
     let (parts, description) = (cx.parts.into_inner(), cx.description.into_inner());
-    // What reacts to taps is a button, unless it is the ground that buttons are on.
-    let own = own.filter(|n| n.role() != Role::Button || n.label().is_some() || el.is_tab_stop());
+    let own = own.filter(|n| stands_alone(el, n));
     let mut kids = Vec::new();
     let (first, before) = (nodes.len(), parent.len());
+    if one
+        && el.wraps
+        && let Some(label) = own.as_ref().and_then(|n| n.label())
+        && let Some(id) = labelled(el, core)
+    {
+        el.children.iter().for_each(|c| access_nodes(c, core, nodes, parent));
+        // It comes after what is inside of it.
+        let Some(at) = nodes[first..].iter().position(|n| n.0 == id).map(|i| first + i) else { return };
+        nodes[at].1.set_label(label);
+        if nodes[at].1.role() == Role::Button && !nodes[first..at].iter().any(|(_, k)| does_something(k)) {
+            nodes[at].1.clear_children();
+            nodes.drain(first..at);
+        }
+        return;
+    }
     if own.is_some() {
         kids.extend(parts.iter().map(|p| p.0));
     }
@@ -1588,11 +1699,19 @@ fn access_nodes<S: 'static>(
         n.set_bounds(access_rect(el.node.window_rect(), core.scale));
         let named_by_content =
             matches!(n.role(), Role::ListItem | Role::TreeItem | Role::Row | Role::Cell | Role::Button | Role::Heading);
+        // The words beside a switch or a slider are for the eyes if it has the same name.
+        if let Some((_, words)) = first.checked_sub(1).map(|i| &mut nodes[i]).filter(|w| parent.last() == Some(&w.0))
+            && words.role() == Role::Label
+            && !matches!(n.role(), Role::Label | Role::Heading)
+            && words.value().is_some_and(|w| Some(w) == n.label())
+        {
+            words.set_hidden();
+        }
         if n.label().is_none() && named_by_content {
             // Rows are announced as a whole, but only know their content as children.
             let parts: Vec<_> = nodes[first..]
                 .iter()
-                .filter(|(id, k)| kids.contains(id) && k.role() != Role::DisclosureTriangle)
+                .filter(|(id, k)| kids.contains(id) && k.role() != Role::DisclosureTriangle && !k.is_hidden())
                 .filter_map(|(_, k)| k.label().or(k.value()))
                 .collect();
             let label = parts.join(", ");
@@ -1672,13 +1791,31 @@ fn window_command(e: &KeyEvent) -> Option<Command> {
     }
 }
 
-/// Assistive technology counts in device pixels.
 /// Whether there is more to do with a node than to read it.
+/// What reacts to taps is a button, unless it is the ground that buttons are on.
+fn stands_alone<S: 'static>(el: &El<S>, n: &accesskit::Node) -> bool {
+    n.role() != accesskit::Role::Button || n.label().is_some() || el.is_tab_stop()
+}
+
+/// The control that a label is put on, with nothing in between that has room for others.
+fn labelled<S: 'static>(el: &El<S>, core: &Core) -> Option<accesskit::NodeId> {
+    let inner = el.children.first()?;
+    match inner.w.access(&crate::el::AccessCx::new(core, &inner.node)) {
+        Some(n) => {
+            let control = does_something(&n) || inner.w.focusable();
+            (control && stands_alone(inner, &n)).then_some(accesskit::NodeId(inner.node.id.0 as _))
+        }
+        None if inner.wraps && !inner.w.inert() => labelled(inner, core),
+        None => None,
+    }
+}
+
 fn does_something(n: &accesskit::Node) -> bool {
     use accesskit::Action::*;
     n.live().is_some() || [Click, Focus, Increment, SetValue].iter().any(|a| n.supports_action(*a))
 }
 
+/// Assistive technology counts in device pixels.
 pub(crate) fn access_rect(r: Rect, scale: f32) -> accesskit::Rect {
     let k = scale as f64;
     accesskit::Rect { x0: r.x as f64 * k, y0: r.y as f64 * k, x1: r.right() as f64 * k, y1: r.bottom() as f64 * k }

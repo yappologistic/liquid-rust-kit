@@ -471,7 +471,8 @@ impl<S: 'static> Widget<S> for DisclosureHead<S> {
         cx.scene.text(&t, pt(r.x + 22.0, (r.center().y - t.size().h / 2.0).round()), env.label());
         cx.scene.pop_opacity();
         if cx.is_focus_visible() {
-            cx.scene.stroke(r.expand(-1.0), 7.0, 2.0, env.ring());
+            // Clear of the chevron, which stands where the text below begins.
+            cx.scene.stroke(r.expand_xy(4.0, -1.0), 7.0, 2.0, env.ring());
         }
     }
     fn event(&mut self, st: &mut ChevronState, cx: &mut EventCx<S>, e: &Event) {

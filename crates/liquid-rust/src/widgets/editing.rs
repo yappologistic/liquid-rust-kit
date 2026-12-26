@@ -14,12 +14,13 @@ use super::menu::ContextMenuState;
 use crate::core::Clipboard;
 use crate::words::tr;
 use crate::{
-    AccessCx, Action, Animated, BuildCx, Color, Corners, Cursor, Env, Event, EventCx, Glass, Icon, ImeEvent, Insets,
-    Key, KeyEvent, LayoutDirection, Menu, Modifiers, NamedKey, OnChange, PaintCx, Point, PointerButton, PointerEvent,
-    Rect, ScrollState, Spring, TextAlign, TextOptions, TextSpan, TextStyle, TextSystem, WheelEvent, icons, menu,
-    menu_item, menu_separator, pt, rect, size,
+    AccessCx, Action, Animated, Binding, BuildCx, Color, Corners, Cursor, Env, Event, EventCx, Glass, Icon, ImeEvent,
+    Insets, Key, KeyEvent, LayoutDirection, Menu, Modifiers, NamedKey, OnChange, PaintCx, Point, PointerButton,
+    PointerEvent, Rect, ScrollState, Spring, TextAlign, TextOptions, TextSpan, TextStyle, TextSystem, WheelEvent,
+    icons, menu, menu_item, menu_separator, pt, rect, size,
 };
-use document::{Caret, Document, Look, Preedit, characters, diff};
+use document::{Caret, Preedit, characters, diff};
+pub(crate) use document::{Document, Look, range_rects};
 use handles::{Handles, Pull, Side, Spot};
 use history::{Edit, History, Kind};
 use runs::Run;
@@ -75,6 +76,10 @@ pub(crate) struct Editable<S: 'static> {
     pub on_focus: Option<OnChange<S, bool>>,
     /// Replaces the menu with Cut, Copy and Paste.
     pub menu: Option<Menu<S>>,
+    /// Lets the app know and change what is selected.
+    pub selection: Option<Binding<S, Range<usize>>>,
+    /// Marked parts of the text, in order.
+    pub highlights: Vec<Range<usize>>,
 }
 impl<S: 'static> Editable<S> {
     pub fn new(b: crate::Binding<S, String>, multiline: bool) -> Self {
@@ -95,6 +100,8 @@ impl<S: 'static> Editable<S> {
             on_submit: None,
             on_focus: None,
             menu: None,
+            selection: None,
+            highlights: Vec::new(),
         }
     }
     pub fn is_editable(&self) -> bool {
@@ -147,6 +154,38 @@ macro_rules! editable_builders {
         /// Copy and Paste.
         pub fn context_menu(mut self, m: crate::Menu<S>) -> Self {
             self.ed.menu = Some(m);
+            self
+        }
+        /// Connects what is selected, as a range of bytes in the text. If nothing is, the
+        /// range is empty and lies where the caret is.
+        ///
+        /// When the app sets another range, that is selected and scrolled into view. It is
+        /// visible even if the focus is elsewhere, such as in a field for searching.
+        ///
+        /// ```
+        /// # use liquid_rust::*;
+        /// # struct App { text: String, selected: std::ops::Range<usize> }
+        /// # impl App {
+        /// fn find(&mut self, word: &str) {
+        ///     let from = self.selected.end.min(self.text.len());
+        ///     if let Some(i) = self.text[from..].find(word) {
+        ///         self.selected = from + i..from + i + word.len();
+        ///     }
+        /// }
+        /// # }
+        /// # fn view(app: &App) -> impl View<App> {
+        /// text_editor(bind!(app.text)).selection(bind!(app.selected))
+        /// # }
+        /// ```
+        pub fn selection(mut self, b: impl Into<Binding<S, std::ops::Range<usize>>>) -> Self {
+            self.ed.selection = Some(b.into());
+            self
+        }
+        /// Marks parts of the text, such as everything that a search has found. Ranges are in
+        /// bytes.
+        pub fn highlights(mut self, ranges: impl IntoIterator<Item = std::ops::Range<usize>>) -> Self {
+            self.ed.highlights = ranges.into_iter().filter(|r| !r.is_empty()).collect();
+            self.ed.highlights.sort_by_key(|r| r.start);
             self
         }
         /// Shown while the text is empty.
@@ -393,6 +432,12 @@ pub(crate) struct EditState {
     killing: bool,
     /// What is being composed replaced a selection, which one undo has to bring back.
     composed_over: bool,
+    /// The selection that the app knows about.
+    told: Option<Range<usize>>,
+    /// The app has selected something that has to be scrolled into view.
+    lead: bool,
+    /// The app has selected something since the last time the text got the focus.
+    given: bool,
     /// Chosen from the menu, to be run once that has closed.
     chosen: Rc<Cell<Option<EditCommand>>>,
 }
@@ -440,10 +485,9 @@ impl EditState {
     }
     /// Lays out in one piece, the way text that cannot be selected is.
     pub fn display(&mut self, style: TextStyle, spans: &[TextSpan], opts: TextOptions) {
-        let TextOptions { max_width: wrap, align, max_lines, direction, .. } = opts;
+        let TextOptions { max_width: wrap, align, max_lines, direction, balance, .. } = opts;
         let (spans, direction) = (spans.to_vec(), direction.unwrap_or_default());
-        let look =
-            Look { style, wrap, align, direction, spans, max_lines, verbatim: true, single_line: true, masked: false };
+        let look = Look { style, wrap, align, direction, spans, max_lines, balance, ..Look::verbatim() };
         self.doc.set_look(look);
     }
     fn selection(&self) -> Range<usize> {
@@ -488,6 +532,34 @@ impl EditState {
         }
         self.doc.replace(r, &new);
         self.place(anchor, caret);
+    }
+    /// Selects what the app wants to be selected, if that is something new.
+    pub fn adopt<S>(&mut self, o: &Editable<S>) {
+        let Some(b) = o.selection.as_ref().filter(|b| self.told.as_ref() != Some(&b.value)) else { return };
+        let r = &b.value;
+        let [start, end] = [r.start, r.end.max(r.start)].map(|at| {
+            let at = at.min(self.doc.end());
+            (0..=at).rev().find(|i| self.doc.text().is_char_boundary(*i)).unwrap_or(0)
+        });
+        // The first time it may only be where the app starts.
+        let news = self.told.is_some() || !r.is_empty();
+        self.told = Some(r.clone());
+        if (start..end) != self.selection() {
+            self.history.close();
+            self.place(start, Caret { at: end, upstream: end > start });
+            self.goal_x = None;
+        }
+        (self.lead, self.given) = (news, news && !self.focused);
+    }
+    /// Tells the app what is selected now.
+    fn report<S: 'static>(&mut self, cx: &mut EventCx<S>, o: &Editable<S>) {
+        let sel = self.selection();
+        if let Some(set) = o.selection.as_ref().and_then(|b| b.set.as_ref())
+            && self.told.as_ref() != Some(&sel)
+        {
+            self.told = Some(sel.clone());
+            cx.change(set, sel);
+        }
     }
     fn place(&mut self, anchor: usize, caret: Caret) {
         (self.anchor, self.caret, self.killing) = (anchor, caret, false);
@@ -869,6 +941,10 @@ impl EditState {
     // ---- events ----------------------------------------------------------------
 
     pub fn event<S: 'static>(&mut self, cx: &mut EventCx<S>, e: &Event, o: &Editable<S>) {
+        self.handle(cx, e, o);
+        self.report(cx, o);
+    }
+    fn handle<S: 'static>(&mut self, cx: &mut EventCx<S>, e: &Event, o: &Editable<S>) {
         if cx.is_disabled() {
             if *e != Event::FocusOut {
                 return;
@@ -961,7 +1037,8 @@ impl EditState {
                 self.touch(now);
                 let pressed = std::mem::take(&mut self.pressed_focus);
                 self.stay = pressed && o.display;
-                if !pressed && !o.multiline {
+                let given = std::mem::take(&mut self.given);
+                if !pressed && !o.multiline && !given {
                     self.place(0, Caret { at: self.doc.end(), upstream: true });
                 }
                 if let Some(f) = &o.on_focus {
@@ -1531,7 +1608,9 @@ impl EditState {
             cx.scene.text(&l, pt(x, origin.y), c);
         }
 
-        self.paint_selection(cx, sys, visible.clone(), (view.w - inset.horizontal()).max(0.0));
+        let width = (view.w - inset.horizontal()).max(0.0);
+        self.paint_highlights(cx, sys, visible.clone(), width, &o.highlights);
+        self.paint_selection(cx, sys, visible.clone(), width, o.selection.is_some());
         self.doc.preedit_rects(sys, |r| cx.scene.fill(r.translate(origin), 3.0, env.tint.alpha(0.18)));
         for i in visible.clone() {
             let mut l = self.doc.layout(sys, i);
@@ -1565,7 +1644,8 @@ impl EditState {
         let mirror = cx.scene.set_mirror(None);
         (self.view, self.origin, self.follow) = (r, origin, false);
         self.follow_finger(cx, sys, o);
-        self.paint_selection(cx, sys, 0..1, r.right() - origin.x);
+        self.paint_highlights(cx, sys, 0..1, r.right() - origin.x, &o.highlights);
+        self.paint_selection(cx, sys, 0..1, r.right() - origin.x, false);
         // Just as text that cannot be selected does it, to the last bit.
         cx.scene.set_mirror(mirror);
         cx.scene.text(&l, cx.bounds().origin(), color);
@@ -1574,15 +1654,35 @@ impl EditState {
         cx.scene.set_mirror(mirror);
     }
 
+    fn paint_highlights<S: 'static>(
+        &mut self,
+        cx: &mut PaintCx<S>,
+        sys: &mut TextSystem,
+        visible: Range<usize>,
+        width: f32,
+        all: &[Range<usize>],
+    ) {
+        let c = cx.theme().highlight();
+        for i in visible {
+            let para = self.doc.para_range(i);
+            let from = all.partition_point(|r| r.end <= para.start);
+            for r in all[from..].iter().take_while(|r| r.start < para.end) {
+                let part = r.start.max(para.start)..r.end.min(para.end);
+                let origin = self.origin;
+                self.doc.selection_rects(sys, i, &part, width, |r| cx.scene.fill(r.translate(origin), 3.0, c));
+            }
+        }
+    }
     fn paint_selection<S: 'static>(
         &mut self,
         cx: &mut PaintCx<S>,
         sys: &mut TextSystem,
         visible: Range<usize>,
         width: f32,
+        always: bool,
     ) {
         let sel = self.selection();
-        if !self.focused || sel.is_empty() {
+        if !self.focused && !always || sel.is_empty() {
             return;
         }
         let k = cx.scale_factor();
@@ -1596,7 +1696,7 @@ impl EditState {
                 rects.push(rect(r.x, top, r.w, bottom - top));
             });
         }
-        let c = if cx.is_window_active() {
+        let c = if cx.is_window_active() && self.focused {
             env.tint.alpha(if env.theme.is_dark() { 0.42 } else { 0.24 })
         } else {
             env.theme.colors.fill
@@ -1654,11 +1754,11 @@ impl EditState {
         let (w, rtl) = (l.parley().full_width(), l.parley().is_rtl());
         let free = view.w - w;
         self.scroll.set_sizes(view.size(), size(w + CARET_WIDTH, view.h));
-        if !self.focused {
+        if !self.focused && !self.lead {
             // Shows the beginning again once editing is over.
             let x = if rtl { self.scroll.max_offset().x } else { 0.0 };
             self.scroll.scroll_to(pt(x, 0.0), true);
-        } else if std::mem::take(&mut self.follow) {
+        } else if std::mem::take(&mut self.follow) | std::mem::take(&mut self.lead) {
             let x = self.caret_rect(sys).x;
             let off = self.scroll.offset.x;
             // Leaves some of the text beyond the caret visible.
@@ -1691,14 +1791,21 @@ impl EditState {
         if self.scroll.tick(cx.now()) {
             cx.request_frame();
         }
-        if self.focused && self.follow {
+        if self.focused && self.follow || self.lead {
             let r = self.caret_rect(sys).translate(pt(0.0, inset.top));
             self.scroll.set_sizes(view.size(), content(&self.doc));
-            self.scroll.reveal(rect(0.0, r.y, 0.0, r.h), inset.top.max(4.0));
+            let y = r.y - self.scroll.offset.y;
+            if self.lead && (self.scroll.is_moving() || y < 0.0 || y + r.h > view.h) {
+                // What the app leads to comes with some of what is around it.
+                self.scroll.scroll_to(pt(0.0, r.y - view.h * 0.35), false);
+            } else {
+                self.scroll.reveal(rect(0.0, r.y, 0.0, r.h), inset.top.max(4.0));
+            }
             // Paragraphs on the way may turn out larger than estimated, so keep
             // checking until the caret has been reached.
-            self.follow = self.scroll.is_moving();
-            if self.follow {
+            let moving = self.scroll.is_moving();
+            (self.follow, self.lead) = (moving, moving && self.lead);
+            if moving {
                 cx.request_frame();
             }
         }

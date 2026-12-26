@@ -228,3 +228,90 @@ fn the_app_decides_where_a_choice_sends_the_focus() {
     h.key(NamedKey::ArrowRight);
     assert_eq!(h.focused().unwrap().label, "Name");
 }
+
+#[test]
+fn arrow_keys_go_from_button_to_button_in_an_alert() {
+    let ask = |buttons: fn(Dialog<S>) -> Dialog<S>| {
+        let mut h = window(move |_, _| {
+            text("Page").alert(true, |s: &mut S, _| s.log.push("closed"), move || buttons(dialog("Delete?")))
+        });
+        h.settle();
+        assert_eq!(h.focused().unwrap().role, accesskit::Role::AlertDialog);
+        h
+    };
+    let at = |h: &Harness<S>| h.focused().unwrap().label;
+    let mut h = ask(|d| d.default_action("Keep", |s, _| s.log.push("keep")).cancel("Cancel"));
+    h.key(NamedKey::ArrowRight);
+    assert_eq!(at(&h), "Keep", "what Enter means anyway");
+    h.key(NamedKey::ArrowRight);
+    assert_eq!(at(&h), "Keep", "nothing is further to the right");
+    h.key(NamedKey::ArrowLeft);
+    assert_eq!(at(&h), "Cancel");
+    h.key(NamedKey::Enter);
+    assert_eq!(h.state.log, ["closed"]);
+
+    let mut h = ask(|d| d.destructive_action("Delete", |_, _| {}).action("Archive", |_, _| {}).cancel("Cancel"));
+    h.key(NamedKey::ArrowDown);
+    assert_eq!(at(&h), "Cancel", "a stray key must not lead to losing something");
+    h.key(NamedKey::ArrowUp);
+    assert_eq!(at(&h), "Archive");
+    h.key(NamedKey::ArrowUp);
+    h.key(NamedKey::ArrowUp);
+    assert_eq!(at(&h), "Delete");
+}
+
+#[test]
+fn f6_goes_from_pane_to_pane() {
+    let mut h = Harness::with_size(S::default(), 900.0, 600.0, |s: &S, _| {
+        let places = sidebar([sidebar_section("", [sidebar_item(0, "Inbox"), sidebar_item(1, "Sent")])], 0);
+        let bar = toolbar("Inbox").trailing(icon_button(icons::PLUS, "New"));
+        let page = scroll_page(bar, column((button("One"), text_field(bind!(s.text)).label("Two"))));
+        split_view(places, page).el()
+    });
+    let mut path = |mods| {
+        h.key_with(NamedKey::F6, mods);
+        h.focused().unwrap().label
+    };
+    let there: Vec<_> = (0..4).map(|_| path(Modifiers::NONE)).collect();
+    assert_eq!(there, ["Inbox", "New", "One", "Inbox"]);
+    let back: Vec<_> = (0..3).map(|_| path(Modifiers::SHIFT)).collect();
+    assert_eq!(back, ["One", "New", "Inbox"]);
+}
+
+#[test]
+fn tabs_are_changed_from_anywhere() {
+    let mut h = Harness::with_size((0, String::new()), 500.0, 600.0, |s: &(u8, String), _| {
+        let tabs = [(0, "Inbox"), (1, "Search"), (2, "More")].map(|(i, n)| tab(i, icons::STAR, n));
+        let field = text_field(bind!(s.1)).label("Field").key("field");
+        tab_view(tabs, bind!(s.0), fixed_page(format!("Page {}", s.0), field)).el()
+    });
+    h.click_label("Field");
+    let mut press = |keys: &str| {
+        h.shortcut(keys);
+        h.settle();
+        h.state.0
+    };
+    assert_eq!(
+        ["ctrl+tab", "ctrl+tab", "ctrl+tab", "ctrl+shift+tab", "cmd+2", "cmd+9"].map(&mut press),
+        [1, 2, 0, 2, 1, 1]
+    );
+}
+
+#[test]
+fn what_opens_with_a_double_click_opens_with_enter() {
+    let mut h = window(|_, _| {
+        column((
+            text("Photo").on_double_tap(|s: &mut S, _| s.log.push("open")),
+            column((button("Inside").on_press(|_: &mut S, _| {}),)).on_double_tap(|s: &mut S, _| s.log.push("zoom")),
+        ))
+        .el()
+    });
+    h.key(NamedKey::Tab);
+    let f = h.focused().unwrap();
+    assert_eq!((f.label.as_str(), f.role), ("Photo", accesskit::Role::Button));
+    h.key(NamedKey::Enter);
+    h.key(NamedKey::Space);
+    assert_eq!(h.state.log, ["open", "open"]);
+    h.key(NamedKey::Tab);
+    assert_eq!(h.focused().unwrap().label, "Inside");
+}

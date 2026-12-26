@@ -159,8 +159,9 @@ pub trait View<S: 'static>: Sized {
     fn on_tap(self, f: impl Fn(&mut S, &mut Cx) + 'static) -> El<S> {
         wrap(self, Tap { action: Rc::new(f), clicks: 1 })
     }
-    /// Runs `f` on a double click. The keyboard and screen readers do not get here, so offer
-    /// another way to do the same.
+    /// Runs `f` on a double click. As with [`on_tap`](View::on_tap), Space, Enter and screen
+    /// readers get here too, unless there are controls inside. In the row of a list they
+    /// belong to the list: use `on_activate` there.
     fn on_double_tap(self, f: impl Fn(&mut S, &mut Cx) + 'static) -> El<S> {
         wrap(self, Tap { action: Rc::new(f), clicks: 2 })
     }
@@ -334,7 +335,8 @@ pub trait View<S: 'static>: Sized {
         wrap(self, EnvMod(Rc::new(move |e| e.size = s)))
     }
     /// Describes the view to screen readers as one unit with this label. Of what is inside,
-    /// they only find controls.
+    /// they only find controls. What is a control itself, or becomes one with
+    /// [`on_tap`](View::on_tap), is called by the label in either order.
     fn access_label(self, l: impl Into<String>) -> El<S> {
         wrap(self, AccessLabel(l.into()))
     }
@@ -474,7 +476,7 @@ pub(crate) fn wrap<S: 'static>(v: impl View<S>, w: impl crate::Widget<S>) -> El<
     let inner = v.el();
     // Wrapping must not hide how the view wants to be laid out or found.
     let (key, flex, align, shape) = (inner.key, inner.flex, inner.align, inner.shape);
-    El { key, flex, align, shape, ..El::with_children(w, vec![inner]) }
+    El { key, flex, align, shape, wraps: true, ..El::with_children(w, vec![inner]) }
 }
 
 impl<S: 'static> View<S> for El<S> {

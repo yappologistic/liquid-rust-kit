@@ -105,6 +105,10 @@ impl KeyEvent {
     pub fn is_activation(&self) -> bool {
         (self.is(NamedKey::Space) || self.is(NamedKey::Enter)) && !(self.mods.ctrl || self.mods.alt || self.mods.meta)
     }
+    pub(crate) fn is_arrow(&self) -> bool {
+        use NamedKey::*;
+        [ArrowUp, ArrowDown, ArrowLeft, ArrowRight].into_iter().any(|k| self.is(k))
+    }
 }
 
 /// Input method composition, used to type languages such as Japanese.

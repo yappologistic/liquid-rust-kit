@@ -838,8 +838,11 @@ impl<S: 'static> Widget<S> for Chart {
         let say = |i: usize| format!("{}{sep}{}", self.names[i], self.say(i));
         n.set_value(match st.active.filter(|i| st.by_key && *i < count) {
             Some(i) => say(i),
-            // Long series are explored part by part or with the arrow keys instead.
-            None => (0..count.min(31)).map(say).collect::<Vec<_>>().join(if self.width > 1 { "; " } else { ", " }),
+            // Nobody can follow long lists of numbers. The arrow keys and the parts have them.
+            None if self.values.len() > 12 => {
+                tr("{first} to {last}").replace("{first}", &self.names[0]).replace("{last}", &self.names[count - 1])
+            }
+            None => (0..count).map(say).collect::<Vec<_>>().join(if self.width > 1 { "; " } else { ", " }),
         });
         let (plot, k) = (st.plot.translate(cx.bounds().origin()), cx.scale_factor());
         let slot = self.slot(plot);
