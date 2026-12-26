@@ -1097,3 +1097,33 @@ fn looks() {
         h.screenshot(&format!("options-{n}"));
     }
 }
+
+#[test]
+fn fields_of_a_form_line_up() {
+    #[derive(Clone, Default)]
+    struct Form(String, u8, f32);
+    let view = |app: &Form, _: &ViewCx| {
+        let sizes = ["Extra small", "Small", "Medium", "Large", "Extra large"];
+        let sizes = (0u8..).zip(sizes);
+        let rows = (
+            form_row("Name", text_field(bind!(app.0)).label("Field 1")),
+            form_row("Email address", text_field(bind!(app.0)).label("Field 2")),
+            form_row("What people should call you", text_field(bind!(app.0)).label("Field 3")),
+            form_row("Volume", slider(0.0..=1.0, bind!(app.2)).label("Field 4")),
+            form_row("Code", text_field(bind!(app.0)).label("Short").width(80.0)),
+            form_row("Size", segmented(sizes, bind!(app.1)).label("Sizes")),
+        );
+        form(section("Person", rows, "")).el()
+    };
+    for w in [700.0, 560.0, 340.0] {
+        let mut h = Harness::with_size(Form::default(), w, 480.0, view).scale(2.0);
+        h.settle();
+        h.screenshot(&format!("form-fields-{w}"));
+        let at = |l: &str| h.get(l).rect;
+        for i in 2..=4 {
+            assert_eq!((at(&format!("Field {i}")).x, at(&format!("Field {i}")).w), (at("Field 1").x, at("Field 1").w));
+        }
+        assert_eq!((at("Short").w, at("Short").right()), (80.0, at("Field 1").right()));
+        assert!(w > 600.0 || at("Sizes").w > at("Field 1").w, "what is only wide keeps its room");
+    }
+}
