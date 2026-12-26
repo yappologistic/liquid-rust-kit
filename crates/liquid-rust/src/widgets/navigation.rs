@@ -440,23 +440,25 @@ impl Bar {
     fn has_controls<S: 'static>(&self, env: &Env, bounds: Rect, window: Size, children: &[El<S>]) -> bool {
         let native = WindowControlsStyle::platform() == WindowControlsStyle::Native;
         children.len() > 2
-            && if controls_lead(env) {
-                bounds.x < 40.0
-            } else {
-                // Before the first layout nothing is known.
-                !native || bounds.is_empty() || window.w - bounds.right() < 40.0
-            }
+            && if controls_lead(env) { bounds.x < 40.0 } else { !native || window.w - bounds.right() < 40.0 }
     }
 }
-impl<S: 'static> Widget<S> for Bar {
+#[doc(hidden)]
+#[derive(Default)]
+pub struct BarState {
     /// Where the title may go, relative to the bar.
-    type State = (f32, f32);
-    fn layout(&mut self, free: &mut (f32, f32), cx: &mut LayoutCx<S>, c: Constraints) -> Size {
+    free: (f32, f32),
+    /// Whether the window's buttons were not here when the bar was drawn last. Only then
+    /// it is certain where the bar is.
+    no_controls: bool,
+}
+impl<S: 'static> Widget<S> for Bar {
+    type State = BarState;
+    fn layout(&mut self, st: &mut BarState, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         let own = size(c.biggest_or(size(480.0, 0.0)).w, c.clamp(size(0.0, self.height)).h);
         let (mut left, mut right) = (BAR_MARGIN, own.w - BAR_MARGIN);
-        let controls = self.has_controls(cx.env(), cx.bounds(), cx.window_size(), cx.children);
-        self.no_controls.set(!controls);
-        if controls {
+        self.no_controls.set(st.no_controls);
+        if cx.children.len() > 2 && !st.no_controls {
             let s = cx.layout_child(2, Constraints::up_to(own));
             let lead = controls_lead(cx.env());
             match WindowControlsStyle::platform() {
@@ -486,12 +488,13 @@ impl<S: 'static> Widget<S> for Bar {
         let l = cx.layout_child(0, room(right - left - t.w - 8.0));
         cx.place_child(0, pt(left, y(l)));
         let gap = |w: f32| if w > 0.0 { w + BAR_MARGIN } else { 0.0 };
-        *free = (left + gap(l.w), right - gap(t.w));
+        st.free = (left + gap(l.w), right - gap(t.w));
         own
     }
-    fn paint(&mut self, free: &mut (f32, f32), cx: &mut PaintCx<S>) {
+    fn paint(&mut self, st: &mut BarState, cx: &mut PaintCx<S>) {
         // The title takes over once the large one has moved beneath the bar.
         let show = self.offset.as_ref().map_or(1.0, |o| ((o.get().y - 24.0) / 16.0).clamp(0.0, 1.0));
+        let free = st.free;
         let room = free.1 - free.0;
         if show > 0.0 && room > 20.0 {
             let r = cx.bounds();
@@ -506,13 +509,12 @@ impl<S: 'static> Widget<S> for Bar {
         for i in (0..cx.child_count()).filter(|i| *i < 2 || !self.no_controls.get()) {
             cx.paint_child(i);
         }
-        // Only now is it certain where the bar is.
-        let controls = self.has_controls(cx.env(), cx.bounds(), cx.window_size(), cx.children);
-        if cx.env().direction.is_rtl() && cx.child_count() > 2 && controls == self.no_controls.get() {
+        st.no_controls = !self.has_controls(cx.env(), cx.bounds(), cx.window_size(), cx.children);
+        if cx.child_count() > 2 && st.no_controls != self.no_controls.get() {
             cx.request_layout();
         }
     }
-    fn access(&self, _: &(f32, f32), cx: &AccessCx) -> Option<accesskit::Node> {
+    fn access(&self, _: &BarState, cx: &AccessCx) -> Option<accesskit::Node> {
         Some(cx.node(accesskit::Role::Toolbar, self.title.clone()))
     }
 }
@@ -1108,6 +1110,7 @@ impl<S: 'static> Widget<S> for NavBox<S> {
         for l in layers.iter_mut().filter(|l| !l.dragged) {
             cx.fade(&mut l.out, l.leaves as u8 as f32, Spring::new(0.44, 1.0));
         }
+        let moved = layers.len() > 1;
         layers.retain(|l| l.dragged || !(l.leaves && l.out.is_settled()));
         // What lies beneath a page at rest cannot be seen.
         let resting = |l: &Layer| !l.dragged && !l.leaves && l.out.is_settled();
@@ -1118,6 +1121,17 @@ impl<S: 'static> Widget<S> for NavBox<S> {
         if let [only] = &layers[..]
             && resting(only)
         {
+            if moved {
+                // Covered pages are not drawn, so they have to go back to their place now. What
+                // they have opened may still be there.
+                for i in 0..cx.child_count() {
+                    let x = cx.child_bounds(i).x - cx.bounds().x;
+                    if x < 0.0 {
+                        cx.place_child(i, Point::ZERO);
+                        cx.children[i].position(cx.node.origin);
+                    }
+                }
+            }
             paint_page(cx, &mut st.gone, only.page, 0.0);
             return;
         }
@@ -1157,7 +1171,7 @@ impl<S: 'static> Widget<S> for NavBox<S> {
     fn event(&mut self, st: &mut NavState<S>, cx: &mut EventCx<S>, e: &Event) {
         let (Some(back), Some((over, depth))) = (&self.back, st.top) else { return };
         let step = match e {
-            Event::PointerDown(p) if p.button == PointerButton::Back => {
+            Event::PointerDown(p) if p.button == PointerButton::Back && !cx.is_disabled() => {
                 cx.stop();
                 return cx.emit(back);
             }
@@ -1265,6 +1279,9 @@ pub(crate) enum SwipeStep {
 impl Swipe {
     /// Tracks a press that began on this widget. Vertical movement is left to scrolling.
     pub fn event<S: 'static>(&mut self, cx: &mut EventCx<S>, e: &Event) -> Option<SwipeStep> {
+        if cx.is_disabled() {
+            return self.cancel();
+        }
         match e {
             Event::PointerDown(p) if p.button == PointerButton::Primary => {
                 *self = Swipe { start: Some(p.pos), trace: Trace::new(p.pos, cx.now()), ..Swipe::default() };
@@ -1286,13 +1303,19 @@ impl Swipe {
                 let s = std::mem::take(self);
                 s.active.then(|| SwipeStep::Ended(s.trace.velocity(cx.now()).x))
             }
-            Event::PointerCancel => std::mem::take(self).active.then_some(SwipeStep::Cancelled),
+            Event::PointerCancel => self.cancel(),
             _ => None,
         }
+    }
+    fn cancel(&mut self) -> Option<SwipeStep> {
+        std::mem::take(self).active.then_some(SwipeStep::Cancelled)
     }
     /// Follows fingers on a trackpad, or on something that scrolls, if they set out to the
     /// side of `sign`.
     pub fn wheel<S: 'static>(&mut self, cx: &mut EventCx<S>, w: &WheelEvent, sign: f32) -> Option<SwipeStep> {
+        if cx.is_disabled() {
+            return self.cancel();
+        }
         if w.phase == WheelPhase::Began {
             *self = Swipe::default();
             if w.delta.x * sign > w.delta.y.abs() {
