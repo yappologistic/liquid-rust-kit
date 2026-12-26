@@ -4,6 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::el::Keep;
 use crate::view::wrap;
@@ -17,9 +18,9 @@ use crate::words::tr;
 use crate::{
     AccessCx, Action, Align, Animated, BadgeContent, Binding, BuildCx, Button, Children, Color, Constraints, Corners,
     Cx, El, Env, Event, EventCx, Glass, GlassShape, GlassStyle, Icon, Id, Insets, LayoutCx, LazyList, MenuItem,
-    NamedKey, OnChange, PaintCx, Point, PointerButton, PressState, Rect, Scene, Shortcut, Size, Spring, TextOptions,
-    TextStyle, View, WheelEvent, WheelPhase, Widget, WindowControlsStyle, column, icon_button, icons, key_of, menu,
-    menu_button, pt, rect, row, scroll, size, window_controls, window_drag_area,
+    NamedKey, OnChange, PaintCx, Point, PointerButton, PressState, Rect, Scene, Shortcut, Size, Spring, TextLayout,
+    TextOptions, TextStyle, TextSystem, View, WheelEvent, WheelPhase, Widget, WindowControlsStyle, column, icon_button,
+    icons, key_of, menu, menu_button, pt, rect, row, scroll, size, window_controls, window_drag_area,
 };
 
 /// Keeps `child` clear of the floating bars around it, such as a [`tab_view`]'s or a
@@ -885,7 +886,7 @@ struct LargeTitle {
     painted: bool,
 }
 impl LargeTitle {
-    fn text(&self, sys: &Rc<RefCell<crate::TextSystem>>, env: &Env, w: f32) -> std::sync::Arc<crate::TextLayout> {
+    fn text(&self, sys: &Rc<RefCell<TextSystem>>, env: &Env, w: f32) -> Arc<TextLayout> {
         let direction = Some(env.direction);
         let opts = TextOptions { max_width: Some(w), max_lines: Some(2), direction, ..Default::default() };
         sys.borrow_mut().layout(&self.title, &env.theme.typography.large_title, opts)
@@ -1457,6 +1458,16 @@ struct TabFace {
     icon: Icon,
     badge: Option<String>,
 }
+impl TabFace {
+    /// The text of the badge and how large the badge is. An empty one is a dot.
+    fn badge(&self, env: &Env, sys: &RefCell<TextSystem>) -> Option<(Arc<TextLayout>, Size)> {
+        let b = self.badge.as_ref()?;
+        let style = env.theme.typography.caption.clone().size(10.0).weight(650.0);
+        let l = sys.borrow_mut().layout(b, &style, TextOptions::single_line(44.0));
+        let s = if b.is_empty() { Size::square(8.0) } else { size((l.size().w + 8.0).max(15.0), 15.0) };
+        Some((l, s))
+    }
+}
 /// A tab that stands for `value`.
 ///
 /// ```
@@ -1644,7 +1655,13 @@ impl<S: 'static> Widget<S> for TabBox<S> {
         let mut widths = Vec::with_capacity(n);
         for t in &self.tabs {
             let w = cx.text(&t.label, &font, TextOptions::default()).size().w.ceil();
-            widths.push(if st.compact { (w + 22.0).clamp(66.0, 96.0) } else { w + 16.0 + 6.0 + 30.0 });
+            let badge = t.badge(cx.env(), &cx.text_system()).map_or(0.0, |(_, s)| s.w);
+            widths.push(if st.compact {
+                // A wide badge at the corner of the icon stays within the round end of its tab.
+                (w + 22.0).max(badge * 2.0 + 34.0).clamp(66.0, 96.0)
+            } else {
+                16.0 + 6.0 + w + if badge > 0.0 { 6.0 + badge } else { 0.0 } + 30.0
+            });
         }
         let total: f32 = widths.iter().sum();
         let room = (c.max.w - room - TAB_PAD * 2.0).max(0.0);
@@ -1862,7 +1879,10 @@ fn paint_tab<S: 'static>(
 ) {
     let icon = if compact { 21.0 } else { 16.0 };
     let gap = if compact { 3.0 } else { 6.0 };
-    let room = width - if compact { 6.0 } else { icon + gap + 12.0 };
+    let badge = t.badge(cx.env(), &cx.text_system());
+    // Beside the label it has room of its own, and all three stand in the middle.
+    let after = badge.as_ref().filter(|_| !compact).map_or(0.0, |(_, s)| s.w + gap);
+    let room = width - if compact { 6.0 } else { icon + gap + after + 12.0 };
     let label = (room > 12.0).then(|| cx.text(&t.label, font, TextOptions::single_line(room)));
     let text = label.as_ref().map_or(Size::ZERO, |l| l.size());
     let c = r.center();
@@ -1871,7 +1891,7 @@ fn paint_tab<S: 'static>(
         let y = c.y - (icon + (gap + text.h) * (1.0 - fold)) / 2.0;
         (pt(c.x, y + icon / 2.0), pt(c.x - text.w / 2.0, y + icon + gap))
     } else {
-        let x = c.x - (icon + gap + text.w) / 2.0;
+        let x = c.x - (icon + gap + text.w + after) / 2.0;
         (pt(x + icon / 2.0, c.y), pt(x + icon + gap, c.y - text.h / 2.0))
     };
     let icon_box = Rect::from_center_size(icon_at, Size::square(icon));
@@ -1879,21 +1899,13 @@ fn paint_tab<S: 'static>(
     if let Some(l) = &label {
         cx.scene.text(l, text_at, color.fade((1.0 - fold * 2.5).max(0.0)));
     }
-    if let Some(b) = &t.badge {
+    if let Some((l, s)) = badge {
         let (red, ink) = cx.theme().fill_color(cx.theme().colors.red);
-        // Next to the icon, or after the label where that is beside the icon.
-        let at = match &label {
-            Some(_) if !compact => pt(text_at.x + text.w + 5.0, c.y - 8.0),
-            _ => pt(icon_box.right() + 1.0, icon_box.y + 2.0),
+        let pill = match &label {
+            Some(_) if !compact => rect(text_at.x + text.w + gap, c.y - s.h / 2.0, s.w, s.h),
+            // At the corner of the icon. Wide ones grow away from it.
+            _ => rect(icon_box.right() + 1.0 - s.h / 3.0, icon_box.y + 3.0 - s.h / 2.0, s.w, s.h),
         };
-        if b.is_empty() {
-            cx.scene.fill(Rect::from_center_size(at, Size::square(8.0)), Corners::CAPSULE, red);
-            return;
-        }
-        let style = cx.theme().typography.caption.clone().size(10.0).weight(650.0);
-        let l = cx.text(b, &style, TextOptions::single_line(width * 0.5));
-        let s = size((l.size().w + 8.0).max(15.0), 15.0);
-        let pill = rect(at.x - 5.0, at.y - s.h / 2.0, s.w, s.h);
         cx.scene.fill(pill, Corners::CAPSULE, red);
         cx.scene.text(&l, pill.center() - pt(l.size().w / 2.0, l.size().h / 2.0), ink);
     }
@@ -1912,8 +1924,8 @@ impl<S: 'static> Widget<S> for TabItem<S> {
         c.max
     }
     fn paint(&mut self, _: &mut (), cx: &mut PaintCx<S>) {
-        // Just inside the tile, where the bar has room for it.
-        let r = cx.bounds().expand(-3.0);
+        // Between the tile and the edge of the bar, clear of the badge.
+        let r = cx.bounds().expand(-1.0);
         cx.focus_ring(r, r.h / 2.0);
     }
     fn event(&mut self, _: &mut (), cx: &mut EventCx<S>, e: &Event) {

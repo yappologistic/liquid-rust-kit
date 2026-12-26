@@ -1517,7 +1517,14 @@ impl<S: 'static, T: Clone + PartialEq + 'static> Widget<S> for Picker<S, T> {
         let l = cx.text("x", &font, TextOptions::default());
         let h = env.size.height();
         cx.set_baseline(Some(((h - l.size().h) / 2.0).round() + l.baseline()));
-        c.clamp(size(env.size.padding() + icon + widest + 6.0 + env.size.icon_size() + PICKER_END, h))
+        let mut w = env.size.padding() + icon + widest + 6.0 + env.size.icon_size() + PICKER_END;
+        // Below each other in a form, all of them end up as wide as the widest.
+        if let Some(shared) = env.pickers.as_ref().filter(|_| c.min.w < w) {
+            let (widest, narrower) = shared.get();
+            shared.set((widest.max(w), narrower || widest > 0.0 && w > widest));
+            w = w.max(widest);
+        }
+        c.clamp(size(w, h))
     }
     fn paint(&mut self, st: &mut MenuButtonState, cx: &mut PaintCx<S>) {
         let (press, hover) = st.press.animate(cx);

@@ -1,15 +1,28 @@
 //! Makes texts alike that people take for the same while they look for something.
 
+use icu_normalizer::properties::CanonicalComposition;
+
 use crate::locale::digit;
 
-/// What is left of `c` without case, accents and marks: `É` becomes `e`, `ß` becomes `ss`, and
+/// What is left of `text` without case, accents and marks: `É` becomes `e`, `ß` becomes `ss`, and
 /// a vowel mark in Arabic nothing. The letters of a language that has no such things stay.
-pub(crate) fn fold_char(c: char) -> impl Iterator<Item = char> {
-    c.to_lowercase().flat_map(plain).flatten()
-}
-/// The same for a whole text.
 pub(crate) fn fold(text: &str) -> String {
-    text.chars().flat_map(fold_char).collect()
+    letters(text).map(|(_, c)| c).collect()
+}
+/// The same, with where each letter begins in `text`.
+pub(crate) fn letters(text: &str) -> impl Iterator<Item = (usize, char)> {
+    // Names of files on macOS have accents, and the parts of Korean syllables, as characters of
+    // their own. Together they can be another letter, such as `й`, and not only an accented one.
+    let (compose, mut rest) = (CanonicalComposition::new(), text.char_indices().peekable());
+    let whole = std::iter::from_fn(move || {
+        let (at, mut c) = rest.next()?;
+        while let Some(both) = rest.peek().and_then(|next| compose.compose(c, next.1)) {
+            c = both;
+            rest.next();
+        }
+        Some((at, c))
+    });
+    whole.flat_map(|(at, c)| c.to_lowercase().flat_map(plain).flatten().map(move |c| (at, c)))
 }
 
 /// `c` is in lower case.
@@ -86,6 +99,10 @@ mod tests {
             // An accent of its own.
             ("Cafe\u{301}", "café"),
             ("Ёлка", "елка"),
+            // Letters that are not only accented ones, in one character and in several.
+            ("Чаи\u{306}ка", "чайка"),
+            ("カ\u{3099}", "が"),
+            ("\u{1112}\u{1161}\u{11ab}\u{1100}\u{1173}\u{11af}", "한글"),
             // With vowels, with another alef and with a long line.
             ("مُحَمَّد", "محمد"),
             ("أكتوبر", "اكتوبر"),
@@ -99,8 +116,10 @@ mod tests {
             assert_eq!(fold(a), fold(b));
         }
         // These are other letters and not marks.
-        for (a, b) in [("नाम", "नम"), ("하나", "하니"), ("й", "и")] {
+        for (a, b) in [("नाम", "नम"), ("하나", "하니"), ("й", "и"), ("が", "か")] {
             assert_ne!(fold(a), fold(b));
         }
+        let places: Vec<_> = letters("Cafe\u{301} ß!").collect();
+        assert_eq!(places, [(0, 'c'), (1, 'a'), (2, 'f'), (3, 'e'), (6, ' '), (7, 's'), (7, 's'), (9, '!')]);
     }
 }

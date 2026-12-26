@@ -12,6 +12,7 @@ use std::rc::Rc;
 
 use super::menu::ContextMenuState;
 use crate::core::Clipboard;
+use crate::el::stroke_ring;
 use crate::words::tr;
 use crate::{
     AccessCx, Action, Animated, Binding, BuildCx, Color, Corners, Cursor, Env, Event, EventCx, Glass, Icon, ImeEvent,
@@ -1592,7 +1593,8 @@ impl EditState {
         if self.is_empty() && !o.placeholder.is_empty() {
             let wrap = o.multiline.then_some((view.w - inset.horizontal()).max(0.0));
             let opts = TextOptions {
-                max_width: wrap,
+                max_width: Some(wrap.unwrap_or(view.w)),
+                max_lines: (!o.multiline).then_some(1),
                 align: if o.multiline { o.align } else { TextAlign::Start },
                 direction: wrap.map(|_| env.direction),
                 ..Default::default()
@@ -2042,7 +2044,7 @@ pub(crate) fn paint_surface<S: 'static>(
     let env = cx.env().clone();
     let k = &env.theme.colors;
     let ring = env.ring();
-    let ring = ring.mix(k.red.alpha(ring.a), error);
+    let ring = ring.mix(k.red, error);
     match surface {
         TextFieldStyle::Plain => return,
         TextFieldStyle::Glass if !env.on_glass => {
@@ -2061,7 +2063,7 @@ pub(crate) fn paint_surface<S: 'static>(
     cx.scene.stroke(r, radius, 1.5, k.red.fade(error * (1.0 - focus) * 0.9));
     // The ring closes in on the field as it appears.
     let gap = 3.0 + 3.0 * (1.0 - focus);
-    cx.scene.stroke(r.expand(gap), radius + gap, 3.0, ring.fade(0.8 * focus));
+    stroke_ring(cx.scene, &env.theme, r.expand(gap), radius + gap, 3.0, ring.fade(focus));
 }
 
 /// The size of the surface around text: line height plus the padding of the control size.

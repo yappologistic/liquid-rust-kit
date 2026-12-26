@@ -35,7 +35,7 @@ fn pages_look_right() {
 
 /// The buttons of the window, which stay where the system has them, with what has to make
 /// room for them, and media controls.
-const NOT_MIRRORED: [&str; 16] = [
+const NOT_MIRRORED: [&str; 18] = [
     "Minimize",
     "Maximize",
     "Close",
@@ -53,6 +53,9 @@ const NOT_MIRRORED: [&str; 16] = [
     "Hour",
     "Minute",
     "AM or PM",
+    // Neither do the words of an English text change places.
+    "terms",
+    "privacy notice",
 ];
 
 /// A page in both directions, on which the same can be done.
@@ -291,4 +294,35 @@ fn pages_can_be_read_without_transparency() {
     let badge = rect(768.0, 160.0, 32.0, 32.0);
     let heart = white(&mut h, badge);
     assert!((40..300).contains(&heart), "{heart} white pixels");
+}
+
+#[test]
+fn names_of_buttons_are_not_cut_off_on_a_phone() {
+    let widths = |w: f32| {
+        let mut h = open(Page::Overlays, w, 700.0);
+        h.settle();
+        ["Arrange", "Commands"].map(|name| h.get(name).rect.w)
+    };
+    let wide = widths(1120.0);
+    for w in [320.0, 360.0, 390.0, 430.0, 479.0, 480.0, 600.0] {
+        assert_eq!(widths(w), wide, "at {w}");
+    }
+}
+
+/// Words next to a control keep to one line in the narrowest window.
+#[test]
+fn names_of_settings_are_not_cut_in_two() {
+    let names = [
+        (Page::Pickers, "Reminder"),
+        (Page::Settings, "Reduce transparency"),
+        (Page::Settings, "Formats"),
+        (Page::Controls, "Price per night"),
+    ];
+    for (page, name) in names {
+        let mut h = open(page, 320.0, 2400.0);
+        h.settle();
+        let of_text = |n: &Found| n.value.as_deref() == Some(name) && n.role == Role::Label;
+        let text = h.nodes().into_iter().find(of_text).unwrap_or_else(|| panic!("{name} is not shown"));
+        assert!(text.rect.h < 24.0, "{name:?} takes {:?}", text.rect);
+    }
 }

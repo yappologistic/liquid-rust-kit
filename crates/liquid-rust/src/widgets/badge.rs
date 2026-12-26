@@ -346,7 +346,8 @@ impl<S: 'static> Widget<S> for Chip<S> {
         cx.scene.pop_opacity();
         let (fill, ink) = env.theme.fill_color(env.tint);
         cx.scene.fill(r, Corners::CAPSULE, fill.lighten(hover * 0.07 + press * 0.1).fade(on));
-        let ink = env.label().mix(ink, on);
+        // White on a pale colour would be next to invisible.
+        let ink = if env.disabled { env.label() } else { env.label().mix(ink, on) };
         let mut x = r.x + r.h * 0.42;
         if let Some(i) = self.icon {
             let s = env.size.icon_size() * 0.9;

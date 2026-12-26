@@ -13,7 +13,7 @@ use crate::event::{Cursor, Event, KeyEvent, Shortcut};
 use crate::overlay::{Overlay, key_of};
 use crate::widgets::drag::Part;
 use crate::{
-    Animatable, Animated, Env, Point, Rect, Scene, Size, Spring, TextLayout, TextOptions, TextStyle, Theme, size,
+    Animatable, Animated, Color, Env, Point, Rect, Scene, Size, Spring, TextLayout, TextOptions, TextStyle, Theme, size,
 };
 
 /// A callback that may change the app's state. The interface is rebuilt afterwards.
@@ -685,6 +685,7 @@ pub(crate) fn same_env(a: &Env, b: &Env) -> bool {
         && a.safe_area == b.safe_area
         && a.direction == b.direction
         && a.row == b.row
+        && a.pickers.as_ref().map(Rc::as_ptr) == b.pickers.as_ref().map(Rc::as_ptr)
         && a.area.as_ref().map(Rc::as_ptr) == b.area.as_ref().map(Rc::as_ptr)
 }
 
@@ -1055,9 +1056,17 @@ impl<S: 'static> PaintCx<'_, S> {
         if t > 0.0 {
             let c = self.node.env.ring();
             let away = 4.0 + if self.reduces_motion() { 0.0 } else { 5.0 * (1.0 - t) };
-            self.scene.stroke(r.expand(away), radius + away, 2.5, c.fade(t));
+            stroke_ring(self.scene, &self.node.env.theme, r.expand(away), radius + away, 2.5, c.fade(t));
         }
     }
+}
+
+/// A ring just inside `r`. On a photo or a colour like its own it is seen by the lines along it.
+pub(crate) fn stroke_ring(scene: &mut Scene, theme: &Theme, r: Rect, radius: f32, width: f32, c: Color) {
+    let line = if theme.is_dark() { Color::black(0.7) } else { Color::white(0.9) };
+    let line = if theme.increase_contrast { line.alpha(1.0) } else { line };
+    scene.stroke(r.expand(1.0), radius + 1.0, width + 2.0, line.fade(c.a));
+    scene.stroke(r, radius, width, c);
 }
 
 /// Passed to [`Widget::event`].

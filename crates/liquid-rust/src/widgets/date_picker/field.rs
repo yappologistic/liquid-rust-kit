@@ -940,9 +940,10 @@ impl<S: 'static> Widget<S> for Field<S> {
             let y = r.center().y - s.h / 2.0;
             let mut color = env.label();
             if *active {
-                let mark = Rect::from_center_size(pt(x + s.w / 2.0, r.center().y), size(s.w + 6.0, s.h + 1.0));
+                // Close enough to leave out the colon of a time.
+                let mark = Rect::from_center_size(pt(x + s.w / 2.0, r.center().y), size(s.w + 3.0, s.h + 1.0));
                 let (fill, ink) = env.theme.fill_color(env.tint);
-                cx.scene.fill(mark, 5.0, fill);
+                cx.scene.fill(mark, 4.0, fill);
                 color = ink;
             }
             cx.scene.text(t, pt(x, y), color);

@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use crate::fold::{fold, fold_char};
+use crate::fold::{self, fold};
 
 /// What the first letter of a word is worth, since those are what people type to abbreviate.
 const WORD: i32 = 10;
@@ -32,21 +32,22 @@ struct Letter {
 }
 
 fn letters(text: &str) -> Vec<Letter> {
-    let mut before = None::<char>;
-    let mut all = Vec::with_capacity(text.len());
-    for (at, c) in text.char_indices() {
-        let begins =
-            c.is_alphanumeric() && before.is_none_or(|b| !b.is_alphanumeric() || b.is_lowercase() && c.is_uppercase());
+    // The letter before, where it begins and what it is worth.
+    let mut before = None::<(char, usize, i32)>;
+    let letter = |(at, folded)| {
+        let c = text[at..].chars().next().unwrap_or(folded);
+        let begins = |b: char| !b.is_alphanumeric() || b.is_lowercase() && c.is_uppercase();
         let bonus = match before {
             None => FIRST,
-            _ if begins => WORD,
+            // Some letters count as two.
+            Some((_, same, bonus)) if same == at => bonus,
+            Some((b, ..)) if c.is_alphanumeric() && begins(b) => WORD,
             _ => 0,
         };
-        // Marks belong to the letter before, and some letters count as two.
-        all.extend(fold_char(c).map(|folded| Letter { at, folded, bonus }));
-        before = Some(c);
-    }
-    all
+        before = Some((c, at, bonus));
+        Letter { at, folded, bonus }
+    };
+    fold::letters(text).map(letter).collect()
 }
 
 /// Finds the letters of `word` in this order where they are worth most. Returns that and
@@ -196,6 +197,7 @@ mod tests {
         assert_eq!(found("uber", &["Über diese App"]), ["[Über] diese App"]);
         assert_eq!(found("OFFNEN", &["Datei öffnen"]), ["Datei [öffnen]"]);
         assert_eq!(found("öff", &["Datei öffnen"]), ["Datei [öff]nen"]);
+        assert_eq!(found("май", &["Маи\u{306}ские письма", "Маис"]), ["[Маи\u{306}]ские письма"]);
         assert_eq!(found("新し", &["新しいウィンドウ"]), ["[新し]いウィンドウ"]);
         assert_eq!(found("istan", &["İstanbul", "ıstanpa"]), ["[ıstan]pa", "[İstan]bul"]);
         assert_eq!(found("strasse", &["Neue Straße"]), ["Neue [Straße]"]);

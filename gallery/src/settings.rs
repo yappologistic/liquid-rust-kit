@@ -67,19 +67,15 @@ pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
         let pick = change(move |s| s.appearance = Some(a));
         let name = if a == Appearance::Dark { "Dark look" } else { "Light look" };
         let look = miniature(&cx.theme.with_appearance(a)).clip(12.0).border(1.0, k.separator, 12.0);
-        look.padding(4.0).border(2.0, ring, 16.0).access_label(name).on_tap(pick)
+        look.padding(4.0).border(2.0, ring, 16.0).padding(-4.0).access_label(name).on_tap(pick)
     });
     cards(vec![
         card(
             "Theme",
             cx,
-            column((
-                grid_columns(2, 12.0, looks),
-                appearance.fill_width(),
-                setting("Accent colour", row(accents).gap(10.0)),
-            ))
-            .gap(14.0)
-            .items(Align::Stretch),
+            column((grid_columns(2, 18.0, looks), appearance.fill_width(), setting("Accent", row(accents).gap(10.0))))
+                .gap(14.0)
+                .items(Align::Stretch),
         ),
         song(app, cx),
         card(
@@ -99,7 +95,7 @@ pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
             cx,
             column((
                 setting("Words", choice("Words", &LANGUAGES, &s.language, |s, v| s.language = v)),
-                setting("Dates and numbers", choice("Dates and numbers", &REGIONS, &s.region, |s, v| s.region = v)),
+                setting("Formats", choice("Formats", &REGIONS, &s.region, |s, v| s.region = v)),
                 switch("Right to left", cx.direction.is_rtl(), |s, v| {
                     s.direction = Some(if v { LayoutDirection::RightToLeft } else { LayoutDirection::LeftToRight })
                 }),
@@ -166,6 +162,7 @@ fn choice(
     picker([(None, "System".to_owned())].into_iter().chain(named), now.clone())
         .label(label)
         .on_change(move |app: &mut Gallery, v, cx| change(move |s| set(s, v.clone()))(app, cx))
+        .width(188.0)
 }
 
 /// A small picture of a window in a theme.
