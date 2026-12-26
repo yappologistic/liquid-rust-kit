@@ -195,8 +195,16 @@ impl<S: 'static> Widget<S> for Message {
         let red = cx.theme().text_color(k.red);
         // Starts where the text in the field does.
         let x = if self.plain { 0.0 } else { cx.env().size.padding() * 0.72 };
-        let t = text(std::mem::take(&mut self.text)).footnote().color(red);
+        let t = text(self.text.clone()).footnote().color(red);
         cx.children.push(t.padding(Insets::new(5.0, x, 0.0, x)));
+    }
+    fn access(&self, _: &(), cx: &AccessCx) -> Option<accesskit::Node> {
+        let mut n = cx.node(accesskit::Role::Label, "");
+        n.set_value(self.text.clone());
+        // It appears while the focus is in the field, and has to be heard then.
+        n.set_live(accesskit::Live::Polite);
+        cx.as_one();
+        Some(n)
     }
 }
 
@@ -431,8 +439,8 @@ impl<S: 'static> Widget<S> for Field<S> {
     fn focusable(&self) -> bool {
         true
     }
-    fn cursor(&self, _: &FieldState) -> Option<Cursor> {
-        Some(Cursor::Text)
+    fn cursor(&self, st: &FieldState) -> Option<Cursor> {
+        st.edit.cursor()
     }
 }
 

@@ -142,6 +142,7 @@ fn sidebar(app: &Files) -> El<Files> {
     .expanded(bind!(app.open))
     // A plain `bind!(app.folder)` would do if nothing else had to happen.
     .selection(Binding::new(app.folder, |app: &mut Files, folder, _| app.show(folder.unwrap_or(0))))
+    .type_to_select(|_, folder| FOLDERS[*folder].0.to_owned())
     .rows(|l| l.content_inset((0.0, 8.0)).label("Folders"))
     .el()
 }
@@ -168,6 +169,7 @@ fn file_table(app: &Files) -> El<Files> {
     .label("Files")
     .sort(bind!(app.sort).and_then(|app, _| app.sort_files()))
     .selection_by_key(|app: &Files, i| app.files[i].id, bind!(app.selected))
+    .type_to_select(|app: &Files, i| app.files[i].name())
     .handle(&app.list)
     .rows(|l| l.on_delete(|app: &mut Files, _| app.delete_selected()));
     if app.zebra { t.zebra().el() } else { t.el() }
@@ -183,6 +185,7 @@ fn file_list(app: &Files) -> El<Files> {
     .label("Files")
     .separators()
     .selection_by_key(|app: &Files, i| app.files[i].id, bind!(app.selected))
+    .type_to_select(|app: &Files, i| app.files[i].name())
     .handle(&app.list)
     .on_reorder(|app, r, _| app.reorder(r))
     .on_delete(|app, _| app.delete_selected())

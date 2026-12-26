@@ -61,8 +61,8 @@ pub use crate::core::{Command, Cx, Input, Proxy, Settings, TouchPhase};
 pub use app::{App, AppError, Backdrop, TitleBar, WindowOptions};
 pub use el::{AccessCx, Action, Align, BuildCx, Constraints, El, EventCx, Id, LayoutCx, OnChange, PaintCx, Widget};
 pub use event::{
-    Cursor, Event, ImeEvent, Key, KeyEvent, Modifiers, NamedKey, PointerButton, PointerEvent, Shortcut, WheelEvent,
-    WheelPhase,
+    Cursor, Event, ImeEvent, Key, KeyEvent, Modifiers, NamedKey, PointerButton, PointerEvent, ScrollStep, Shortcut,
+    WheelEvent, WheelPhase,
 };
 pub use harness::{Found, Harness};
 pub use history::History;

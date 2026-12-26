@@ -76,8 +76,8 @@ impl<S: 'static> Choices<S> {
             && let Some(i) = step_choice(k, self.selected, self.len(), wrap)
         {
             cx.stop();
-            self.pick(cx, i);
             focus_item(cx, i);
+            self.pick(cx, i);
         }
     }
     pub fn access(&self, cx: &AccessCx, i: usize) -> accesskit::Node {
@@ -89,6 +89,7 @@ impl<S: 'static> Choices<S> {
         n
     }
 }
+/// Goes before the change, so that the app can send the focus elsewhere.
 fn focus_item<S: 'static>(cx: &mut EventCx<S>, i: usize) {
     let key = (cx.id(), i);
     cx.cx().focus(key);
@@ -373,8 +374,8 @@ impl<S: 'static> Widget<S> for Segments<S> {
             Event::PointerUp(_) => {
                 if let Some(h) = st.held.take().filter(|h| !h.outside) {
                     let i = (h.at * self.choices.len().saturating_sub(1) as f32).round() as usize;
-                    self.choices.pick(cx, i);
                     focus_item(cx, i);
+                    self.choices.pick(cx, i);
                 }
                 cx.request_frame();
             }

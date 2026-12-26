@@ -96,6 +96,10 @@ pub(crate) struct Ui<S: 'static> {
     /// The overlay and the element they belong to come first.
     shortcuts: Vec<(Option<Id>, Id, Shortcut, crate::Action<S>)>,
     rebuilt: bool,
+    /// The tab order before the last rebuild, and what was next to the focus in it if the
+    /// focused element is gone since then.
+    tab_order: Vec<Id>,
+    tab_from: Option<Id>,
     scene: Scene,
     pointer: Option<Point>,
     mods: Modifiers,
@@ -103,6 +107,11 @@ pub(crate) struct Ui<S: 'static> {
     touch: Option<TouchState>,
     gesture: Option<Gesture>,
     turning: Option<Turning>,
+    /// What an input method is composing.
+    composing: String,
+    /// What was kept of it when the window became inactive. Some input methods send the same
+    /// once more.
+    kept: Option<String>,
     /// Alt is held and nothing else has been pressed since.
     alt_tap: bool,
     theme: Rc<Theme>,
@@ -121,6 +130,8 @@ impl<S: 'static> Ui<S> {
             shared: Shared::default(),
             shortcuts: Vec::new(),
             rebuilt: false,
+            tab_order: Vec::new(),
+            tab_from: None,
             scene: Scene::new(),
             pointer: None,
             mods: Modifiers::NONE,
@@ -128,6 +139,8 @@ impl<S: 'static> Ui<S> {
             touch: None,
             gesture: None,
             turning: None,
+            composing: String::new(),
+            kept: None,
             alt_tap: false,
             theme: Rc::new(Theme::light()),
             old_look: None,
@@ -252,6 +265,7 @@ impl<S: 'static> Ui<S> {
         self.core.tabs = 0.0;
         self.core.fold.enabled = false;
         self.rebuilt = true;
+        self.tab_order = if self.core.focus.is_some() { self.tab_order() } else { Vec::new() };
         let theme = self.core.settings.theme(&self.core.system);
         if *self.theme != theme {
             if self.theme.is_dark() != theme.is_dark() && self.root.is_some() {
@@ -448,7 +462,7 @@ impl<S: 'static> Ui<S> {
             let o = &mut self.overlays[i];
             if std::mem::take(&mut o.fresh) && o.spec.take_focus {
                 let mut order = Vec::new();
-                o.spec.content.focus_order(&mut order);
+                o.spec.content.focus_order(None, &mut order);
                 let prev = self.core.focus;
                 // Something inside may already have claimed focus.
                 let inside = prev.is_some_and(|f| o.spec.content.find(f).is_some());
@@ -467,6 +481,12 @@ impl<S: 'static> Ui<S> {
             self.core.focus = None;
             self.core.ime_area = None;
             self.core.frame = true;
+            // The Tab key goes on from where it was, as after deleting something with a button
+            // that is part of it.
+            let i = self.tab_order.iter().position(|i| *i == f).unwrap_or(0);
+            let (before, after) = self.tab_order.split_at(i);
+            let here = |i: &&Id| self.trees().any(|t| t.reaches(**i));
+            self.tab_from = after.iter().find(here).or_else(|| before.iter().rev().find(here)).copied();
         }
         self.flush(app);
         if self.pointer.is_some() {
@@ -738,12 +758,14 @@ impl<S: 'static> Ui<S> {
             Input::Touch { id, phase, pos } => self.touch(app, id, phase, pos),
             Input::Modifiers(m) => self.mods = m,
             Input::Key { event, pressed } => self.key(app, event, pressed),
-            Input::Ime(e) => {
-                if let Some(f) = self.core.focus {
-                    self.send(app, f, &Event::Ime(e), true);
-                }
-            }
+            Input::Ime(e) => self.ime(app, e),
             Input::WindowActive(a) => {
+                self.kept = None;
+                if !a && !self.composing.is_empty() {
+                    let text = std::mem::take(&mut self.composing);
+                    self.ime(app, ImeEvent::Commit(text.clone()));
+                    self.kept = Some(text);
+                }
                 self.core.window_active = a;
                 self.core.rebuild = true;
                 if !a {
@@ -787,6 +809,21 @@ impl<S: 'static> Ui<S> {
             Input::Access(r) => self.access_action(app, r),
         }
         self.flush(app);
+        if self.core.ime_restart {
+            // Whoever was composing has kept it already.
+            self.composing.clear();
+        }
+    }
+
+    fn ime(&mut self, app: &mut S, e: ImeEvent) {
+        match &e {
+            ImeEvent::Preedit(t, _) => self.composing.clone_from(t),
+            ImeEvent::Commit(t) if self.kept.take().is_some_and(|k| k == *t) => return,
+            ImeEvent::Commit(_) => self.composing.clear(),
+        }
+        if let Some(f) = self.core.focus {
+            self.send(app, f, &Event::Ime(e), true);
+        }
     }
 
     fn pointer_event(&self, button: PointerButton, clicks: u32) -> PointerEvent {
@@ -1231,6 +1268,7 @@ impl<S: 'static> Ui<S> {
         let alt = e.is(NamedKey::Alt);
         if pressed {
             self.alt_tap = alt;
+            self.core.key_taken = false;
             self.core.last_press = self.core.now;
             self.core.frame = true;
         }
@@ -1263,10 +1301,40 @@ impl<S: 'static> Ui<S> {
                 return;
             }
         }
-        if !alt && !self.run_shortcut(app, &e) && cfg!(target_os = "macos") {
-            // A sheet has to be answered first.
-            let command = window_command(&e).filter(|c| *c != Command::CloseWindow || self.modal().is_none());
+        if alt || self.run_shortcut(app, &e) {
+            return;
+        }
+        // A sheet has to be answered first.
+        let command = window_command(&e).filter(|c| *c != Command::CloseWindow || self.modal().is_none());
+        if cfg!(target_os = "macos") && command.is_some() {
             self.core.commands.extend(command);
+        } else if !self.core.key_taken {
+            self.scroll_by_key(app, &e);
+        }
+    }
+
+    /// Scrolls what is around the focus or, if there is no such thing, what is in the middle
+    /// of the window or of the panel in front.
+    fn scroll_by_key(&mut self, app: &mut S, e: &KeyEvent) {
+        let Some(step) = ScrollStep::of(e, cfg!(target_os = "macos")) else { return };
+        let e = Event::Scroll(step);
+        if let Some(at) = self.core.focus.and_then(|f| self.locate(f))
+            && self.dispatch(app, &at, &e, true)
+        {
+            return;
+        }
+        let touch = std::mem::replace(&mut self.core.pointer_is_touch, false);
+        let middles: Vec<_> = self
+            .reachable()
+            .into_iter()
+            .filter_map(|l| Some((l, self.tree(l)?.node.window_rect().center())))
+            .flat_map(|(l, p)| self.hits(p).into_iter().filter(move |h| h.0 == l))
+            .collect();
+        self.core.pointer_is_touch = touch;
+        for at in middles {
+            if self.dispatch(app, &at, &e, true) {
+                break;
+            }
         }
     }
 
@@ -1292,22 +1360,30 @@ impl<S: 'static> Ui<S> {
         true
     }
 
-    fn move_focus(&mut self, back: bool) {
+    fn tab_order(&self) -> Vec<Id> {
         let mut order = Vec::new();
         for l in self.reachable().into_iter().rev() {
             if let Some(t) = self.tree(l) {
-                t.focus_order(&mut order);
+                t.focus_order(self.core.focus, &mut order);
             }
         }
+        order
+    }
+
+    fn move_focus(&mut self, back: bool) {
+        let order = self.tab_order();
         if order.is_empty() {
             return;
         }
         let n = order.len();
-        let next = match self.core.focus.and_then(|f| order.iter().position(|i| *i == f)) {
-            Some(i) if back => (i + n - 1) % n,
-            Some(i) => (i + 1) % n,
-            None if back => n - 1,
-            None => 0,
+        let at = |id: Option<Id>| id.and_then(|f| order.iter().position(|i| *i == f));
+        let from = self.tab_from.take().filter(|_| self.core.focus.is_none());
+        let next = match (at(self.core.focus), at(from)) {
+            (Some(i), _) | (None, Some(i)) if back => (i + n - 1) % n,
+            (Some(i), _) => (i + 1) % n,
+            (None, Some(i)) => i,
+            _ if back => n - 1,
+            _ => 0,
         };
         self.core.set_focus(Some(order[next]), true);
     }
@@ -1343,6 +1419,9 @@ impl<S: 'static> Ui<S> {
             }
             _ => return,
         };
+        // A part of an element, such as the month in a date.
+        let owner = matches!(e, Event::Increment | Event::Decrement) && self.locate(id).is_none();
+        let id = owner.then(|| self.part(r.target_node)).flatten().map_or(id, |(id, _)| Id(id.0));
         self.send(app, id, &e, false);
     }
 
@@ -1395,12 +1474,14 @@ fn access_nodes<S: 'static>(
     use accesskit::Role;
     let cx = crate::el::AccessCx::new(core, &el.node);
     let own = el.w.access(&cx);
+    let (one, active) = (cx.one.get(), cx.active.get());
     let (parts, description) = (cx.parts.into_inner(), cx.description.into_inner());
+    // What reacts to taps is a button, unless it is the ground that buttons are on.
+    let own = own.filter(|n| n.role() != Role::Button || n.label().is_some() || el.is_tab_stop());
     let mut kids = Vec::new();
     let (first, before) = (nodes.len(), parent.len());
     if own.is_some() {
         kids.extend(parts.iter().map(|p| p.0));
-        nodes.extend(parts);
     }
     if !el.w.inert() {
         for c in el.reading_order() {
@@ -1409,7 +1490,9 @@ fn access_nodes<S: 'static>(
     }
     if let Some(mut n) = own {
         n.set_bounds(access_rect(el.node.window_rect(), core.scale));
-        if n.label().is_none() && matches!(n.role(), Role::ListItem | Role::TreeItem | Role::Row | Role::Cell) {
+        let named_by_content =
+            matches!(n.role(), Role::ListItem | Role::TreeItem | Role::Row | Role::Cell | Role::Button | Role::Heading);
+        if n.label().is_none() && named_by_content {
             // Rows are announced as a whole, but only know their content as children.
             let parts: Vec<_> = nodes[first..]
                 .iter()
@@ -1417,16 +1500,49 @@ fn access_nodes<S: 'static>(
                 .filter_map(|(_, k)| k.label().or(k.value()))
                 .collect();
             let label = parts.join(", ");
-            n.set_label(label);
+            if !label.is_empty() {
+                n.set_label(label);
+            }
+        }
+        if n.role() == Role::Heading && n.label().is_none() {
+            return;
+        }
+        if one && !nodes[first..].iter().any(|(_, k)| does_something(k)) {
+            nodes.truncate(first);
+            kids.clear();
+        }
+        let framed = |k: &(accesskit::NodeId, accesskit::Node)| kids == [k.0] && k.1.role() == Role::AlertDialog;
+        if n.role() == Role::Dialog && nodes[first..].iter().any(framed) {
+            return parent.extend(kids);
+        }
+        if n.role() == Role::Dialog && n.label().is_none() {
+            // The first text is the title, or all there is.
+            let first = nodes[first..].iter().find(|(_, k)| matches!(k.role(), Role::Heading | Role::Label));
+            if let Some(t) = first.and_then(|(_, k)| k.label().or(k.value())).map(str::to_owned) {
+                n.set_label(t);
+            }
+        }
+        if n.role() == Role::Table && !kids.is_empty() {
+            // The Tab key gets to the rows first, but the names of the columns explain them.
+            kids.rotate_left(1);
+        }
+        if n.role() == Role::Group && n.label().is_none() {
+            // Groups are called what their heading says.
+            let heading = nodes[first..].iter().find(|(id, k)| kids.first() == Some(id) && k.role() == Role::Heading);
+            n.set_labelled_by(heading.map(|h| h.0).into_iter().collect::<Vec<_>>());
+        }
+        if let Some(c) = active.and_then(|i| el.children.get(i)) {
+            n.set_active_descendant(accesskit::NodeId(c.node.id.0 as _));
         }
         if !kids.is_empty() {
             n.set_children(kids);
         }
-        if el.w.focusable() && !el.node.env.disabled {
+        if el.is_tab_stop() {
             n.add_action(accesskit::Action::Focus);
         }
         let id = accesskit::NodeId(el.node.id.0 as _);
         nodes.push((id, n));
+        nodes.extend(parts);
         parent.push(id);
     }
     let Some(t) = description.filter(|t| !t.is_empty()) else { return };
@@ -1461,6 +1577,12 @@ fn window_command(e: &KeyEvent) -> Option<Command> {
 }
 
 /// Assistive technology counts in device pixels.
+/// Whether there is more to do with a node than to read it.
+fn does_something(n: &accesskit::Node) -> bool {
+    use accesskit::Action::*;
+    n.live().is_some() || [Click, Focus, Increment, SetValue].iter().any(|a| n.supports_action(*a))
+}
+
 pub(crate) fn access_rect(r: Rect, scale: f32) -> accesskit::Rect {
     let k = scale as f64;
     accesskit::Rect { x0: r.x as f64 * k, y0: r.y as f64 * k, x1: r.right() as f64 * k, y1: r.bottom() as f64 * k }
@@ -1470,7 +1592,7 @@ fn find_key<S: 'static>(el: &El<S>, k: u64) -> Option<Id> {
     if el.key == Some(k) {
         // The key may be on a wrapper such as padding; focus what is inside.
         let mut order = Vec::new();
-        el.focus_order(&mut order);
+        el.focus_order(None, &mut order);
         return order.first().copied();
     }
     el.children.iter().find_map(|c| find_key(c, k))

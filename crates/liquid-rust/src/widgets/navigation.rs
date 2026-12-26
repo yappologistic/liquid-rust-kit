@@ -1203,9 +1203,9 @@ impl<S: 'static> NavBox<S> {
                 let page = &cx.children[depth];
                 let mut order = Vec::new();
                 if let Some(content) = page.children.first().and_then(|p| p.children.first()) {
-                    content.focus_order(&mut order);
+                    content.focus_order(None, &mut order);
                 }
-                page.focus_order(&mut order);
+                page.focus_order(None, &mut order);
                 cx.core.set_focus(order.first().copied(), true);
             }
         } else if let Some(saved) = st.focus.get(depth).copied() {

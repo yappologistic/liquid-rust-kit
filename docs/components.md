@@ -20,7 +20,7 @@ take a binding (`bind!(app.field)`), or a plain value together with `.on_change(
 
 | Component | Options worth knowing |
 | --- | --- |
-| `text(..)` | `.large_title()` to `.caption()`, `.bold()`, `.secondary()`, `.max_lines(..)`, `.spans(..)`, `.selectable()` to let people copy it |
+| `text(..)` | `.large_title()` to `.caption()`, `.bold()`, `.secondary()`, `.max_lines(..)`, `.spans(..)`, `.selectable()` to let people copy it, `.as_heading()` for screen readers |
 | `icon(icons::HEART)`, `label(icon, text)` | `.size(..)`, `.weight(..)`, `.filled()`, `.color(..)` |
 | `text_field(value)`, `secure_field(..)`, `search_field(..)` | `.placeholder(..)`, `.on_submit(..)`, `.error(..)`, `.max_length(..)`, and `.suggestions(options)` for a combo box |
 | `text_editor(value)` | `.min_lines(..)`, `.max_lines(..)` |

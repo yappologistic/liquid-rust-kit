@@ -35,7 +35,7 @@ pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
             indeterminate_bar().label("Connecting"),
             row((
                 spinner(),
-                progress_ring(s.progress).show_percent().size(54.0),
+                progress_ring(s.progress).show_percent().size(54.0).label("Synced"),
                 gauge(s.progress * 100.0, 0.0..=100.0).size(84.0),
             ))
             .gap(26.0),
@@ -96,7 +96,8 @@ pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
             .series(["Kyoto", "Oslo"])
             .area()
             .label("Temperature")
-            .format(|v| format!("{v:.0}°").replace('-', "\u{2212}"))
+            // Without a minus in front of zero.
+            .format(|v| format!("{}°", v.round() + 0.0).replace('-', "\u{2212}"))
             .height(180.0)
             .el(),
     );

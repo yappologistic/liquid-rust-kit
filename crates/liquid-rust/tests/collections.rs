@@ -643,9 +643,10 @@ fn a_disabled_list_only_scrolls() {
     h.click(pt(50.0, 50.0));
     h.key(NamedKey::Tab);
     h.key(NamedKey::ArrowDown);
-    assert_eq!(h.state.one, None);
+    h.settle();
+    assert_eq!((h.state.one, top(&h, "item 3")), (None, 50.0));
     h.wheel(pt(50.0, 50.0), -90.0);
-    assert_eq!(top(&h, "item 3"), 0.0);
+    assert_eq!(top(&h, "item 3"), -40.0);
 }
 
 // ---- moving and swiping ------------------------------------------------------
@@ -1132,6 +1133,41 @@ fn tree(_: &S) -> Outline<S, u32> {
 }
 fn names(h: &Harness<S>) -> Vec<String> {
     rows(h).into_iter().map(|r| r.label).collect()
+}
+
+#[test]
+fn typing_gets_to_a_row() {
+    const NAMES: [&str; 6] = ["Ada", "New Delhi", "new York", "Nina", "Émile", "Bob"];
+    let mut h = harness(items(6), |s, _| {
+        lazy_list(6, |_: &S, i| text(NAMES[i]).height(30.0))
+            .selection(bind!(s.one))
+            .type_to_select(|_, i| NAMES[i].to_owned())
+            .on_activate(|s: &mut S, i, _| s.opened.push(i))
+            .el()
+    });
+    h.click_label("Bob");
+    let typed = |h: &mut Harness<S>, t: &str| {
+        h.type_text(t);
+        let one = h.state.one.map(|i| NAMES[i]);
+        h.run(1.5);
+        one
+    };
+    assert_eq!(typed(&mut h, "é"), Some("Émile"));
+    assert_eq!(typed(&mut h, "n"), Some("New Delhi"));
+    assert_eq!(typed(&mut h, "NN"), Some("Nina"), "one letter goes through all of them");
+    h.state.opened.clear();
+    assert_eq!(typed(&mut h, "new y"), Some("new York"));
+    assert!(h.state.opened.is_empty(), "a space within a name is only that");
+    assert_eq!(typed(&mut h, "x"), Some("new York"));
+    h.type_text(" ");
+    assert_eq!(h.state.opened, [2]);
+
+    let mut h = harness(S { open: HashSet::from([1]), ..S::default() }, |s, _| {
+        tree(s).expanded(bind!(s.open)).selection(bind!(s.picked)).type_to_select(|_, n| format!("n{n}")).el()
+    });
+    h.click_label("n1");
+    h.type_text("n13");
+    assert_eq!(h.state.picked, Some(13));
 }
 
 #[test]
