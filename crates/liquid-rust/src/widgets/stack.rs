@@ -1,5 +1,6 @@
 //! Layout containers.
 
+use crate::el::within_reach;
 use crate::{
     Align, Animated, Children, Color, Constraints, El, Env, Event, EventCx, Insets, Key, LayoutCx, Modifiers, NamedKey,
     PaintCx, Point, Rect, Size, Spring, View, Widget, pt, rect, size,
@@ -66,7 +67,7 @@ pub fn column<S: 'static>(children: impl Children<S>) -> Stack<S> {
 impl<S: 'static> Stack<S> {
     /// Space between children. The default is 8.
     pub fn gap(mut self, g: f32) -> Self {
-        self.gap = g;
+        self.gap = or_none(g);
         self
     }
     /// Position of children across the stack.
@@ -295,7 +296,7 @@ impl<S: 'static> Widget<S> for Layers {
 /// # }
 /// ```
 pub fn wrap_row<S: 'static>(gap: impl Into<Gaps>, children: impl Children<S>) -> El<S> {
-    El::with_children(Flow { gap: gap.into() }, children.into_children())
+    El::with_children(Flow { gap: gap.into().or_none() }, children.into_children())
 }
 struct Flow {
     gap: Gaps,
@@ -343,7 +344,7 @@ impl<S: 'static> Widget<S> for Flow {
 /// # }
 /// ```
 pub fn grid<S: 'static>(min_width: f32, gap: impl Into<Gaps>, children: impl Children<S>) -> El<S> {
-    El::with_children(Grid { min_width, gap: gap.into(), columns: None }, children.into_children())
+    El::with_children(Grid { min_width, gap: gap.into().or_none(), columns: None }, children.into_children())
 }
 /// A fixed number of columns of equal width.
 ///
@@ -355,7 +356,10 @@ pub fn grid<S: 'static>(min_width: f32, gap: impl Into<Gaps>, children: impl Chi
 /// # }
 /// ```
 pub fn grid_columns<S: 'static>(columns: usize, gap: impl Into<Gaps>, children: impl Children<S>) -> El<S> {
-    El::with_children(Grid { min_width: 0.0, gap: gap.into(), columns: Some(columns.max(1)) }, children.into_children())
+    El::with_children(
+        Grid { min_width: 0.0, gap: gap.into().or_none(), columns: Some(columns.max(1)) },
+        children.into_children(),
+    )
 }
 /// The space between the cells of a grid, or in a flow: the same in both directions, or `(columns, lines)`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -364,6 +368,19 @@ pub struct Gaps {
     pub columns: f32,
     /// Between lines.
     pub lines: f32,
+}
+impl Gaps {
+    fn or_none(self) -> Self {
+        Gaps { columns: or_none(self.columns), lines: or_none(self.lines) }
+    }
+}
+/// No gap instead of one that is not a number or has no end.
+pub(crate) fn or_none(gap: f32) -> f32 {
+    if gap.is_finite() { within_reach(gap) } else { 0.0 }
+}
+pub(crate) fn insets(i: impl Into<Insets>) -> Insets {
+    let i = i.into();
+    Insets::new(or_none(i.top), or_none(i.right), or_none(i.bottom), or_none(i.left))
 }
 impl From<f32> for Gaps {
     fn from(g: f32) -> Self {
@@ -489,7 +506,7 @@ impl<S: 'static> Widget<S> for Grid {
 /// # }
 /// ```
 pub fn masonry<S: 'static>(min_width: f32, gap: impl Into<Gaps>, children: impl Children<S>) -> El<S> {
-    El::with_children(Masonry { min_width, gap: gap.into() }, children.into_children())
+    El::with_children(Masonry { min_width, gap: gap.into().or_none() }, children.into_children())
 }
 struct Masonry {
     min_width: f32,

@@ -40,7 +40,7 @@ impl Drop for Report {
     }
 }
 
-const KEYS: [NamedKey; 16] = [
+const KEYS: [NamedKey; 17] = [
     NamedKey::Tab,
     NamedKey::Enter,
     NamedKey::Space,
@@ -55,11 +55,12 @@ const KEYS: [NamedKey; 16] = [
     NamedKey::PageDown,
     NamedKey::Backspace,
     NamedKey::Delete,
+    NamedKey::F6,
     NamedKey::F10,
     NamedKey::ContextMenu,
 ];
 const TEXTS: [&str; 10] = ["a", " ", "7", "é", "👩‍👩‍👧", "שלום", "\n", "/", "日本", "e\u{301}"];
-const SHORTCUTS: [&str; 13] = [
+const SHORTCUTS: [&str; 15] = [
     "cmd+a",
     "cmd+c",
     "cmd+x",
@@ -73,6 +74,8 @@ const SHORTCUTS: [&str; 13] = [
     "cmd+w",
     "cmd+,",
     "cmd+k",
+    "ctrl+tab",
+    "ctrl+shift+tab",
 ];
 
 /// Does `steps` things to `h` and checks it all along.
@@ -108,6 +111,11 @@ pub fn play_with<S: 'static>(
         }
         if r.below(40) == 0 {
             say("rest".into());
+            h.run(10.0);
+            if h.is_animating() {
+                // What is held at the edge of a long list goes on scrolling it.
+                let_go(h, &mut touches);
+            }
             h.settle();
             check(h);
             check_at_rest(h);
@@ -115,13 +123,10 @@ pub fn play_with<S: 'static>(
         }
     }
     // Let go of everything, and it has to be as good as new.
-    for (id, pos) in touches {
-        h.input(Input::Touch { id, phase: TouchPhase::Up, pos });
-    }
-    for button in [PointerButton::Primary, PointerButton::Secondary, PointerButton::Middle] {
-        h.input(Input::PointerButton { button, pressed: false });
-    }
+    let_go(h, &mut touches);
     h.input(Input::Modifiers(Modifiers::NONE));
+    // All keys belong to an input method that is composing.
+    h.ime(ImeEvent::Preedit(String::new(), None));
     h.input(Input::FilesHovered(Vec::new()));
     h.input(Input::PointerLeft);
     h.input(Input::WindowActive(true));
@@ -143,6 +148,16 @@ pub fn play_with<S: 'static>(
 
 fn say(s: String) {
     DONE.with(|d| d.borrow_mut().push(s));
+}
+
+/// Lifts all fingers and buttons.
+fn let_go<S: 'static>(h: &mut Harness<S>, touches: &mut Vec<(u64, Point)>) {
+    for (id, pos) in touches.drain(..) {
+        h.input(Input::Touch { id, phase: TouchPhase::Up, pos });
+    }
+    for button in [PointerButton::Primary, PointerButton::Secondary, PointerButton::Middle] {
+        h.input(Input::PointerButton { button, pressed: false });
+    }
 }
 
 fn act<S: 'static>(r: &mut Rng, h: &mut Harness<S>, touches: &mut Vec<(u64, Point)>) {
@@ -287,8 +302,11 @@ fn act<S: 'static>(r: &mut Rng, h: &mut Harness<S>, touches: &mut Vec<(u64, Poin
         }
         34 if r.below(3) == 0 => {
             let direction = r.pick(&[LayoutDirection::LeftToRight, LayoutDirection::RightToLeft]);
-            say(format!("{direction:?}"));
-            h.settings(Settings { direction: Some(direction), ..Default::default() });
+            let language = r.pick(&["en", "de", "ar", "ja", "th"]);
+            say(format!("{direction:?} {language}"));
+            let (direction, language) = ((r.below(2) == 0).then_some(direction), Some(language.to_string()));
+            let languages = vec!["en".into(), "de".into(), "ar".into(), "ja".into(), "th".into()];
+            h.settings(Settings { direction, language, languages, ..Default::default() });
         }
         30..=31 => {
             // A screen reader may act on anything, and on what has just gone.

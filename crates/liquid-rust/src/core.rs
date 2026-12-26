@@ -5,7 +5,8 @@ use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::Duration;
 
 use crate::el::Id;
@@ -767,7 +768,8 @@ impl Cx<'_> {
         self.core.frame = true;
     }
     /// Runs `work` on another thread, then `done` with its result on this one. What `work`
-    /// needs from the app has to be copied into it.
+    /// needs from the app has to be copied into it. Each call starts a thread, so do thousands
+    /// of small things in one, which can report each by itself through a [`Cx::proxy`].
     ///
     /// ```
     /// # use liquid_rust::*;
@@ -828,11 +830,14 @@ type Job<S> = Box<dyn FnOnce(&mut S, &mut Cx) + Send>;
 /// Updates the app's state from another thread.
 pub struct Proxy<S> {
     tx: Sender<Job<S>>,
+    /// Whether the interface has been woken and has not looked yet. Waking it for each of many
+    /// updates would leave it no time for anything else.
+    woken: Arc<AtomicBool>,
     wake: Arc<dyn Fn() + Send + Sync>,
 }
 impl<S> Clone for Proxy<S> {
     fn clone(&self) -> Self {
-        Proxy { tx: self.tx.clone(), wake: self.wake.clone() }
+        Proxy { tx: self.tx.clone(), woken: self.woken.clone(), wake: self.wake.clone() }
     }
 }
 impl<S> std::fmt::Debug for Proxy<S> {
@@ -841,15 +846,36 @@ impl<S> std::fmt::Debug for Proxy<S> {
     }
 }
 impl<S> Proxy<S> {
-    pub(crate) fn new(wake: Arc<dyn Fn() + Send + Sync>) -> (Self, Receiver<Job<S>>) {
+    pub(crate) fn new(wake: Arc<dyn Fn() + Send + Sync>) -> (Self, Jobs<S>) {
         let (tx, rx) = channel();
-        (Proxy { tx, wake }, rx)
+        let woken = Arc::new(AtomicBool::new(false));
+        (Proxy { tx, woken: woken.clone(), wake }, Jobs { rx, woken })
     }
     /// Queues `f` to run on the interface thread. Does nothing if the app has quit.
     pub fn update(&self, f: impl FnOnce(&mut S, &mut Cx) + Send + 'static) {
-        if self.tx.send(Box::new(f)).is_ok() {
+        if self.tx.send(Box::new(f)).is_ok() && !self.woken.swap(true, Ordering::SeqCst) {
             (self.wake)();
         }
+    }
+}
+
+/// The updates that arrive from [proxies](Proxy).
+pub(crate) struct Jobs<S> {
+    rx: Receiver<Job<S>>,
+    woken: Arc<AtomicBool>,
+}
+impl<S> Jobs<S> {
+    pub fn next(&self) -> Option<Job<S>> {
+        let next = || self.rx.try_recv().ok();
+        next().or_else(|| {
+            // What was sent since then did not wake anybody.
+            self.woken.store(false, Ordering::SeqCst);
+            next()
+        })
+    }
+    /// Waits for the next one.
+    pub fn wait(&self, patience: Duration) -> Result<Job<S>, RecvTimeoutError> {
+        self.rx.recv_timeout(patience)
     }
 }
 

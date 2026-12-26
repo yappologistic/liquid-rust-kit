@@ -2075,44 +2075,69 @@ impl<S: 'static, T: Clone + PartialEq + 'static> TabView<S, T> {
 }
 impl<S: 'static, T: Clone + PartialEq + 'static> View<S> for TabView<S, T> {
     fn el(self) -> El<S> {
-        let key = key_of(self.bar.selected());
-        let pages = TabPages { first_read: 0, key, window_bar: self.window_bar, folds: self.folds };
+        let selected = self.bar.selected();
+        let tabs = self.bar.tabs.iter().map(|t| t.value.clone()).collect();
+        let pages = TabPages { first_read: 0, tabs, selected, window_bar: self.window_bar, folds: self.folds };
         let mut e = El::with_children(pages, vec![self.content, self.bar.el()]);
         e.keep = Keep::Children;
         e
     }
 }
 
-struct TabPages {
+struct TabPages<T> {
     first_read: usize,
-    key: u64,
+    tabs: Vec<T>,
+    selected: Option<usize>,
     window_bar: bool,
     folds: bool,
 }
-struct TabPagesState<S: 'static> {
+struct TabPagesState<S: 'static, T> {
+    /// The tabs that there are, and a number for each. Tabs can move, come and go.
+    known: Vec<(T, u64)>,
+    next: u64,
     shown: Option<u64>,
     /// Pages of other tabs as they were left. They cost nothing while hidden.
     hidden: HashMap<u64, El<S>>,
 }
-impl<S: 'static> Default for TabPagesState<S> {
+impl<S: 'static, T> Default for TabPagesState<S, T> {
     fn default() -> Self {
-        TabPagesState { shown: None, hidden: HashMap::new() }
+        // The number 0 is for the page of no tab at all.
+        TabPagesState { known: Vec::new(), next: 1, shown: None, hidden: HashMap::new() }
+    }
+}
+impl<S: 'static, T: Clone + PartialEq> TabPagesState<S, T> {
+    /// Numbers the tabs that are new and forgets those that are gone.
+    fn learn(&mut self, tabs: &[T]) {
+        self.known.retain(|(t, _)| tabs.contains(t));
+        for t in tabs {
+            if self.known.iter().all(|k| k.0 != *t) {
+                self.known.push((t.clone(), self.next));
+                self.next += 1;
+            }
+        }
+        self.hidden.retain(|key, _| *key == 0 || self.known.iter().any(|k| k.1 == *key));
+    }
+    fn key(&self, tab: Option<&T>) -> u64 {
+        self.known.iter().find(|k| Some(&k.0) == tab).map_or(0, |k| k.1)
     }
 }
 /// Distance of the bar from the edge of the window.
 const TAB_MARGIN: f32 = 12.0;
 
-impl<S: 'static> Widget<S> for TabPages {
-    type State = TabPagesState<S>;
-    fn build(&mut self, st: &mut TabPagesState<S>, cx: &mut BuildCx<S>) {
+impl<S: 'static, T: Clone + PartialEq + 'static> Widget<S> for TabPages<T> {
+    type State = TabPagesState<S, T>;
+    fn build(&mut self, st: &mut TabPagesState<S, T>, cx: &mut BuildCx<S>) {
         let old = cx.take_previous();
-        if let Some(left) = st.shown.replace(self.key).filter(|k| *k != self.key) {
+        st.learn(&self.tabs);
+        let key = st.key(self.selected.map(|i| &self.tabs[i]));
+        if let Some(left) = st.shown.replace(key).filter(|k| *k != key) {
             cx.core.fold_tabs(false);
-            if let Some(mut e) = old.into_iter().find(|e| e.key == Some(left)) {
+            let stays = left == 0 || st.known.iter().any(|k| k.1 == left);
+            if let Some(mut e) = old.into_iter().find(|e| stays && e.key == Some(left)) {
                 e.restore_states(&mut cx.shared.states);
                 st.hidden.insert(left, e);
             }
-            if let Some(mut e) = st.hidden.remove(&self.key) {
+            if let Some(mut e) = st.hidden.remove(&key) {
                 e.collect_states(&mut cx.shared.states);
             }
         }
@@ -2129,7 +2154,7 @@ impl<S: 'static> Widget<S> for TabPages {
             cx.core.fold.enabled = self.folds;
         }
         let mut page = El::with_children(env, vec![cx.children.remove(0)]);
-        page.key = Some(self.key);
+        page.key = Some(key);
         cx.children.insert(0, page);
         self.window_bar &= !compact && cx.env().safe_area.top == 0.0;
         if self.window_bar {
@@ -2143,7 +2168,7 @@ impl<S: 'static> Widget<S> for TabPages {
     fn pane(&self, _: usize) -> bool {
         true
     }
-    fn layout(&mut self, _: &mut TabPagesState<S>, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
+    fn layout(&mut self, _: &mut TabPagesState<S, T>, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         let own = c.biggest_or(size(480.0, 480.0));
         cx.layout_child(0, Constraints::tight(own));
         cx.place_child(0, Point::ZERO);

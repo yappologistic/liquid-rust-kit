@@ -424,6 +424,44 @@ fn tabs_switch_and_remember_where_they_were() {
 }
 
 #[test]
+fn tabs_that_come_and_go_neither_mix_up_their_pages_nor_leave_them_behind() {
+    use std::rc::{Rc, Weak};
+    thread_local!(static PAGES: std::cell::RefCell<Vec<Weak<()>>> = const { std::cell::RefCell::new(Vec::new()) });
+    type Open = (Vec<u32>, u32);
+    // Documents, of which each has a tab.
+    let view = |app: &Open, _: &ViewCx| {
+        let page = with_state(
+            || {
+                let page = Rc::new(());
+                PAGES.with(|p| p.borrow_mut().push(Rc::downgrade(&page)));
+                page
+            },
+            |_| text(""),
+        );
+        let name = |i: usize| text(format!("line {i}")).height(30.0);
+        let page = scroll(column((page, column((0..60).map(name).collect::<Vec<_>>()))));
+        tab_view(app.0.iter().map(|d| tab(*d, icons::FILE, format!("Document {d}"))), bind!(app.1), page).el()
+    };
+    let mut h = Harness::with_size((vec![1, 2, 3], 1), 390.0, 600.0, view);
+    let at = |h: &Harness<Open>| h.get("line 9").rect.y;
+    let top = at(&h);
+    for (document, dy) in [(1, -30.0), (2, -60.0), (3, -90.0)] {
+        h.update(|app| app.1 = document);
+        h.wheel(pt(200.0, 200.0), dy);
+    }
+    h.update(|app| *app = (vec![1, 3], 1));
+    assert_eq!(at(&h), top - 30.0);
+    h.update(|app| *app = (vec![3, 1], 3));
+    assert_eq!(at(&h), top - 90.0, "it is still the page of the same document");
+    for document in 4..50 {
+        h.update(|app| *app = (vec![3, document], document));
+        h.settle();
+    }
+    let alive = PAGES.with(|p| p.borrow().iter().filter(|p| p.strong_count() > 0).count());
+    assert!(alive <= 2, "{alive} pages are still there for 2 tabs");
+}
+
+#[test]
 fn the_tab_bar_moves_with_the_size_of_the_window() {
     let mut h = harness(390.0, 600.0, S::default(), tabs);
     assert!(y(&h, "One") > 500.0);

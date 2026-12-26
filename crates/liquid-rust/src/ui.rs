@@ -10,6 +10,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
+use foldhash::HashSet;
+
 use crate::core::{Clipboard, Command, Core, Cx, Input, LocalJob, Proxy, TouchPhase};
 use crate::el::{Constraints, El, Id, Shared};
 use crate::event::*;
@@ -139,6 +141,8 @@ pub(crate) struct Ui<S: 'static> {
     /// Shortcuts with the overlay they were declared in, if any.
     /// The overlay and the element they belong to come first.
     shortcuts: Vec<(Option<Id>, Id, Shortcut, crate::Action<S>)>,
+    /// How many there have to be before it is worth looking for those that are gone.
+    many_shortcuts: usize,
     rebuilt: bool,
     /// The tab order before the last rebuild, and what was next to the focus in it if the
     /// focused element is gone since then.
@@ -192,6 +196,7 @@ impl<S: 'static> Ui<S> {
             overlays: Vec::new(),
             shared: Shared::default(),
             shortcuts: Vec::new(),
+            many_shortcuts: 0,
             rebuilt: false,
             tab_order: Vec::new(),
             tab_from: None,
@@ -226,6 +231,24 @@ impl<S: 'static> Ui<S> {
     /// Whether something is on its way to where it will rest.
     pub fn is_moving(&self) -> bool {
         self.core.frame || self.core.rebuild || self.core.relayout || self.core.layout_moves
+    }
+    /// Ends what the user is in the middle of, such as typing a date or dragging a slider,
+    /// because the window is about to close. Returns what had the focus.
+    pub fn leave(&mut self, app: &mut S, now: f64) -> Option<Id> {
+        // What closes the window has often changed something before.
+        self.core.now = now;
+        self.catch_up(app);
+        self.input(app, now, Input::WindowActive(false));
+        self.catch_up(app);
+        let focus = self.core.focus;
+        self.core.set_focus(None, false);
+        self.flush(app);
+        focus
+    }
+    /// Goes on after [`Ui::leave`], because the window stays.
+    pub fn stay(&mut self, app: &mut S, now: f64, focus: Option<Id>, active: bool) {
+        self.core.set_focus(focus, self.core.focus_visible);
+        self.input(app, now, Input::WindowActive(active));
     }
     /// When the next frame is due if nothing else happens.
     pub fn next_wake(&self) -> Option<f64> {
@@ -468,6 +491,13 @@ impl<S: 'static> Ui<S> {
         }
         self.dismiss_overlays(old);
         self.shared.states.clear();
+        if self.shortcuts.len() > self.many_shortcuts.max(200) {
+            // Most may be of rows that were scrolled away.
+            let mut there = HashSet::default();
+            self.trees().for_each(|t| t.each_id(&mut |id| there.extend([id])));
+            self.shortcuts.retain(|s| there.contains(&s.1));
+            self.many_shortcuts = self.shortcuts.len() * 2;
+        }
         self.shared.old_shortcuts.clear();
         self.note_own_edits();
         // Those that were added in the meantime are for the next layout.
@@ -1820,6 +1850,10 @@ impl<S: 'static> Ui<S> {
         middles
     }
 
+    #[cfg(test)]
+    pub(crate) fn shortcut_count(&self) -> usize {
+        self.shortcuts.len()
+    }
     /// How often a button was pressed in a row.
     #[cfg(test)]
     pub(crate) fn clicks(&self) -> u32 {
@@ -2212,6 +2246,23 @@ fn find_key<S: 'static>(el: &El<S>, k: u64) -> Option<Id> {
 mod tests {
     use super::*;
     use crate::*;
+
+    #[test]
+    fn shortcuts_of_rows_that_were_scrolled_away_are_forgotten() {
+        use crate::{Harness, View, lazy_list, pt, text};
+        let view = |_: &u32, _: &ViewCx| {
+            let row = |_: &u32, i: usize| text(format!("row {i}")).shortcut("cmd+k", |n: &mut u32, _| *n += 1);
+            lazy_list(1_000_000, row).row_height(20.0).el()
+        };
+        let mut h = Harness::with_size(0, 300.0, 400.0, view);
+        for _ in 0..1000 {
+            h.wheel(pt(100.0, 200.0), -400.0);
+        }
+        let known = h.ui.shortcut_count();
+        assert!(known > 10 && known < 500, "{known}");
+        h.shortcut("cmd+k");
+        assert_eq!(h.state, 1);
+    }
 
     #[test]
     fn keys_of_the_menu_that_every_mac_app_has() {

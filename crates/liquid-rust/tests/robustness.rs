@@ -187,6 +187,31 @@ fn elements_with_equal_keys_stay_apart() {
 }
 
 #[test]
+fn a_key_that_everything_shares_does_not_take_for_ever() {
+    // With each looking through all the keys that others got before, this would take minutes.
+    let start = std::time::Instant::now();
+    let mut h = Harness::with_size(40_000, 300.0, 200.0, |n: &i32, _| {
+        column((0..*n).map(|_| gap(1.0).key("same")).collect::<Vec<_>>()).el()
+    });
+    h.update(|n| *n += 1);
+    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+}
+
+#[test]
+fn a_link_may_go_on_for_thousands_of_lines() {
+    // With each line looking through all others, this would take minutes.
+    let start = std::time::Instant::now();
+    let long = "line\n".repeat(10_000);
+    let mut h = Harness::with_size(0, 300.0, 200.0, move |_: &i32, _| {
+        let link = text(&long).highlights(std::iter::once(0..long.len())).link(0..long.len(), |n: &mut i32, _| *n += 1);
+        scroll(link).el()
+    });
+    h.click(pt(12.0, 100.0));
+    assert_eq!(h.state, 1);
+    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+}
+
+#[test]
 fn shortcuts_with_symbols_work_where_they_need_shift() {
     let mut h = Harness::with_size(0, 300.0, 200.0, |_, _| {
         text("x").shortcut("cmd+plus", |n: &mut i32, _| *n += 1).shortcut("cmd+s", |n: &mut i32, _| *n += 100)
@@ -225,6 +250,69 @@ fn odd_window_sizes_are_harmless() {
         h.click(pt(w / 2.0, hh / 2.0));
         h.wheel(pt(1.0, 1.0), -30.0);
         h.render();
+    }
+}
+
+/// What a division by zero leaves behind must not reach the places of other elements, which
+/// screen readers and automatic tests are told about too.
+#[test]
+fn sizes_that_make_no_sense_do_not_spread() {
+    type Make = fn(f32) -> El<()>;
+    fn item() -> El<()> {
+        button("Item").el()
+    }
+    let views: [(&str, Make); 14] = [
+        ("gap", |v| column((item(), item(), item())).gap(v).el()),
+        ("gap()", |v| scroll(column((item(), gap(v), item()))).el()),
+        ("flex", |v| row((item().flex(v), item().flex(v))).el()),
+        ("padding", |v| column((item().padding(v), item())).el()),
+        ("offset", |v| item().offset(v, v)),
+        ("grid", |v| grid(80.0, v, [item(), item(), item()])),
+        ("columns", |v| scroll(grid_columns(2, v, [item(), item(), item()])).el()),
+        ("masonry", |v| scroll(masonry(90.0, v, [item(), item(), item()])).el()),
+        ("wrapping", |v| wrap_row(v, [item(), item(), item()])),
+        ("inset", |v| scroll(column((item(), item()))).content_inset(v).el()),
+        ("rows", move |v| {
+            let row = move |_: &(), i| text(format!("{i}")).height(if i % 3 == 0 { v } else { 20.0 });
+            lazy_list(1000, row).content_inset(v).el()
+        }),
+        ("card", |v| column((card(item()).padding(v), avatar("Ada").size(v), icon(icons::HEART).size(v))).el()),
+        ("table", |v| table([table_column("A", |_: &(), i| text(format!("{i}"))).width(v)], 50).el()),
+        ("sheet", |v| item().sheet(true, |_: &mut (), _| {}, move || sheet(text("inside")).width(v).inset(v))),
+    ];
+    for (name, make) in views {
+        for v in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::MAX, f32::MIN] {
+            let mut h = Harness::with_size((), 400.0, 300.0, move |_, _| make(v));
+            h.settle();
+            h.wheel(pt(200.0, 100.0), -50.0);
+            h.key(NamedKey::Tab);
+            h.settle();
+            let mut places: Vec<_> = h.nodes().into_iter().map(|n| (n.label, n.rect)).collect();
+            places.extend(h.drawn().into_iter().map(|d| (d.kind.to_string(), d.rect)));
+            for (what, r) in places {
+                assert!([r.x, r.y, r.w, r.h].iter().all(|v| v.is_finite()), "{name} of {v}: {what:?} is at {r:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn counts_and_times_beyond_all_reason_do_not_hang() {
+    use std::time::Duration;
+    let mut h = Harness::with_size((0, Duration::MAX, 0.0), 400.0, 600.0, |app: &(usize, Duration, f32), _| {
+        column((
+            wheel_picker(["a", "b", "c"], bind!(app.0)).rows(usize::MAX).looping().label("Letter"),
+            duration_wheel(bind!(app.1)).max_hours(usize::MAX),
+            rating(bind!(app.2)).stars(usize::MAX),
+            skeleton_text(usize::MAX),
+            lazy_list(usize::MAX, |_: &(usize, Duration, f32), i| text(format!("{i}"))).height(100.0),
+        ))
+        .el()
+    });
+    h.click_label("Letter");
+    for k in [NamedKey::PageDown, NamedKey::PageDown, NamedKey::End, NamedKey::PageUp] {
+        h.key(k);
+        h.settle();
     }
 }
 

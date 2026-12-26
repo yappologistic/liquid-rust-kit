@@ -66,7 +66,7 @@ impl<S: 'static> TextEditor<S> {
     }
     /// Space between the edge and the text, which scrolls with the text.
     pub fn content_padding(mut self, i: impl Into<Insets>) -> Self {
-        self.padding = Some(i.into());
+        self.padding = Some(super::stack::insets(i));
         self
     }
     /// Styles parts of the text, such as headings in Markdown or the words of a programming

@@ -47,10 +47,12 @@ pub fn run() -> bool {
     t.step("maximises the window", Test::maximises);
     t.step("opens the menu of the window", Test::window_menu);
     t.step("rests while minimised", Test::minimises);
+    t.step("listens while threads send updates", Test::hurry);
     t.step("fills the screen", Test::full_screen);
     t.step("follows light and dark", Test::dark);
     t.step("opens a second window", Test::second_window);
     t.step("comes back where it was", |t| t.comes_back(&places));
+    t.step("listens after the main window has closed", Test::loses_the_main_window);
     t.desk.photo("desktop");
     let _ = std::fs::remove_file(places);
     println!("{} steps failed", t.failed);
@@ -208,6 +210,7 @@ impl Test {
         self.app.numbers::<4>("probe")?;
         let s = self.window("the window to become active", |s| s.active)?;
         self.app.wait("active", "true")?;
+        self.app.wait("early", "true")?;
         // It is less for a moment if the desktop starts to blend windows only now.
         self.app.wait("size", "720 480")?;
         let s = self.window("the window to have its size", |n| (n.w, n.h) == (720.0 * s.scale, 480.0 * s.scale))?;
@@ -527,6 +530,19 @@ impl Test {
         self.click_works()
     }
 
+    fn hurry(&mut self) -> Result {
+        self.point_at("button", 0.5, 0.5)?;
+        self.app.tell("hurry");
+        std::thread::sleep(Duration::from_millis(300));
+        let start = Instant::now();
+        let before = self.app.get("clicks");
+        self.desk.click(Primary);
+        until("a click to arrive", || (self.app.get("clicks") != before).then_some(()))?;
+        println!("        a click took {} ms", start.elapsed().as_millis());
+        expect(self.app.get("calm").is_none(), || "it only arrived when the updates ended".into())?;
+        self.app.wait("calm", "true")
+    }
+
     fn full_screen(&mut self) -> Result {
         let before = self.window("the window", |s| !s.fullscreen)?;
         if MAC {
@@ -587,6 +603,8 @@ impl Test {
 
     fn comes_back(&mut self, places: &std::path::Path) -> Result {
         let before = self.window("the window", |_| true)?;
+        self.focus("field")?;
+        self.app.wait("editing", "true")?;
         if MAC {
             self.press(&[Key::Meta, Key::Char('w')]);
         } else {
@@ -595,10 +613,24 @@ impl Test {
         }
         expect(self.app.wait_for_end()?, || "it ended with an error".into())?;
         self.app.wait("quit", "true")?;
+        self.app.wait("editing", "false")?;
         self.app = Running::start(places);
         let same = |s: &Seen| (s.x, s.y, s.w, s.h) == (before.x, before.y, before.w, before.h);
         self.window(&format!("the window to be as before, {before:?}"), same)?;
         self.app.wait("active", "true")
+    }
+
+    /// Updates go on while the window that they were sent from goes away.
+    fn loses_the_main_window(&mut self) -> Result {
+        self.show_other_window()?;
+        until("the other window", || self.look(OTHER))?;
+        self.app.tell("hurry");
+        self.app.tell("close");
+        until("the main window to close", || self.look(TITLE).is_none().then_some(()))?;
+        expect(self.app.get("calm").is_none(), || "it only closed when the updates ended".into())?;
+        self.app.wait("calm", "true")?;
+        self.app.tell("echo still there");
+        self.app.wait("echo", "still there")
     }
 }
 
