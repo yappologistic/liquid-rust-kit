@@ -512,9 +512,12 @@ struct Stroke {
     dragging: bool,
 }
 
+/// Between two stars. The first and the last one stand at the very edge.
+const STAR_GAP: f32 = 4.0;
+/// The size of a star, and how far it is from one to the next.
 fn star_size(env: &crate::Env) -> (f32, f32) {
     let s = (env.size.icon_size() * 1.25).round();
-    (s, s + 4.0)
+    (s, s + STAR_GAP)
 }
 
 impl<S: 'static> Widget<S> for Rating<S> {
@@ -522,7 +525,7 @@ impl<S: 'static> Widget<S> for Rating<S> {
 
     fn layout(&mut self, _: &mut RatingState, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         let (_, pitch) = star_size(cx.env());
-        c.clamp(size(pitch * self.stars as f32, pitch + 4.0))
+        c.clamp(size((pitch * self.stars as f32 - STAR_GAP).max(0.0), pitch + 4.0))
     }
 
     fn paint(&mut self, st: &mut RatingState, cx: &mut PaintCx<S>) {
@@ -540,7 +543,7 @@ impl<S: 'static> Widget<S> for Rating<S> {
         let empty = if env.disabled { k.quaternary_label } else { k.tertiary_label };
         let last = (value.ceil() as usize).saturating_sub(1);
         for i in 0..self.stars {
-            let c = pt(r.x + pitch * (i as f32 + 0.5), r.center().y);
+            let c = pt(r.x + pitch * i as f32 + star / 2.0, r.center().y);
             let grow = if i == last { 1.0 + swell * 0.16 } else { 1.0 };
             let cell = Rect::from_center_size(c, Size::square(star * grow));
             let part = (fill - i as f32).clamp(0.0, 1.0);
@@ -554,7 +557,7 @@ impl<S: 'static> Widget<S> for Rating<S> {
                 cx.scene.pop_clip();
             }
         }
-        cx.focus_ring(r, r.h / 2.0);
+        cx.focus_ring(r.expand_xy(3.0, 0.0), r.h / 2.0);
     }
 
     fn event(&mut self, st: &mut RatingState, cx: &mut EventCx<S>, e: &Event) {
@@ -564,7 +567,7 @@ impl<S: 'static> Widget<S> for Rating<S> {
         }
         let (scale, value) = (self.scale(), self.value.value as f64);
         let (_, pitch) = star_size(cx.env());
-        let score = |s: &Self, p: Point, r: Rect| scale.snap(s.score_at(p.x - r.x, pitch));
+        let score = |s: &Self, p: Point, r: Rect| scale.snap(s.score_at(p.x - r.x + STAR_GAP / 2.0, pitch));
         match e {
             Event::PointerDown(p) if p.button == PointerButton::Primary => {
                 let v = score(self, p.pos, cx.bounds());

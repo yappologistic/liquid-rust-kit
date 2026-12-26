@@ -515,3 +515,15 @@ fn a_disabled_chip_that_is_on_can_still_be_read() {
     let seen = row.iter().map(|c| c.contrast(row[0])).fold(1.0, f32::max);
     assert!(seen > 2.0, "{seen}");
 }
+
+#[test]
+fn the_first_and_the_last_star_stand_at_the_edges() {
+    let mut h = harness(|_, _| on_white(rating(5.0).label("Stars")));
+    let r = h.get("Stars").rect;
+    let p = h.render();
+    let row = along(&p, pt(r.x - 4.0, r.y + r.h * 0.42), pt(r.right() + 4.0, r.y + r.h * 0.42));
+    let ink = |c: &Color| c.contrast(Color::WHITE) > 1.5;
+    let (from, to) = (row.iter().position(ink).unwrap() as f32 / K, row.iter().rposition(ink).unwrap() as f32 / K);
+    let after = r.w + 8.0 - to;
+    assert!((from - after).abs() < 1.1 && from < 7.0, "{from} before and {after} after the stars");
+}
