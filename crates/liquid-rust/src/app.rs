@@ -1301,9 +1301,11 @@ impl<S: 'static> Shell<S> {
     fn run_jobs(&mut self, el: &ActiveEventLoop) {
         // The main window if it is open, so that its title and the like can be changed.
         let id = self.windows.iter().min_by_key(|(_, w)| w.name.is_some()).map(|(id, _)| *id);
-        let (Some(id), now) = (id, self.now()) else { return };
+        let now = self.now();
+        // They only wake the app once, so without a window they have to be remembered.
+        self.more_jobs = id.is_none();
+        let Some(id) = id else { return };
         let mut any = false;
-        self.more_jobs = false;
         while let Some(w) = self.windows.get_mut(&id)
             && let Some(j) = self.jobs.next()
         {
@@ -1500,7 +1502,7 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
         let next = windows.flat_map(|w| [w.next_wake(), w.strokes.ends_at()]).flatten().chain(self.exit_after);
         let next = next.reduce(f64::min);
         el.set_control_flow(match next {
-            _ if self.more_jobs => ControlFlow::Poll,
+            _ if self.more_jobs && !self.windows.is_empty() => ControlFlow::Poll,
             Some(t) => wait_until(self.epoch, t),
             None => ControlFlow::Wait,
         });

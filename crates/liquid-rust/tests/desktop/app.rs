@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use std::fmt::Display;
 use std::io::BufRead;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Once};
 use std::time::{Duration, Instant};
 
 use liquid_rust::*;
@@ -76,6 +76,12 @@ struct Probe {
 }
 impl<S: 'static> Widget<S> for Probe {
     type State = u32;
+    fn build(&mut self, _: &mut u32, cx: &mut BuildCx<S>) {
+        // The first time, there is no window yet.
+        static EARLY: Once = Once::new();
+        let app = cx.cx().proxy::<S>();
+        EARLY.call_once(|| drop(std::thread::spawn(move || app.update(|_, _| tell("early", true)))));
+    }
     fn layout(&mut self, _: &mut u32, _: &mut LayoutCx<S>, c: Constraints) -> Size {
         c.max
     }
@@ -192,6 +198,7 @@ fn obey(app: &mut State, cx: &mut Cx, line: &str) {
         "move" => app.moves = true,
         "rest" => app.moves = false,
         "open" => cx.open_window("other"),
+        "close" => cx.close_window(),
         "full screen" => cx.command(Command::ToggleFullscreen),
         "quit" => cx.quit(),
         "hurry" => {
