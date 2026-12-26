@@ -9,6 +9,7 @@ pub(crate) mod drag;
 mod editing;
 pub mod list;
 pub mod list_detail;
+pub mod memo;
 pub mod menu;
 pub mod modifiers;
 pub mod navigation;

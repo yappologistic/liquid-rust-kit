@@ -31,7 +31,7 @@ take a binding (`bind!(app.field)`), or a plain value together with `.on_change(
 `scroll`, `card`, `safe_area`
 
 `with_state(start, view)` holds state that only one place needs, such as whether something is
-unfolded.
+unfolded. `memo(data, view)` does not make a view again until the data changes.
 
 ## For any view
 

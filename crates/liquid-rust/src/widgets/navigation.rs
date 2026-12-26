@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::hash::Hash;
 use std::rc::Rc;
 
+use crate::el::Keep;
 use crate::view::wrap;
 use crate::widgets::badge::also;
 use crate::widgets::modifiers::{Cover, EnvMod, Padding};
@@ -919,7 +920,7 @@ impl<S: 'static, P: Clone + 'static> View<S> for NavigationStack<S, P> {
         let back = set.filter(|_| self.pages.len() > 1);
         let back = back.map(|set| -> Action<S> { Rc::new(move |s, cx| set(s, value.clone(), cx)) });
         let mut e = El::new(NavBox { pages: self.pages, back });
-        e.keep = true;
+        e.keep = Keep::Children;
         e
     }
 }
@@ -1899,7 +1900,7 @@ impl<S: 'static, T: Clone + PartialEq + 'static> View<S> for TabView<S, T> {
         let key = key_of(self.bar.selected());
         let pages = TabPages { first_read: 0, key, window_bar: self.window_bar, folds: self.folds };
         let mut e = El::with_children(pages, vec![self.content, self.bar.el()]);
-        e.keep = true;
+        e.keep = Keep::Children;
         e
     }
 }

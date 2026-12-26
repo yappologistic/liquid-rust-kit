@@ -1,7 +1,7 @@
 //! State shared by all widgets in a window, and [`Cx`], the app-facing view of it.
 
 use std::any::{Any, type_name};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -60,6 +60,18 @@ pub struct Work {
     pub building: Duration,
     pub laying_out: Duration,
     pub painting: Duration,
+}
+
+/// What elements may look different in, apart from their environment.
+#[derive(Clone, PartialEq)]
+pub(crate) struct Circumstances {
+    window: (Size, f32, bool),
+    filled: (bool, bool, bool),
+    files_over: bool,
+    settings: crate::Settings,
+    system: crate::SystemSettings,
+    /// How often [`Local`](crate::Local) state has changed.
+    local: u64,
 }
 
 /// What an element asks for while it is painted, other than to be drawn. If that is nothing, it
@@ -191,6 +203,12 @@ pub(crate) struct Core {
     /// Something animates in layout, which has to run again in the next frame.
     pub layout_moves: bool,
     pub rebuild: bool,
+    /// The elements that asked for a rebuild or a new layout.
+    pub stirred: Vec<Id>,
+    /// The elements that overlays belong to.
+    pub overlay_owners: Vec<Id>,
+    /// The app's state was used for a layout.
+    pub uses_app: Cell<bool>,
     /// The app's state may have changed, which other windows need to know.
     pub changed: bool,
     pub wake_at: Option<f64>,
@@ -277,6 +295,9 @@ impl Core {
             relayout: true,
             layout_moves: false,
             rebuild: true,
+            stirred: Vec::new(),
+            overlay_owners: Vec::new(),
+            uses_app: Cell::new(false),
             changed: false,
             wake_at: None,
             involved: false,
@@ -301,6 +322,16 @@ impl Core {
             settings: Settings::default(),
             system: SystemSettings::default(),
             work: Work::default(),
+        }
+    }
+    pub fn circumstances(&self) -> Circumstances {
+        Circumstances {
+            window: (self.window, self.scale, self.window_active),
+            filled: (self.maximized, self.tiled, self.fullscreen),
+            files_over: self.files_over,
+            settings: self.settings.clone(),
+            system: self.system,
+            local: crate::widgets::state::CHANGES.get(),
         }
     }
     pub fn take_wishes(&mut self) -> Wishes {

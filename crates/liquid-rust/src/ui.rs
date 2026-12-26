@@ -302,7 +302,8 @@ impl<S: 'static> Ui<S> {
         for o in &mut self.overlays {
             o.spec.content.collect_states(&mut self.shared.states);
         }
-        self.shortcuts.clear();
+        self.shared.old_shortcuts = self.shortcuts.drain(..).map(|(_, id, s, a)| (id, s, a)).collect();
+        self.core.overlay_owners = self.overlays.iter().filter(|o| !o.leaving).map(|o| o.owner).collect();
         let cx = ViewCx {
             theme: self.theme.clone(),
             settings: self.core.settings.clone(),
@@ -328,6 +329,7 @@ impl<S: 'static> Ui<S> {
 
     fn layout(&mut self, app: &S) {
         self.core.relayout = false;
+        let stirred = self.core.stirred.len();
         let win = self.core.window;
         if let Some(root) = &mut self.root {
             root.do_layout(Constraints::tight(win), app, &mut self.core, &mut self.shared);
@@ -354,6 +356,9 @@ impl<S: 'static> Ui<S> {
         }
         self.dismiss_overlays(old);
         self.shared.states.clear();
+        self.shared.old_shortcuts.clear();
+        // Those that were added in the meantime are for the next layout.
+        self.core.stirred.drain(..stirred);
     }
 
     /// Matches newly declared overlays with the ones already shown and returns them.

@@ -352,7 +352,7 @@ fn icons_of_all_sizes() -> Vec<Frame> {
     }
     u.log
 }
-fn large() -> Vec<Frame> {
+fn large_with(remembered: bool) -> Vec<Frame> {
     struct App {
         name: String,
         items: Vec<(String, bool)>,
@@ -370,7 +370,8 @@ fn large() -> Vec<Frame> {
         column(app.items.iter().take(1000).enumerate().map(row).collect::<Vec<_>>()).el()
     };
     let view = move |app: &App, _: &ViewCx| {
-        column((text_field(bind!(app.name)).label("Name"), scroll(rows(app)).flex(1.0))).items(Align::Stretch).el()
+        let rows = if remembered { memo(&app.items, rows) } else { rows(app) };
+        column((text_field(bind!(app.name)).label("Name"), scroll(rows).flex(1.0))).items(Align::Stretch).el()
     };
     let items = (0..50_000).map(|i| (format!("Item {i}"), i % 3 == 0)).collect();
     let mut u = User::new(App { name: String::new(), items }, SIZE, view);
@@ -383,8 +384,15 @@ fn large() -> Vec<Frame> {
     u.log
 }
 
+fn large() -> Vec<Frame> {
+    large_with(false)
+}
+fn large_and_remembered() -> Vec<Frame> {
+    large_with(true)
+}
+
 type Journey = fn() -> Vec<Frame>;
-const JOURNEYS: [(&str, Journey); 13] = [
+const JOURNEYS: [(&str, Journey); 14] = [
     ("start", start),
     ("pages", pages),
     ("overlays", overlays),
@@ -398,6 +406,7 @@ const JOURNEYS: [(&str, Journey); 13] = [
     ("chat", chat),
     ("icons", icons_of_all_sizes),
     ("large app", large),
+    ("memo: the same with one", large_and_remembered),
 ];
 
 fn main() {
