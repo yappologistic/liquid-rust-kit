@@ -81,7 +81,8 @@ fn button<S: 'static>(o: &Entry<S>, core: &Core, scene: &mut Scene, panel: &Glas
     if o.spec.scrim > 0.0 || o.flows == Some(false) {
         return None;
     }
-    let items = core.marks.iter().find(|m| m.0 == o.owner)?.1.clone();
+    // It is empty if the button is gone or scrolled away. What is drawn there is something else.
+    let items = core.marks.iter().find(|m| m.0 == o.owner && !m.1.is_empty())?.1.clone();
     scene.lift(items, o.from, panel)
 }
 

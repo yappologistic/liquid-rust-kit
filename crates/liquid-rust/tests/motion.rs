@@ -596,6 +596,28 @@ fn a_menu_flows_out_of_its_button_and_back() {
 }
 
 #[test]
+fn a_menu_takes_no_other_glass_when_its_button_has_gone() {
+    let mut h = harness(400.0, 300.0, |s, _| {
+        let files = menu_button(button("File"), menu([menu_item("Delete").on_select(|s: &mut S, _| s.choice = 1)]));
+        column((button("Other").width(120.0), gap(60.0), (s.choice == 0).then_some(files))).padding(20.0)
+    });
+    // Its glass has to be beneath its label, which cannot be read otherwise.
+    let other =
+        |h: &H| h.drawn().iter().filter(|d| d.rect.y < 60.0 && d.alpha > 0.0).map(|d| d.kind).collect::<Vec<_>>();
+    let before = other(&h);
+    click(&mut h, "File");
+    h.settle();
+    click(&mut h, "Delete");
+    let mut frames = 0;
+    while h.is_animating() {
+        h.step(1.0 / 60.0);
+        frames += 1;
+        assert_eq!(other(&h), before, "in frame {frames}");
+    }
+    assert!(frames > 5);
+}
+
+#[test]
 fn toolbars_stay_while_pages_move() {
     let icon = |h: &H, i: Icon| {
         let mut l = harness(50.0, 50.0, move |_, _| icon(i).el());
