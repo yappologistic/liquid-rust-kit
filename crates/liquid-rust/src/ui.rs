@@ -1435,6 +1435,14 @@ impl<S: 'static> Ui<S> {
         Some((owner, Rect::from_points(pt(v(b.x0), v(b.y0)), pt(v(b.x1), v(b.y1)))))
     }
 
+    /// Describes the whole window in the way that the system understands best.
+    pub fn access_tree_for_system(&self, title: &str) -> accesskit::TreeUpdate {
+        let tree = self.access_tree(title);
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let tree = crate::at_spi::put_into_words(tree);
+        tree
+    }
+
     /// Describes the whole window to assistive technology.
     pub fn access_tree(&self, title: &str) -> accesskit::TreeUpdate {
         use accesskit::{Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};

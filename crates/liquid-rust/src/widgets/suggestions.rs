@@ -316,7 +316,7 @@ impl<S: 'static> Widget<S> for Row<S> {
     fn access(&self, _: &PressState, cx: &AccessCx) -> Option<accesskit::Node> {
         let mut n = cx.node(Role::ListBoxOption, self.text.clone());
         n.set_selected(self.state.active.get() == Some(self.index));
-        n.set_position_in_set(self.index + 1);
+        n.set_position_in_set(self.index);
         n.set_size_of_set(self.of);
         n.add_action(Act::Click);
         Some(n)

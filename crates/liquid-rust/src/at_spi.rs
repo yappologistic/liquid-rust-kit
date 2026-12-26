@@ -1,0 +1,105 @@
+//! Puts into words what the accessibility interface of Linux has no other way to say.
+//!
+//! AT-SPI knows names, descriptions and numbers. What a menu to choose from is set to, whether
+//! a branch is open or which way a table is sorted would get lost on the way, so all of that
+//! becomes part of the description. Screen readers say it after the name, and again when it
+//! changes under the focus.
+
+use accesskit::{HasPopup, Node, Role, SortDirection, TreeUpdate};
+
+use crate::words::tr;
+
+pub(crate) fn put_into_words(mut t: TreeUpdate) -> TreeUpdate {
+    for (_, n) in &mut t.nodes {
+        if n.role() == Role::AlertDialog {
+            // Orca reads all the text in it.
+            n.clear_description();
+        }
+        let words: Vec<String> =
+            [value(n), state(n), n.description().map(str::to_owned)].into_iter().flatten().collect();
+        if !words.is_empty() {
+            n.set_description(words.join(". "));
+        }
+    }
+    t
+}
+
+/// The value, unless it can be told as it is.
+fn value(n: &mut Node) -> Option<String> {
+    let known = matches!(
+        n.role(),
+        Role::Label
+            | Role::ListBoxOption
+            | Role::TextRun
+            | Role::TextInput
+            | Role::MultilineTextInput
+            | Role::SearchInput
+            | Role::PasswordInput
+            | Role::EditableComboBox
+    );
+    let v = n.value().filter(|v| !known && !v.is_empty())?.to_owned();
+    if let Some(number) = n.numeric_value() {
+        if let Ok(shown) = v.trim_end_matches('%').parse::<f64>()
+            && (n.role() == Role::ProgressIndicator || !v.ends_with('%'))
+        {
+            // Without the many digits that nobody sees.
+            n.set_numeric_value(shown);
+            return None;
+        }
+        if n.role() != Role::ProgressIndicator || !number.is_finite() {
+            // Otherwise a bare number is read along with "3 of 5 stars".
+            n.clear_numeric_value();
+        }
+    }
+    Some(v)
+}
+
+fn state(n: &Node) -> Option<String> {
+    let word =
+        match (n.sort_direction(), n.has_popup(), n.is_expanded()) {
+            (Some(SortDirection::Ascending), ..) => "Sorted in ascending order",
+            (Some(SortDirection::Descending), ..) => "Sorted in descending order",
+            // Orca knows by itself that there is more to choose from in these.
+            (_, Some(HasPopup::Menu), _) if n.role() != Role::ComboBox => "Menu",
+            (_, None, Some(open)) if !matches!(n.role(), Role::ColorWell | Role::DateInput | Role::TimeInput) => {
+                if open { "Expanded" } else { "Collapsed" }
+            }
+            _ => return None,
+        };
+    Some(tr(word))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::*;
+
+    /// The description and the number of a component once it has been put into words.
+    fn said<S: 'static>(state: S, label: &str, view: fn(&S, &ViewCx) -> El<S>) -> (String, Option<f64>) {
+        let h = Harness::new(state, view);
+        let id = h.get(label).id;
+        let n = put_into_words(h.access_tree()).nodes.into_iter().find(|n| n.0 == id).map(|n| n.1);
+        n.map(|n| (n.description().unwrap_or_default().to_owned(), n.numeric_value())).unwrap_or_default()
+    }
+
+    #[test]
+    fn values_and_states_are_put_into_words() {
+        let sort = |v: &u8, _: &ViewCx| picker([(0, "Newest"), (1, "Oldest")], *v).label("Sort by").el();
+        assert_eq!(said(1, "Sort by", sort), ("Oldest".into(), None));
+        let stars = |v: &f32, _: &ViewCx| rating(*v).on_change(|v: &mut f32, n, _| *v = n).label("Rating").el();
+        assert_eq!(said(4.0, "Rating", stars), ("4 of 5 stars".into(), None));
+        let more = |open: &bool, _: &ViewCx| disclosure("More", *open, text("Hidden")).el();
+        assert_eq!(said(false, "More", more).0, "Collapsed");
+        assert_eq!(said(true, "More", more).0, "Expanded");
+        let menu = |_: &(), _: &ViewCx| menu_button("Arrange", menu([menu_item("By name")])).tooltip("In any order");
+        assert_eq!(said((), "Arrange", menu).0, "Menu. In any order");
+    }
+
+    #[test]
+    fn numbers_stay_numbers_without_digits_that_nobody_sees() {
+        let volume =
+            |v: &f32, _: &ViewCx| slider(0.0..=1.0, *v).on_change(|v: &mut f32, n, _| *v = n).label("Volume").el();
+        assert_eq!(said(0.6, "Volume", volume), (String::new(), Some(0.6)));
+        assert_eq!(said(0.62, "Copying", |v: &f32, _| progress_bar(*v).label("Copying").el()).1, Some(62.0));
+    }
+}

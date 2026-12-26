@@ -27,6 +27,8 @@
 //! ```
 
 mod app;
+#[cfg(not(any(windows, target_os = "macos")))]
+mod at_spi;
 mod core;
 mod el;
 mod event;

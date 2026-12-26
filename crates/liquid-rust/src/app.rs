@@ -931,7 +931,7 @@ impl<S: 'static> Shell<S> {
         }
         if w.access_active {
             let (ui, title) = (&w.ui, &w.title);
-            w.access.update_if_active(|| ui.access_tree(title));
+            w.access.update_if_active(|| ui.access_tree_for_system(title));
         }
         if w.cursor != w.ui.core.cursor {
             w.cursor = w.ui.core.cursor;
@@ -1196,7 +1196,7 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
                     W::InitialTreeRequested => {
                         w.access_active = true;
                         let (ui, title) = (&w.ui, &w.title);
-                        w.access.update_if_active(|| ui.access_tree(title));
+                        w.access.update_if_active(|| ui.access_tree_for_system(title));
                     }
                     W::ActionRequested(r) => self.input(el, e.window_id, Input::Access(r)),
                     W::AccessibilityDeactivated => w.access_active = false,
