@@ -216,9 +216,9 @@ fn the_selection_and_its_handles_are_where_the_characters_are() {
         let solid = |p: [u8; 4]| p[2] as i32 - p[0] as i32 > 200;
         let mut image = h.render();
         // The ring around a field is just as blue, but it was there before the handles.
-        for (now, before) in image.data.chunks_exact_mut(4).zip(without.data.chunks_exact(4)) {
-            if solid([before[0], before[1], before[2], before[3]]) {
-                now.fill(0);
+        for (now, before) in image.data.as_chunks_mut::<4>().0.iter_mut().zip(without.data.as_chunks::<4>().0) {
+            if solid(*before) {
+                *now = [0; 4];
             }
         }
         let knobs =
