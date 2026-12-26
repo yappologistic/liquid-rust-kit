@@ -23,8 +23,7 @@ use crate::*;
     label = "cannot be shown",
     note = "numbers become text with `text(n.to_string())`",
     note = "several views need a container: `row((a, b))` or `column(items.iter().map(..))`",
-    note = "branches of different types become one with `.el()`",
-    note = "views belong to one type of state, here `{S}`"
+    note = "branches of different types become one with `.el()`"
 )]
 pub trait View<S: 'static>: Sized {
     fn el(self) -> El<S>;

@@ -69,6 +69,7 @@ fn main() -> Result<(), AppError> {
 | `if` and `else` have incompatible types | Write `.el()` after both, or use `cond.then(..)` if there is no `else` |
 | no method named `gap` found for struct `El` | It belongs to the component. Call it before `.padding(..)` and the like |
 | `..` is not a list of views | More than sixteen children, or things that are not views. Nest them, or use a `Vec` |
+| no associated function named `new` found for struct `App` | Your state is called `App` as well. Rename it, or write `liquid_rust::App::new(..)` |
 | borrowed data escapes outside of function | A callback uses something of the view. Clone it or copy its id, and write `move` |
 
 ## Layout
