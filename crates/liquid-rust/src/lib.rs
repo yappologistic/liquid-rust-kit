@@ -50,6 +50,10 @@ mod history;
 #[allow(missing_docs)]
 pub mod icons;
 mod locale;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(any(test, target_os = "macos"))]
+mod menus;
 mod overlay;
 mod places;
 mod system;

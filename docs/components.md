@@ -70,7 +70,8 @@ removed, so that the same things stay selected. An `outline` always works like t
 | Component | Options worth knowing |
 | --- | --- |
 | `menu([..])`, `menu_item(label)`, `menu_separator()`, `menu_header(label)` | `.icon(..)`, `.shortcut("cmd+n")`, `.checked(..)`, `.submenu(..)` |
-| `menu_button(label, menu)`, `menu_bar(menus)`, `.context_menu(menu)` | Text fields bring their own Cut, Copy and Paste |
+| `menu_button(label, menu)`, `menu_bar(menus)`, `.context_menu(menu)` | On macOS, a `menu_bar` is at the top of the screen. Text fields bring their own context menu |
+| `edit_menu()` | Undo, Cut, Copy, Paste and so on for the text that has the focus. `.and([..])` adds items |
 | `.command_palette(open, command_palette(menus))` | Finds commands by typing, after Cmd+K or Ctrl+K. Takes the menus of a `menu_bar`. `.shortcut(..)`, `.placeholder(..)`, `.recent(..)` |
 | `.sheet(open, dismissed, ..)`, `.popover(..)` | Sheets rise from the bottom in narrow windows. `.detents(..)`. `.sheet_for(item, ..)` and `.alert_for(item, ..)` are open while there is an item |
 | `.alert(..)`, `.action_sheet(..)` | Built with `dialog(title)` |

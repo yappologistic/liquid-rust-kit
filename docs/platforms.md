@@ -14,6 +14,7 @@
 | Rounded window corners | By the system | By the system on Windows 11 | By `window_frame` |
 | Shadow of such windows | By the system | By the system | By `window_frame` |
 | Screen readers | VoiceOver | Narrator, NVDA | Orca |
+| `menu_bar(..)` | At the top of the screen | In the window | In the window |
 | `cmd` in shortcuts | Command | Ctrl | Ctrl |
 | `.on_files_dropped(..)` | Yes | Yes | X11 only, as `winit` cannot do it on Wayland yet |
 | How far the wheel scrolls | Faster turns go further | As set for the mouse, by lines or pages | 60 px each notch |
@@ -52,7 +53,9 @@ The bar behaves as others do on the same system. A double click maximises the wi
 what the user has chosen in the settings of macOS. A right click opens the menu of the window
 on Windows and Linux, and Windows 11 offers its layouts at the button that maximises the
 window. On macOS, Command with W, M and Control-F close, minimise and fill the
-screen in every app; a shortcut of your own with the same keys goes first.
+screen in every app; a shortcut of your own with the same keys goes first. Only Command with H
+and Q always belong to the menu of the app, where Q asks `App::on_close` before it quits. *Quit*
+in the Dock, and logging out, do not ask.
 
 ## Building
 
