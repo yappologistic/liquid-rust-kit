@@ -146,3 +146,22 @@ fn an_app_can_pick_suggestions_by_itself() {
     h.settle();
     assert_eq!(offered(&h), ["Bergen", "Aalborg"]);
 }
+
+#[test]
+fn a_finger_scrolls_suggestions_and_chooses_one() {
+    let mut h = harness();
+    h.update(|app| app.many = true);
+    h.key(NamedKey::ArrowDown);
+    h.settle();
+    let from = h.get("City 5").rect.center();
+    h.swipe(from, from - pt(0.0, 90.0), 0.3);
+    h.settle();
+    assert!(h.state.city.is_empty() && h.get("City 5").rect.center().y < from.y - 50.0);
+    // The fling went on to about here.
+    let row = h.nodes().into_iter().find(|n| n.label.starts_with("City ") && n.rect.y > 150.0).unwrap();
+    let (name, row) = (row.label, row.rect.center());
+    h.input(Input::Touch { id: 1, phase: TouchPhase::Down, pos: row });
+    h.input(Input::Touch { id: 1, phase: TouchPhase::Up, pos: row });
+    h.settle();
+    assert_eq!((h.state.city.as_str(), h.focused().unwrap().label.as_str()), (name.as_str(), "City"));
+}
