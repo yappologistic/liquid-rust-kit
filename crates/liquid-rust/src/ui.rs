@@ -3,6 +3,7 @@
 
 mod drag;
 mod grow;
+mod menus;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -14,6 +15,7 @@ use crate::el::{Constraints, El, Id, Shared};
 use crate::event::*;
 use crate::overlay::{self, Entry, Flight, Placement, Transition};
 use crate::wheel::{NOTCH, zoom};
+use crate::widgets::editing::Edits;
 use crate::widgets::scroll::Trace;
 use crate::{
     Animated, Color, Edge, Env, LayoutDirection, Locale, Point, Rect, Scene, Settings, Size, Spring, SystemSettings,
@@ -161,6 +163,8 @@ pub(crate) struct Ui<S: 'static> {
     kept: Option<String>,
     offer: Option<drag::Offer>,
     drag: Option<drag::Drag>,
+    /// What had the focus before a menu took it. It is not told, since it gets the focus back.
+    lender: Option<Id>,
     /// Alt is held and nothing else has been pressed since.
     alt_tap: bool,
     theme: Rc<Theme>,
@@ -205,6 +209,7 @@ impl<S: 'static> Ui<S> {
             kept: None,
             offer: None,
             drag: None,
+            lender: None,
             alt_tap: false,
             theme: Rc::new(Theme::light()),
             chosen_by: None,
@@ -302,6 +307,7 @@ impl<S: 'static> Ui<S> {
             if rebuilt {
                 self.tell_lost(app);
             }
+            self.run_edit(app);
             if std::mem::take(&mut self.core.before_paint) {
                 self.run_timers(app);
             }
@@ -379,6 +385,7 @@ impl<S: 'static> Ui<S> {
     fn rebuild(&mut self, app: &S) {
         self.core.rebuild = false;
         self.core.relayout = true;
+        self.core.menus_changed = true;
         self.core.tabs = 0.0;
         self.core.fold.enabled = false;
         self.rebuilt = true;
@@ -462,6 +469,7 @@ impl<S: 'static> Ui<S> {
         self.dismiss_overlays(old);
         self.shared.states.clear();
         self.shared.old_shortcuts.clear();
+        self.note_own_edits();
         // Those that were added in the meantime are for the next layout.
         self.core.stirred.drain(..stirred);
     }
@@ -718,6 +726,10 @@ impl<S: 'static> Ui<S> {
                 self.old_look = None;
             }
         }
+        let edits = self.core.edits;
+        if self.lender.is_none() {
+            self.core.edits = Edits::default();
+        }
         self.core.marks.clear();
         self.core.marks.extend(self.overlays.iter().filter(|o| o.grows()).map(|o| (o.owner, 0..0)));
         if let Some(r) = &mut self.root {
@@ -789,6 +801,7 @@ impl<S: 'static> Ui<S> {
         }
         self.paint_drag();
         self.core.rings.retain(|r| r.2);
+        self.core.menus_changed |= self.core.edits != edits;
         self.core.thrown = 0.0;
         self.core.repaint = false;
         if removed {
@@ -1004,11 +1017,11 @@ impl<S: 'static> Ui<S> {
                 break;
             }
             for (old, new) in changes {
-                if let Some(o) = old {
-                    self.send(app, o, &Event::FocusOut, false);
-                }
+                let back = self.lend(app, old, new);
                 if let Some(n) = new.filter(|n| self.core.focus == Some(*n)) {
-                    self.send(app, n, &Event::FocusIn, false);
+                    if !back {
+                        self.send(app, n, &Event::FocusIn, false);
+                    }
                     if let Some(r) = self.place_of(n) {
                         self.send(app, n, &Event::ScrollIntoView(r), true);
                     }

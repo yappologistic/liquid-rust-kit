@@ -6,9 +6,9 @@ use accesskit::{Role, Toggled};
 
 use crate::widgets::segmented::Choices;
 use crate::{
-    AccessCx, Animated, Binding, BuildCx, Choice, Color, Constraints, Corners, Cx, El, Env, Event, EventCx, Glass,
-    GlassStyle, LayoutCx, PaintCx, Point, PointerButton, PointerEvent, PressState, Rect, Size, Spring, TextOptions,
-    TextStyle, View, Widget, column, icons, impl_view, pt, rect, row, size,
+    AccessCx, Animated, Binding, BuildCx, Choice, Color, Constraints, Corners, Cx, El, Emphasis, Env, Event, EventCx,
+    Glass, GlassStyle, LayoutCx, PaintCx, Point, PointerButton, PointerEvent, PressState, Rect, Size, Spring,
+    TextOptions, TextStyle, View, Widget, column, icons, impl_view, pt, rect, row, size,
 };
 
 // ---- shared by the controls with a sliding knob ------------------------------
@@ -309,6 +309,9 @@ impl<S: 'static> Widget<S> for Toggle<S> {
         let k = &env.theme.colors;
         cx.scene.fill(track, Corners::CAPSULE, k.fill);
         cx.scene.fill(track, Corners::CAPSULE, env.tint.fade(on));
+        if let Some(c) = env.on_own_tint() {
+            cx.scene.stroke(track, Corners::CAPSULE, 1.0, c.fade(0.85));
+        }
         if env.theme.increase_contrast {
             cx.scene.stroke(track, Corners::CAPSULE, 1.0, k.secondary_label);
         }
@@ -427,13 +430,16 @@ fn paint_well<S: 'static>(cx: &mut PaintCx<S>, r: Rect, radius: f32, on: f32, pr
     let env = cx.env().clone();
     let k = &env.theme.colors;
     cx.scene.fill(r, radius, k.tertiary_fill.mix(k.fill, press.max(hover * 0.5)));
-    let edge = if env.theme.increase_contrast { k.label } else { k.tertiary_label };
+    let edge = if env.theme.increase_contrast { env.label() } else { Emphasis::Tertiary.color(&env) };
     cx.scene.stroke(r, radius, 1.0, edge.fade(1.0 - on.min(1.0)));
     let tint = env.tint.lighten(press * 0.14);
     if on > 0.0 {
         // Grows from the middle, already covering half when it appears.
         let k = 0.5 + 0.5 * on;
         cx.scene.fill(r.scale_centered(k, k), radius * k, tint);
+    }
+    if let Some(c) = env.on_own_tint() {
+        cx.scene.stroke(r, radius, 1.0, c.fade(0.85));
     }
 }
 /// Selects something that takes effect later, or one of several independent options.

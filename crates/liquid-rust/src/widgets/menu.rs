@@ -6,13 +6,14 @@ use std::rc::Rc;
 use accesskit::{HasPopup, Role};
 
 use super::button::paint_quiet;
+use super::editing::{EditCommand, Edits};
 use super::list::TypeAhead;
 use crate::words::tr;
 use crate::{
     AccessCx, Action, AnchorAlign, Binding, BuildCx, Button, Choice, Color, Constraints, ControlSize, Cx, Edge, El,
-    Env, Event, EventCx, Glass, Icon, Id, Insets, Key, KeyEvent, LayoutCx, Modifiers, NamedKey, OnChange, Overlay,
-    PaintCx, Placement, Point, PointerButton, PressState, Rect, ScrollState, Shortcut, Size, TextOptions, TextStyle,
-    Transition, View, Widget, button, icons, impl_view, key_of, pt, rect, size,
+    Emphasis, Env, Event, EventCx, Glass, Icon, Id, Insets, Key, KeyEvent, LayoutCx, Modifiers, NamedKey, OnChange,
+    Overlay, PaintCx, Placement, Point, PointerButton, PressState, Rect, ScrollState, Shortcut, Size, TextOptions,
+    TextStyle, Transition, View, Widget, button, icons, impl_view, key_of, pt, rect, size,
 };
 
 // ---- data model ----------------------------------------------------------------
@@ -20,7 +21,7 @@ use crate::{
 /// The contents of a menu. Create one with [`menu`]. Cloning is cheap.
 #[must_use]
 pub struct Menu<S: 'static> {
-    pub(super) items: Rc<[MenuItem<S>]>,
+    pub(crate) items: Rc<[MenuItem<S>]>,
 }
 impl<S: 'static> Clone for Menu<S> {
     fn clone(&self) -> Self {
@@ -47,14 +48,14 @@ pub fn menu<S: 'static>(items: impl IntoIterator<Item = MenuItem<S>>) -> Menu<S>
     Menu { items: items.into_iter().collect() }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Kind {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
     Item,
     Separator,
     Header,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Mark {
+pub(crate) enum Mark {
     Check(bool),
     Radio(bool),
 }
@@ -63,16 +64,19 @@ pub(super) enum Mark {
 /// [`menu_separator`].
 #[must_use]
 pub struct MenuItem<S: 'static> {
-    pub(super) kind: Kind,
-    pub(super) label: String,
-    pub(super) icon: Option<Icon>,
-    pub(super) shortcut: Option<Shortcut>,
-    pub(super) mark: Option<Mark>,
+    pub(crate) kind: Kind,
+    pub(crate) label: String,
+    pub(crate) icon: Option<Icon>,
+    pub(crate) shortcut: Option<Shortcut>,
+    pub(crate) mark: Option<Mark>,
     pub(super) destructive: bool,
-    pub(super) disabled: bool,
+    pub(crate) disabled: bool,
     pub(super) keep_open: bool,
-    pub(super) action: Option<Action<S>>,
-    pub(super) submenu: Option<Menu<S>>,
+    pub(crate) about: bool,
+    /// What it does to the text that has the focus, in place of `action`.
+    pub(crate) edit: Option<EditCommand>,
+    pub(crate) action: Option<Action<S>>,
+    pub(crate) submenu: Option<Menu<S>>,
 }
 
 /// Something that can be chosen from a menu.
@@ -94,10 +98,41 @@ pub fn menu_item<S: 'static>(label: impl Into<String>) -> MenuItem<S> {
         destructive: false,
         disabled: false,
         keep_open: false,
+        about: false,
+        edit: None,
         action: None,
         submenu: None,
     }
 }
+/// Undo, Redo, Cut, Copy, Paste and Select all, for the text that has the keyboard focus. They
+/// are pale while there is nothing for them to do.
+///
+/// Undo and Redo also run an app's own shortcuts for `cmd+z` and `cmd+shift+z` while no text
+/// wants them. See [`History`](crate::History).
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App;
+/// # fn find(app: &mut App, cx: &mut Cx) {}
+/// # fn view(app: &App) -> MenuBar<App> {
+/// menu_bar([
+///     ("File", menu([menu_item("New").shortcut("cmd+n")])),
+///     ("Edit", edit_menu().and([menu_separator(), menu_item("Find…").shortcut("cmd+f").on_select(find)])),
+/// ])
+/// # }
+/// ```
+pub fn edit_menu<S: 'static>() -> Menu<S> {
+    let item = |c: EditCommand| MenuItem {
+        icon: Some(c.icon()),
+        shortcut: Some(c.shortcut()),
+        edit: Some(c),
+        ..menu_item(tr(c.name()))
+    };
+    use EditCommand::*;
+    let undo = [item(Undo), item(Redo), menu_separator()];
+    menu(undo.into_iter().chain([item(Cut), item(Copy), item(Paste), item(SelectAll)]))
+}
+
 /// A small title above a group of items.
 ///
 /// ```
@@ -165,6 +200,12 @@ impl<S: 'static> MenuItem<S> {
         self.disabled = d;
         self
     }
+    /// Marks the item that tells about the app. On macOS it moves from the [`menu_bar`] into the
+    /// menu of the app, in place of the one that shows what the system knows.
+    pub fn about(mut self) -> Self {
+        self.about = true;
+        self
+    }
     /// Leaves the menu open after the item was chosen, to change several settings.
     pub fn keep_open(mut self) -> Self {
         self.keep_open = true;
@@ -176,7 +217,7 @@ impl<S: 'static> MenuItem<S> {
         self
     }
 
-    pub(super) fn enabled(&self) -> bool {
+    pub(crate) fn enabled(&self) -> bool {
         self.kind == Kind::Item && !self.disabled && self.submenu.as_ref().is_none_or(|m| !m.items.is_empty())
     }
     fn height(&self, m: &Metrics) -> f32 {
@@ -188,8 +229,32 @@ impl<S: 'static> MenuItem<S> {
     }
 }
 
+impl<S: 'static> Clone for MenuItem<S> {
+    fn clone(&self) -> Self {
+        let MenuItem { kind, icon, mark, destructive, disabled, keep_open, about, edit, .. } = *self;
+        let (label, shortcut) = (self.label.clone(), self.shortcut.clone());
+        let (action, submenu) = (self.action.clone(), self.submenu.clone());
+        MenuItem { kind, label, icon, shortcut, mark, destructive, disabled, keep_open, about, edit, action, submenu }
+    }
+}
+
 impl<S: 'static> Menu<S> {
-    /// Visits every enabled item with a shortcut, including those in submenus.
+    /// The same menu with more items at its end.
+    pub fn and(self, items: impl IntoIterator<Item = MenuItem<S>>) -> Self {
+        menu(self.items.iter().cloned().chain(items))
+    }
+    /// Pales what cannot be done to the text that has the focus.
+    fn resolved(&self, can: &Edits) -> Self {
+        if self.items.iter().all(|i| i.edit.is_none()) {
+            return self.clone();
+        }
+        menu(self.items.iter().cloned().map(|mut i| {
+            i.disabled |= i.edit.is_some_and(|c| !can.has(c));
+            i
+        }))
+    }
+    /// Visits every enabled item with a shortcut, including those in submenus. Those of
+    /// [`edit_menu`] only tell what the text does by itself.
     fn shortcuts(&self, f: &mut dyn FnMut(&Shortcut, &Action<S>)) {
         for i in self.items.iter().filter(|i| i.enabled()) {
             if let (Some(s), Some(a)) = (&i.shortcut, &i.action) {
@@ -398,6 +463,9 @@ impl<S: 'static> Panel<S> {
         if let Some(a) = &item.action {
             cx.emit(a);
         }
+        if let Some(c) = item.edit {
+            cx.core.edit = Some(c);
+        }
         if !item.keep_open {
             cx.dismiss_overlay_chain();
         }
@@ -517,6 +585,7 @@ impl<S: 'static> Widget<S> for Panel<S> {
         env.size = self.size.unwrap_or(env.size);
     }
     fn build(&mut self, st: &mut PanelState, cx: &mut BuildCx<S>) {
+        self.menu = self.menu.resolved(&cx.core.edits.or(cx.core.own_edits));
         // The menu may have changed while it is open.
         let valid = |i: &usize| self.menu.items.get(*i).is_some_and(MenuItem::enabled);
         st.link.active.set(st.link.active.get().filter(valid));
@@ -1199,13 +1268,24 @@ fn title_key(l: &Rc<BarLink>, i: usize) -> u64 {
 /// The menus of a window. Create one with [`menu_bar`].
 #[must_use]
 pub struct MenuBar<S: 'static> {
-    menus: Vec<(String, Menu<S>)>,
+    menus: Rc<Menus<S>>,
 }
-/// A row of menus for the top of a window. Shortcuts in the menus work everywhere in
-/// the window. On Windows and Linux, F10 or tapping Alt moves the keyboard to the bar,
-/// and Alt with the first letter of a title opens that menu.
+/// Menus with their titles.
+pub(crate) type Menus<S> = [(String, Menu<S>)];
+
+/// The menus of a window: a row at the top of it on Windows and Linux, and the bar at the top of
+/// the screen on macOS. Shortcuts in the menus work everywhere in the window.
 ///
-/// When there is not enough room for all titles, they move into a single menu.
+/// On Windows and Linux, F10 or tapping Alt moves the keyboard to the bar, and Alt with the first
+/// letter of a title opens that menu. When there is not enough room for all titles, they move
+/// into a single menu.
+///
+/// On macOS, the bar takes no room in the window. It shows the menus of the active window, or
+/// those of the main window if that one has none. What every app has there need not be written:
+/// the menu of the app, Edit, Window and Quit are added. What belongs into the menu of the app
+/// moves there: settings, which are the item with the shortcut `cmd+,`, quitting, which has
+/// `cmd+q`, and the item that is marked with [`about`](MenuItem::about). So write the menus once,
+/// as they are right for Windows and Linux.
 ///
 /// ```
 /// # use liquid_rust::*;
@@ -1213,7 +1293,15 @@ pub struct MenuBar<S: 'static> {
 /// # impl App { fn new_file(&mut self) {} }
 /// # fn view(app: &App) -> impl View<App> {
 /// menu_bar([
-///     ("File", menu([menu_item("New").shortcut("cmd+n").on_select(|app: &mut App, _| app.new_file())])),
+///     (
+///         "File",
+///         menu([
+///             menu_item("New").shortcut("cmd+n").on_select(|app: &mut App, _| app.new_file()),
+///             menu_item("Settings…").shortcut("cmd+,").on_select(|_, cx| cx.open_window("settings")),
+///             menu_item("Quit").shortcut("cmd+q").on_select(|_, cx| cx.close_window()),
+///         ]),
+///     ),
+///     ("Edit", edit_menu()),
 ///     ("View", menu([menu_item("Zoom in").shortcut("cmd+plus")])),
 /// ])
 /// # }
@@ -1240,8 +1328,11 @@ impl<S: 'static> MenuBar<S> {
 impl<S: 'static> Widget<S> for MenuBar<S> {
     type State = MenuBarState;
     fn build(&mut self, st: &mut MenuBarState, cx: &mut BuildCx<S>) {
-        for (_, m) in &self.menus {
+        for (_, m) in self.menus.iter() {
             m.register(cx);
+        }
+        if cx.core.system_menus {
+            return;
         }
         let link = &st.link;
         let all;
@@ -1297,6 +1388,9 @@ impl<S: 'static> Widget<S> for MenuBar<S> {
         }
     }
     fn layout(&mut self, st: &mut MenuBarState, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
+        if cx.core.system_menus {
+            return c.min;
+        }
         let all: f32 = self.menus.iter().map(|(t, _)| self.title_width(cx, t)).sum();
         let collapsed = all > c.max.w && self.menus.len() > 1;
         if collapsed != st.collapsed {
@@ -1328,7 +1422,10 @@ impl<S: 'static> Widget<S> for MenuBar<S> {
         }
     }
     fn access(&self, _: &MenuBarState, cx: &AccessCx) -> Option<accesskit::Node> {
-        Some(cx.node(Role::MenuBar, tr("Menu bar")))
+        (!cx.core.system_menus).then(|| cx.node(Role::MenuBar, tr("Menu bar")))
+    }
+    fn menus(&self) -> Option<Rc<Menus<S>>> {
+        Some(self.menus.clone())
     }
 }
 
@@ -1357,6 +1454,10 @@ struct Title {
     link: Rc<BarLink>,
 }
 impl_view!(Title);
+/// Tells a title from other elements.
+pub(crate) fn title_type() -> std::any::TypeId {
+    std::any::TypeId::of::<(Title, ())>()
+}
 impl<S: 'static> Widget<S> for Title {
     type State = ();
     fn layout(&mut self, _: &mut (), cx: &mut LayoutCx<S>, c: Constraints) -> Size {
@@ -1555,7 +1656,7 @@ impl<S: 'static, T: Clone + PartialEq + 'static> Widget<S> for Picker<S, T> {
     fn paint(&mut self, st: &mut MenuButtonState, cx: &mut PaintCx<S>) {
         let (press, hover) = st.press.animate(cx);
         let env = cx.env().clone();
-        let (r, k, m) = (cx.bounds(), &env.theme.colors, Metrics::new(env.size));
+        let (r, m) = (cx.bounds(), Metrics::new(env.size));
         let radius = r.h / 2.0;
         let mid = r.center().y;
         cx.scene.push_opacity(if env.disabled { 0.42 } else { 1.0 });
@@ -1569,10 +1670,10 @@ impl<S: 'static, T: Clone + PartialEq + 'static> Widget<S> for Picker<S, T> {
         let s = env.size.icon_size() - 2.0;
         let end = r.right() - PICKER_END - s;
         let (label, color): (_, Color) =
-            current.map_or((&self.placeholder, k.secondary_label), |c| (&c.label, env.label()));
+            current.map_or((&self.placeholder, Emphasis::Secondary.color(&env)), |c| (&c.label, env.label()));
         let l = cx.text(label, &item_font(&env), TextOptions::single_line((end - 4.0 - x).max(0.0)));
         cx.scene.text(&l, pt(x, mid - l.size().h / 2.0), color);
-        cx.scene.icon(icons::CHEVRONS_UP_DOWN, rect(end, mid - s / 2.0, s, s), 2.2, k.secondary_label);
+        cx.scene.icon(icons::CHEVRONS_UP_DOWN, rect(end, mid - s / 2.0, s, s), 2.2, Emphasis::Secondary.color(&env));
         cx.scene.pop_opacity();
         cx.focus_ring(r, radius);
     }

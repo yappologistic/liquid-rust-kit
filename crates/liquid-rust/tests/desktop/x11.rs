@@ -234,6 +234,11 @@ impl Desktop {
         self.conn.send_event(false, self.root, to, e).unwrap().check().unwrap();
     }
     /// Whether windows have menus of the system.
+    /// Only macOS has a bar with the menus of apps.
+    pub fn place_of_menu(&self, _app: u32, _title: &str) -> Option<(f64, f64)> {
+        None
+    }
+    pub fn choose_first(&mut self) {}
     pub fn has_menus(&self) -> bool {
         self.property(self.root, self.atoms._NET_SUPPORTED).contains(&self.atoms._GTK_SHOW_WINDOW_MENU)
     }
