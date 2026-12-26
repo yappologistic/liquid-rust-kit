@@ -250,10 +250,15 @@ impl<S: 'static> Widget<S> for Text {
         let max_width = c.max.w.is_finite().then_some(c.max.w);
         let direction = Some(cx.env().direction);
         let mut opts = TextOptions { max_width, max_lines: self.max_lines, direction, ..Default::default() };
+        // A width that is given does not have to be found out first.
+        let given = max_width == Some(c.min.w);
+        if given {
+            opts.align = self.align;
+        }
         let sys = cx.text_system();
         let mut l = sys.borrow_mut().layout_rich(&self.text, &style, &self.spans, opts);
         let mut w = l.size().w.ceil();
-        if self.align != TextAlign::Start {
+        if self.align != TextAlign::Start && !given {
             // Aligned text is wrapped again at its final width, so that short lines
             // move within the space it really occupies.
             w = c.clamp(size(w, 0.0)).w;

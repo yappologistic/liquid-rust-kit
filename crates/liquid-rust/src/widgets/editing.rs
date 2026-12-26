@@ -1013,7 +1013,8 @@ impl EditState {
         let mut spot = |c: Caret, side| {
             let line = self.doc.caret_rect(sys, c).translate(self.origin);
             let seen = clip.expand(1.0).contains(line.center());
-            seen.then_some(Spot { line, side })
+            let rtl = self.doc.is_rtl(sys, c.at);
+            seen.then_some(Spot { line, side, rtl })
         };
         let (caret, anchor) = if sel.is_empty() {
             (spot(self.caret, Side::Caret), None)
@@ -1322,8 +1323,11 @@ impl EditState {
         let mirror = cx.scene.set_mirror(None);
         (self.view, self.origin, self.follow) = (r, origin, false);
         self.follow_finger(cx, sys, o);
-        self.paint_selection(cx, sys, 0..1, r.w);
-        cx.scene.text(&l, origin, color);
+        self.paint_selection(cx, sys, 0..1, r.right() - origin.x);
+        // Just as text that cannot be selected does it, to the last bit.
+        cx.scene.set_mirror(mirror);
+        cx.scene.text(&l, cx.bounds().origin(), color);
+        cx.scene.set_mirror(None);
         self.place_handles(cx, sys);
         cx.scene.set_mirror(mirror);
     }

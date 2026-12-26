@@ -561,3 +561,39 @@ fn the_mail_example_is_mirrored() {
         check("wrong", &|h| h.shortcut("cmd+enter"));
     }
 }
+
+#[test]
+fn fingers_select_text_where_it_is_drawn() {
+    let s = S { text: "שלום עולם one two".into(), ..S::default() };
+    let mut h = harness(500.0, 300.0, s, |s, _| {
+        column((
+            text_field(bind!(s.text)).label("field"),
+            text("مرحبا بالعالم، هذا نص طويل يحتاج إلى أكثر من سطر واحد").selectable().width(200.0),
+        ))
+        .gap(90.0)
+        .padding(Insets { left: 40.0, top: 60.0, right: 200.0, bottom: 20.0 })
+    });
+    h.set_appearance(Appearance::Dark);
+    for name in ["field", "text"] {
+        let r = match name {
+            "field" => h.get("field").rect,
+            _ => h.nodes().into_iter().find(|n| n.value.as_deref().is_some_and(|v| v.starts_with("مر"))).unwrap().rect,
+        };
+        // Padding is swapped, so the space is at the left.
+        assert!((r.right() - 460.0).abs() < 1.0, "{name}: {r:?}");
+        let p = pt(r.right() - 24.0, r.y + 12.0);
+        h.run(1.0);
+        h.input(Input::Touch { id: 1, phase: TouchPhase::Down, pos: p });
+        h.run(0.7);
+        h.input(Input::Touch { id: 1, phase: TouchPhase::Up, pos: p });
+        h.settle();
+        h.screenshot(&format!("right-to-left-touch-{name}"));
+        // The menu is by the finger and leaves the word free.
+        let copy = h.get("Copy").rect;
+        assert!((copy.center().x - p.x).abs() < 160.0, "{name}: {copy:?} for {p:?}");
+        assert!(!copy.expand(4.0).contains(p), "{name}: {copy:?} for {p:?}");
+        h.click_label("Copy");
+        let word = h.clipboard().unwrap();
+        assert_eq!(word, if name == "field" { "שלום" } else { "مرحبا" });
+    }
+}

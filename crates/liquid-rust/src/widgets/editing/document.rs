@@ -291,7 +291,7 @@ impl Document {
             max_width: look.wrap,
             align: look.align,
             max_lines: look.max_lines,
-            direction: look.wrap.map(|_| look.direction),
+            direction: (look.verbatim || look.wrap.is_some()).then_some(look.direction),
             natural: !look.verbatim,
         };
         if self.look.verbatim {
@@ -422,6 +422,11 @@ impl Document {
             x = x.clamp(0.0, w.max(0.0));
         }
         rect(x, self.paras[i].y + b.y0 as f32, 0.0, (b.y1 - b.y0) as f32)
+    }
+    /// Whether the paragraph at a position runs from right to left.
+    pub fn is_rtl(&mut self, sys: &mut TextSystem, at: usize) -> bool {
+        let i = self.para_at(at);
+        self.layout(sys, i).parley().is_rtl()
     }
     /// Index of the paragraph at a height.
     pub fn para_at_y(&self, y: f32) -> usize {

@@ -110,9 +110,10 @@ pointer passes through it with everything inside, and `cursor` which cursor to s
 
 Widgets are mirrored without doing anything. In a right-to-left interface `x` counts from
 the right edge of the window to the left, in `cx.bounds()`, in `place_child`, in the
-positions of events and in `cx.scene`. So a widget that draws its icon at `r.x` and the text
-after it has the icon at the right. `ArrowRight` is what the left arrow key sends, since it
-stands for "onwards". Three things are worth knowing:
+positions of events, in `cx.scene` and in the bounds of nodes for `AccessCx::child`. So a
+widget that draws its icon at `r.x` and the text after it has the icon at the right.
+`ArrowRight` is what the left arrow key sends, since it stands for "onwards". Three things
+are worth knowing:
 
 - **Text, images and paths** are moved but not turned round. Icons are turned round if
   `Icon::is_directional` says so. Arcs, gradients and corners are mirrored.
