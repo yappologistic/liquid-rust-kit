@@ -53,6 +53,21 @@ fn nothing_new_costs_nothing() {
     assert_eq!(h.draw_changes(), FrameStats::default());
 }
 
+/// The end of most animations is too small to see, but still asks for frames.
+#[test]
+fn nothing_new_costs_nothing_with_glass_in_the_corner() {
+    let view = |at: &u32, _: &ViewCx| {
+        let lines = (0..40).map(|i| list_row(format!("Line {i}"))).collect::<Vec<_>>();
+        tab_view([tab(0, icons::HOUSE, "First"), tab(1, icons::STAR, "Second")], *at, scroll_page("Page", column(lines)))
+    };
+    let mut h = Harness::with_size(0, 1000.0, 700.0, view);
+    h.wheel(pt(500.0, 400.0), -200.0);
+    h.settle();
+    h.draw();
+    h.frame();
+    assert_eq!(h.draw_changes(), FrameStats::default());
+}
+
 #[test]
 fn small_changes_only_redraw_their_surroundings() {
     let mut h = harness();
