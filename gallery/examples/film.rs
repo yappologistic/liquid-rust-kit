@@ -156,7 +156,7 @@ fn main() {
     // Lists.
     f.click("Lists and tables");
     f.wait(0.3);
-    f.click("Long list");
+    f.click("List");
     f.wait(0.3);
     f.go(pt(700.0, 420.0), 0.4);
     f.scroll(-900.0, 0.5);

@@ -101,7 +101,7 @@ fn header(app: &App) -> El<App> {
 | Set a size | `.width(200.0)`, `.max_width(600.0)`, `.fill()` |
 | Flow onto new lines | `wrap_row(gap, items)` |
 | Fit as many columns as possible | `grid(min_width, gap, items)` |
-| Scroll | `scroll(content)`, and `lazy_list` for more than a few hundred rows |
+| Scroll | `scroll(content)`, and `lazy_list` or `lazy_grid` for more than a few hundred things |
 
 Everything is measured in logical pixels, so it has the same size on every screen.
 
@@ -203,7 +203,7 @@ fn view(app: &Mail, cx: &ViewCx) -> El<Mail> {
 | For | Use |
 | --- | --- |
 | A page that scrolls, with a large title | `scroll_page(title, content)` |
-| A page that is one long list | `list_page(title, lazy_list(..))` |
+| A page that is one long list or grid | `list_page(title, lazy_list(..))` |
 | A page that scrolls by itself or not at all | `fixed_page(title, content)` |
 | A search field that stays below the title | `.pinned(search_field(..))` on any of these |
 | Buttons in the bar | `toolbar(title).trailing(toolbar_group((..)))` in place of the title |
@@ -463,6 +463,37 @@ rows, which stay in view until the next one comes. `.starts_at_end()` is for con
 list opens at its last row and follows new ones while the user is there.
 `.on_start_reached(..)` loads what came before, and `.row_key(..)` keeps what is on screen where
 it is while older rows are added.
+
+### Thousands of photos
+
+`lazy_grid` is a `lazy_list` that puts as many cells next to each other as fit, like `grid` does
+for a few. It takes the least width of a cell and the space between them first, and then the same
+as `lazy_list`:
+
+```rust
+use liquid_rust::*;
+struct Photo { id: u64, small: Image, month: String }
+struct Library {
+    photos: Vec<Photo>,
+    selected: Selection,
+    scroll: ListHandle,
+}
+
+fn library(app: &Library) -> El<Library> {
+    let photo = |app: &Library, i: usize| image(app.photos[i].small.clone()).aspect_ratio(1.0).radius(8.0);
+    let grid = lazy_grid(120.0, 10.0, app.photos.len(), photo)
+        .row_key(|app, i| app.photos[i].id)
+        .section_title(|app, i| app.photos[i].month.clone())
+        .selection(bind!(app.selected))
+        .handle(&app.scroll);
+    list_page("Library", grid).el()
+}
+```
+
+The arrow keys go in all four directions, and dragging from the space between cells selects those
+within a rectangle. With `.on_reorder(..)`, cells can be dragged to another place. A `.row_key(..)`
+lets them glide there when others are added or removed. When the window changes its width, what is
+at the top stays there.
 
 A `table` has columns that can be sorted and resized. A narrow window has no room for them, so
 show a `lazy_list` with a `.subtitle(..)` there: `cx.is_compact()` tells which one to build.
