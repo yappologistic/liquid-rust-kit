@@ -171,7 +171,11 @@ fn bend(u: f32) -> f32 {
 
         if G.d.w > 0.0 {
             let v = (in.p - G.d.xy) / max(G.d.z, 1.0);
-            rgb += G.d.w * exp(-dot(v, v) * 2.0) * (1.0 - rgb * 0.5);
+            let near = exp(-dot(v, v) * 2.0);
+            // White cannot become any brighter, so there the light shows by what is around it.
+            let white = smoothstep(0.7, 1.0, luma(rgb));
+            rgb *= 1.0 - G.d.w * 0.32 * white * (1.0 - 0.5 * near);
+            rgb += G.d.w * near * (1.0 - rgb * 0.5) * (1.0 - white);
         }
         // Light comes from the top left; the far rim catches what passed through.
         let px = g.scale;

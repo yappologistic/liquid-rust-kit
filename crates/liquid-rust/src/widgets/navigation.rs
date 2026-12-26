@@ -397,10 +397,13 @@ impl<S: 'static> Widget<S> for BackButton<S> {
     fn paint(&mut self, st: &mut PressState, cx: &mut PaintCx<S>) {
         let (press, hover) = st.animate(cx);
         let r = cx.bounds();
-        cx.scene.push_transform(1.0 + cx.swell(press) * (3.0 / r.w.max(r.h)).min(0.05), r.center(), Point::ZERO);
-        let color = cx.env().label();
-        bar_glass(cx, vec![GlassShape { rect: r, radii: Corners::CAPSULE }], 0.0, (st.at, press * 0.28));
-        cx.scene.fill(r, Corners::CAPSULE, color.alpha(hover * 0.05 + press * 0.07));
+        let shape = st.push_drop(cx, r, press);
+        let (color, dark, on_glass) = (cx.env().label(), cx.theme().is_dark(), cx.env().on_glass);
+        let light = press * 0.28 + hover * if dark { 0.03 } else { 0.08 };
+        bar_glass(cx, vec![GlassShape { rect: shape, radii: Corners::CAPSULE }], 0.0, (st.at, light));
+        if on_glass {
+            cx.scene.fill(r, Corners::CAPSULE, color.alpha(hover * 0.05 + press * 0.07));
+        }
         let x = if r.w > ITEM { r.x + 9.0 } else { r.center().x - Self::ICON / 2.0 - 1.0 };
         let icon = rect(x, r.center().y - Self::ICON / 2.0, Self::ICON, Self::ICON);
         cx.scene.icon(icons::CHEVRON_LEFT, icon, 2.4, color);
