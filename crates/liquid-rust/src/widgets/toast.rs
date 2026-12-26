@@ -485,6 +485,8 @@ impl<S: 'static> Toast<S> {
         let title = text(self.title.clone()).style(theme.type_.body.clone().size(13.5).weight(550.0)).max_lines(2);
         let message = (!self.message.is_empty()).then(|| text(self.message.clone()).callout().secondary().max_lines(3));
         let words = if message.is_some() { column((title, message)).gap(1.0).el() } else { title.el() };
+        // The toast itself says this. What announces it would say the parts as well.
+        let words = words.ignore_pointer();
         let end = match &self.action {
             Some((label, a)) => {
                 let a = a.clone();

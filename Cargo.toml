@@ -72,6 +72,8 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
     "NSUserDefaults",
 ] }
 # Only for tests that operate a real window.
+wayland-protocols-misc = { version = "0.3", features = ["client"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 objc2-core-foundation = { version = "0.3", default-features = false }
 objc2-core-graphics = { version = "0.3", default-features = false, features = [
     "CGDirectDisplay",

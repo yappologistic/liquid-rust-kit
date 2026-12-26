@@ -498,7 +498,7 @@ mod tests {
             }
             for word in BUILT_IN_WORDS {
                 let own = line(text, word).unwrap_or_else(|| panic!("{word:?} is missing in {tag}"));
-                for hole in ["{score}", "{most}"] {
+                for hole in ["{score}", "{most}", "{first}", "{last}"] {
                     assert_eq!(own.contains(hole), word.contains(hole), "{tag}: {own}");
                 }
             }

@@ -1,7 +1,9 @@
-//! A small notebook: a search field, a title, a text that fills the window and a field
-//! that checks what is typed.
+//! A small notebook: a search that marks what it finds and goes from match to match, a text
+//! with headings that fills the window and a field that checks what is typed.
 //!
 //! `cargo run -p liquid-rust --example notes`
+
+use std::ops::Range;
 
 use liquid_rust::*;
 
@@ -16,6 +18,8 @@ pub struct Notes {
     /// In a narrow window, whether the open note covers the list.
     pub reading: bool,
     pub query: String,
+    /// In the open note.
+    pub selected: Range<usize>,
     pub email: String,
     pub error: Option<String>,
     pub sent: Vec<String>,
@@ -27,8 +31,8 @@ impl Default for Notes {
             notes: vec![
                 note(
                     "Weekend in the mountains",
-                    "Take the early train on Friday and walk up from the valley.\n\nPack:\n– rain jacket\n– head \
-                     torch\n– the good chocolate 🍫\n\nThe hut is open until the end of the month. Breakfast is at \
+                    "Take the early train on Friday and walk up from the valley.\n\n# Pack\n– rain jacket\n– head \
+                     torch\n– the good chocolate 🍫\n\n# The hut\nIt is open until the end of the month. Breakfast is at \
                      seven, so nobody gets to sleep in.",
                 ),
                 note("Reading list", "The Dispossessed\nA Pattern Language\nPiranesi"),
@@ -37,6 +41,7 @@ impl Default for Notes {
             open: 0,
             reading: false,
             query: String::new(),
+            selected: 0..0,
             email: String::new(),
             error: None,
             sent: Vec::new(),
@@ -44,10 +49,35 @@ impl Default for Notes {
     }
 }
 
+/// Where the query is in a text, in any case.
+fn matches(text: &str, query: &str) -> Vec<Range<usize>> {
+    let (text, query) = (text.to_ascii_lowercase(), query.to_ascii_lowercase());
+    let found = text.match_indices(&query).map(|(i, m)| i..i + m.len());
+    found.filter(|r| !r.is_empty()).collect()
+}
+
 impl Notes {
+    fn found(&self) -> Vec<usize> {
+        let has = |n: &Note| [&n.title, &n.body].iter().any(|t| !matches(t, &self.query).is_empty());
+        let all = self.notes.iter().enumerate();
+        all.filter(|(_, n)| self.query.is_empty() || has(n)).map(|(i, _)| i).collect()
+    }
+    fn show(&mut self, i: usize) {
+        (self.open, self.reading) = (i, true);
+        self.selected = 0..0;
+    }
+    /// Selects the next match in the open note. The editor scrolls there by itself.
+    fn find_next(&mut self, cx: &mut Cx) {
+        let all = matches(&self.notes[self.open].body, &self.query);
+        if !all.is_empty() {
+            let next = all.iter().position(|r| r.start >= self.selected.end).unwrap_or(0);
+            self.selected = all[next].clone();
+            cx.announce(format!("Match {} of {}", next + 1, all.len()));
+        }
+    }
     fn add(&mut self) {
         self.notes.push(Note { title: String::new(), body: String::new() });
-        (self.open, self.reading) = (self.notes.len() - 1, true);
+        self.show(self.notes.len() - 1);
         self.query.clear();
     }
     fn share(&mut self) {
@@ -62,13 +92,13 @@ impl Notes {
 
 pub fn view(app: &Notes, cx: &ViewCx) -> El<Notes> {
     let open = (app.reading || !cx.is_compact()).then(|| note(app, cx));
-    list_detail(list(app), open, |app: &mut Notes, _| app.reading = false).list_width(250.0).el()
+    list_detail(list(app), open, |app: &mut Notes, _| app.reading = false)
+        .list_width(250.0)
+        .shortcut("cmd+f", |_, cx| cx.focus("search"))
 }
 
 fn list(app: &Notes) -> PageView<Notes> {
-    let query = app.query.to_lowercase();
-    let is_found = |n: &Note| n.title.to_lowercase().contains(&query) || n.body.to_lowercase().contains(&query);
-    let found: std::rc::Rc<[usize]> = (0..app.notes.len()).filter(|i| is_found(&app.notes[*i])).collect();
+    let found: std::rc::Rc<[usize]> = app.found().into();
     let bar =
         toolbar("Notes").trailing(icon_button(icons::SQUARE_PEN, "New note").on_press(|app: &mut Notes, _| app.add()));
     let page = if found.is_empty() {
@@ -76,18 +106,30 @@ fn list(app: &Notes) -> PageView<Notes> {
     } else {
         let (rows, keys) = (found.clone(), found.clone());
         let open = Binding::new(Some(app.open), |app: &mut Notes, i: Option<usize>, _| {
-            (app.open, app.reading) = (i.unwrap_or(app.open), true);
+            app.show(i.unwrap_or(app.open));
         });
-        let rows = lazy_list(found.len(), move |app: &Notes, i| entry(&app.notes[rows[i]]));
+        let rows = lazy_list(found.len(), move |app: &Notes, i| entry(&app.notes[rows[i]], &app.query));
         list_page(bar, rows.label("Notes").selection_by_key(move |_, i| keys[i], open))
     };
-    page.pinned(search_field(bind!(app.query)).placeholder("Search notes"))
+    let search = search_field(bind!(app.query)).placeholder("Search notes");
+    page.pinned(search.on_submit(|app: &mut Notes, cx| app.find_next(cx)).key("search"))
 }
 
-fn entry(n: &Note) -> ListRow<Notes> {
+fn entry(n: &Note, query: &str) -> El<Notes> {
     let title = if n.title.is_empty() { "Untitled" } else { &n.title };
     let first = n.body.lines().next().unwrap_or("No text");
-    list_row(title).subtitle(first).single_line()
+    let marked = |t: &str| text(t).highlights(matches(t, query)).single_line();
+    column((marked(title).headline(), marked(first).footnote().secondary())).gap(2.0).padding((18.0, 8.0))
+}
+
+/// Lines that start with a `#` are headings.
+fn headings(body: &str) -> Vec<TextSpan> {
+    let style = TextStyle::new(18.0, 650.0).line_height(1.6);
+    let lines = body.split_inclusive('\n').scan(0, |at, line| {
+        *at += line.len();
+        Some((*at - line.len()..*at, line.starts_with('#')))
+    });
+    lines.filter(|l| l.1).map(|(range, _)| TextSpan { range, style: style.clone(), color: None }).collect()
 }
 
 fn note(app: &Notes, cx: &ViewCx) -> PageView<Notes> {
@@ -108,6 +150,9 @@ fn note(app: &Notes, cx: &ViewCx) -> PageView<Notes> {
         .text_style(TextStyle::new(15.0, 400.0).line_height(1.5))
         .tab_inserts("\t")
         .content_padding((28.0, 4.0))
+        .spans(headings(&n.body))
+        .highlights(matches(&n.body, &app.query))
+        .selection(bind!(app.selected))
         .plain();
     let words = n.body.split_whitespace().count();
     let email = text_field(app.email.clone())

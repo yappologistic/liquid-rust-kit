@@ -599,3 +599,185 @@ fn screen_readers_can_select_shown_text() {
     h.shortcut("cmd+c");
     assert_eq!(h.clipboard().as_deref(), Some("second"));
 }
+
+/// A heading, two paragraphs, two texts side by side and a button.
+fn article(direction: LayoutDirection) -> Harness<S> {
+    show(move |s, _| {
+        let page = column((
+            text("The lighthouse").title(),
+            text("It was built in 1862 and has been dark since the storm of 1987, when the last keeper left."),
+            text("Boats go there twice a day."),
+            row((text("Height"), text("41 m"))).gap(20.0),
+            button("Book").on_press(|s: &mut S, _| s.taps += 1),
+            text_field(bind!(s.text)).label("Name"),
+        ));
+        selection_area(page.gap(12.0).padding(30.0)).direction(direction)
+    })
+}
+
+#[test]
+fn an_article_of_several_texts_is_selected_as_one() {
+    let mut h = article(LayoutDirection::LeftToRight);
+    let copy = |h: &mut Harness<S>| {
+        h.set_clipboard("");
+        h.shortcut("cmd+c");
+        h.clipboard().unwrap_or_default()
+    };
+    let before = h.render();
+    let (from, to) = (at(&h, "The lighthouse", 0.0, 0.5), at(&h, "Boats go there twice a day.", 0.0, 0.5));
+    h.drag(from, to + pt(38.0, 0.0));
+    h.screenshot("selection-area");
+    let all = "The lighthouse\n\nIt was built in 1862 and has been dark since the storm of 1987, when the last \
+               keeper left.\n\nBoats";
+    assert_eq!(copy(&mut h), all);
+    if LINUX {
+        h.middle_click(h.get("Name").rect.center());
+        assert_eq!(h.state.text, all.replace('\n', " "));
+        h.state.text.clear();
+    }
+    // The other way round it is the same.
+    h.drag(to + pt(38.0, 0.0), from);
+    assert_eq!(copy(&mut h), all);
+    h.double_click(from + pt(50.0, 0.0));
+    assert_eq!(copy(&mut h), "lighthouse");
+    h.shortcut("cmd+a");
+    assert_eq!(copy(&mut h), format!("{all} go there twice a day.\n\nHeight 41 m"));
+    h.key(NamedKey::Escape);
+    assert_eq!(copy(&mut h), "");
+    // Everything else inside goes on as before.
+    h.click_label("Book");
+    assert_eq!(h.state.taps, 1);
+    h.move_to(Point::ZERO);
+    h.click(pt(390.0, 390.0));
+    h.move_to(pt(-5.0, -5.0));
+    h.settle();
+    assert!(h.render().data == before.data, "nothing is left of the selection");
+}
+
+#[test]
+fn an_article_has_a_menu_and_runs_in_both_directions() {
+    let mut h = article(LayoutDirection::RightToLeft);
+    let p = at(&h, "Boats go there twice a day.", 0.0, 0.5) + pt(10.0, 0.0);
+    h.right_click(p);
+    h.screenshot("selection-area-rtl");
+    h.click_label("Copy");
+    assert_eq!(h.clipboard().as_deref(), Some("Boats"));
+    h.right_click(p);
+    h.click_label("Select all");
+    h.shortcut("cmd+c");
+    assert!(h.clipboard().unwrap().starts_with("The lighthouse\n\nIt was"));
+    // A finger scrolls, unless it rests.
+    h.key(NamedKey::Escape);
+    h.set_clipboard("");
+    h.swipe(p, p - pt(0.0, 60.0), 0.2);
+    h.shortcut("cmd+c");
+    assert_eq!(h.clipboard(), None);
+    long_press(&mut h, p);
+    h.click_label("Copy");
+    assert_eq!(h.clipboard().as_deref(), Some("Boats"));
+}
+
+fn terms(direction: LayoutDirection) -> Harness<S> {
+    show(move |_, _| {
+        let words = "By going on you accept the terms of the service and our privacy notice.";
+        let place = |t: &str| words.find(t).unwrap()..words.find(t).unwrap() + t.len();
+        let t = text(words)
+            .link(place("terms of the service"), |s: &mut S, _| s.taps += 1)
+            .link(place("privacy notice"), |s: &mut S, _| s.taps += 100);
+        column((t, button("Next"))).padding(20.0).width(290.0).direction(direction)
+    })
+}
+
+#[test]
+fn links_in_text_work_with_everything() {
+    let mut h = terms(LayoutDirection::LeftToRight);
+    let tree: Vec<_> = h.nodes().into_iter().filter(|n| n.role == Role::Link).map(|n| n.label).collect();
+    assert_eq!(tree, ["terms of the service", "privacy notice"]);
+    // The first one wraps, and what is beside its lines is not part of it.
+    let r = h.get("terms of the service").rect;
+    assert!(r.h > 30.0, "{r:?}");
+    h.click(pt(r.right() - 4.0, r.y + 6.0));
+    h.click(pt(r.x + 4.0, r.bottom() - 6.0));
+    assert_eq!(h.state.taps, 2);
+    h.click(pt(r.x + 4.0, r.y + 6.0));
+    h.click(pt(r.right() - 4.0, r.bottom() - 6.0));
+    assert_eq!(h.state.taps, 2);
+    // Letting go elsewhere takes it back.
+    h.drag(pt(r.right() - 4.0, r.y + 6.0), pt(r.right() - 4.0, 300.0));
+    assert_eq!(h.state.taps, 2);
+
+    h.key(NamedKey::Tab);
+    assert_eq!(h.focused().unwrap().label, "terms of the service");
+    h.settle();
+    h.screenshot("links");
+    h.key(NamedKey::Tab);
+    h.key(NamedKey::Enter);
+    h.access("privacy notice", Action::Click, None);
+    assert_eq!(h.state.taps, 202);
+    h.key(NamedKey::Tab);
+    assert_eq!(h.focused().unwrap().label, "Next");
+}
+
+#[test]
+fn links_are_where_their_words_are_in_both_directions() {
+    let mut h = terms(LayoutDirection::RightToLeft);
+    let r = h.get("privacy notice").rect;
+    h.key(NamedKey::Tab);
+    h.settle();
+    h.screenshot("links-rtl");
+    h.click(r.center());
+    assert_eq!(h.state.taps, 100);
+}
+
+#[test]
+fn matches_are_marked_where_they_are() {
+    let mut h = show(|_, _| {
+        let (plain, words) = (Color::WHITE, "one two one");
+        let t = || text(words).highlights(words.match_indices("one").map(|(i, m)| i..i + m.len()));
+        column((t(), t().selectable(), text(words))).gap(20.0).padding(20.0).fill().background(plain, 0.0)
+    });
+    h.settle();
+    let img = h.screenshot("highlights");
+    let k = img.width as f32 / 400.0;
+    let first = h.get("one two one").rect;
+    let yellow = |x: f32, y: f32| {
+        let p = img.get((x * k) as u32, (y * k) as u32);
+        p[2] < 200 && p[0] > 230
+    };
+    // Close to the top of each line, where no letters are.
+    let y = |i: usize| first.y + 2.0 + i as f32 * (first.h + 20.0);
+    let rows: Vec<Vec<bool>> = (0..3).map(|i| (20..110).map(|x| yellow(x as f32, y(i))).collect()).collect();
+    assert!(rows[0].iter().filter(|b| **b).count() > 20 && rows[0].contains(&false));
+    assert_eq!(rows[0], rows[1], "whether it can be selected or not");
+    assert!(!rows[2].contains(&true));
+}
+
+#[test]
+fn a_selection_goes_on_past_the_edge_of_the_window() {
+    let mut h = Harness::with_size(S::default(), 260.0, 300.0, |_, _| {
+        let parts = (0..30).map(|i| {
+            let head = text(format!("Part {i}")).headline();
+            let words = "Words about it that need two lines and a [link] in them.";
+            let link = text(words).link(41..47, |s: &mut S, _| s.taps += 1);
+            column((head, link)).gap(4.0)
+        });
+        scroll(selection_area(column(parts.collect::<Vec<_>>()).gap(14.0)).padding(20.0)).el()
+    })
+    .dark();
+    let from = h.get("Part 1").rect;
+    h.move_to(from.origin() + pt(1.0, 8.0));
+    h.press();
+    for i in 0..40 {
+        h.move_to(pt(150.0 + (i % 2) as f32, 310.0));
+        h.run(0.05);
+    }
+    h.screenshot("selection-area-long");
+    h.release();
+    h.shortcut("cmd+c");
+    let t = h.clipboard().unwrap();
+    assert!(t.starts_with("Part 1\nWords") && t.contains("them.\n\nPart 6\n"), "{t}");
+    // A link in it is still a link.
+    let link = h.nodes().into_iter().filter(|n| n.role == Role::Link).find(|n| n.rect.y > 100.0).unwrap().rect;
+    h.click(link.center());
+    assert_eq!(h.state.taps, 1);
+}

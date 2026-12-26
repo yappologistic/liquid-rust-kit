@@ -358,7 +358,7 @@ impl<S: 'static> App<S> {
     pub fn run(self) -> Result<(), AppError> {
         let mut event_loop = EventLoop::<UserEvent>::with_user_event();
         #[cfg(windows)]
-        crate::windows::look_for_pinches(&mut event_loop);
+        crate::windows::listen(&mut event_loop);
         let event_loop = event_loop.build().map_err(AppError::EventLoop)?;
         let wake = event_loop.create_proxy();
         let (proxy, jobs) = Proxy::new(Arc::new({
@@ -394,6 +394,7 @@ impl<S: 'static> App<S> {
             jobs,
             wake,
             epoch: Instant::now(),
+            turn: Turn::default(),
             error: None,
             frames: 0,
             #[cfg(not(any(windows, target_os = "macos")))]
@@ -552,6 +553,23 @@ impl<S: 'static> Win<S> {
     }
 }
 
+/// Tells how long events may have been waiting. The system does not say when they happened.
+#[derive(Default)]
+struct Turn {
+    began: f64,
+    ended: f64,
+    /// Those of this turn, in seconds.
+    waited: f64,
+}
+impl Turn {
+    /// All events that are there are handled in one turn. If the next one follows at once, its
+    /// events may have come at any time during the last one, which was as long as a frame.
+    fn begin(&mut self, now: f64) {
+        self.waited = if now - self.ended < 0.002 { now - self.began } else { 0.0 };
+        self.began = now;
+    }
+}
+
 struct Shell<S: 'static> {
     state: S,
     main: (ViewFn<S>, WindowOptions),
@@ -575,6 +593,7 @@ struct Shell<S: 'static> {
     jobs: Receiver<Job<S>>,
     wake: EventLoopProxy<UserEvent>,
     epoch: Instant,
+    turn: Turn,
     error: Option<AppError>,
     /// How many frames have been shown.
     frames: u64,
@@ -1023,7 +1042,7 @@ impl<S: 'static> Shell<S> {
         }
         if w.access_active {
             let (ui, title) = (&w.ui, &w.title);
-            w.access.update_if_active(|| ui.access_tree(title));
+            w.access.update_if_active(|| ui.access_tree_for_system(title));
         }
         if w.cursor != w.ui.core.cursor {
             w.cursor = w.ui.core.cursor;
@@ -1315,6 +1334,7 @@ impl<S: 'static> Shell<S> {
     fn input(&mut self, el: &ActiveEventLoop, id: WindowId, i: Input) {
         let now = self.now();
         let Some(w) = self.windows.get_mut(&id) else { return };
+        w.ui.core.waited = self.turn.waited;
         w.ui.input(&mut self.state, now, i);
         let changed = std::mem::take(&mut w.ui.core.changed);
         if w.ui.needs_frame() {
@@ -1339,14 +1359,11 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
     }
 
     fn new_events(&mut self, el: &ActiveEventLoop, cause: StartCause) {
+        self.turn.begin(self.now());
         if !matches!(cause, StartCause::ResumeTimeReached { .. }) {
             return;
         }
         self.end_strokes(el);
-        #[cfg(not(any(windows, target_os = "macos")))]
-        if let Some(w) = &mut self.wayland {
-            w.listen();
-        }
         let now = self.now();
         let due = |w: &Win<S>| w.next_wake().is_some_and(|t| t <= now + 0.001);
         let ids: Vec<_> = self.windows.iter().filter(|(_, w)| due(w)).map(|(id, _)| *id).collect();
@@ -1372,6 +1389,16 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        #[cfg(windows)]
+        if let Some(t) = crate::windows::take_text()
+            && let Some(id) = self.windows.iter().find(|(_, w)| w.ui.core.window_active).map(|(id, _)| *id)
+        {
+            self.input(el, id, Input::Ime(ImeEvent::Commit(t)));
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        if let Some(w) = &mut self.wayland {
+            w.listen();
+        }
         if self.exit_after.is_some_and(|t| self.now() >= t) {
             if self.frames == 0 {
                 self.error = Some(AppError::Window("nothing was shown".into()));
@@ -1401,6 +1428,7 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
             Some(t) => wait_until(self.epoch, t),
             None => ControlFlow::Wait,
         });
+        self.turn.ended = self.now();
     }
 
     fn user_event(&mut self, el: &ActiveEventLoop, e: UserEvent) {
@@ -1420,7 +1448,7 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
                     W::InitialTreeRequested => {
                         w.access_active = true;
                         let (ui, title) = (&w.ui, &w.title);
-                        w.access.update_if_active(|| ui.access_tree(title));
+                        w.access.update_if_active(|| ui.access_tree_for_system(title));
                     }
                     W::ActionRequested(r) => self.input(el, e.window_id, Input::Access(r)),
                     W::AccessibilityDeactivated => w.access_active = false,
@@ -1445,8 +1473,9 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
             WindowEvent::Moved(_) => return w.note_place(),
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
                 let px = w.window.inner_size();
-                // Windows gives minimised windows no size at all.
-                let none = px.width == 0 || px.height == 0;
+                // Windows gives minimised windows no size at all, or that of the title bar that they
+                // once were on the desktop.
+                let none = px.width == 0 || px.height == 0 || cfg!(windows) && w.window.is_minimized() == Some(true);
                 if cfg!(windows) {
                     w.set_hidden(w.covered, none);
                 }
@@ -1784,6 +1813,38 @@ fn material(a: winit::window::WindowAttributes, _: Backdrop) -> winit::window::W
 mod tests {
     use super::*;
     use winit::keyboard::KeyCode;
+
+    #[test]
+    fn events_wait_as_long_as_a_frame_takes() {
+        let mut t = Turn::default();
+        t.begin(1.0);
+        // Nothing to do for a while, so the next event was handled at once.
+        t.ended = 1.01;
+        t.begin(2.0);
+        assert_eq!(t.waited, 0.0);
+        // Drawing took long, and there was something new right after it.
+        t.ended = 2.3;
+        t.begin(2.3);
+        assert!((t.waited - 0.3).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_slow_frame_does_not_break_a_double_click() {
+        use crate::{Harness, View, button, pt};
+        let second_after = |pause: f64, waited: f64| {
+            let mut h = Harness::with_size((), 200.0, 100.0, |_: &(), _| button("Press").el());
+            h.move_to(pt(100.0, 50.0));
+            h.press();
+            h.release();
+            h.run(pause);
+            h.ui.core.waited = waited;
+            h.press();
+            h.ui.clicks()
+        };
+        assert_eq!(second_after(0.1, 0.0), 2);
+        assert_eq!(second_after(0.6, 0.0), 1);
+        assert_eq!(second_after(0.6, 0.5), 2);
+    }
 
     #[test]
     fn an_error_from_main_can_be_read() {

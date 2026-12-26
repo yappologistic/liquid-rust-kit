@@ -85,6 +85,10 @@ impl Desktop {
             }
         }
     }
+    /// Would move two fingers on a trackpad, but XTEST has none.
+    pub fn swipe(&mut self) -> bool {
+        false
+    }
 
     /// The key that gives `keysym`, and which of the levels that needs.
     fn find_key(&self, keysym: u32) -> Option<(u8, usize)> {

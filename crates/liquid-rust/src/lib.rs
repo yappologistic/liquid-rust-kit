@@ -27,6 +27,8 @@
 //! ```
 
 mod app;
+#[cfg(not(any(windows, target_os = "macos")))]
+mod at_spi;
 mod core;
 mod el;
 mod event;
@@ -93,6 +95,7 @@ pub use widgets::palette::{CommandPalette, command_palette};
 pub use widgets::progress::*;
 pub use widgets::scroll::*;
 pub use widgets::segmented::*;
+pub use widgets::selection_area::*;
 pub use widgets::slider::*;
 pub use widgets::split::*;
 pub use widgets::stack::*;
