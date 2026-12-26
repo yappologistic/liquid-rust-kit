@@ -22,6 +22,7 @@ use crate::{Color, Corners, Edge, Gradient, GradientKind, Image, Paint, Point, R
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const LEVELS: u32 = 6;
+const RIM_LEVELS: u32 = 2;
 
 #[derive(Debug)]
 pub enum GpuError {
@@ -1142,7 +1143,8 @@ impl Renderer {
                     b: [s.saturation, s.adapt, s.rim, s.edge],
                     c: [(s.shadow_blur * k).max(0.5), s.shadow_y * k, gl.merge * k, cover],
                     d: glow,
-                    e: [first, gl.shapes.len() as u32, 0, 0],
+                    // Light glass still needs some to smooth what its rim squeezes together.
+                    e: [first, gl.shapes.len() as u32, 0, (lod(s.blur * k).ceil() as u32).max(RIM_LEVELS)],
                     ..Zeroable::zeroed()
                 };
                 let shadow = if s.shadow.a > 0.0 { s.shadow_blur * 3.0 + s.shadow_y.abs() } else { 0.0 };
@@ -1189,7 +1191,8 @@ impl Renderer {
             )
             .intersect(&window);
             // The faint end of a fade is hardly blurred.
-            let region = Region { rect: region, levels: data.a[0].ceil() as u32, sharp: edge || data.a[0] < 1.0 };
+            let levels = if edge { data.a[0].ceil() as u32 } else { data.e[3] };
+            let region = Region { rect: region, levels, sharp: edge || data.a[0] < 1.0 };
             backdrop = Some(Backdrop { body: px(seen).expand(1.0), core, reach, region, kept: None });
         }
         let i = f.glasses.len() as u32;
@@ -1739,6 +1742,70 @@ mod tests {
                     assert!(got.abs_diff(want) < if edges { 130 } else { 5 }, "{name} at {x} {y}: {got}, not {want}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn the_rim_of_glass_does_not_flicker_over_fine_detail() {
+        let mut r = Renderer::new(&Gpu::headless().unwrap());
+        for k in [1.0, 1.25, 1.5, 2.0] {
+            let mut draw = |offset: f32| {
+                let mut s = Scene::new();
+                for i in 0..60 {
+                    s.fill(rect(i as f32 * 5.0 + offset, 0.0, 2.0, 160.0), 0.0, Color::BLACK);
+                }
+                let plain = GlassStyle { edge: 0.0, rim: 0.0, ..GlassStyle::CLEAR };
+                s.glass(Glass::new(rect(40.0, 20.0, 100.0, 120.0), 20.0, plain));
+                r.render_to_image(&s, (200.0 * k) as u32, (160.0 * k) as u32, k, Color::WHITE).unwrap()
+            };
+            let (a, b) = (draw(0.0), draw(2.5));
+            // The pixels next to the left and right edges, clear of the anti-aliased one.
+            for x in [(40.0 * k) as u32 + 1, (140.0 * k) as u32 - 2] {
+                let (p, q) = (a.get(x, a.height / 2), b.get(x, a.height / 2));
+                let colour = p[..3].iter().max().unwrap() - p[..3].iter().min().unwrap();
+                assert!(colour < 100, "{p:?} at {x}, scale {k}");
+                assert!((0..3).all(|c| p[c].abs_diff(q[c]) < 100), "{p:?} turns into {q:?} at {x}, scale {k}");
+            }
+        }
+    }
+
+    #[test]
+    fn glass_that_has_merged_shows_no_seam() {
+        let mut r = Renderer::new(&Gpu::headless().unwrap());
+        let mut s = Scene::new();
+        let shape = |x| crate::GlassShape { rect: rect(x, 20.0, 40.0, 40.0), radii: 20.0.into() };
+        s.glass(Glass::merged(vec![shape(20.0), shape(66.0)], 24.0, GlassStyle::DARK));
+        let p = r.render_to_image(&s, 252, 160, 2.0, Color::hex(0x302040)).unwrap();
+        for (x, y) in (100..150).flat_map(|x| (76..84).map(move |y| (x, y))) {
+            let (a, b) = (p.get(x, y), p.get(x + 1, y));
+            assert!((0..3).all(|c| a[c].abs_diff(b[c]) <= 2), "{a:?} next to {b:?} at {x} {y}");
+        }
+    }
+
+    #[test]
+    fn faint_gradients_have_no_bands_even_when_blurred_or_faded() {
+        let mut r = Renderer::new(&Gpu::headless().unwrap());
+        let (from, to) = (Color::hex(0x202020), Color::hex(0x2a2a2a));
+        type Draw<'a> = &'a dyn Fn(&mut Scene);
+        let all = rect(0.0, 0.0, 200.0, 200.0);
+        let kinds: [(&str, Draw); 2] = [
+            ("blurred", &|s| {
+                s.fill(all, 0.0, Gradient::vertical(&[from, to]));
+                s.edge_blur(all, Edge::Top, 8.0, to);
+            }),
+            ("faded", &|s| s.fill(all, 0.0, Gradient::vertical(&[Color::white(0.0), Color::white(0.05)]))),
+        ];
+        for (name, f) in kinds {
+            let mut s = Scene::new();
+            f(&mut s);
+            let p = r.render_to_image(&s, 200, 200, 1.0, from).unwrap();
+            // In a band, all of a row has the same colour, and so has the next.
+            let even = |y: u32| (1..200).all(|x| p.get(x, y) == p.get(0, y));
+            let widest = (0..200).fold((0, 0), |(now, most), y| {
+                let now = if even(y) { now + 1 } else { 0 };
+                (now, now.max(most))
+            });
+            assert!(widest.1 <= 4, "{name}: a band of {} rows", widest.1);
         }
     }
 

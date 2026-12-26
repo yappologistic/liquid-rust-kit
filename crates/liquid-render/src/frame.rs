@@ -50,7 +50,7 @@ pub(crate) struct GlassData {
     pub b: [f32; 4],
     pub c: [f32; 4],
     pub d: [f32; 4],
-    /// First shape, number of shapes, mode, edge.
+    /// First shape, number of shapes, mode, edge or the number of blurred levels.
     pub e: [u32; 4],
     pub f: [f32; 4],
     pub flat: [f32; 4],
