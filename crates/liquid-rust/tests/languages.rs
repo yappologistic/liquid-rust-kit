@@ -160,12 +160,46 @@ fn numbers_in_components_follow_the_region() {
     assert_eq!(read(&h), ["۱٫۵", "۵۰٪", "a ۱, b ۱۲٬۳۴۶"]);
 }
 
+const ALL: &str = "en ar cs da de es fa fi fr he hi hu id it ja ko nb nl pl pt pt-PT ru sv th tr uk vi zh-Hans zh-Hant";
+
+#[test]
+fn the_names_of_the_days_do_not_touch() {
+    for tag in ALL.split(' ') {
+        for width in [252.0, 200.0] {
+            let h = harness(&[tag], tag, move |s, _| calendar(bind!(s.date)).width(width));
+            // The title comes first, then the days of the week and those of the month.
+            let texts: Vec<_> = h.drawn().into_iter().filter(|d| d.kind == "text").map(|d| d.rect).collect();
+            let mut days: Vec<_> = texts.windows(7).find(|w| w.iter().all(|r| r.y == w[0].y)).unwrap().to_vec();
+            days.sort_by(|a, b| a.x.total_cmp(&b.x));
+            for w in days.windows(2) {
+                assert!(w[1].x - w[0].right() > 3.0, "{tag}, {width} wide: {days:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_very_narrow_calendar_keeps_its_cells_apart() {
+    for (tag, months) in [("en", false), ("ar", false), ("fi", true), ("pl", true)] {
+        let mut h = harness(&[tag], tag, |s, _| calendar(bind!(s.date)).width(150.0));
+        if months {
+            h.click(pt(20.0, 14.0));
+            h.settle();
+        }
+        let mut cells: Vec<_> = h.drawn().into_iter().filter(|d| d.kind == "text").map(|d| d.rect).skip(1).collect();
+        cells.sort_by(|a, b| a.center().y.total_cmp(&b.center().y).then(a.x.total_cmp(&b.x)));
+        assert!(cells.len() >= if months { 12 } else { 40 });
+        for w in cells.windows(2).filter(|w| (w[0].center().y - w[1].center().y).abs() < 1.0) {
+            assert!(w[1].x - w[0].right() > 1.5, "{tag}: {w:?}");
+        }
+    }
+}
+
 /// Everything that is written by the components themselves, to be looked at. Nothing may be
 /// cut off in any language.
 #[test]
 fn components_have_room_for_every_language() {
-    let all = "en ar cs da de es fa fi fr he hi hu id it ja ko nb nl pl pt pt-PT ru sv th tr uk vi zh-Hans zh-Hant";
-    for tag in all.split(' ') {
+    for tag in ALL.split(' ') {
         let mut h = Harness::with_size(S::default(), 780.0, 820.0, |s: &S, _| {
             let left = column((
                 row((date_picker(bind!(s.date)).label("Date"), date_picker(bind!(s.date)).numeric().label("Numeric")))

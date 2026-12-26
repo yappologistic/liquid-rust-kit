@@ -670,6 +670,13 @@ impl<S: 'static, V: DateValue> Grid<S, V> {
             }
         }
         let base = env.theme.type_.body.clone().size(env.size.font_size() * 1.05).tabular();
+        // In a narrow calendar all of them get smaller together, instead of touching.
+        let longest = if level == Level::Days { 27..28 } else { 0..count };
+        let names = longest.filter_map(date).map(|d| self.cal.cell_name(level, d));
+        let bold = base.clone().weight(650.0);
+        let widest = names.map(|n| cx.text(&n, &bold, TextOptions::default()).size().w).fold(1.0, f32::max);
+        let room = cell.w - if level == Level::Days { 5.0 } else { 24.0 };
+        let base = base.clone().size(base.size * (room / widest).clamp(0.6, 1.0));
         let (fill, ink) = env.theme.fill_color(env.tint);
         for i in 0..count {
             let Some(d) = date(i) else { continue };
@@ -779,10 +786,14 @@ impl<S: 'static, V: DateValue> Widget<S> for Grid<S, V> {
         if n.level == Level::Days {
             let start = self.cal.week_start.unwrap_or(self.cal.locale.week_start).index();
             let font = env.theme.type_.caption.clone().size(env.size.font_size() * 0.8).weight(560.0);
+            // Long names are smaller, all of them, rather than run into each other.
+            let names = &self.cal.locale.short_weekdays;
+            let widest = names.iter().map(|n| cx.text(n, &font, TextOptions::default()).size().w).fold(1.0, f32::max);
+            let fits = ((cells.rect(0).w - 5.0) / widest).clamp(0.75, 1.0);
+            let font = font.clone().size(font.size * fits);
             for i in 0..7 {
                 let cell = cells.rect(i);
-                let name = &self.cal.locale.short_weekdays[(start + i) % 7];
-                let t = cx.text(name, &font, TextOptions::single_line(cell.w));
+                let t = cx.text(&names[(start + i) % 7], &font, TextOptions::single_line(cell.w));
                 let y = r.y + (heading(&env) - t.size().h) / 2.0;
                 cx.scene.text(&t, pt(cell.center().x - t.size().w / 2.0, y), env.theme.colors.secondary_label);
             }
