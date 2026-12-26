@@ -746,7 +746,8 @@ impl<S: 'static> Shell<S> {
             w.window.set_ime_allowed(w.ime_area.is_some());
             if let Some(r) = w.ime_area {
                 let m = w.ui.core.margin;
-                w.window.set_ime_cursor_area(LogicalPosition::new(r.x + m, r.y + m), LogicalSize::new(r.w, r.h));
+                let y = if takes_a_point(el) { r.bottom() } else { r.y };
+                w.window.set_ime_cursor_area(LogicalPosition::new(r.x + m, y + m), LogicalSize::new(r.w, r.h));
             }
         }
         // A window that cannot be shown, for example because its display sleeps, only checks
@@ -1151,6 +1152,17 @@ fn place(
     let middle =
         |start: i32, all: f32, own: f32| start + (((all - own).max(0.0) / 2.0 - margin) as f64 * scale).round() as i32;
     a.with_position(PhysicalPosition::new(middle(at.x, screen.width, size.w), middle(at.y, screen.height, size.h)))
+}
+/// Whether the window system only takes the corner of the area where text is edited. The
+/// candidates of an input method then appear right below that point and not below the area.
+fn takes_a_point(el: &ActiveEventLoop) -> bool {
+    #[cfg(not(any(windows, target_os = "macos")))]
+    return winit::platform::x11::ActiveEventLoopExtX11::is_x11(el);
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        let _ = el;
+        false
+    }
 }
 /// Leaves room for a title bar and a taskbar.
 fn fitting(want: Size, min: Size, screen: Size) -> Size {
