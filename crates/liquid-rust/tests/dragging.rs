@@ -396,3 +396,45 @@ fn rows_with_swipe_actions_can_be_dragged() {
     assert!(row.rect.x < -30.0, "it stays open");
     assert_eq!(h.state.lists[0], [2]);
 }
+
+#[test]
+fn a_column_takes_things_between_its_children() {
+    let view = |tasks: &Vec<&'static str>, cx: &ViewCx| {
+        let cards = tasks.iter().map(|t| card(text(*t)).draggable(*t).key(*t));
+        let cards = column(cards.collect::<Vec<_>>()).gap(8.0).items(Align::Stretch).padding(14.0);
+        let list = cards.background(cx.theme.colors.tertiary_fill, 24.0).on_drop_between(
+            |tasks: &mut Vec<&'static str>, t: &'static str, to, _| {
+                tasks.retain(|other| *other != t);
+                tasks.insert(to, t);
+            },
+        );
+        column((list, text("New").draggable("New"))).gap(12.0).items(Align::Stretch).padding(20.0)
+    };
+    let mut h = Harness::with_size(vec!["One", "Two", "Three", "Four"], 300.0, 420.0, view).scale(2.0);
+    h.settle();
+    let middle = |h: &Harness<Vec<&'static str>>, label: &str| h.get(label).rect.center();
+    let (one, three) = (middle(&h, "One"), middle(&h, "Three"));
+    carry(one, three + pt(0.0, 6.0), &mut h);
+    h.settle();
+    h.screenshot("drag-between");
+    h.release();
+    h.settle();
+    assert_eq!(h.state, ["Two", "Three", "One", "Four"]);
+    let (four, top) = (middle(&h, "Four"), middle(&h, "Two") - pt(0.0, 20.0));
+    carry(four, top, &mut h);
+    h.release();
+    h.settle();
+    assert_eq!(h.state, ["Four", "Two", "Three", "One"]);
+    // Next to where it was, nothing changes.
+    let (two, below) = (middle(&h, "Two"), middle(&h, "Three") - pt(0.0, 8.0));
+    carry(two, below, &mut h);
+    h.release();
+    h.settle();
+    assert_eq!(h.state, ["Four", "Two", "Three", "One"]);
+    // Something from elsewhere is counted in full.
+    let (new, below) = (middle(&h, "New"), middle(&h, "One") + pt(0.0, 8.0));
+    carry(new, below, &mut h);
+    h.release();
+    h.settle();
+    assert_eq!(h.state, ["Four", "Two", "Three", "One", "New"]);
+}

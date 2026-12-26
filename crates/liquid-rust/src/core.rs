@@ -192,6 +192,8 @@ pub(crate) struct Core {
     /// What the pointer carries to another place, and what would take it.
     pub dragged: Option<Id>,
     pub drop_target: Option<Id>,
+    /// Where in it, if that is a column.
+    pub drop_place: Option<crate::widgets::drag::Place>,
     pub hover: Vec<Id>,
     pub capture: Option<Id>,
     pub capture_locked: bool,
@@ -310,6 +312,7 @@ impl Core {
             soft_press: false,
             dragged: None,
             drop_target: None,
+            drop_place: None,
             capture_button: Default::default(),
             focus: None,
             focus_visible: false,

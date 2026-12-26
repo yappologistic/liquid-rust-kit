@@ -6,7 +6,7 @@ use std::rc::Rc;
 use super::{Layer, Ui};
 use crate::el::{Constraints, El, Id};
 use crate::event::*;
-use crate::widgets::drag::{Load, Part, shape};
+use crate::widgets::drag::{Load, Part, place_at, shape};
 use crate::widgets::menu::on_new_surface;
 use crate::{Animated, Color, Corners, Cursor, Cx, Env, Point, Rect, Scene, Size, Spring, View, pt};
 
@@ -189,8 +189,14 @@ impl<S: 'static> Ui<S> {
         if let Some(d) = &mut self.drag {
             d.moved |= d.start.distance(p) > 9.0;
         }
-        self.core.frame |= self.core.drop_target != target;
-        self.core.drop_target = target;
+        let source = self.drag.as_ref().map(|d| d.source);
+        let place = target.zip(source).and_then(|(id, source)| {
+            let el = self.find(id)?;
+            let column = matches!(&el.part, Some(Part::Target(t)) if t.between).then(|| &el.children[0])?;
+            Some(place_at(column, source, p.y))
+        });
+        self.core.frame |= self.core.drop_target != target || self.core.drop_place != place;
+        (self.core.drop_target, self.core.drop_place) = (target, place);
         self.core.cursor = Cursor::Grabbing;
     }
     fn target_at(&self, app: &S, p: Point) -> Option<Id> {
@@ -210,6 +216,7 @@ impl<S: 'static> Ui<S> {
     pub(super) fn let_go(&mut self, app: &mut S, take: bool) {
         self.carry(app);
         self.core.dragged = None;
+        let index = self.core.drop_place.take().map_or(0, |p| p.index);
         let target = self.core.drop_target.take().filter(|_| take);
         let Some(d) = self.drag.as_mut().filter(|d| d.way == Way::Held) else { return };
         let (value, moved) = (d.value.clone(), d.moved);
@@ -220,7 +227,7 @@ impl<S: 'static> Ui<S> {
             _ => None,
         });
         if let Some(t) = target {
-            (t.take)(app, &*value, &mut Cx { core: &mut self.core });
+            (t.take)(app, &*value, index, &mut Cx { core: &mut self.core });
             (self.core.changed, self.core.rebuild) = (true, true);
         } else if take && !moved && self.core.pointer_is_touch {
             // A finger that only rested may have wanted the menu.

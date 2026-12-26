@@ -83,7 +83,10 @@ pub(crate) fn is_aimed(way: Point) -> bool {
     let (x, y) = (way.x.abs(), way.y.abs());
     x.max(y) >= 6.0 || x.max(y) >= 2.0 && x.max(y) >= 2.0 * x.min(y)
 }
-type Circumstances = ((Option<Id>, bool, Option<Id>, Option<Id>, Option<Id>), (bool, bool, bool, f32));
+type Circumstances = (
+    (Option<Id>, bool, Option<Id>, Option<Id>, Option<Id>, Option<crate::widgets::drag::Place>),
+    (bool, bool, bool, f32),
+);
 
 /// Elements that went away while they were in use. If they come back as they were, as the page
 /// of a tab does, they hear how that ended.
@@ -663,7 +666,7 @@ impl<S: 'static> Ui<S> {
         (self.core.frame, self.core.endless) = (false, false);
         let c = &self.core;
         let circumstances = (
-            (c.focus, c.focus_visible, c.capture, c.dragged, c.drop_target),
+            (c.focus, c.focus_visible, c.capture, c.dragged, c.drop_target, c.drop_place),
             (c.window_active, c.files_over, c.pointer_is_touch, c.scale),
         );
         self.core.repaint |= self.painted_in.replace(circumstances) != Some(circumstances);
