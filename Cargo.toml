@@ -14,6 +14,8 @@ liquid-rust = { path = "crates/liquid-rust", version = "0.1.0" }
 wgpu = "31"
 winit = "0.30.13"
 parley = { version = "0.14", features = ["complex-scripts"] }
+# Loads fontconfig when the app starts, so that building needs no system packages.
+fontique = { version = "0.14", features = ["fontconfig-dlopen"] }
 swash = "0.2.11"
 zeno = "0.3.3"
 bytemuck = { version = "1", features = ["derive"] }

@@ -9,6 +9,7 @@ repository.workspace = true
 [dependencies]
 wgpu.workspace = true
 parley.workspace = true
+fontique.workspace = true
 swash.workspace = true
 zeno.workspace = true
 bytemuck.workspace = true

@@ -1360,6 +1360,7 @@ name = "liquid-render"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "fontique",
  "image",
  "log",
  "parley",

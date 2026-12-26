@@ -320,9 +320,9 @@ impl<S: 'static> Shell<S> {
         let scale = window.scale_factor() as f32;
         let size = Size::new(px.width as f32 / scale, px.height as f32 / scale);
         ui.input(&mut self.state, self.epoch.elapsed().as_secs_f64(), Input::Resized { size, scale });
-        window.request_redraw();
+        let id = window.id();
         self.windows.insert(
-            window.id(),
+            id,
             Win {
                 graphics: Some(graphics),
                 retry: None,
@@ -340,6 +340,13 @@ impl<S: 'static> Shell<S> {
                 window,
             },
         );
+        if let (Some(f), Some(w)) = (self.start.take(), self.windows.get_mut(&id)) {
+            let state = &mut self.state;
+            w.ui.with_cx(|cx| f(state, cx));
+            w.ui.invalidate();
+        }
+        // Drawn right here, because hidden windows are never asked to draw on Windows.
+        self.redraw(el, id);
         Ok(())
     }
 
@@ -543,12 +550,7 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
             return;
         }
         if let Err(e) = self.open(el, None) {
-            return self.fail(el, e);
-        }
-        if let (Some(f), Some(w)) = (self.start.take(), self.windows.values_mut().next()) {
-            let state = &mut self.state;
-            w.ui.with_cx(|cx| f(state, cx));
-            w.ui.invalidate();
+            self.fail(el, e);
         }
     }
 

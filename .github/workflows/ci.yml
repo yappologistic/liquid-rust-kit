@@ -40,19 +40,24 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install a software graphics driver
         if: runner.os == 'Linux'
-        run: sudo apt-get update -q && sudo apt-get install -yq mesa-vulkan-drivers libxkbcommon-x11-0 fonts-noto-color-emoji xvfb
+        run: sudo apt-get update -q && sudo apt-get install -yq mesa-vulkan-drivers libxkbcommon-x11-0 fonts-noto-color-emoji xvfb imagemagick
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - run: cargo test --workspace --locked
-      - name: Open a real window for a few seconds
+      - name: Open a real window and photograph the screen
         shell: bash
         run: |
           cargo build --locked -p liquid-rust --example counter
-          export LIQUID_EXIT_AFTER=5
-          if [ "$RUNNER_OS" = Linux ]; then
-            xvfb-run -a ./target/debug/examples/counter
-          else
-            ./target/debug/examples/counter
-          fi
+          mkdir -p out
+          export LIQUID_EXIT_AFTER=12 RUST_BACKTRACE=1
+          app=./target/debug/examples/counter
+          case "$RUNNER_OS" in
+            Linux)
+              xvfb-run -a bash -c "$app & sleep 6; import -window root out/window.png; wait \$!" ;;
+            macOS)
+              $app & sleep 8; screencapture -x out/window.png || true; wait $! ;;
+            Windows)
+              $app & sleep 8; powershell -File .github/screenshot.ps1 out/window.png || true; wait $! ;;
+          esac
       - name: Keep the screenshots
         if: always()
         uses: actions/upload-artifact@v4

@@ -9,6 +9,7 @@
 //! ```
 
 use std::cell::RefCell;
+use std::mem::ManuallyDrop;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
@@ -34,7 +35,8 @@ pub struct Harness<S: 'static> {
 
 thread_local! {
     static TEXT: Rc<RefCell<TextSystem>> = Rc::new(RefCell::new(TextSystem::new()));
-    static RENDERER: RefCell<Option<Renderer>> = const { RefCell::new(None) };
+    // Never dropped: on macOS, graphics objects cannot be released while a thread ends.
+    static RENDERER: RefCell<Option<ManuallyDrop<Renderer>>> = const { RefCell::new(None) };
 }
 
 /// An element as assistive technology sees it.
@@ -317,13 +319,14 @@ impl<S: 'static> Harness<S> {
         let (w, h) = ((self.size.w * self.scale).round() as u32, (self.size.h * self.scale).round() as u32);
         RENDERER.with(|r| {
             let mut r = r.borrow_mut();
-            let r = r.get_or_insert_with(|| Renderer::new(&Gpu::headless().expect("a graphics adapter")));
+            let r = r
+                .get_or_insert_with(|| ManuallyDrop::new(Renderer::new(&Gpu::headless().expect("a graphics adapter"))));
             r.render_to_image(self.ui.scene(), w, h, self.scale, self.ui.background()).expect("rendering works")
         })
     }
     /// What the last rendered frame cost.
     pub fn stats(&self) -> FrameStats {
-        RENDERER.with(|r| r.borrow().as_ref().map(Renderer::stats).unwrap_or_default())
+        RENDERER.with(|r| r.borrow().as_ref().map(|r| r.stats()).unwrap_or_default())
     }
     /// Renders to `out/<name>.png` in the workspace and returns the pixels.
     pub fn screenshot(&mut self, name: &str) -> Pixels {
