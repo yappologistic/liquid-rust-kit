@@ -7,7 +7,7 @@
 //! glass controls usually needs a single one. See `frame.rs` for how that is decided.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use bytemuck::{Pod, Zeroable};
@@ -145,7 +145,21 @@ impl Gpu {
     }
     /// Opens a device without a window, for tests and image export.
     pub fn headless() -> Result<Self, GpuError> {
-        Self::new(wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()), None)
+        // Tests do this on many threads at the same time, and apps never do, so drivers may not
+        // expect it.
+        static ONE_BY_ONE: Mutex<()> = Mutex::new(());
+        let _turn = ONE_BY_ONE.lock();
+        let open = |backends| {
+            let mut d = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+            d.backends = backends;
+            Self::new(wgpu::Instance::new(d), None)
+        };
+        let all = wgpu::InstanceDescriptor::new_without_display_handle_from_env().backends;
+        // OpenGL opens a window and a thread of its own, so it is only tried if nothing else works.
+        match all & wgpu::Backends::PRIMARY {
+            first if first.is_empty() || first == all => open(all),
+            first => open(first).or_else(|_| open(all)),
+        }
     }
 }
 

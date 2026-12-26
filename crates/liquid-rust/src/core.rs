@@ -143,7 +143,7 @@ pub(crate) struct TabFold {
     pub amount: f32,
     /// Distance scrolled in the same direction so far.
     travel: f64,
-    /// Where the areas beneath the bar were scrolled to, and when they were last seen.
+    /// How far the areas beneath the bar were scrolled, and when they were last seen.
     seen: Vec<(Id, f64, f64)>,
 }
 
@@ -250,6 +250,8 @@ pub(crate) struct Core {
     pub ime_restart: bool,
     /// Part of an element, relative to it, that should be scrolled into view.
     pub reveal: Option<(Id, Rect)>,
+    /// The element that has the pointer wants to hear of it again after its content moved.
+    pub point_again: Option<Id>,
     /// When a button or key was last pressed.
     pub last_press: f64,
     /// How long the event that is being handled may have waited for its turn.
@@ -336,6 +338,7 @@ impl Core {
             ime_area: None,
             ime_restart: false,
             reveal: None,
+            point_again: None,
             last_press: f64::NEG_INFINITY,
             waited: 0.0,
             cursor: Cursor::Default,
@@ -424,16 +427,19 @@ impl Core {
         (d * self.scale).round() / self.scale
     }
     /// Tells the tab bar that the scroll area `id` in `view` shows its content from `at` on.
-    pub fn scrolled(&mut self, id: Id, view: Rect, at: f64) {
-        if !self.fold.enabled || view.bottom() <= self.window.h - self.tabs {
+    /// `shifted` is how much of that nobody has scrolled: the content above it grew.
+    pub fn scrolled(&mut self, id: Id, view: Rect, at: f64, shifted: f64) {
+        let beneath = view.bottom() > self.window.h - self.tabs;
+        // Something small that comes into view is part of what is being read.
+        if !self.fold.enabled || !beneath || view.h < self.window.h / 2.0 {
             return;
         }
         let (now, f) = (self.now, &mut self.fold);
-        let moved = f.seen.iter().find(|s| s.0 == id).map_or(0.0, |s| at - s.1);
+        let moved = f.seen.iter().find(|s| s.0 == id).map_or(0.0, |s| at - shifted - s.1);
         // Areas that have not been seen for a while belong to pages that were left.
         let fresh = !f.seen.iter().any(|s| s.0 == id && now - s.2 < 0.5);
         f.seen.retain(|s| s.0 != id && now - s.2 < 0.5);
-        f.seen.push((id, at, now));
+        f.seen.push((id, at - shifted, now));
         if moved == 0.0 && !fresh {
             return;
         }

@@ -709,6 +709,12 @@ impl<S: 'static> Code<S> {
 }
 impl<S: 'static> Widget<S> for Code<S> {
     type State = CodeState;
+    fn build(&mut self, st: &mut CodeState, cx: &mut BuildCx<S>) {
+        if cx.is_disabled() {
+            // What was only half typed cannot be finished.
+            st.typed = None;
+        }
+    }
     fn layout(&mut self, _: &mut CodeState, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         c.clamp(size(c.biggest_or(size(120.0, 0.0)).w, cx.env().size.height()))
     }

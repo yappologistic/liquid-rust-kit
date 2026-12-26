@@ -1050,6 +1050,22 @@ fn a_finger_reads_a_chart_or_scrolls_past_it() {
 }
 
 #[test]
+fn a_legend_leaves_room_for_its_chart() {
+    let mut h = Harness::with_size((), 300.0, 400.0, |_, _| {
+        let many = || (0..90).map(|i| (format!("Part {i}"), 1.0 + i as f32));
+        let series = (0..90).map(|i| format!("Series {i}"));
+        let lines = line_chart([("Mon", [1.0; 90]), ("Tue", [2.0; 90])]).series(series);
+        column((donut_chart(many()).height(130.0), lines.height(130.0), text("Below"))).gap(20.0).el()
+    });
+    h.settle();
+    h.screenshot("legend-many");
+    let texts = h.drawn().into_iter().filter(|d| d.kind == "text").map(|d| d.rect);
+    let (donut, lines): (Vec<_>, Vec<_>) = texts.take_while(|r| r.y < 285.0).partition(|r| r.y < 140.0);
+    assert!(donut.iter().all(|r| r.bottom() <= 131.0) && donut.len() > 4, "{donut:?}");
+    assert!(lines.iter().all(|r| r.bottom() <= 281.0) && lines.len() > 4, "{lines:?}");
+}
+
+#[test]
 fn a_donut_shows_shares() {
     let view = |v: &Vec<(&'static str, f32)>, _: &ViewCx| {
         donut_chart(v.clone()).label("Storage").format(|v| format!("{v} GB")).el()

@@ -516,7 +516,8 @@ impl<S: 'static> Widget<S> for Panel<S> {
         // The menu may have changed while it is open.
         let valid = |i: &usize| self.menu.items.get(*i).is_some_and(MenuItem::enabled);
         st.link.active.set(st.link.active.get().filter(valid));
-        st.link.open.set(st.link.open.get().filter(valid));
+        let opens = |i: &usize| valid(i) && self.menu.items[*i].submenu.is_some();
+        st.link.open.set(st.link.open.get().filter(opens));
         st.over = st.over.filter(|i| *i < self.menu.items.len());
         let checks = self.menu.items.iter().any(|i| i.mark.is_some());
         let icons = self.menu.items.iter().any(|i| i.icon.is_some());
