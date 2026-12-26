@@ -403,6 +403,9 @@ impl<S: 'static> Widget<S> for Button<S> {
         }
         Some(n)
     }
+    fn adapts(&self) -> bool {
+        self.style == ButtonStyle::Glass
+    }
     fn hit_test(&self) -> bool {
         true
     }

@@ -56,6 +56,7 @@ mod macos;
 mod menus;
 mod overlay;
 mod places;
+mod sides;
 mod system;
 mod theme;
 mod too_late;

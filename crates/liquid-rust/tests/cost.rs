@@ -89,6 +89,49 @@ fn glass_over_a_single_colour_needs_no_blur() {
 }
 
 #[test]
+fn glass_that_changes_sides_costs_no_more_than_glass_that_does_not() {
+    struct Sky(f32);
+    impl_view!(Sky);
+    impl<S: 'static> Widget<S> for Sky {
+        type State = ();
+        fn paint(&mut self, _: &mut (), cx: &mut PaintCx<S>) {
+            let sky = Gradient::vertical(&[Color::WHITE, Color::gray(0.9), Color::BLACK, Color::gray(0.1)]);
+            cx.scene.fill(rect(0.0, -self.0, 400.0, 1600.0), 0.0, sky);
+        }
+    }
+    let view = |shift: &f32, _: &ViewCx| {
+        let bar = row((button("Edit"), button("Share"))).gap(10.0).padding(20.0);
+        layers((Sky(*shift).fill(), bar.position_in(Align::Center, Align::End))).fill()
+    };
+    let scroll = |settings: Settings| {
+        let mut h = Harness::with_size(0.0, 400.0, 300.0, view);
+        h.settings(settings);
+        h.settle();
+        h.draw();
+        let mut all = Vec::new();
+        for i in 1..=60 {
+            h.update(|shift| *shift = i as f32 * 20.0);
+            h.step(1.0 / 60.0);
+            all.push(h.draw_changes());
+        }
+        h.settle();
+        h.draw_changes();
+        h.frame();
+        assert_eq!(h.draw_changes(), FrameStats::default(), "it comes to rest");
+        all
+    };
+    // Dark glass stays dark if it is told to hide what is behind it.
+    let dark = Settings { appearance: Some(Appearance::Dark), ..Default::default() };
+    let turning = scroll(dark.clone());
+    let fixed = scroll(Settings { increase_contrast: true, ..dark });
+    for (a, b) in turning.iter().zip(&fixed) {
+        assert!(a.captures <= b.captures && a.passes <= b.passes, "{a:?} instead of {b:?}");
+        assert!(a.shaded as f64 <= b.shaded as f64 * 1.02, "{a:?} instead of {b:?}");
+        assert!(a.uploaded as f64 <= b.uploaded as f64 * 1.1, "{a:?} instead of {b:?}");
+    }
+}
+
+#[test]
 fn a_menu_costs_no_more_while_it_grows() {
     let view = |_: &(), _: &ViewCx| {
         let m = menu([menu_item::<()>("New"), menu_item("Share"), menu_item("Close")]);

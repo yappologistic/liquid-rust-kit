@@ -141,6 +141,12 @@ pub trait Widget<S: 'static>: 'static {
     fn clips(&self) -> bool {
         false
     }
+    /// Whether it is small glass that turns light over something bright, and dark over
+    /// something dark. While it is drawn, it then has the theme for the side that it is on, and
+    /// so has everything inside. On other glass it never does.
+    fn adapts(&self) -> bool {
+        false
+    }
     /// Whether children are hidden from input and assistive technology.
     fn inert(&self) -> bool {
         false
@@ -196,6 +202,7 @@ pub(crate) trait AnyWidget<S: 'static> {
     fn focusable(&self) -> bool;
     fn focusable_alone(&self, env: &Env) -> bool;
     fn clips(&self) -> bool;
+    fn adapts(&self) -> bool;
     fn inert(&self) -> bool;
     fn first_read(&self) -> usize;
     fn pane(&self, i: usize) -> bool;
@@ -252,6 +259,9 @@ impl<S: 'static, W: Widget<S>> AnyWidget<S> for Holder<S, W> {
     }
     fn clips(&self) -> bool {
         self.w.clips()
+    }
+    fn adapts(&self) -> bool {
+        self.w.adapts()
     }
     fn inert(&self) -> bool {
         self.w.inert()
@@ -478,14 +488,8 @@ impl<S: 'static> El<S> {
             Some(k) => parent.child((k, self.w.state_type())),
             None => parent.child((index, self.w.state_type())),
         };
-        let mut e = (**env).clone();
-        self.w.env(&mut e);
-        let turned = e.direction != env.direction;
-        if turned {
-            e.safe_area = e.safe_area.mirrored();
-        }
-        // Sharing the parent's environment is only possible when nothing changed.
-        self.node.env = if same_env(&e, env) { env.clone() } else { Rc::new(e) };
+        self.node.env = self.inherit(env);
+        let turned = self.node.env.direction != env.direction;
         self.node.mirror = self.node.env.direction.is_rtl().then_some(core.window.w);
         self.node.turn = turned.then_some(core.window.w);
         self.w.set_state(shared.states.remove(&self.node.id));
@@ -533,6 +537,13 @@ impl<S: 'static> El<S> {
         } else {
             core.work.painted += 1;
             let (extent, wishes) = (scene.start_extent(), core.take_wishes());
+            if self.w.adapts()
+                && !self.node.env.on_glass
+                && let Some(env) = core.choose_side(self.node.id, &self.node.env, self.node.rect(), scene)
+            {
+                self.children.iter_mut().for_each(|c| c.recolor(&env));
+                self.node.env = env;
+            }
             let mut cx = PaintCx { core, node: &self.node, children: &mut self.children, scene };
             self.w.paint(&mut cx);
             let extent = scene.end_extent(extent).zip(at).map(|(e, at)| e.union(&at).translate(-at.origin()));
@@ -548,6 +559,21 @@ impl<S: 'static> El<S> {
         if let Some(m) = core.marks.iter_mut().find(|m| m.0 == self.node.id) {
             m.1 = from..scene.len();
         }
+    }
+    /// Lets it and everything inside inherit something else until the next rebuild.
+    fn recolor(&mut self, env: &Rc<Env>) {
+        self.node.env = self.inherit(env);
+        self.children.iter_mut().for_each(|c| c.recolor(&self.node.env));
+    }
+    /// What the children get from what it inherits itself.
+    fn inherit(&self, env: &Rc<Env>) -> Rc<Env> {
+        let mut e = (**env).clone();
+        self.w.env(&mut e);
+        if e.direction != env.direction {
+            e.safe_area = e.safe_area.mirrored();
+        }
+        // Sharing the parent's environment is only possible when nothing changed.
+        if same_env(&e, env) { env.clone() } else { Rc::new(e) }
     }
     /// Draws it into a scene of its own, without moving it.
     pub(crate) fn picture(&mut self, core: &mut Core, scene: &mut Scene) {

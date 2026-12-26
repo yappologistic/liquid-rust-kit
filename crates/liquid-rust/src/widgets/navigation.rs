@@ -338,6 +338,9 @@ impl<S: 'static> Widget<S> for Group {
             cx.stop();
         }
     }
+    fn adapts(&self) -> bool {
+        true
+    }
     fn hit_test(&self) -> bool {
         true
     }
@@ -430,6 +433,9 @@ impl<S: 'static> Widget<S> for BackButton<S> {
         n.set_description(self.title.clone());
         n.add_action(accesskit::Action::Click);
         Some(n)
+    }
+    fn adapts(&self) -> bool {
+        true
     }
     fn hit_test(&self) -> bool {
         true
@@ -1882,6 +1888,9 @@ impl<S: 'static> Widget<S> for TabBox<S> {
     }
     fn access(&self, _: &TabState, cx: &AccessCx) -> Option<accesskit::Node> {
         Some(cx.node(accesskit::Role::TabList, ""))
+    }
+    fn adapts(&self) -> bool {
+        true
     }
     fn hit_test(&self) -> bool {
         true

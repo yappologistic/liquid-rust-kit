@@ -1082,6 +1082,9 @@ impl<S: 'static> Widget<S> for MenuButton<S> {
         n.set_expanded(st.open.is_some());
         Some(n)
     }
+    fn adapts(&self) -> bool {
+        Widget::<S>::adapts(&self.button)
+    }
     fn hit_test(&self) -> bool {
         true
     }

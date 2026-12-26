@@ -464,6 +464,9 @@ impl<S: 'static> Widget<S> for Field<S> {
         }
         Some(n)
     }
+    fn adapts(&self) -> bool {
+        self.0.ed.surface == TextFieldStyle::Glass
+    }
     fn hit_test(&self) -> bool {
         true
     }

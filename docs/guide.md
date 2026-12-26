@@ -123,6 +123,13 @@ fn badge_on_photo(photo: Image) -> El<App> {
 `.glass_style(style, radius)` takes a `GlassStyle`, where you can set blur, thickness, rim,
 colour fringes and tint. The first page of the gallery has a slider for each.
 
+Glass can be read over anything. Small glass, which is buttons, groups in toolbars, tab bars
+and glass text fields, turns light over something bright and dark over something dark, with
+everything on it. Large glass keeps the appearance of the theme and lets less through instead,
+and so does what you put on `.glass(radius)`. If a control of your own is small glass, return
+`true` from [`Widget::adapts`](custom-widgets.md). Clear glass (`GlassKind::Clear`) hides next
+to nothing, so what stands on it needs a calm background.
+
 Glass looks best over content that is worth seeing through it, and is easiest to read when
 there is little of it. Use it for things that float: bars, menus, players. Put the content
 itself on plain surfaces with `.background(cx.theme.colors.surface, 16.0)`. Over a photo or
