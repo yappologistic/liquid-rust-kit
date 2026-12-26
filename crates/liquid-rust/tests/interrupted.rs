@@ -660,6 +660,19 @@ fn a_field_that_a_drawer_covers_notices_that_focus_has_left() {
     h.settle();
     assert_eq!((h.state.log.join(" ").as_str(), h.state.text.as_str()), ("true false", "abc"));
 }
+#[test]
+fn hovered_rows_stay_hovered_when_the_view_is_built_again() {
+    let mut h = harness(|s, _| {
+        lazy_list(s.rows.len(), |_: &S, i| {
+            text(format!("row {i}")).height(30.0).on_hover(|s: &mut S, on, _| s.log.push(on.to_string()))
+        })
+        .el()
+    });
+    h.move_to(center(&h, "row 4"));
+    h.settle();
+    change(&mut h, |s| s.n += 1);
+    assert_eq!(h.state.log, ["true"]);
+}
 
 #[test]
 fn a_screen_reader_that_is_late_cannot_reach_beneath_an_alert() {

@@ -1943,6 +1943,11 @@ impl<S: 'static> Widget<S> for ListBox<S> {
         }
         st.cursor_key = st.cursor.map(|i| self.key(cx.app(), i));
         st.active = st.cursor.filter(|i| st.range().contains(i)).map(|i| cx.children[i - st.start].node.id);
+        // Drawing places the rows again, but the pointer looks for them before that.
+        let base = (st.first_top + inset.top as f64 - st.scroll.position()) as f32;
+        for (k, r) in st.rows.iter().enumerate() {
+            cx.place_child(k, pt(inset.left - st.scroll.offset.x, base + r.top + r.dy.value() + r.lead()));
+        }
 
         own
     }
