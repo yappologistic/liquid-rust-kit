@@ -152,6 +152,8 @@ pub(crate) struct Core {
     pub stopped_by: Option<Id>,
     /// A click that an element leaves to the ones around it.
     pub passed: Option<(Id, crate::PointerEvent)>,
+    /// Where the app draws a button that maximises the window as those of Windows do.
+    pub maximize_button: Option<Rect>,
     pub ime_area: Option<Rect>,
     /// The input method has to forget what it was composing.
     pub ime_restart: bool,
@@ -222,6 +224,7 @@ impl Core {
             pointer_is_touch: false,
             stopped_by: None,
             passed: None,
+            maximize_button: None,
             ime_area: None,
             ime_restart: false,
             reveal: None,

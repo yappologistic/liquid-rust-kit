@@ -1,6 +1,6 @@
 //! What a person does, step by step, and what has to come of it.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use liquid_rust::PointerButton::{Primary, Secondary};
 
@@ -182,11 +182,24 @@ impl Test {
             }
         }
         self.point_at("list", 0.5, 0.5)?;
+        // Windows may tell about the wheel first.
+        self.app.wait("pointer", "list")?;
         self.desk.wheel(0.0, -1.0);
         if MAC {
             return self.app.wait_for("offset", "more than 0", |v| (!v.ends_with(" 0")).then_some(()));
         }
-        self.app.wait("offset", "0 60")
+        self.app.wait("offset", "0 60")?;
+        if cfg!(windows) { self.trackpad() } else { Ok(()) }
+    }
+    /// Trackpads send small parts of a notch on Windows.
+    fn trackpad(&mut self) -> Result {
+        self.point_at("rows", 0.9, 0.5)?;
+        self.app.wait("pointer", "rows")?;
+        for _ in 0..10 {
+            self.desk.wheel(-0.25, 0.0);
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        self.app.wait("removed", "row 1")
     }
 
     fn types(&mut self) -> Result {
@@ -242,7 +255,9 @@ impl Test {
         self.app.wait_for("key", "Control", |v| v.contains("Control").then_some(()))?;
         self.show_other_window()?;
         self.desk.key(Key::Control, false);
-        self.click("probe")?;
+        // Somewhere else than before, or macOS takes it for the rest of a double click.
+        self.point_at("probe", 0.8, 0.5)?;
+        self.desk.click(Primary);
         self.app.wait("other", "active false")?;
         self.app.wait("active", "true")?;
         self.press(&[Key::Char('x')]);
@@ -265,7 +280,8 @@ impl Test {
 
     fn resizes_window(&mut self) -> Result {
         let s = self.window("the window", |_| true)?;
-        let corner = (s.x + s.w - 1.0, s.y + s.h - 1.0);
+        // The outermost pixels are cut off where corners are round.
+        let corner = (s.x + s.w - 3.0 * s.scale, s.y + s.h - 3.0 * s.scale);
         self.drag(corner, (corner.0 + 60.0 * s.scale, corner.1 + 40.0 * s.scale))?;
         let wider = self.window("the window to grow", |n| n.w > s.w + 40.0 * s.scale && n.h > s.h + 20.0 * s.scale)?;
         self.app.wait("size", &format!("{} {}", wider.w / s.scale, wider.h / s.scale))?;
@@ -294,6 +310,21 @@ impl Test {
         self.desk.click(Primary);
         let same = |s: &Seen| !s.maximized && (s.x, s.y, s.w, s.h) == (before.x, before.y, before.w, before.h);
         self.window(&format!("the window to be as before, {before:?}"), same)?;
+        self.app.wait("maximized", "false")?;
+        if MAC { Ok(()) } else { self.maximises_with_the_button(before) }
+    }
+    fn maximises_with_the_button(&mut self, before: Seen) -> Result {
+        self.point_at("controls", 0.5, 0.5)?;
+        // Windows 11 offers layouts by now.
+        self.desk.pause_between_clicks();
+        self.desk.photo("desktop-layouts");
+        self.desk.click(Primary);
+        self.window("the button to maximise the window", |s| s.maximized && s.w > before.w)?;
+        self.app.wait("maximized", "true")?;
+        self.point_at("controls", 0.5, 0.5)?;
+        self.app.catch_up()?;
+        self.desk.click(Primary);
+        self.window("the button to restore the window", |s| !s.maximized && s.w == before.w)?;
         self.app.wait("maximized", "false")
     }
 
@@ -350,7 +381,15 @@ impl Test {
         self.window("the window to fill the screen", |s| s.fullscreen && (s.w, s.h) == (w, h))?;
         self.app.wait("size", &format!("{} {}", w / before.scale, h / before.scale))?;
         self.desk.photo("desktop-full-screen");
-        self.app.tell("full screen");
+        // macOS does not listen while it is still moving things.
+        let mut asked = None::<Instant>;
+        until("the window to leave the full screen", || {
+            if asked.is_none_or(|a| a.elapsed() > Duration::from_secs(1)) {
+                self.app.tell("full screen");
+                asked = Some(Instant::now());
+            }
+            self.look(TITLE).filter(|s| !s.fullscreen)
+        })?;
         let same = |s: &Seen| !s.fullscreen && (s.x, s.y, s.w, s.h) == (before.x, before.y, before.w, before.h);
         self.window(&format!("the window to be as before, {before:?}"), same).map(|_| ())
     }

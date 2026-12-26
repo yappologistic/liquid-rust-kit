@@ -22,8 +22,8 @@ use crate::places::{Place, Places};
 use crate::ui::{Ui, ViewCx, ViewFn};
 use crate::wheel::{self, Strokes};
 use crate::{
-    Appearance, Color, Edge, El, Gpu, GpuError, Image, Rect, Renderer, Settings, Size, SystemSettings, TextSystem,
-    WindowSurface, pt,
+    Appearance, Color, Edge, El, Gpu, GpuError, Image, Point, Rect, Renderer, Settings, Size, SystemSettings,
+    TextSystem, WindowSurface, pt,
 };
 use liquid_render::wgpu;
 
@@ -600,7 +600,7 @@ impl<S: 'static> Shell<S> {
         let window = Arc::new(el.create_window(attrs).map_err(|e| AppError::Window(e.to_string()))?);
         #[cfg(target_os = "macos")]
         if options.title_bar == TitleBar::Integrated {
-            tall_title_bar(&window);
+            tall_title_bar(&window, true);
         }
         let access = accesskit_winit::Adapter::with_event_loop_proxy(el, &window, self.wake.clone());
 
@@ -765,6 +765,10 @@ impl<S: 'static> Shell<S> {
         let tiled = false;
         w.note_place();
         let core = &mut w.ui.core;
+        #[cfg(target_os = "macos")]
+        if w.options.title_bar == TitleBar::Integrated && core.fullscreen != fullscreen {
+            tall_title_bar(&w.window, !fullscreen);
+        }
         let margin = m as f32 / scale;
         if (core.fullscreen, core.tiled, core.margin) != (fullscreen, tiled, margin) {
             (core.fullscreen, core.tiled, core.margin) = (fullscreen, tiled, margin);
@@ -900,6 +904,8 @@ impl<S: 'static> Shell<S> {
         #[cfg(not(any(windows, target_os = "macos")))]
         self.fit_margin(id);
         let Some(w) = self.windows.get_mut(&id) else { return };
+        #[cfg(windows)]
+        crate::windows::set_maximize_button(&w.window, w.ui.core.maximize_button, w.ui.core.scale);
         #[cfg(not(any(windows, target_os = "macos")))]
         if let Some(x) = self.x11.as_ref().filter(|_| w.has_margin) {
             let (own, m) = (w.content(), w.margin());
@@ -997,6 +1003,14 @@ impl<S: 'static> Shell<S> {
                 Command::CloseWindow => closing = true,
                 Command::Minimize => w.window.set_minimized(true),
                 Command::ToggleMaximize => w.window.set_maximized(!w.window.is_maximized()),
+                // As with the green button. winit would come out of step with the system when it
+                // is asked again while the window is still growing.
+                #[cfg(target_os = "macos")]
+                Command::ToggleFullscreen if w.window.is_resizable() => {
+                    if let Some(w) = ns_window(&w.window) {
+                        w.toggleFullScreen(None);
+                    }
+                }
                 Command::ToggleFullscreen => {
                     let on = w.window.fullscreen().is_none();
                     w.window.set_fullscreen(on.then_some(Fullscreen::Borderless(None)));
@@ -1139,6 +1153,9 @@ impl<S: 'static> Shell<S> {
     #[cfg(not(any(windows, target_os = "macos")))]
     fn lines(&mut self, id: WindowId, x: f32, y: f32) -> Vec<Input> {
         use crate::x11::Scroller;
+        if let Some((x, y)) = self.wayland.as_mut().and_then(|w| w.turned()) {
+            return vec![wheel::turned(x, y)];
+        }
         let now = self.now();
         let Some(w) = self.windows.get_mut(&id) else { return Vec::new() };
         match self.x11.as_mut().map_or(Scroller::Wheel, |d| d.scroller(now)) {
@@ -1147,6 +1164,29 @@ impl<S: 'static> Shell<S> {
             Scroller::Buttons if !self.buttons.counts(x, y, now) => Vec::new(),
             Scroller::Buttons | Scroller::Wheel => vec![wheel::turned(x, y)],
         }
+    }
+    /// What it means that something scrolled by some pixels.
+    #[cfg(any(windows, target_os = "macos"))]
+    fn pixels(&mut self, _: WindowId, delta: Point, phase: WheelPhase) -> Vec<Input> {
+        vec![Input::Wheel { delta, precise: true, phase }]
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    fn pixels(&mut self, id: WindowId, delta: Point, phase: WheelPhase) -> Vec<Input> {
+        // Also what `winit` makes of a wheel that moves by less than a notch.
+        if let Some((x, y)) = self.wayland.as_mut().and_then(|w| w.turned()) {
+            return if (x, y) == (0.0, 0.0) { Vec::new() } else { vec![wheel::turned(x, y)] };
+        }
+        let now = self.now();
+        let Some(w) = self.windows.get_mut(&id) else { return Vec::new() };
+        // Desktops do not say that a gesture has ended when its window loses the pointer.
+        let mut all = Vec::new();
+        if delta != Point::ZERO {
+            all = w.strokes.moved(delta, wheel::End::Told, now);
+        }
+        if phase == WheelPhase::Ended {
+            all.extend(w.strokes.end());
+        }
+        all
     }
     /// Ends gestures of which nothing has been heard for a while.
     fn end_strokes(&mut self, el: &ActiveEventLoop) {
@@ -1191,6 +1231,10 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
             return;
         }
         self.end_strokes(el);
+        #[cfg(not(any(windows, target_os = "macos")))]
+        if let Some(w) = &mut self.wayland {
+            w.listen();
+        }
         let now = self.now();
         let due = |w: &Win<S>| w.next_wake().is_some_and(|t| t <= now + 0.001);
         let ids: Vec<_> = self.windows.iter().filter(|(_, w)| due(w)).map(|(id, _)| *id).collect();
@@ -1221,6 +1265,14 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
                 self.error = Some(AppError::Window("nothing was shown".into()));
             }
             return el.exit();
+        }
+        // Nothing is said at the end of the animation with which a window leaves the full screen.
+        #[cfg(target_os = "macos")]
+        for id in self.windows.keys().copied().collect::<Vec<_>>() {
+            if self.windows.get(&id).is_some_and(|w| w.window.fullscreen().is_some() != w.ui.core.fullscreen) {
+                self.resized(id);
+                self.windows[&id].window.request_redraw();
+            }
         }
         let dropped = self.windows.iter_mut().filter(|(_, w)| !w.dropped_files.is_empty());
         let dropped: Vec<_> = dropped.map(|(id, w)| (*id, std::mem::take(&mut w.dropped_files))).collect();
@@ -1347,7 +1399,11 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
                     T::Moved => WheelPhase::Moved,
                     T::Ended | T::Cancelled => WheelPhase::Ended,
                 };
-                Input::Wheel { delta: logical(p), precise: true, phase }
+                let delta = logical(p);
+                for i in self.pixels(id, delta, phase) {
+                    self.input(el, id, i);
+                }
+                return;
             }
             WindowEvent::PinchGesture { delta, .. } => Input::Pinch(delta as f32),
             WindowEvent::Touch(t) => {
@@ -1538,23 +1594,24 @@ fn integrated(a: winit::window::WindowAttributes, _: Backdrop) -> winit::window:
     a.with_titlebar_transparent(true).with_title_hidden(true).with_fullsize_content_view(true)
 }
 /// Makes the title bar as tall as a toolbar, which moves the window buttons to where they
-/// belong in a window with a sidebar.
+/// belong in a window with a sidebar. When the window fills the screen, the toolbar would lie
+/// on top of what the app draws.
 #[cfg(target_os = "macos")]
-fn tall_title_bar(window: &Window) {
-    use objc2::MainThreadMarker;
-    use objc2_app_kit::{NSTitlebarSeparatorStyle, NSToolbar, NSView, NSWindowToolbarStyle};
+fn tall_title_bar(window: &Window, on: bool) {
+    use objc2_app_kit::{NSTitlebarSeparatorStyle, NSToolbar, NSWindowToolbarStyle};
+    let (Some(w), Some(main)) = (ns_window(window), objc2::MainThreadMarker::new()) else { return };
+    w.setToolbar(on.then(|| NSToolbar::new(main)).as_deref());
+    w.setToolbarStyle(NSWindowToolbarStyle::Unified);
+    w.setTitlebarSeparatorStyle(NSTitlebarSeparatorStyle::None);
+}
+#[cfg(target_os = "macos")]
+fn ns_window(window: &Window) -> Option<objc2::rc::Retained<objc2_app_kit::NSWindow>> {
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-
-    let (Ok(handle), Some(main)) = (window.window_handle(), MainThreadMarker::new()) else { return };
-    let RawWindowHandle::AppKit(h) = handle.as_raw() else { return };
+    let handle = window.window_handle().ok()?;
+    let RawWindowHandle::AppKit(h) = handle.as_raw() else { return None };
     // SAFETY: winit promises a valid `NSView`, which lives as long as `handle`, and this is
     // the main thread.
-    let view = unsafe { h.ns_view.cast::<NSView>().as_ref() };
-    if let Some(w) = view.window() {
-        w.setToolbar(Some(&NSToolbar::new(main)));
-        w.setToolbarStyle(NSWindowToolbarStyle::Unified);
-        w.setTitlebarSeparatorStyle(NSTitlebarSeparatorStyle::None);
-    }
+    unsafe { h.ns_view.cast::<objc2_app_kit::NSView>().as_ref() }.window()
 }
 #[cfg(windows)]
 fn integrated(a: winit::window::WindowAttributes, b: Backdrop) -> winit::window::WindowAttributes {

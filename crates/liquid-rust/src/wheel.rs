@@ -30,7 +30,7 @@ impl End {
     /// Seconds without news after which the fingers must have left.
     fn patience(self) -> f64 {
         match self {
-            End::Told => 1.0,
+            End::Told => 3.0,
             End::Silent => 0.2,
             End::Coasting => 0.12,
         }
@@ -135,11 +135,11 @@ mod tests {
         let mut s = Strokes::default();
         assert_eq!(told(s.moved(pt(0.0, -3.0), End::Told, 1.0)), [(Began, 0.0, 0.0), (Moved, 0.0, -3.0)]);
         assert_eq!(told(s.moved(pt(0.0, -4.0), End::Told, 1.5)), [(Moved, 0.0, -4.0)]);
-        assert_eq!(s.ends_at(), Some(2.5));
+        assert_eq!(s.ends_at(), Some(4.5));
         assert_eq!(told(s.end().into_iter().collect()), [(Ended, 0.0, 0.0)]);
         assert_eq!((s.ends_at(), s.end().is_none()), (None, true));
-        s.moved(pt(0.0, -3.0), End::Silent, 3.0);
-        assert_eq!(s.ends_at(), Some(3.2));
+        s.moved(pt(0.0, -3.0), End::Silent, 5.0);
+        assert_eq!(s.ends_at(), Some(5.2));
     }
 
     #[test]

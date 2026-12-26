@@ -481,6 +481,7 @@ impl<S: 'static> Ui<S> {
             // The element is gone, so nothing can be told to end its text input.
             self.core.focus = None;
             self.core.ime_area = None;
+            self.core.maximize_button = None;
             self.core.frame = true;
             // The Tab key goes on from where it was, as after deleting something with a button
             // that is part of it.
