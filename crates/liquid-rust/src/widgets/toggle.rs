@@ -109,6 +109,8 @@ pub(crate) struct Knob {
     /// less than a plain track, or pieces of it would show up at the rim.
     pub bend: f32,
 }
+/// Blur and offset of the shadow below a knob at rest.
+const KNOB_SHADOW: (f32, f32) = (3.0, 1.4);
 impl Knob {
     /// The rectangle it covers right now.
     pub fn shape(&self) -> Rect {
@@ -123,14 +125,23 @@ impl Knob {
         let (r, radius, t) = (self.shape(), Corners::CAPSULE, &env.theme);
         let (dark, solid) = (t.is_dark(), t.reduce_transparency);
         let lift = self.lift.min(1.0);
+        let dull = if env.disabled { 0.4 } else { 1.0 };
+        // A small shadow close by draws the edge of a white knob on a white card, and a wide
+        // one below lifts it. Glass has an edge of its own.
+        let close = Color::black(if dark { 0.30 } else { 0.20 } * dull * (1.0 - lift));
+        cx.scene.shadow(r, radius, 0.8, pt(0.0, 0.5), close, true);
+        let drop = Color::black(if dark { 0.38 } else { 0.20 } * dull);
+        let (blur, down) = (KNOB_SHADOW.0 + lift * 4.0, KNOB_SHADOW.1 + lift * 2.0);
         if lift < 0.004 || solid {
             // A see-through knob would show the track, so disabled ones are only duller.
-            let (color, dull) =
-                if env.disabled { (self.color.mix(t.colors.background, 0.5), 0.4) } else { (self.color, 1.0) };
-            let drop = if dark { 0.34 } else { 0.17 } * dull;
-            cx.scene.shadow(r, radius, 2.6 + lift * 3.0, pt(0.0, 1.0 + lift * 2.0), Color::black(drop), color.a < 1.0);
+            let color = if env.disabled { self.color.mix(t.colors.background, 0.5) } else { self.color };
+            cx.scene.shadow(r, radius, blur, pt(0.0, down), drop, color.a < 1.0);
             cx.scene.fill(r, radius, color);
-            cx.scene.stroke(r.expand(0.5), radius, 0.5, Color::black(if dark { 0.25 } else { 0.07 }));
+            if t.increase_contrast {
+                cx.scene.stroke(r, radius, 1.0, t.colors.secondary_label);
+            } else {
+                cx.scene.stroke(r.expand(0.5), radius, 0.5, Color::black(if dark { 0.25 } else { 0.10 }));
+            }
             return;
         }
         let short = r.w.min(r.h);
@@ -144,9 +155,9 @@ impl Knob {
             adapt: 0.0,
             rim: 0.95 * lift,
             edge: clear.edge.max(0.12),
-            shadow: Color::black(if dark { 0.38 } else { 0.20 }),
-            shadow_blur: 2.6 + lift * 4.4,
-            shadow_y: 1.0 + lift * 2.4,
+            shadow: drop,
+            shadow_blur: blur,
+            shadow_y: down,
             ..clear
         };
         cx.scene.glass(Glass::new(r, radius, style));
