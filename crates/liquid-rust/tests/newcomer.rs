@@ -243,3 +243,15 @@ fn built_in_words_can_be_translated() {
     });
     assert!(h.exists("Tilbage") && !h.exists("Back"));
 }
+
+#[test]
+fn on_change_runs_in_addition_to_the_binding() {
+    let mut a = app();
+    a.n = 0;
+    let mut h = Harness::with_size(a, 390.0, 700.0, |app: &App, _| {
+        let tabs = [tab(0, "One", icons::INBOX), tab(1, "Two", icons::FLAG)];
+        tab_view(tabs, bind!(app.tab), "Page").on_change(|app: &mut App, tab, _| app.n += 10 + tab).el()
+    });
+    h.click_label("Two");
+    assert_eq!((h.state.tab, h.state.n), (1, 11));
+}

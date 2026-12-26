@@ -44,11 +44,15 @@ type Build<S, T> = Box<dyn FnOnce(&Local<T>) -> El<S>>;
 
 /// Builds a view with state of its own, which lasts for as long as the view exists.
 ///
-/// ```ignore
+/// ```
+/// # use liquid_rust::*;
+/// # struct App;
+/// # fn view(app: &App) -> impl View<App> {
 /// with_state(|| 0, |count| button(format!("Pressed {} times", count.get())).on_press({
 ///     let count = count.clone();
 ///     move |_, _| *count.borrow_mut() += 1
 /// }))
+/// # }
 /// ```
 pub fn with_state<S: 'static, T: 'static, V: View<S>>(
     init: impl FnOnce() -> T + 'static,

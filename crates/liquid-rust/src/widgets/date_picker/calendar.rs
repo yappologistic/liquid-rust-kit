@@ -114,9 +114,17 @@ pub struct Calendar<S: 'static, V> {
 /// A month grid. Whether it selects one day or a range depends on the type of the
 /// value, see [`DateValue`].
 ///
-/// ```ignore
-/// calendar(bind!(app.due))                  // app.due: Date or Option<Date>
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { due: Option<Date>, stay: DateRange }
+/// # fn show(_: impl View<App>) {}
+/// # fn view(app: &App) {
+/// # show(
+/// calendar(bind!(app.due)) // app.due: Date or Option<Date>
+/// # ); show(
 /// calendar(bind!(app.stay)).min(Date::today()) // app.stay: DateRange
+/// # );
+/// # }
 /// ```
 ///
 /// Arrow keys move by day and week, Page Up and Down by month and with Shift by year,

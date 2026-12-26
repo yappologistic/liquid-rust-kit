@@ -25,8 +25,12 @@ pub struct DatePicker<S: 'static> {
 /// A field whose parts can be typed or stepped with the arrow keys. Its button opens
 /// a [`calendar`], as do Space and Enter.
 ///
-/// ```ignore
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { due: Date }
+/// # fn view(app: &App) -> impl View<App> {
 /// date_picker(bind!(app.due)).label("Due date").min(Date::today())
+/// # }
 /// ```
 pub fn date_picker<S: 'static>(value: impl Into<Binding<S, Date>>) -> DatePicker<S> {
     DatePicker {
@@ -115,8 +119,12 @@ pub struct TimePicker<S: 'static> {
 /// A field whose parts can be typed or stepped with the arrow keys. Its button opens
 /// a [`time_wheel`], as do Space and Enter.
 ///
-/// ```ignore
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { alarm: Time }
+/// # fn view(app: &App) -> impl View<App> {
 /// time_picker(bind!(app.alarm)).label("Alarm").minute_step(5)
+/// # }
 /// ```
 pub fn time_picker<S: 'static>(value: impl Into<Binding<S, Time>>) -> TimePicker<S> {
     TimePicker {

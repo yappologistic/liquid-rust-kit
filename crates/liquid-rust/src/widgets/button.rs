@@ -90,6 +90,17 @@ pub struct Button<S: 'static> {
     text_style: Option<TextStyle>,
 }
 
+/// A button on glass. [`prominent`](Button::prominent), [`bordered`](Button::bordered) and
+/// [`plain`](Button::plain) change how much it stands out.
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App;
+/// # impl App { fn save(&mut self) {} }
+/// # fn view(app: &App) -> impl View<App> {
+/// button("Save").icon(icons::CHECK).prominent().on_press(|app: &mut App, _| app.save())
+/// # }
+/// ```
 pub fn button<S: 'static>(label: impl Into<String>) -> Button<S> {
     Button {
         label: label.into(),
@@ -104,6 +115,14 @@ pub fn button<S: 'static>(label: impl Into<String>) -> Button<S> {
     }
 }
 /// A round button with only an icon. `label` is what screen readers say.
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { count: u32 }
+/// # fn view(app: &App) -> impl View<App> {
+/// icon_button(icons::PLUS, "Add").on_press(|app: &mut App, _| app.count += 1)
+/// # }
+/// ```
 pub fn icon_button<S: 'static>(icon: Icon, label: impl Into<String>) -> Button<S> {
     Button { icon: Some(icon), icon_only: true, ..button(label) }
 }

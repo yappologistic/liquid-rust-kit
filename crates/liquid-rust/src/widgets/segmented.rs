@@ -131,9 +131,21 @@ pub struct Segmented<S: 'static, T> {
 /// Options side by side, with a glass selection that slides between them and can be
 /// dragged. All segments are equally wide; add `.fill_width()` to use all the space.
 ///
-/// ```ignore
-/// segmented([(Tab::Day, "Day"), (Tab::Week, "Week")], bind!(app.tab)).label("Period")
-/// segmented([(View::List, icons::LIST, "List"), (View::Grid, icons::GRID_2X2, "Grid")], bind!(app.view)).icons_only()
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { period: Period, look: Look }
+/// # #[derive(Clone, PartialEq)]
+/// # enum Period { Day, Week }
+/// # #[derive(Clone, PartialEq)]
+/// # enum Look { List, Grid }
+/// # fn show(_: impl View<App>) {}
+/// # fn view(app: &App) {
+/// # show(
+/// segmented([(Period::Day, "Day"), (Period::Week, "Week")], bind!(app.period)).label("Period")
+/// # ); show(
+/// segmented([(Look::List, icons::LIST, "List"), (Look::Grid, icons::GRID_2X2, "Grid")], bind!(app.look)).icons_only()
+/// # );
+/// # }
 /// ```
 pub fn segmented<S: 'static, T: Clone + PartialEq + 'static>(
     options: impl IntoIterator<Item = impl Into<Choice<T>>>,
@@ -419,8 +431,12 @@ pub struct Rating<S: 'static> {
 /// Five stars to click or drag across. Clicking the current score again clears it.
 /// Given a plain number, it only displays it and may show any fraction of a star.
 ///
-/// ```ignore
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { stars: f32 }
+/// # fn view(app: &App) -> impl View<App> {
 /// rating(bind!(app.stars)).half_steps().label("Your rating")
+/// # }
 /// ```
 pub fn rating<S: 'static>(value: impl Into<Binding<S, f32>>) -> Rating<S> {
     Rating { value: value.into(), stars: 5, half: false, label: tr("Rating"), color: None }
@@ -445,7 +461,7 @@ impl<S: 'static> Rating<S> {
         self.label = l.into();
         self
     }
-    /// Colour of the stars. Yellow by default.
+    /// Colour of the stars. The default is orange, or yellow in the dark.
     pub fn color(mut self, c: Color) -> Self {
         self.color = Some(c);
         self

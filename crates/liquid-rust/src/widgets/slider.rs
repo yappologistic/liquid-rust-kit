@@ -163,9 +163,17 @@ pub struct Slider<S: 'static, T> {
 
 /// A slider that takes all the width it is offered.
 ///
-/// ```ignore
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { volume: f32, quality: u8 }
+/// # fn show(_: impl View<App>) {}
+/// # fn view(app: &App) {
+/// # show(
 /// slider(0.0..=1.0, bind!(app.volume)).label("Volume").icons(icons::VOLUME, icons::VOLUME_2)
+/// # ); show(
 /// slider(0..=100, bind!(app.quality)).step(10).ticks(11).format(|v| format!("{v} percent"))
+/// # );
+/// # }
 /// ```
 pub fn slider<S: 'static, T: NumericValue>(range: RangeInclusive<T>, value: impl Into<Binding<S, T>>) -> Slider<S, T> {
     Slider {
@@ -192,8 +200,12 @@ pub struct RangeSlider<S: 'static, T> {
 
 /// A slider with two thumbs, for the lower and the upper end of a range.
 ///
-/// ```ignore
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { price: (u32, u32) }
+/// # fn view(app: &App) -> impl View<App> {
 /// range_slider(0..=500, bind!(app.price)).step(10).label("Price")
+/// # }
 /// ```
 pub fn range_slider<S: 'static, T: NumericValue>(
     range: RangeInclusive<T>,
@@ -678,8 +690,12 @@ pub struct Stepper<S: 'static, T> {
 
 /// A minus and a plus button. They repeat, ever faster, while held.
 ///
-/// ```ignore
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { guests: u32 }
+/// # fn view(app: &App) -> impl View<App> {
 /// row((text(format!("{} guests", app.guests)), spacer(), stepper(1..=12, bind!(app.guests)).label("Guests")))
+/// # }
 /// ```
 pub fn stepper<S: 'static, T: NumericValue>(
     range: RangeInclusive<T>,

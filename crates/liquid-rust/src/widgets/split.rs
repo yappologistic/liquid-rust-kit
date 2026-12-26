@@ -4,6 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use crate::view::wrap;
+use crate::widgets::badge::also;
 use crate::widgets::modifiers::{Cover, EnvMod};
 use crate::widgets::navigation::{BAR_HEIGHT, EDGE, Swipe, SwipeStep};
 use crate::words::tr;
@@ -55,10 +56,17 @@ impl<S: 'static> Panel<S> {
 /// narrow the sidebar hides, setting the value given to [`shown`](SplitView::shown), and
 /// returns when there is room again.
 ///
-/// ```ignore
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { section: u32, show_sidebar: bool, show_details: bool }
+/// # fn page(_: &App) -> El<App> { spacer() }
+/// # fn details(_: &App) -> El<App> { spacer() }
+/// # fn view(app: &App) -> impl View<App> {
+/// # let sections = [sidebar_section("", [sidebar_item(0, "Inbox")])];
 /// split_view(sidebar(sections, bind!(app.section)), page(app))
 ///     .shown(bind!(app.show_sidebar))
 ///     .inspector(details(app), bind!(app.show_details))
+/// # }
 /// ```
 pub fn split_view<S: 'static>(sidebar: impl View<S>, content: impl View<S>) -> SplitView<S> {
     SplitView {
@@ -107,9 +115,9 @@ impl<S: 'static> SplitView<S> {
     }
     /// Lets the content reach beneath the panels, which then show it through their glass.
     ///
-    /// Pages made with [`scroll_page`](crate::scroll_page) or
-    /// [`fixed_page`](crate::fixed_page), also inside navigation stacks and tab views, keep
-    /// their text and controls clear of the panels. Do the same for other views with
+    /// Pages made with [`scroll_page`](crate::scroll_page), [`list_page`](crate::list_page)
+    /// or [`fixed_page`](crate::fixed_page), also inside navigation stacks and tab views,
+    /// keep their text and controls clear of the panels. Do the same for other views with
     /// [`safe_area`](crate::safe_area()).
     pub fn full_bleed(mut self) -> Self {
         self.full_bleed = true;
@@ -592,6 +600,16 @@ struct RowFace {
     badge: Option<String>,
 }
 /// A row that stands for `value`.
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { due: u32 }
+/// # #[derive(Clone, PartialEq)]
+/// # enum Place { Today, List(u32) }
+/// # fn view(app: &App) -> SidebarItem<Place> {
+/// sidebar_item(Place::Today, "Today").icon(icons::SUN).badge(app.due)
+/// # }
+/// ```
 pub fn sidebar_item<T>(value: T, label: impl Into<String>) -> SidebarItem<T> {
     SidebarItem { value, face: RowFace { label: label.into(), icon: None, badge: None } }
 }
@@ -613,6 +631,16 @@ pub struct SidebarSection<T> {
     items: Vec<SidebarItem<T>>,
 }
 /// Groups rows under a heading, which can be empty.
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App;
+/// # #[derive(Clone, PartialEq)]
+/// # enum Place { Today, List(u32) }
+/// # fn view(app: &App) -> SidebarSection<Place> {
+/// sidebar_section("Lists", [sidebar_item(Place::List(1), "Shopping"), sidebar_item(Place::List(2), "Books")])
+/// # }
+/// ```
 pub fn sidebar_section<T>(
     title: impl Into<String>,
     items: impl IntoIterator<Item = SidebarItem<T>>,
@@ -628,16 +656,23 @@ pub struct Sidebar<S: 'static, T> {
 /// A scrolling list for choosing what the rest of the window shows. The arrow keys move
 /// the selection.
 ///
-/// ```ignore
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { lists: Vec<List>, place: Place }
+/// # #[derive(Clone, PartialEq)]
+/// # enum Place { Today, List(u32) }
+/// # struct List { id: u32, name: String, open: u32 }
+/// # fn view(app: &App) -> impl View<App> {
 /// sidebar(
 ///     [
 ///         sidebar_section("", [sidebar_item(Place::Today, "Today").icon(icons::SUN)]),
 ///         sidebar_section("Lists", app.lists.iter().map(|l| {
-///             sidebar_item(Place::List(l.id), &l.name).icon(icons::LIST).badge(l.open.to_string())
+///             sidebar_item(Place::List(l.id), &l.name).icon(icons::LIST).badge(l.open)
 ///         })),
 ///     ],
 ///     bind!(app.place),
 /// )
+/// # }
 /// ```
 pub fn sidebar<S: 'static, T: Clone + PartialEq + 'static>(
     sections: impl IntoIterator<Item = SidebarSection<T>>,
@@ -646,8 +681,9 @@ pub fn sidebar<S: 'static, T: Clone + PartialEq + 'static>(
     Sidebar { sections: sections.into_iter().collect(), selection: selection.into() }
 }
 impl<S: 'static, T: Clone + PartialEq + 'static> Sidebar<S, T> {
+    /// Runs after the user chose something else, in addition to what a binding does.
     pub fn on_change(mut self, f: impl Fn(&mut S, T, &mut Cx) + 'static) -> Self {
-        self.selection.set = Some(Rc::new(f));
+        also(&mut self.selection, f);
         self
     }
 }

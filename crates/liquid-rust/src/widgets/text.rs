@@ -87,6 +87,17 @@ pub struct Text {
     spans: Vec<TextSpan>,
 }
 
+/// Text that wraps to the width it is offered. Without a role such as
+/// [`headline`](Text::headline) it is body text, or in the [`font`](crate::View::font) set
+/// around it.
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App;
+/// # fn view(app: &App) -> impl View<App> {
+/// text("Offline since yesterday").footnote().secondary()
+/// # }
+/// ```
 pub fn text(t: impl Into<String>) -> Text {
     Text {
         text: t.into(),
@@ -264,6 +275,15 @@ pub struct IconView {
     color: Option<Color>,
     emphasis: Emphasis,
 }
+/// An icon in the colour of the text around it.
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App;
+/// # fn view(app: &App, cx: &ViewCx) -> impl View<App> {
+/// icon(icons::HEART).filled().size(20.0).color(cx.theme.colors.pink)
+/// # }
+/// ```
 pub fn icon(i: Icon) -> IconView {
     IconView { icon: i, size: None, weight: 2.0, filled: false, color: None, emphasis: Emphasis::Primary }
 }

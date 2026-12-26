@@ -14,7 +14,7 @@ use crate::{Animated, Color, Edge, Env, Point, Rect, Scene, Settings, Size, Text
 pub struct ViewCx {
     pub theme: Rc<Theme>,
     /// What the app has chosen, for showing it in the app's own preferences. See
-    /// [`Cx::apply_settings`](crate::Cx::apply_settings).
+    /// [`Cx::update_settings`](crate::Cx::update_settings).
     pub settings: Settings,
     /// Size of the window in logical pixels.
     pub size: Size,

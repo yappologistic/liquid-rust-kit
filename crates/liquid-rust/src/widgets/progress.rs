@@ -2,8 +2,8 @@
 //!
 //! Indicators without an end ([`spinner`], [`indeterminate_bar`] and
 //! [`skeleton`](crate::skeleton())) draw a new frame all the time while they are visible,
-//! and only then. [`Harness::settle`](crate::Harness::settle) therefore does not return
-//! while one is on screen. To test an interface around them, turn on
+//! and only then. [`Harness::settle`](crate::Harness::settle) therefore panics while one
+//! is on screen. To test an interface around them, turn on
 //! [`Settings::reduce_motion`](crate::Settings): they then change slowly on a timer,
 //! which does not keep the interface busy.
 
@@ -89,13 +89,26 @@ pub struct ProgressBar {
 }
 /// Shows how much of a task is done, from 0 to 1. Takes the available width.
 ///
-/// ```ignore
+/// ```
+/// # use liquid_rust::*;
+/// # struct App;
+/// # fn view(app: &App) -> impl View<App> {
+/// # let (done, total) = (3, 8);
 /// progress_bar(done as f32 / total as f32).label("Uploading").value(format!("{done} of {total}"))
+/// # }
 /// ```
 pub fn progress_bar(fraction: f32) -> ProgressBar {
     ProgressBar { fraction: Some(unit(fraction)), label: String::new(), value: None, colors: Vec::new() }
 }
 /// A bar for tasks of unknown length. See the [module](self) about its use in tests.
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App;
+/// # fn view(app: &App) -> impl View<App> {
+/// indeterminate_bar().label("Connecting")
+/// # }
+/// ```
 pub fn indeterminate_bar() -> ProgressBar {
     ProgressBar { fraction: None, ..progress_bar(0.0) }
 }
@@ -218,6 +231,14 @@ pub struct Spinner {
 }
 /// Shows that the app is busy. It takes the foreground colour of its surroundings and
 /// moves only while it is visible. See the [module](self) about its use in tests.
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App;
+/// # fn view(app: &App) -> impl View<App> {
+/// row((spinner().label("Loading photos"), text("Loading…").secondary()))
+/// # }
+/// ```
 pub fn spinner() -> Spinner {
     Spinner { diameter: None, label: tr("Loading") }
 }
@@ -280,6 +301,14 @@ pub struct ProgressRing {
     label: String,
 }
 /// Shows how much of a task is done, from 0 to 1, in little space.
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App;
+/// # fn view(app: &App) -> impl View<App> {
+/// progress_ring(0.4).size(64.0).show_percent().label("Download")
+/// # }
+/// ```
 pub fn progress_ring(fraction: f32) -> ProgressRing {
     ProgressRing {
         fraction: unit(fraction),
@@ -368,6 +397,15 @@ pub struct Goal {
     color: Color,
 }
 /// A ring for [`goal_rings`]. `fraction` may go beyond 1, which shows as a second lap.
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App;
+/// # fn view(app: &App, cx: &ViewCx) -> Goal {
+/// # let steps = 7_214;
+/// goal("Steps", steps as f32 / 10_000.0, cx.theme.colors.green)
+/// # }
+/// ```
 pub fn goal(label: impl Into<String>, fraction: f32, color: Color) -> Goal {
     // Many laps look like two.
     let f = if fraction.is_nan() { 0.0 } else { fraction.clamp(0.0, 1.0e4) };
@@ -380,8 +418,13 @@ pub struct GoalRings {
 }
 /// Shows how close several goals are, the first one on the outside.
 ///
-/// ```ignore
+/// ```
+/// # use liquid_rust::*;
+/// # struct App;
+/// # fn view(app: &App, cx: &ViewCx) -> impl View<App> {
+/// # let colors = &cx.theme.colors;
 /// goal_rings([goal("Tasks", 0.7, colors.pink), goal("Guests", 1.2, colors.green)]).size(120.0)
+/// # }
 /// ```
 pub fn goal_rings(goals: impl IntoIterator<Item = Goal>) -> GoalRings {
     GoalRings { goals: goals.into_iter().collect(), diameter: 110.0 }
@@ -462,8 +505,12 @@ pub struct Gauge {
 /// A value within a range, such as a temperature or a budget. Drawn as an arc unless
 /// [`linear`](Gauge::linear).
 ///
-/// ```ignore
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { spent: f32 }
+/// # fn view(app: &App) -> impl View<App> {
 /// gauge(app.spent, 0.0..=500.0).label("Budget").format(|v| format!("${v:.0}"))
+/// # }
 /// ```
 pub fn gauge(value: f32, range: RangeInclusive<f32>) -> Gauge {
     let ok = |v: f32| if v.is_finite() { v } else { 0.0 };

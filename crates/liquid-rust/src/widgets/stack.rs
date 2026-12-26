@@ -28,6 +28,14 @@ pub struct Stack<S: 'static> {
 }
 
 /// Places children next to each other, vertically centred.
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App;
+/// # fn view(app: &App) -> impl View<App> {
+/// row((icon(icons::USER), text("Ada"), spacer(), button("Message"))).gap(12.0)
+/// # }
+/// ```
 pub fn row<S: 'static>(children: impl Children<S>) -> Stack<S> {
     Stack {
         horizontal: true,
@@ -38,6 +46,14 @@ pub fn row<S: 'static>(children: impl Children<S>) -> Stack<S> {
     }
 }
 /// Places children one below the other, aligned to the leading edge.
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App;
+/// # fn view(app: &App) -> impl View<App> {
+/// column((text("Kyoto").title(), text("12 photos").secondary())).gap(2.0).items(Align::Center)
+/// # }
+/// ```
 pub fn column<S: 'static>(children: impl Children<S>) -> Stack<S> {
     Stack { horizontal: false, align: Align::Start, ..row(children) }
 }
@@ -216,16 +232,41 @@ impl<S: 'static> Widget<S> for Line {
 }
 
 /// Takes up free space in a row or column.
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App;
+/// # fn view(app: &App) -> impl View<App> {
+/// row((text("Total"), spacer(), text("24.50")))
+/// # }
+/// ```
 pub fn spacer<S: 'static>() -> El<S> {
     View::<S>::flex((), 1.0)
 }
 /// A fixed gap in a row or column.
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App;
+/// # fn view(app: &App) -> impl View<App> {
+/// column((text("Welcome").title(), gap(24.0), button("Start")))
+/// # }
+/// ```
 pub fn gap<S: 'static>(length: f32) -> El<S> {
     View::<S>::size((), length, length)
 }
 
 /// Layers children on top of each other; the last one is in front. Each child gets the
 /// full space, so use [`position_in`](View::position_in) to put it somewhere.
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { photo: Image }
+/// # fn view(app: &App) -> impl View<App> {
+/// # let photo = image(app.photo.clone());
+/// layers((photo.fill(), text("Kyoto").headline().padding(16.0).position_in(Align::Start, Align::End)))
+/// # }
+/// ```
 pub fn layers<S: 'static>(children: impl Children<S>) -> El<S> {
     El::with_children(Layers, children.into_children())
 }
@@ -235,6 +276,14 @@ impl<S: 'static> Widget<S> for Layers {
 }
 
 /// Lets children flow into as many lines as needed.
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { tags: Vec<String> }
+/// # fn view(app: &App) -> impl View<App> {
+/// wrap_row(8.0, app.tags.iter().map(chip))
+/// # }
+/// ```
 pub fn wrap_row<S: 'static>(gap: f32, children: impl Children<S>) -> El<S> {
     El::with_children(Flow { gap }, children.into_children())
 }
@@ -265,10 +314,26 @@ impl<S: 'static> Widget<S> for Flow {
 
 /// Columns of equal width that adapt to the space: as many as fit with at least
 /// `min_width` each.
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { photos: Vec<Image> }
+/// # fn view(app: &App) -> impl View<App> {
+/// grid(160.0, 12.0, app.photos.iter().map(|p| image(p.clone()).aspect_ratio(1.0)))
+/// # }
+/// ```
 pub fn grid<S: 'static>(min_width: f32, gap: f32, children: impl Children<S>) -> El<S> {
     El::with_children(Grid { min_width, gap, columns: None }, children.into_children())
 }
 /// A fixed number of columns of equal width.
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App;
+/// # fn view(app: &App) -> impl View<App> {
+/// grid_columns(3, 8.0, (1..=9).map(|n| button(n.to_string()).fill_width()))
+/// # }
+/// ```
 pub fn grid_columns<S: 'static>(columns: usize, gap: f32, children: impl Children<S>) -> El<S> {
     El::with_children(Grid { min_width: 0.0, gap, columns: Some(columns.max(1)) }, children.into_children())
 }
@@ -307,6 +372,14 @@ impl<S: 'static> Widget<S> for Grid {
 }
 
 /// A thin separator line across a row or column.
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App;
+/// # fn view(app: &App) -> impl View<App> {
+/// column((text("Above"), divider(), text("Below")))
+/// # }
+/// ```
 pub fn divider() -> Divider {
     Divider { vertical: false, inset: Insets::ZERO, color: None }
 }

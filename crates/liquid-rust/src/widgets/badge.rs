@@ -85,15 +85,32 @@ pub struct Badge {
 }
 /// Draws attention to something, or names a status.
 ///
-/// ```ignore
-/// badge(app.unread)                                // hidden when there are none
-/// badge("Paid").color(theme.colors.green).subtle()
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { unread: u32 }
+/// # fn show(_: impl View<App>) {}
+/// # fn view(app: &App, cx: &ViewCx) {
+/// # show(
+/// badge(app.unread) // hidden when there are none
+/// # ); show(
+/// badge("Paid").color(cx.theme.colors.green).subtle()
+/// # ); show(
 /// badge(3).over(icon_button(icons::BELL, "Alerts")) // at the corner of a button
+/// # );
+/// # }
 /// ```
 pub fn badge(content: impl Into<BadgeContent>) -> Badge {
     Badge { content: content.into(), color: None, subtle: false, max: 99, label: None }
 }
 /// A badge without content, for "there is something new".
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App;
+/// # fn view(app: &App) -> impl View<App> {
+/// badge_dot().label("New messages").over(icon_button(icons::MAIL, "Mail"))
+/// # }
+/// ```
 pub fn badge_dot() -> Badge {
     badge(BadgeContent::Dot)
 }
@@ -226,9 +243,18 @@ pub struct Chip<S: 'static> {
 /// Shows a word in a capsule. It can be pressed, selected or removed, depending on
 /// which of the methods are used.
 ///
-/// ```ignore
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { vegetarian: bool, tags: Vec<String> }
+/// # fn show(_: impl View<App>) {}
+/// # fn view(app: &App) {
+/// # let i = 0;
+/// # show(
 /// chip("Vegetarian").icon(icons::LEAF).selected(bind!(app.vegetarian))
-/// chip(&tag.name).on_remove("Remove tag", move |app, _| app.tags.remove(i))
+/// # ); show(
+/// chip(&app.tags[i]).on_remove("Remove tag", move |app: &mut App, _| { app.tags.remove(i); })
+/// # );
+/// # }
 /// ```
 pub fn chip<S: 'static>(label: impl Into<String>) -> Chip<S> {
     Chip { label: label.into(), icon: None, selected: None, action: None, remove: None }
@@ -409,6 +435,14 @@ pub struct Avatar {
     ring: Option<Color>,
 }
 /// Shows the initials of a name on a colour that is always the same for that name.
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App;
+/// # fn view(app: &App, cx: &ViewCx) -> impl View<App> {
+/// avatar("Ada Lovelace").size(48.0).status(cx.theme.colors.green)
+/// # }
+/// ```
 pub fn avatar(name: impl Into<String>) -> Avatar {
     Avatar { name: name.into(), image: None, size: 36.0, color: None, status: None, ring: None }
 }
@@ -508,6 +542,14 @@ pub struct AvatarStack {
     ring: Option<Color>,
 }
 /// Overlapping avatars, with a number for those that do not fit.
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { members: Vec<String> }
+/// # fn view(app: &App) -> impl View<App> {
+/// avatar_stack(app.members.iter().map(avatar)).max(3)
+/// # }
+/// ```
 pub fn avatar_stack(avatars: impl IntoIterator<Item = Avatar>) -> AvatarStack {
     AvatarStack { avatars: avatars.into_iter().collect(), max: 4, size: 32.0, ring: None }
 }
@@ -605,6 +647,16 @@ pub struct Card<S: 'static> {
 }
 /// A surface for related content. With [`on_press`](Card::on_press) it lifts towards
 /// the pointer and acts as a button.
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { album: Option<u32> }
+/// # fn view(app: &App) -> impl View<App> {
+/// card(column((text("Kyoto").headline(), text("12 photos").secondary())))
+///     .label("Kyoto")
+///     .on_press(|app: &mut App, _| app.album = Some(3))
+/// # }
+/// ```
 pub fn card<S: 'static>(content: impl View<S>) -> Card<S> {
     let padding = Insets::all(16.0);
     Card { content: content.el(), padding, radius: 18.0, color: None, label: String::new(), action: None }
@@ -714,6 +766,15 @@ pub struct ImageView {
 }
 /// A picture at its own size, or smaller if there is less room. Give it a size with
 /// [`size`](View::size), or a shape with [`aspect_ratio`](ImageView::aspect_ratio).
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { photo: Image }
+/// # fn view(app: &App) -> impl View<App> {
+/// # let photo = app.photo.clone();
+/// image(photo).aspect_ratio(16.0 / 9.0).radius(12.0).label("A temple in Kyoto")
+/// # }
+/// ```
 pub fn image(i: Image) -> ImageView {
     ImageView { image: i, mode: ContentMode::Fill, radius: Corners::ZERO, aspect: None, label: String::new() }
 }
@@ -775,6 +836,14 @@ pub struct PageDots<S: 'static> {
 }
 /// A dot for every page; a click or the arrow keys go to another one. With many pages
 /// only the dots around the current one are visible.
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { photos: Vec<Image>, current: usize }
+/// # fn view(app: &App) -> impl View<App> {
+/// page_dots(app.photos.len(), bind!(app.current)).label("Photo")
+/// # }
+/// ```
 pub fn page_dots<S: 'static>(count: usize, page: impl Into<Binding<S, usize>>) -> PageDots<S> {
     PageDots { count, page: page.into(), label: tr("Page") }
 }
@@ -902,6 +971,14 @@ pub struct Label {
 }
 /// Places an icon before a text. The icon takes the same width whatever its shape, so
 /// labels below each other line up.
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App;
+/// # fn view(app: &App) -> impl View<App> {
+/// label(icons::MAP_PIN, "Kyoto").secondary()
+/// # }
+/// ```
 pub fn label(icon: Icon, text: impl Into<String>) -> Label {
     Label { icon, text: text.into(), role: TextRole::Body, emphasis: Emphasis::Primary, color: None }
 }
@@ -954,10 +1031,15 @@ pub struct EmptyState<S: 'static> {
 /// Explains why there is nothing to see, and what to do about it. It takes all the
 /// space it is offered.
 ///
-/// ```ignore
+/// ```
+/// # use liquid_rust::*;
+/// # struct App;
+/// # impl App { fn compose(&mut self) {} }
+/// # fn view(app: &App) -> impl View<App> {
 /// empty_state(icons::INBOX, "No messages")
 ///     .message("Messages you receive will appear here.")
 ///     .action(button("Write one").on_press(|app: &mut App, _| app.compose()))
+/// # }
 /// ```
 pub fn empty_state<S: 'static>(icon: Icon, title: impl Into<String>) -> EmptyState<S> {
     EmptyState { icon, title: title.into(), message: None, action: None }
@@ -1004,17 +1086,41 @@ pub struct Skeleton {
 /// shapes.
 ///
 /// Like all indicators without an end, it asks for frames as long as it is visible, so
-/// [`Harness::settle`](crate::Harness::settle) never returns while one is on screen.
-/// Turn on [`Settings::reduce_motion`](crate::Settings) in such tests, which makes it
-/// stand still.
+/// [`Harness::settle`](crate::Harness::settle) panics while one is on screen. Turn on
+/// [`Settings::reduce_motion`](crate::Settings) in such tests, which makes it stand
+/// still.
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App;
+/// # fn view(app: &App) -> impl View<App> {
+/// skeleton().size(120.0, 16.0)
+/// # }
+/// ```
 pub fn skeleton() -> Skeleton {
     Skeleton { lines: 1, circle: None, radius: 6.0 }
 }
 /// Several bars that look like a paragraph.
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App;
+/// # fn view(app: &App) -> impl View<App> {
+/// skeleton_text(3)
+/// # }
+/// ```
 pub fn skeleton_text(lines: usize) -> Skeleton {
     Skeleton { lines: lines.max(1), ..skeleton() }
 }
 /// A disc, in place of an avatar.
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App;
+/// # fn view(app: &App) -> impl View<App> {
+/// row((skeleton_circle(36.0), skeleton_text(2).flex(1.0)))
+/// # }
+/// ```
 pub fn skeleton_circle(diameter: f32) -> Skeleton {
     Skeleton { circle: Some(diameter), ..skeleton() }
 }
@@ -1076,6 +1182,14 @@ pub struct Kbd {
 /// Shows a shortcut in the way of the platform: `kbd("cmd+shift+s")` has the symbols of
 /// macOS there, and reads Ctrl, Shift, S elsewhere. Text that is not a shortcut is
 /// shown as it is.
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App;
+/// # fn view(app: &App) -> impl View<App> {
+/// row((text("Search"), spacer(), kbd("cmd+k")))
+/// # }
+/// ```
 pub fn kbd(shortcut: &str) -> Kbd {
     let Some(s) = Shortcut::parse(shortcut) else { return Kbd { keys: vec![shortcut.to_owned()] } };
     let all = s.label();

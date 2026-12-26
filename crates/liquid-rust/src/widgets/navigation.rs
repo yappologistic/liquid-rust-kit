@@ -6,6 +6,7 @@ use std::hash::Hash;
 use std::rc::Rc;
 
 use crate::view::wrap;
+use crate::widgets::badge::also;
 use crate::widgets::modifiers::{Cover, EnvMod, Padding};
 use crate::words::tr;
 use crate::{
@@ -17,7 +18,17 @@ use crate::{
 };
 
 /// Keeps `child` clear of the floating bars around it, such as a [`tab_view`]'s. Pages
-/// made with [`scroll_page`] and [`fixed_page`] do this by themselves.
+/// made with [`scroll_page`], [`list_page`] and [`fixed_page`] do this by themselves.
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { map: Image, tab: u32 }
+/// # fn view(app: &App) -> impl View<App> {
+/// # let tabs = [tab(0, "Map", icons::MAP_PIN)];
+/// let map = layers((image(app.map.clone()).fill(), safe_area(text("Kyoto").title())));
+/// tab_view(tabs, bind!(app.tab), map)
+/// # }
+/// ```
 pub fn safe_area<S: 'static>(child: impl View<S>) -> El<S> {
     El::with_children(SafeArea, vec![child.el()])
 }
@@ -62,13 +73,18 @@ const BAR_MARGIN: f32 = 12.0;
 /// Usually passed to [`scroll_page`], which lets content scroll beneath it. Group
 /// related buttons with [`toolbar_group`].
 ///
-/// ```ignore
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { sidebar: bool }
+/// # impl App { fn archive(&mut self) {} fn delete(&mut self) {} }
+/// # fn view(app: &App) -> impl View<App> {
 /// toolbar("Inbox")
-///     .leading(toolbar_button(icons::PANEL_LEFT, "Sidebar").on_press(..))
+///     .leading(toolbar_button(icons::PANEL_LEFT, "Sidebar").on_press(|app: &mut App, _| app.sidebar ^= true))
 ///     .trailing(toolbar_group((
-///         toolbar_button(icons::ARCHIVE, "Archive").on_press(..),
-///         toolbar_button(icons::TRASH, "Delete").on_press(..),
+///         toolbar_button(icons::ARCHIVE, "Archive").on_press(|app: &mut App, _| app.archive()),
+///         toolbar_button(icons::TRASH, "Delete").on_press(|app: &mut App, _| app.delete()),
 ///     )))
+/// # }
 /// ```
 pub fn toolbar<S: 'static>(title: impl Into<String>) -> Toolbar<S> {
     Toolbar {
@@ -149,12 +165,29 @@ impl<S: 'static> View<S> for Toolbar<S> {
 
 /// A button for a [`toolbar_group`]: an icon without a background of its own. For a
 /// button that stands alone use [`icon_button`], which brings its own glass.
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App;
+/// # impl App { fn share(&mut self) {} }
+/// # fn view(app: &App) -> impl View<App> {
+/// toolbar_button(icons::SHARE, "Share").on_press(|app: &mut App, _| app.share())
+/// # }
+/// ```
 pub fn toolbar_button<S: 'static>(icon: Icon, label: impl Into<String>) -> Button<S> {
     icon_button(icon, label).plain()
 }
 
 /// Joins related toolbar buttons on one capsule of glass. Where there is no room for all
 /// of them, the last ones move into a menu.
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App;
+/// # fn view(app: &App) -> impl View<App> {
+/// toolbar_group((toolbar_button(icons::UNDO, "Undo"), toolbar_button(icons::REDO, "Redo")))
+/// # }
+/// ```
 pub fn toolbar_group<S: 'static>(items: impl Children<S>) -> El<S> {
     El::with_children(Group { items: 0 }, items.into_children())
 }
@@ -431,9 +464,18 @@ pub struct PageView<S: 'static> {
 /// A page whose content scrolls beneath a floating [`toolbar`]. The title starts out
 /// large above the content and moves into the bar when that scrolls.
 ///
-/// ```ignore
-/// scroll_page("Settings", column((..)))
-/// scroll_page(toolbar("Inbox").trailing(..), messages(app))
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { sounds: bool }
+/// # fn messages(_: &App) -> El<App> { spacer() }
+/// # fn show(_: impl View<App>) {}
+/// # fn view(app: &App) {
+/// # show(
+/// scroll_page("Settings", column((text("General").headline(), toggle("Sounds", bind!(app.sounds)))))
+/// # ); show(
+/// scroll_page(toolbar("Inbox").trailing(icon_button(icons::PENCIL, "Write")), messages(app))
+/// # );
+/// # }
 /// ```
 pub fn scroll_page<S: 'static>(toolbar: impl Into<Toolbar<S>>, content: impl View<S>) -> PageView<S> {
     PageView { toolbar: toolbar.into(), body: Body::Scroll(content.el()), pinned: None, margin: 20.0 }
@@ -441,15 +483,28 @@ pub fn scroll_page<S: 'static>(toolbar: impl Into<Toolbar<S>>, content: impl Vie
 /// Like [`scroll_page`], for a [`lazy_list`](crate::lazy_list()), which scrolls by itself.
 /// Its rows pass beneath the toolbar, and beneath the tab bar of a [`tab_view`].
 ///
-/// ```ignore
-/// list_page("Inbox", lazy_list(app.mail.len(), |app: &App, i| mail_row(&app.mail[i])))
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { mail: Vec<Mail>, query: String }
+/// # struct Mail { subject: String }
+/// # fn view(app: &App) -> impl View<App> {
+/// list_page("Inbox", lazy_list(app.mail.len(), |app: &App, i| list_row(&app.mail[i].subject)))
 ///     .pinned(search_field(bind!(app.query)))
+/// # }
 /// ```
 pub fn list_page<S: 'static>(toolbar: impl Into<Toolbar<S>>, list: LazyList<S>) -> PageView<S> {
     PageView { toolbar: toolbar.into(), body: Body::List(Box::new(list)), pinned: None, margin: 0.0 }
 }
 /// A page whose content takes up exactly the space below the [`toolbar`], for content
 /// that scrolls by itself or not at all.
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { note: String }
+/// # fn view(app: &App) -> impl View<App> {
+/// fixed_page("Notes", text_editor(bind!(app.note)).fill()).margin(20.0)
+/// # }
+/// ```
 pub fn fixed_page<S: 'static>(toolbar: impl Into<Toolbar<S>>, content: impl View<S>) -> PageView<S> {
     PageView { toolbar: toolbar.into(), body: Body::Fixed(content.el()), pinned: None, margin: 0.0 }
 }
@@ -704,14 +759,22 @@ pub struct NavigationStack<S: 'static, P> {
 /// back button of a mouse and a swipe from the left edge do the same. Pages that are
 /// covered keep their scroll offset and other local state.
 ///
-/// ```ignore
+/// ```
+/// # use liquid_rust::*;
 /// #[derive(Clone, Hash)]
 /// enum Place { Album(u32), Photo(u32) }
 ///
+/// # struct App { path: Vec<Place> }
+/// # impl App { fn album_name(&self, _: u32) -> String { String::new() } }
+/// # fn albums(_: &App) -> El<App> { spacer() }
+/// # fn album(_: &App, _: u32) -> El<App> { spacer() }
+/// # fn photo(_: &App, _: u32) -> El<App> { spacer() }
+/// # fn view(app: &App) -> impl View<App> {
 /// navigation_stack(bind!(app.path), scroll_page("Library", albums(app)), |place| match place {
 ///     Place::Album(id) => scroll_page(app.album_name(*id), album(app, *id)),
 ///     Place::Photo(id) => fixed_page("Photo", photo(app, *id)),
 /// })
+/// # }
 /// ```
 ///
 /// If one place in the interface shows different stacks at different times, give each a
@@ -726,10 +789,10 @@ pub fn navigation_stack<S: 'static, P: Clone + Hash + 'static>(
     let pages = std::iter::once((key_of("root"), root)).chain(rest).collect();
     NavigationStack { path, pages }
 }
-impl<S: 'static, P> NavigationStack<S, P> {
-    /// Called with the shorter path when the user goes back.
+impl<S: 'static, P: Clone + 'static> NavigationStack<S, P> {
+    /// Also called with the shorter path when the user goes back.
     pub fn on_change(mut self, f: impl Fn(&mut S, Vec<P>, &mut Cx) + 'static) -> Self {
-        self.path.set = Some(Rc::new(f));
+        also(&mut self.path, f);
         self
     }
 }
@@ -1083,6 +1146,16 @@ struct TabFace {
     badge: Option<String>,
 }
 /// A tab that stands for `value`.
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { unread: u32 }
+/// # #[derive(Clone, PartialEq)]
+/// # enum Part { Home, Saved }
+/// # fn view(app: &App) -> Tab<Part> {
+/// tab(Part::Home, "Home", icons::HOUSE).badge(app.unread)
+/// # }
+/// ```
 pub fn tab<T>(value: T, label: impl Into<String>, icon: Icon) -> Tab<T> {
     Tab { value, face: TabFace { label: label.into(), icon, badge: None } }
 }
@@ -1106,8 +1179,14 @@ pub struct TabBar<S: 'static, T> {
 /// dragged from tab to tab. Icons are above their labels in compact windows and next to
 /// them otherwise.
 ///
-/// ```ignore
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { part: Part }
+/// # #[derive(Clone, PartialEq)]
+/// # enum Part { Home, Saved }
+/// # fn view(app: &App) -> impl View<App> {
 /// tab_bar([tab(Part::Home, "Home", icons::HOUSE), tab(Part::Saved, "Saved", icons::HEART)], bind!(app.part))
+/// # }
 /// ```
 pub fn tab_bar<S: 'static, T: Clone + PartialEq + 'static>(
     tabs: impl IntoIterator<Item = Tab<T>>,
@@ -1116,8 +1195,9 @@ pub fn tab_bar<S: 'static, T: Clone + PartialEq + 'static>(
     TabBar { tabs: tabs.into_iter().collect(), selection: selection.into(), action: None }
 }
 impl<S: 'static, T: Clone + PartialEq + 'static> TabBar<S, T> {
+    /// Runs after the user chose something else, in addition to what a binding does.
     pub fn on_change(mut self, f: impl Fn(&mut S, T, &mut Cx) + 'static) -> Self {
-        self.selection.set = Some(Rc::new(f));
+        also(&mut self.selection, f);
         self
     }
     /// Adds a round button next to the tabs, typically for search.
@@ -1492,11 +1572,20 @@ pub struct TabView<S: 'static, T> {
 /// Every tab keeps its scroll offsets and other local state while another one is shown.
 /// Content reaches beneath the bar; see [`safe_area`].
 ///
-/// ```ignore
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { part: Part }
+/// # #[derive(Clone, PartialEq)]
+/// # enum Part { Home, Saved }
+/// # fn home(_: &App) -> El<App> { spacer() }
+/// # fn saved(_: &App) -> El<App> { spacer() }
+/// # fn view(app: &App) -> impl View<App> {
+/// # let tabs = [tab(Part::Home, "Home", icons::HOUSE), tab(Part::Saved, "Saved", icons::HEART)];
 /// tab_view(tabs, bind!(app.part), match app.part {
 ///     Part::Home => home(app),
 ///     Part::Saved => saved(app),
 /// })
+/// # }
 /// ```
 pub fn tab_view<S: 'static, T: Clone + PartialEq + 'static>(
     tabs: impl IntoIterator<Item = Tab<T>>,
@@ -1506,6 +1595,7 @@ pub fn tab_view<S: 'static, T: Clone + PartialEq + 'static>(
     TabView { bar: tab_bar(tabs, selection), content: content.el(), window_bar: false }
 }
 impl<S: 'static, T: Clone + PartialEq + 'static> TabView<S, T> {
+    /// Runs after the user chose something else, in addition to what a binding does.
     pub fn on_change(mut self, f: impl Fn(&mut S, T, &mut Cx) + 'static) -> Self {
         self.bar = self.bar.on_change(f);
         self

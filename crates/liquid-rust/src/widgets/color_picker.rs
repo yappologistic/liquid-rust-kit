@@ -46,8 +46,17 @@ pub struct ColorPanel<S: 'static> {
     swatches: Option<Vec<Color>>,
     names: Rc<ColorNames>,
 }
-/// An area for saturation and brightness, sliders for hue and opacity, a field for hex
-/// codes and a set of swatches. [`color_well`] shows the same in a popover.
+/// An area for saturation and brightness, a slider for hue, a field for hex codes and a
+/// set of swatches. [`with_opacity`](ColorPanel::with_opacity) adds a slider for opacity.
+/// [`color_well`] shows the same in a popover.
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { ink: Color }
+/// # fn view(app: &App) -> impl View<App> {
+/// color_panel(bind!(app.ink)).with_opacity().swatches([Color::BLACK, Color::hex(0xFF2D55)])
+/// # }
+/// ```
 pub fn color_panel<S: 'static>(value: impl Into<Binding<S, Color>>) -> ColorPanel<S> {
     ColorPanel { value: value.into(), opacity: false, swatches: None, names: Rc::default() }
 }
@@ -59,8 +68,12 @@ pub struct ColorWell<S: 'static> {
 }
 /// A small field in the chosen colour. Pressing it opens a [`color_panel`].
 ///
-/// ```ignore
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { theme_color: Color }
+/// # fn view(app: &App) -> impl View<App> {
 /// color_well(bind!(app.theme_color)).label("Theme colour")
+/// # }
 /// ```
 pub fn color_well<S: 'static>(value: impl Into<Binding<S, Color>>) -> ColorWell<S> {
     ColorWell { panel: color_panel(value), label: String::new() }

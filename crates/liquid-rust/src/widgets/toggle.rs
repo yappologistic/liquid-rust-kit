@@ -167,10 +167,18 @@ pub struct Toggle<S: 'static> {
 
 /// A switch with its label in front.
 ///
-/// ```ignore
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { wifi: bool }
+/// # fn show(_: impl View<App>) {}
+/// # fn view(app: &App) {
+/// # show(
 /// toggle("Wi-Fi", bind!(app.wifi))
+/// # ); show(
 /// // In a row that already has a label, keep it only for screen readers:
 /// row(("Wi-Fi", spacer(), toggle("Wi-Fi", bind!(app.wifi)).hide_label()))
+/// # );
+/// # }
 /// ```
 pub fn toggle<S: 'static>(label: impl Into<String>, on: impl Into<Binding<S, bool>>) -> Toggle<S> {
     Toggle { label: label.into(), on: on.into(), show_label: true }
@@ -394,10 +402,20 @@ pub struct Checkbox<S: 'static> {
 
 /// A checkbox followed by its label.
 ///
-/// ```ignore
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { remember: bool }
+/// # impl App { fn select_all(&mut self, _: bool) {} }
+/// # fn show(_: impl View<App>) {}
+/// # fn view(app: &App) {
+/// # let (some, all) = (true, false);
+/// # show(
 /// checkbox("Remember me", bind!(app.remember))
+/// # ); show(
 /// // A parent of several others:
-/// checkbox("Select all", all).mixed(some && !all).on_change(|app, on, _| app.select_all(on))
+/// checkbox("Select all", all).mixed(some && !all).on_change(|app: &mut App, on, _| app.select_all(on))
+/// # );
+/// # }
 /// ```
 pub fn checkbox<S: 'static>(label: impl Into<String>, on: impl Into<Binding<S, bool>>) -> Checkbox<S> {
     Checkbox { label: label.into(), on: on.into(), mixed: false, show_label: true }
@@ -504,8 +522,14 @@ pub struct RadioGroup<S: 'static, T> {
 
 /// Radio buttons, one for each option. The arrow keys move the selection.
 ///
-/// ```ignore
-/// radio_group([(Size::S, "Small"), (Size::M, "Medium")], bind!(app.size)).label("Size")
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { plan: Plan }
+/// # #[derive(Clone, PartialEq)]
+/// # enum Plan { Free, Team }
+/// # fn view(app: &App) -> impl View<App> {
+/// radio_group([(Plan::Free, "Free"), (Plan::Team, "Team")], bind!(app.plan)).label("Plan")
+/// # }
 /// ```
 pub fn radio_group<S: 'static, T: Clone + PartialEq + 'static>(
     options: impl IntoIterator<Item = impl Into<Choice<T>>>,

@@ -28,12 +28,19 @@ pub struct ListDetail<S: 'static> {
 ///
 /// Put it into a [`split_view`](crate::split_view) for a layout with three columns.
 ///
-/// ```ignore
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { notes: Vec<Note>, selected: Option<usize> }
+/// # struct Note { title: String }
+/// # fn notes(app: &App) -> LazyList<App> { lazy_list(app.notes.len(), |app: &App, i| list_row(&app.notes[i].title)) }
+/// # fn editor(_: &App, _: usize) -> El<App> { spacer() }
+/// # fn view(app: &App) -> impl View<App> {
 /// list_detail(
 ///     list_page("Notes", notes(app)),
 ///     app.selected.map(|i| scroll_page(&*app.notes[i].title, editor(app, i))),
 ///     |app: &mut App, _| app.selected = None,
 /// )
+/// # }
 /// ```
 pub fn list_detail<S: 'static>(
     list: PageView<S>,

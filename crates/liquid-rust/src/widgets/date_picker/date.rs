@@ -204,10 +204,20 @@ impl FromStr for Date {
 }
 
 /// Whether February has 29 days.
+///
+/// ```
+/// # use liquid_rust::*;
+/// assert!(is_leap_year(2028));
+/// ```
 pub fn is_leap_year(year: i32) -> bool {
     year.rem_euclid(4) == 0 && (year.rem_euclid(100) != 0 || year.rem_euclid(400) == 0)
 }
 /// Days in a month, given as `1..=12`. Other values count as December.
+///
+/// ```
+/// # use liquid_rust::*;
+/// assert_eq!(days_in_month(2028, 2), 29);
+/// ```
 pub fn days_in_month(year: i32, month: u8) -> u8 {
     match month {
         2 => 28 + is_leap_year(year) as u8,

@@ -31,8 +31,13 @@ pub struct TextField<S: 'static> {
 /// The app's value is what counts: if [`on_change`](TextField::on_change) stores
 /// something else than was typed, the field shows that.
 ///
-/// ```ignore
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { name: String }
+/// # impl App { fn save(&mut self) {} }
+/// # fn view(app: &App) -> impl View<App> {
 /// text_field(bind!(app.name)).placeholder("Name").on_submit(|app, _| app.save())
+/// # }
 /// ```
 pub fn text_field<S: 'static>(value: impl Into<Binding<S, String>>) -> TextField<S> {
     TextField {
@@ -49,8 +54,12 @@ pub fn text_field<S: 'static>(value: impl Into<Binding<S, String>>) -> TextField
 /// Edits a password. It is drawn as bullets, with a button to reveal it, and cannot be
 /// copied or read by assistive technology.
 ///
-/// ```ignore
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { password: String }
+/// # fn view(app: &App) -> impl View<App> {
 /// secure_field(bind!(app.password)).placeholder("Password")
+/// # }
 /// ```
 pub fn secure_field<S: 'static>(value: impl Into<Binding<S, String>>) -> TextField<S> {
     let mut f = text_field(value);
@@ -60,8 +69,12 @@ pub fn secure_field<S: 'static>(value: impl Into<Binding<S, String>>) -> TextFie
 
 /// A capsule for search terms. Escape and a button clear it.
 ///
-/// ```ignore
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { query: String }
+/// # fn view(app: &App) -> impl View<App> {
 /// search_field(bind!(app.query)).placeholder("Search notes")
+/// # }
 /// ```
 pub fn search_field<S: 'static>(value: impl Into<Binding<S, String>>) -> TextField<S> {
     let f = text_field(value).icon(icons::SEARCH).clear_button().placeholder(tr("Search"));

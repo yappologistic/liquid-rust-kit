@@ -194,8 +194,14 @@ pub trait View<S: 'static>: Sized {
     /// state accordingly. `content` is only called while the sheet is open and returns
     /// an [`El`], or a [`sheet`](crate::sheet()) with more settings.
     ///
-    /// ```ignore
+    /// ```
+    /// # use liquid_rust::*;
+    /// # struct App { editing: bool }
+    /// # fn editor(_: &App) -> El<App> { spacer() }
+    /// # fn view(app: &App) -> impl View<App> {
+    /// # let page = text("Profile");
     /// page.sheet(app.editing, |app: &mut App, _| app.editing = false, || editor(app))
+    /// # }
     /// ```
     fn sheet<C: Into<Sheet<S>>>(
         self,
@@ -207,8 +213,15 @@ pub trait View<S: 'static>: Sized {
     }
     /// Like [`sheet`](View::sheet), open while there is an item to show in it.
     ///
-    /// ```ignore
+    /// ```
+    /// # use liquid_rust::*;
+    /// # struct App { selected: Option<Photo> }
+    /// # struct Photo;
+    /// # fn details(_: &Photo) -> El<App> { spacer() }
+    /// # fn view(app: &App) -> impl View<App> {
+    /// # let list = text("Photos");
     /// list.sheet_for(app.selected.as_ref(), |app: &mut App, _| app.selected = None, |photo| details(photo))
+    /// # }
     /// ```
     fn sheet_for<T, C: Into<Sheet<S>>>(
         self,
@@ -231,10 +244,16 @@ pub trait View<S: 'static>: Sized {
     /// Interrupts the user with a question or message while `open` is true.
     /// `dismissed` runs for every way of closing it, after the button's own action.
     ///
-    /// ```ignore
+    /// ```
+    /// # use liquid_rust::*;
+    /// # struct App { asking: bool }
+    /// # impl App { fn delete(&mut self) {} }
+    /// # fn view(app: &App) -> impl View<App> {
+    /// # let page = text("Photo");
     /// page.alert(app.asking, |app: &mut App, _| app.asking = false, || {
     ///     dialog("Delete?").destructive_action("Delete", |app: &mut App, _| app.delete()).cancel("Cancel")
     /// })
+    /// # }
     /// ```
     fn alert(
         self,
@@ -321,7 +340,15 @@ impl<S: 'static, V: View<S>> View<S> for Option<V> {
 
 /// Implements [`View`] for widgets, so that modifiers can be called on them directly.
 ///
-/// ```ignore
+/// ```
+/// # use liquid_rust::*;
+/// # struct MyApp;
+/// # struct MyWidget;
+/// # struct MyControl<S: 'static> { action: Action<S> }
+/// # struct MyPanel;
+/// # impl<S: 'static> Widget<S> for MyWidget { type State = (); }
+/// # impl<S: 'static> Widget<S> for MyControl<S> { type State = (); }
+/// # impl Widget<MyApp> for MyPanel { type State = (); }
 /// impl_view!(MyWidget);          // for a widget without callbacks
 /// impl_view!(MyControl<S>);      // for a widget with callbacks into the app
 /// impl_view!(MyPanel for MyApp); // for a widget that only works with one app
@@ -450,14 +477,24 @@ impl<S: 'static, T> From<T> for Binding<S, T> {
 /// `bind!(app.draft?.title)` reaches into an `Option`. While that is `None`, the control
 /// shows the default value and changes nothing.
 ///
-/// ```ignore
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { settings: Settings }
+/// # struct Settings { dark_mode: bool }
+/// # fn view(app: &App) -> impl View<App> {
 /// toggle("Dark mode", bind!(app.settings.dark_mode))
+/// # }
 /// ```
 ///
 /// is short for
 ///
-/// ```ignore
-/// toggle(app.settings.dark_mode).on_change(|app, v, _| app.settings.dark_mode = v)
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { settings: Settings }
+/// # struct Settings { dark_mode: bool }
+/// # fn view(app: &App) -> impl View<App> {
+/// toggle("Dark mode", app.settings.dark_mode).on_change(|app: &mut App, v, _| app.settings.dark_mode = v)
+/// # }
 /// ```
 #[macro_export]
 macro_rules! bind {

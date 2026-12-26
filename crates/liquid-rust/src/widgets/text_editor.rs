@@ -26,8 +26,12 @@ pub struct TextEditor<S: 'static> {
 /// Give editors for different documents different [keys](crate::View::key), so that each
 /// has its own caret and undo history.
 ///
-/// ```ignore
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { note: String }
+/// # fn view(app: &App) -> impl View<App> {
 /// text_editor(bind!(app.note)).placeholder("Write something").max_lines(12)
+/// # }
 /// ```
 pub fn text_editor<S: 'static>(value: impl Into<Binding<S, String>>) -> TextEditor<S> {
     TextEditor {
