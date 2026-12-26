@@ -1737,6 +1737,9 @@ impl<S: 'static> Widget<S> for TabBox<S> {
         let lift = lift.min(1.0);
         let font = TabBox::<S>::font(&env, st.compact);
         let tab = |cx: &mut PaintCx<S>, i: usize, color: Color, shown: f32| {
+            if shown <= 0.0 {
+                return;
+            }
             let current = self.selected.unwrap_or(0) == i;
             cx.scene.push_opacity(shown * if current { 1.0 } else { 1.0 - fold * 2.5 });
             paint_tab(cx, &self.tabs[i], st.tiles[i].translate(o), st.widths[i], &font, st.compact, fold, color);
