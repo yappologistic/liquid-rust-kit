@@ -642,6 +642,9 @@ impl<S: 'static> Widget<S> for Code<S> {
         let env = cx.env().clone();
         let (r, k) = (cx.bounds(), &env.theme.colors);
         cx.scene.fill(r, Corners::CAPSULE, k.tertiary_fill);
+        if env.theme.increase_contrast {
+            cx.scene.stroke(r, Corners::CAPSULE, 1.0, k.tertiary_label);
+        }
         let text = st.typed.as_ref().map_or_else(|| self.current(), |t| format!("#{t}"));
         let pad = env.size.padding();
         let l = cx.text(&text, &Code::<S>::font(&env), TextOptions::single_line((r.w - pad * 2.0).max(0.0)));

@@ -208,3 +208,34 @@ fn text_on_glass_is_seen_only_while_the_glass_hides_what_is_behind_it() {
     drawer.settings(Settings { reduce_motion: true, ..Default::default() });
     labels_follow_their_glass(drawer, |h| h.update(|app| app.0 = true), |h| h.update(|app| app.0 = false));
 }
+
+#[test]
+fn increased_contrast_outlines_what_is_empty() {
+    let bars: [(f32, fn(&S) -> El<S>); 6] = [
+        (0.9, |_| progress_bar(0.0).label("It").width(200.0)),
+        (0.5, |_| progress_ring(0.0).label("It").size(60.0).el()),
+        (0.5, |_| gauge(0.0, 0.0..=1.0).label("It").size(80.0).el()),
+        (0.9, |_| gauge(0.0, 0.0..=1.0).label("It").linear().width(200.0)),
+        (0.5, |s| slider(0.0..=1.0, bind!(s.v)).label("It").width(200.0)),
+        (0.5, |s| text_field(bind!(s.text)).label("It").width(200.0)),
+    ];
+    for (i, (y, view)) in bars.into_iter().enumerate() {
+        let mut h = harness(move |s, _| on_white(view(s)));
+        h.settings(Settings { increase_contrast: true, reduce_motion: true, ..Default::default() });
+        let r = h.get("It").rect;
+        let y = r.y + r.h * y;
+        let across = along(&h.render(), pt(r.x - 2.0, y), pt(r.x + 12.0, y));
+        let edge = across.iter().map(|c| c.contrast(Color::WHITE)).fold(1.0, f32::max);
+        assert!(edge > 3.0, "{edge} at number {i}");
+    }
+}
+
+#[test]
+fn every_page_dot_can_be_seen() {
+    let mut h = harness(|s, _| on_white(page_dots(5, bind!(s.pick)).label("Page")));
+    let r = h.get("Page").rect;
+    let p = h.render();
+    let row = along(&p, pt(r.x, r.center().y), pt(r.right(), r.center().y));
+    let seen: Vec<bool> = row.iter().map(|c| c.contrast(Color::WHITE) > 3.0).collect();
+    assert_eq!(seen.windows(2).filter(|w| w[1] && !w[0]).count(), 5);
+}

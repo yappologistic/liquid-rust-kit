@@ -165,6 +165,32 @@ fn paint_title<S: 'static>(cx: &mut PaintCx<S>, r: Rect, label: &str, value: Opt
 fn bar_height(env: &Env) -> f32 {
     (env.size.height() * 0.19).round()
 }
+/// The whole length of a bar, outlined when more contrast is wanted, like a slider's.
+fn paint_track<S: 'static>(cx: &mut PaintCx<S>, track: Rect) {
+    let (more, k) = (cx.theme().increase_contrast, cx.theme().colors.clone());
+    cx.scene.fill(track, Corners::CAPSULE, k.secondary_fill);
+    if more {
+        cx.scene.stroke(track, Corners::CAPSULE, 1.0, k.secondary_label);
+    }
+}
+/// The same along an arc.
+fn paint_arc_track<S: 'static>(cx: &mut PaintCx<S>, c: Point, radius: f32, w: f32, start: f32, sweep: f32) {
+    let (more, k) = (cx.theme().increase_contrast, cx.theme().colors.clone());
+    cx.scene.arc(c, radius, w, start, sweep, k.secondary_fill);
+    if !more {
+        return;
+    }
+    let half = (w - 1.0) / 2.0;
+    for side in [-half, half] {
+        cx.scene.arc(c, radius + side, 1.0, start, sweep, k.secondary_label);
+    }
+    if sweep < TAU {
+        for (end, turn) in [(start, PI), (start + sweep, 0.0)] {
+            let (sin, cos) = end.sin_cos();
+            cx.scene.arc(c + pt(cos, sin) * radius, half, 1.0, end + turn, PI, k.secondary_label);
+        }
+    }
+}
 /// Fills the first part of a track with a slice of colours that span all of it.
 fn paint_fill<S: 'static>(cx: &mut PaintCx<S>, track: Rect, f: f32, colors: &[Color]) {
     if f <= 0.0 {
@@ -201,7 +227,7 @@ impl<S: 'static> Widget<S> for ProgressBar {
             paint_title(cx, r, &self.label, self.value.as_deref());
         }
         let track = rect(r.x, r.bottom() - h, r.w, h);
-        cx.scene.fill(track, Corners::CAPSULE, env.theme.colors.secondary_fill);
+        paint_track(cx, track);
         if let Some(f) = self.fraction {
             let f = cx.animate(st, f, Spring::SMOOTH);
             paint_fill(cx, track, f, &self.colors);
@@ -376,7 +402,7 @@ impl<S: 'static> Widget<S> for ProgressRing {
         let radius = (d - w) / 2.0;
         let f = cx.animate(st, self.fraction, Spring::SMOOTH).clamp(0.0, 1.0);
         cx.scene.push_opacity(dim(&env));
-        cx.scene.arc(r.center(), radius, w, 0.0, TAU, env.theme.colors.secondary_fill);
+        paint_arc_track(cx, r.center(), radius, w, 0.0, TAU);
         if f > 0.001 {
             let tint = [env.tint];
             let colors = if self.colors.is_empty() { &tint[..] } else { &self.colors };
@@ -638,7 +664,7 @@ impl Gauge {
         let (bold, _) = title_styles(env);
         let y = r.y + cx.text("0", &bold, TextOptions::default()).size().h.ceil() + 6.0;
         let track = rect(r.x, y, r.w, bar_height(env) + 2.0);
-        cx.scene.fill(track, Corners::CAPSULE, env.theme.colors.secondary_fill);
+        paint_track(cx, track);
         paint_fill(cx, track, f, &self.colors);
         if self.limits {
             let small = Gauge::small(env);
@@ -656,7 +682,7 @@ impl Gauge {
         let w = d * 0.085;
         let c = pt(b.center().x, b.y + d / 2.0);
         let radius = (d - w) / 2.0;
-        cx.scene.arc(c, radius, w, ARC_START, ARC_SWEEP, k.secondary_fill);
+        paint_arc_track(cx, c, radius, w, ARC_START, ARC_SWEEP);
         let tint = [env.tint];
         let colors = if self.colors.is_empty() { &tint[..] } else { &self.colors };
         cx.scene.arc(c, radius, w, ARC_START, ARC_SWEEP * f, along_arc(colors, ARC_START, ARC_SWEEP, 0.3));

@@ -229,6 +229,9 @@ impl<S: 'static> Widget<S> for WindowButton {
         if self.round {
             let rest = if cx.is_window_active() { k.secondary_fill } else { k.tertiary_fill };
             cx.scene.fill(r, Corners::CAPSULE, rest.mix(k.fill, hover).mix(label.alpha(0.3), press * 0.5));
+            if cx.theme().increase_contrast {
+                cx.scene.stroke(r, Corners::CAPSULE, 1.0, k.tertiary_label);
+            }
         } else if self.action == Command::CloseWindow {
             let red = Color::hex(0xC42B1C);
             cx.scene.fill(r, 0.0, red.alpha(hover * (1.0 - press * 0.2)));

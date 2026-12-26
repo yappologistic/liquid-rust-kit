@@ -930,7 +930,7 @@ impl<S: 'static> Widget<S> for PageDots<S> {
             let after = self.count as f32 - first - MAX_DOTS as f32;
             let s = edge(first, slot).min(edge(after, MAX_DOTS as f32 - 1.0 - slot));
             let dot = Rect::from_center_size(pt(x, r.center().y), size((DOT + near * 10.0) * s, DOT * s));
-            let color = env.theme.colors.quaternary_label.mix(env.label(), near);
+            let color = env.theme.colors.tertiary_label.mix(env.label(), near);
             cx.scene.fill(dot, Corners::CAPSULE, color.fade(k));
         }
         cx.focus_ring(r, r.h / 2.0);
