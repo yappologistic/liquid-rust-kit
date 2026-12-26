@@ -858,6 +858,7 @@ impl EditState {
             }
             // The menu borrows the focus. To the user and the app the text keeps it.
             Event::FocusIn if self.focused => {}
+            Event::FocusOut if !self.focused => {}
             Event::FocusOut if self.menu.is_open() => cx.set_ime_area(None),
             Event::FocusIn => {
                 self.focused = true;

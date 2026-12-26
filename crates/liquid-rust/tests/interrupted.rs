@@ -698,6 +698,48 @@ fn nothing_leaves_a_page_that_is_disabled() {
 }
 
 #[test]
+fn what_is_in_use_when_another_tab_opens_has_been_let_go_on_return() {
+    let mut h = harness(|s, _| {
+        let field = text_field(bind!(s.text)).label("Name");
+        let field = field.on_focus_change(|s: &mut S, on, _| s.log.push(format!("{on}")));
+        let rows = lazy_list(100, |_: &S, i| text(format!("row {i}")).height(30.0));
+        let first = column((field, button("Press"), rows.size(150.0, 150.0)));
+        let page: El<S> = if s.off { text("Other").el() } else { first.el() };
+        let tabs = [tab(false, icons::HOUSE, "First"), tab(true, icons::ELLIPSIS, "Second")];
+        tab_view(tabs, bind!(s.off), page).el()
+    });
+    h.input(Input::System(SystemSettings { reduce_motion: true, ..Default::default() }));
+    h.settle();
+    h.run(3.0);
+    let rest = h.drawn();
+    let (press, row) = (center(&h, "Press"), center(&h, "row 2"));
+    let there_and_back = |h: &mut Harness<S>, end: &dyn Fn(&mut Harness<S>)| {
+        change(h, |s| s.off = true);
+        h.settle();
+        end(h);
+        change(h, |s| s.off = false);
+        h.input(Input::PointerLeft);
+        h.settle();
+        h.run(3.0);
+        assert_eq!(format!("{:?}", h.drawn()), format!("{rest:?}"));
+    };
+    h.move_to(press);
+    h.press();
+    there_and_back(&mut h, &|h| h.release());
+    h.move_to(row);
+    wheel(&mut h, 0.0, -10.0, WheelPhase::Began);
+    wheel(&mut h, 0.0, 10.0, WheelPhase::Moved);
+    there_and_back(&mut h, &|h| wheel(h, 0.0, 0.0, WheelPhase::Ended));
+    h.click_label("Name");
+    there_and_back(&mut h, &|_| {});
+    assert_eq!(h.state.log, ["true", "false"]);
+    // It still works, and nobody hears of the past twice.
+    h.click_label("Name");
+    change(&mut h, |_| {});
+    assert_eq!(h.focused().unwrap().label, "Name");
+}
+
+#[test]
 fn a_swipe_ends_when_a_click_stops_something_else() {
     let mut h = harness(|s, _| {
         let rows = || lazy_list(1000, |_: &S, i| text(format!("row {i}")).height(30.0)).size(150.0, 300.0);

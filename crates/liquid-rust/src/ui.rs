@@ -72,6 +72,14 @@ fn is_aimed(way: Point) -> bool {
     let (x, y) = (way.x.abs(), way.y.abs());
     x.max(y) >= 6.0 || x.max(y) >= 2.0 && x.max(y) >= 2.0 * x.min(y)
 }
+/// Elements that went away while they were in use. If they come back as they were, as the page
+/// of a tab does, they hear how that ended.
+struct Lost {
+    ids: Vec<Id>,
+    events: Vec<Event>,
+}
+/// Nobody loses more than a few at once. Most never come back.
+const MAX_LOST: usize = 8;
 /// What a notched wheel turned last. It goes on turning that until it rests, so that
 /// neither the end of a list moves the page around it, nor does a list that comes under the
 /// pointer hold up the page.
@@ -103,6 +111,7 @@ pub(crate) struct Ui<S: 'static> {
     touch: Option<TouchState>,
     gesture: Option<Gesture>,
     turning: Option<Turning>,
+    lost: Vec<Lost>,
     /// Alt is held and nothing else has been pressed since.
     alt_tap: bool,
     theme: Rc<Theme>,
@@ -128,6 +137,7 @@ impl<S: 'static> Ui<S> {
             touch: None,
             gesture: None,
             turning: None,
+            lost: Vec::new(),
             alt_tap: false,
             theme: Rc::new(Theme::light()),
             old_look: None,
@@ -203,8 +213,12 @@ impl<S: 'static> Ui<S> {
             if !self.core.relayout {
                 break;
             }
+            let rebuilt = self.rebuilt;
             self.layout(app);
             self.after_layout(app);
+            if rebuilt {
+                self.tell_lost(app);
+            }
         }
         if let Some((id, r)) = self.core.reveal.take()
             && let Some(n) = self.find(id).map(|e| &e.node)
@@ -490,6 +504,29 @@ impl<S: 'static> Ui<S> {
         }
     }
 
+    /// Remembers what to tell elements that are gone, from the outermost inwards.
+    fn lose(&mut self, ids: &[Id], events: Vec<Event>) {
+        let ids: Vec<Id> = ids.iter().copied().filter(|id| self.find(*id).is_none()).collect();
+        if !ids.is_empty() {
+            self.lost.truncate(MAX_LOST - 1);
+            self.lost.insert(0, Lost { ids, events });
+        }
+    }
+    fn tell_lost(&mut self, app: &mut S) {
+        let mut lost = std::mem::take(&mut self.lost);
+        let back: Vec<_> = lost.extract_if(.., |l| self.find(l.ids[0]).is_some()).collect();
+        self.lost = lost;
+        for Lost { ids, events } in back {
+            for e in &events {
+                for id in &ids {
+                    if *e != Event::FocusOut || self.core.focus != Some(*id) {
+                        self.send(app, *id, e, false);
+                    }
+                }
+            }
+        }
+    }
+
     fn paint(&mut self) {
         (self.core.frame, self.core.endless) = (false, false);
         self.scene.clear();
@@ -644,9 +681,11 @@ impl<S: 'static> Ui<S> {
         stopped
     }
     fn send(&mut self, app: &mut S, id: Id, e: &Event, bubble: bool) -> bool {
-        match self.locate(id) {
-            Some(at) => self.dispatch(app, &at, e, bubble),
-            None => false,
+        match (self.locate(id), e) {
+            (Some(at), _) => return self.dispatch(app, &at, e, bubble),
+            (None, Event::PointerUp(_) | Event::PointerCancel) => self.lose(&[id], vec![Event::PointerCancel]),
+            (None, Event::FocusOut) => self.lose(&[id], vec![Event::FocusOut]),
+            _ => {}
         }
     }
 
@@ -1062,6 +1101,10 @@ impl<S: 'static> Ui<S> {
         }
     }
     fn lift(&mut self, app: &mut S, e: WheelEvent) {
+        for ids in self.gesture.iter().flat_map(|g| g.over.clone()).collect::<Vec<_>>() {
+            let end = Event::Wheel(WheelEvent { delta: Point::ZERO, ..e });
+            self.lose(&ids, vec![Event::PointerCancel, end]);
+        }
         if !self.uncatch(app, e) {
             self.scroll(app, e);
         }
