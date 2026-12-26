@@ -11,7 +11,7 @@ use std::rc::Rc;
 use super::menu::{ContextMenu, menu, menu_item};
 use super::navigation::Lead;
 use super::scroll::{Refresh, Trace, catch_up, rubber, unrubber};
-use crate::el::Keep;
+use crate::el::{FAINT, Keep};
 use crate::fold::{fold, letters};
 use crate::{
     AccessCx, Action, Animated, BuildCx, Color, Constraints, Corners, Cx, El, Env, Event, EventCx, Icon, Id, Insets,
@@ -235,7 +235,8 @@ pub(crate) struct RowSpec<S: 'static> {
 ///
 /// The list fills the height it is given, or is as tall as its rows if there are few.
 /// In a column, let it take the remaining space with [`flex`](View::flex). Rows may
-/// have different heights, which need not be known in advance.
+/// have different heights, which need not be known in advance. A list shows a billion rows
+/// at most.
 ///
 /// # State of rows
 ///
@@ -246,6 +247,9 @@ pub(crate) struct RowSpec<S: 'static> {
 pub fn lazy_list<S: 'static, V: View<S>>(count: usize, row: impl Fn(&S, usize) -> V + 'static) -> LazyList<S> {
     LazyList::from_spec(count, move |app, i| RowSpec::item(row(app, i).el()))
 }
+
+/// Beyond that, finding a row would take longer than a frame.
+const MOST_ROWS: usize = 1_000_000_000;
 
 impl<S: 'static> RowSpec<S> {
     fn item(el: El<S>) -> Self {
@@ -454,7 +458,7 @@ impl<S: 'static> LazyList<S> {
     /// Empty space around the rows that scrolls with them, like
     /// [`Scroll::content_inset`](crate::Scroll::content_inset).
     pub fn content_inset(mut self, i: impl Into<Insets>) -> Self {
-        self.inset = i.into();
+        self.inset = super::stack::insets(i);
         self
     }
     /// Blurs rows close to the top and bottom, like
@@ -870,7 +874,8 @@ impl ListState {
         }
         let beside = |r: &Row| self.columns > 0 && !(r.drawn_x..r.drawn_x + self.cell).contains(&p.x);
         let there = |r: &Row| p.y >= r.drawn + r.lead && p.y < r.drawn + r.h - r.below && !beside(r);
-        self.rows.iter().position(there).map(|k| self.start + k)
+        // Where rows pass each other, the last one is on top.
+        self.rows.iter().rposition(|r| there(r) && r.fade.value() >= FAINT).map(|k| self.start + k)
     }
     /// How far ahead rows must exist so that the next frame can show them.
     fn margin(&self, view: f32) -> f32 {
@@ -946,6 +951,7 @@ impl<S: 'static> ListBox<S> {
         if let Some(p) = &self.list.prepare {
             self.list.count = p(app);
         }
+        self.list.count = self.list.count.min(MOST_ROWS);
         let n = self.list.count;
         st.heights.set_estimate(self.estimate(st.columns));
         let at = st.scroll.position();
@@ -1812,6 +1818,7 @@ impl<S: 'static> ListBox<S> {
         let mark = frame.map_or(area.expand_xy(-MARGIN, 0.0), |f| area.expand(f));
         let c = cx.theme().colors.clone();
         let fade = row.fade.value();
+        cx.children[k].node.faint = fade < FAINT;
         cx.scene.push_opacity(fade);
 
         let slide = self.paint_swipe(st, cx, key, area);

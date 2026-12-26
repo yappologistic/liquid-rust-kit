@@ -10,22 +10,20 @@
 
 use std::cell::RefCell;
 use std::mem::ManuallyDrop;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::mpsc::Receiver;
 
-use crate::core::{Clipboard, Command, Cx, Input, Proxy, TouchPhase, Work};
+use crate::core::{Clipboard, Command, Cx, Input, Jobs, Proxy, TouchPhase, Work};
 use crate::event::{ImeEvent, Key, KeyEvent, Modifiers, NamedKey, PointerButton, Shortcut, WheelPhase};
 use crate::ui::{self, Ui, ViewCx};
 use crate::{
-    Appearance, Color, FrameStats, Gpu, GpuError, Pixels, Point, Rect, Renderer, Scene, Settings, Size, TextSystem,
-    View, pt, rect,
+    Appearance, Color, FileDialog, FrameStats, Gpu, GpuError, Pixels, Point, Rect, Renderer, Scene, Settings, Size,
+    TextSystem, View, pt, rect,
 };
 
 /// How long tests wait for work on other threads.
 const PATIENCE: std::time::Duration = std::time::Duration::from_secs(10);
-
-type Jobs<S> = Receiver<Box<dyn FnOnce(&mut S, &mut Cx) + Send>>;
 
 /// A window that only exists in tests. It finds things by the names that screen readers use,
 /// and does what a user would do. Time only advances when told to, so tests are repeatable.
@@ -149,7 +147,7 @@ impl<S: 'static> Harness<S> {
     }
     /// Draws one frame without advancing time.
     pub fn frame(&mut self) {
-        while let Ok(j) = self.jobs.try_recv() {
+        while let Some(j) = self.jobs.next() {
             let state = &mut self.state;
             self.ui.with_cx(self.now, |cx| j(state, cx));
             self.ui.invalidate();
@@ -191,7 +189,7 @@ impl<S: 'static> Harness<S> {
     }
     /// Waits for a background task to report back.
     pub fn wait_for_job(&mut self) {
-        if let Ok(j) = self.jobs.recv_timeout(PATIENCE) {
+        if let Ok(j) = self.jobs.wait(PATIENCE) {
             self.with_cx(j);
         }
     }
@@ -213,7 +211,7 @@ impl<S: 'static> Harness<S> {
     #[track_caller]
     pub fn wait_until(&mut self, done: impl Fn(&S) -> bool) {
         while !done(&self.state) {
-            let j = self.jobs.recv_timeout(PATIENCE).expect("what the test waits for never happened");
+            let j = self.jobs.wait(PATIENCE).expect("what the test waits for never happened");
             self.with_cx(j);
         }
     }
@@ -300,6 +298,43 @@ impl<S: 'static> Harness<S> {
             self.input(Input::Touch { id: 1, phase: TouchPhase::Move, pos: from.lerp(to, i as f32 / n as f32) });
         }
         self.input(Input::Touch { id: 1, phase: TouchPhase::Up, pos: to });
+    }
+
+    // ---- files ---------------------------------------------------------------
+
+    /// The dialog for files that is open, for example after a click on "Open…".
+    ///
+    /// ```
+    /// use liquid_rust::*;
+    ///
+    /// fn view(app: &String, _: &ViewCx) -> El<String> {
+    ///     let open = |_: &mut String, cx: &mut Cx| {
+    ///         let pictures = FileDialog::new().filter("Pictures", ["png"]);
+    ///         cx.pick_file(pictures, |app: &mut String, path, _| *app = path.display().to_string());
+    ///     };
+    ///     column((button("Open…").on_press(open), text(app))).el()
+    /// }
+    ///
+    /// let mut h = Harness::new(String::new(), view);
+    /// h.click_label("Open…");
+    /// assert_eq!(h.file_dialog().unwrap().filters[0].0, "Pictures");
+    /// h.choose_files(["cat.png"]);
+    /// assert!(h.exists("cat.png"));
+    /// ```
+    pub fn file_dialog(&self) -> Option<&FileDialog> {
+        self.ui.core.asking.next.as_ref().map(|(dialog, _)| dialog)
+    }
+    /// Answers the [dialog](Self::file_dialog) that is open with these files. None at all cancel
+    /// it. The files need not be there.
+    ///
+    /// # Panics
+    ///
+    /// If no dialog is open.
+    #[track_caller]
+    pub fn choose_files<P: Into<PathBuf>>(&mut self, files: impl IntoIterator<Item = P>) {
+        let (_, chosen) = self.ui.core.asking.next.take().expect("a dialog for files is open");
+        chosen(files.into_iter().map(Into::into).collect());
+        self.frame();
     }
 
     // ---- keyboard ------------------------------------------------------------

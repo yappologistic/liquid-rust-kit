@@ -80,8 +80,9 @@ fn press_drag_and_release_chooses_with_one_movement() {
     h.move_to(center(&h, "File"));
     h.press();
     h.run(0.1);
-    let to = center(&h, "Cut");
     for i in 0..=10 {
+        // The menu is still on its way, and the hand follows what it sees.
+        let to = center(&h, "Cut");
         h.move_to(pt(to.x, 20.0).lerp(to, i as f32 / 10.0));
         h.run(0.01);
     }
@@ -970,6 +971,21 @@ fn toasts_can_be_answered_or_swiped_away() {
     h.settle();
     h.click_label("Dismiss");
     assert!(h.state.toasts.is_empty());
+}
+
+#[test]
+fn a_new_toast_takes_no_press_that_was_meant_for_another() {
+    let mut h = harness(|s, _| with_toasts(s));
+    h.update(|s| s.toasts.push(toast("One").undo(|s: &mut S, _| s.add("one"))));
+    h.settle();
+    let undo = h.get("Undo").rect.center();
+    h.update(|s| s.toasts.push(toast("Two").undo(|s: &mut S, _| s.add("two"))));
+    // The first one has hardly moved yet, and the second one cannot be seen.
+    h.step(1.0 / 120.0);
+    h.move_to(undo);
+    h.press();
+    h.release();
+    assert_eq!(h.state.log, ["one"]);
 }
 
 #[test]

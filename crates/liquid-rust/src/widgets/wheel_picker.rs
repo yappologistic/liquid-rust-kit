@@ -93,9 +93,9 @@ impl<S: 'static> WheelPicker<S> {
         self.looping = true;
         self
     }
-    /// How many rows the height is made for. The default is 5.
+    /// How many rows the height is made for, up to 15. The default is 5.
     pub fn rows(mut self, n: usize) -> Self {
-        self.rows = n;
+        self.rows = n.clamp(1, 15);
         self
     }
 }
@@ -130,7 +130,7 @@ pub fn wheel_group<S: 'static>(wheels: impl IntoIterator<Item = WheelPicker<S>>)
     WheelGroup { wheels: wheels.into_iter().collect(), rows: 5, clock: 0 }
 }
 impl<S: 'static> WheelGroup<S> {
-    /// How many rows the height is made for. The default is 5.
+    /// How many rows the height is made for, up to 15. The default is 5.
     pub fn rows(mut self, n: usize) -> Self {
         self.rows = n.clamp(1, 15);
         self
@@ -481,8 +481,9 @@ impl<S: 'static> Wheel<S> {
         // Rows a quarter turn away are seen edge on.
         let reach = (radius * std::f32::consts::FRAC_PI_2 / row_h).floor();
         cx.scene.push_clip(zone, 0.0);
-        let mut row = (st.pos - reach).ceil();
-        while row <= st.pos + reach {
+        let first = (st.pos - reach).ceil();
+        // Counted, because adding one to a very large number does not change it.
+        for row in (0..=1000).map(|i| first + i as f32).take_while(|row| *row <= st.pos + reach) {
             let angle = (row - st.pos) * row_h / radius;
             let (sin, cos) = angle.sin_cos();
             let at = pt(left + text_w / 2.0, r.center().y + radius * sin * zoom);
@@ -500,7 +501,6 @@ impl<S: 'static> Wheel<S> {
                 cx.scene.text(&l, pt(x, at.y - s.h / 2.0), color.fade(light));
                 cx.scene.pop_transform();
             }
-            row += 1.0;
         }
         cx.scene.pop_clip();
     }
@@ -796,9 +796,9 @@ impl<S: 'static> DurationWheel<S> {
         also(&mut self.value, f);
         self
     }
-    /// The longest time in hours. The default is 23.
+    /// The longest time in hours, up to 9999. The default is 23.
     pub fn max_hours(mut self, n: usize) -> Self {
-        self.max_hours = n;
+        self.max_hours = n.min(9999);
         self
     }
     /// Offers only every `n`th minute.
@@ -820,6 +820,8 @@ impl<S: 'static> DurationWheel<S> {
 impl<S: 'static> View<S> for DurationWheel<S> {
     fn el(self) -> El<S> {
         let DurationWheel { value: Binding { value, set }, max_hours, step, seconds, units: [h, m, s] } = self;
+        // More than the wheels can show, such as `Duration::MAX`, counts as the most that they can.
+        let value = value.min(Duration::from_secs(max_hours as u64 * 3600 + 3599));
         let whole = Rc::new(Cell::new(value));
         let split = |d: Duration| (d.as_secs() / 3600, d.as_secs() / 60 % 60, d.as_secs() % 60);
         let make = |h: u64, m: u64, s: u64| Duration::from_secs(h * 3600 + m * 60 + s);
@@ -829,7 +831,7 @@ impl<S: 'static> View<S> for DurationWheel<S> {
             if unit == tr(["h", "min", "s"][i]) { tr(["Hours", "Minutes", "Seconds"][i]) } else { unit.to_owned() }
         };
         let step = step as u64;
-        let hours = part(&whole, &set, (hv as usize).min(max_hours), move |d, i| {
+        let hours = part(&whole, &set, hv as usize, move |d, i| {
             let (_, m, s) = split(d);
             make(i as u64, m, s)
         });

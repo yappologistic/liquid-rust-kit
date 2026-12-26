@@ -44,7 +44,7 @@ pub trait View<S: 'static>: Sized {
     /// Takes a share of the free space in a row or column.
     fn flex(self, share: f32) -> El<S> {
         let mut e = self.el();
-        e.flex = share;
+        e.flex = or_none(share);
         e
     }
     /// Overrides the cross-axis alignment of the surrounding row or column.
@@ -56,7 +56,7 @@ pub trait View<S: 'static>: Sized {
 
     /// Accepts one number, `(horizontal, vertical)` or `(top, right, bottom, left)`.
     fn padding(self, i: impl Into<Insets>) -> El<S> {
-        El { shape: None, ..wrap(self, Padding(i.into())) }
+        El { shape: None, ..wrap(self, Padding(insets(i))) }
     }
     /// Makes the view exactly this wide.
     fn width(self, w: f32) -> El<S> {

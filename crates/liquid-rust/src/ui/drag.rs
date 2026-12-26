@@ -88,7 +88,9 @@ impl<S: 'static> Ui<S> {
             // Fingers have to rest first, since they may want to scroll.
             !self.core.pointer_is_touch && o.at.distance(p) >= LIFT
         };
-        if ready {
+        // The picture of it is taken where it belongs.
+        let flies = self.locate(o.source).is_some_and(|at| self.flight(at.0).is_some());
+        if ready && !flies {
             self.pick_up(app);
         }
     }
@@ -193,6 +195,7 @@ impl<S: 'static> Ui<S> {
         let place = target.zip(source).and_then(|(id, source)| {
             let el = self.find(id)?;
             let column = matches!(&el.part, Some(Part::Target(t)) if t.between).then(|| &el.children[0])?;
+            let p = self.locate(id).map_or(p, |at| self.laid_out(at.0, p));
             Some(place_at(column, source, p.y))
         });
         self.core.frame |= self.core.drop_target != target || self.core.drop_place != place;
@@ -245,6 +248,7 @@ impl<S: 'static> Ui<S> {
         let Some(p) = self.pointer.filter(|_| d.moved) else { return };
         let mut areas = Vec::new();
         for hit in self.hits(p) {
+            let p = self.laid_out(hit.0, p);
             for e in self.along(&hit).into_iter().rev().filter(|e| e.w.clips()) {
                 let r = e.node.window_rect();
                 // How far into the zone at either end. Small areas have small zones.

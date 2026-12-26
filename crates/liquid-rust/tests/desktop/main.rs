@@ -7,13 +7,15 @@
 //! a desktop of its own:
 //!
 //! ```sh
-//! LIQUID_DESKTOP_TEST=1 xvfb-run -s "-screen 0 1280x800x24" \
+//! LIQUID_DESKTOP_TEST=1 xvfb-run -s "-screen 0 1280x800x24" dbus-run-session \
 //!     bash -c "xfwm4 & cargo test -p liquid-rust --test desktop"
 //! ```
 //!
 //! Pictures of the screen land in `out/`: one at the end, and one of each step that failed.
 
 mod app;
+#[cfg(not(any(windows, target_os = "macos")))]
+mod portal;
 mod running;
 mod steps;
 #[cfg_attr(windows, path = "windows.rs")]

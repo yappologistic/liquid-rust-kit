@@ -41,16 +41,22 @@ pub fn run() -> bool {
         t.step("chooses from the menu bar with the mouse", Test::menu_click);
         t.step("asks before it quits", Test::quits);
     }
+    t.step("asks where to save a file", Test::saves);
+    if cfg!(target_os = "linux") {
+        t.step("opens a link", Test::link);
+    }
     t.step("forgets keys that are let go elsewhere", Test::leaves_with_a_key);
     t.step("moves the window", Test::moves_window);
     t.step("resizes the window", Test::resizes_window);
     t.step("maximises the window", Test::maximises);
     t.step("opens the menu of the window", Test::window_menu);
     t.step("rests while minimised", Test::minimises);
+    t.step("listens while threads send updates", Test::hurry);
     t.step("fills the screen", Test::full_screen);
     t.step("follows light and dark", Test::dark);
     t.step("opens a second window", Test::second_window);
     t.step("comes back where it was", |t| t.comes_back(&places));
+    t.step("listens after the main window has closed", Test::loses_the_main_window);
     t.desk.photo("desktop");
     let _ = std::fs::remove_file(places);
     println!("{} steps failed", t.failed);
@@ -208,6 +214,7 @@ impl Test {
         self.app.numbers::<4>("probe")?;
         let s = self.window("the window to become active", |s| s.active)?;
         self.app.wait("active", "true")?;
+        self.app.wait("early", "true")?;
         // It is less for a moment if the desktop starts to blend windows only now.
         self.app.wait("size", "720 480")?;
         let s = self.window("the window to have its size", |n| (n.w, n.h) == (720.0 * s.scale, 480.0 * s.scale))?;
@@ -397,6 +404,65 @@ impl Test {
         self.click_works()
     }
 
+    /// Opens the dialog of the system, first to cancel it and then to use the name that it suggests.
+    fn saves(&mut self) -> Result {
+        if let Some(why) = self.desk.without_dialogs() {
+            println!("        left out: {why}");
+            return Ok(());
+        }
+        let folder = std::env::temp_dir().join(format!("liquid-saves-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+        let r = self.saves_in(&folder);
+        let _ = std::fs::remove_dir_all(folder);
+        r
+    }
+    fn saves_in(&mut self, folder: &std::path::Path) -> Result {
+        let file = folder.join("wish.txt").display().to_string();
+        self.click_works()?;
+        for chosen in [None, Some(file.as_str())] {
+            self.desk.will_choose(chosen);
+            self.app.tell(&format!("save {}", folder.display()));
+            if cfg!(target_os = "linux") {
+                let asked = until("the dialog", || self.desk.dialogs().pop())?;
+                let expected = format!(
+                    "save title=\"A wish\" parent=x11 several=false folders=false filters=Text *.txt *.TXT in={} \
+                     name=wish.txt",
+                    folder.display()
+                );
+                expect(asked == expected, || format!("the portal was asked to {asked}"))?;
+                // It takes a moment until the app has the answer and lets another dialog open.
+                std::thread::sleep(Duration::from_millis(400));
+            } else {
+                self.app.wait("active", "false")?;
+                std::thread::sleep(Duration::from_millis(1500));
+                self.desk.photo("desktop-save");
+                // It may be there for a while before it listens.
+                until("the dialog to close", || {
+                    self.press(&[if chosen.is_some() { Key::Enter } else { Key::Escape }]);
+                    std::thread::sleep(Duration::from_millis(1500));
+                    self.app.get("active").filter(|a| a == "true")
+                })?;
+            }
+            // The app goes on meanwhile and afterwards.
+            self.click_works()?;
+            expect(chosen.is_some() || self.app.get("saves").is_none(), || "canceling saves something".into())?;
+        }
+        // The system may write the folders before in another way.
+        let end = |f: &str| f.rsplit(['/', '\\']).take(2).map(str::to_owned).collect::<Vec<_>>();
+        self.app.wait_for("saves", &file, |v| (end(v) == end(&file)).then_some(()))
+    }
+
+    /// Only where nothing really opens.
+    fn link(&mut self) -> Result {
+        if let Some(why) = self.desk.without_dialogs() {
+            println!("        left out: {why}");
+            return Ok(());
+        }
+        self.app.tell("link https://example.com/a?b=c");
+        let asked = until("the link", || self.desk.dialogs().pop())?;
+        expect(asked == "link https://example.com/a?b=c", || format!("the portal was asked for {asked}"))
+    }
+
     /// Brings the other window to the front, and opens it if there is none.
     fn show_other_window(&mut self) -> Result {
         self.app.tell("open");
@@ -527,6 +593,19 @@ impl Test {
         self.click_works()
     }
 
+    fn hurry(&mut self) -> Result {
+        self.point_at("button", 0.5, 0.5)?;
+        self.app.tell("hurry");
+        std::thread::sleep(Duration::from_millis(300));
+        let start = Instant::now();
+        let before = self.app.get("clicks");
+        self.desk.click(Primary);
+        until("a click to arrive", || (self.app.get("clicks") != before).then_some(()))?;
+        println!("        a click took {} ms", start.elapsed().as_millis());
+        expect(self.app.get("calm").is_none(), || "it only arrived when the updates ended".into())?;
+        self.app.wait("calm", "true")
+    }
+
     fn full_screen(&mut self) -> Result {
         let before = self.window("the window", |s| !s.fullscreen)?;
         if MAC {
@@ -587,6 +666,8 @@ impl Test {
 
     fn comes_back(&mut self, places: &std::path::Path) -> Result {
         let before = self.window("the window", |_| true)?;
+        self.focus("field")?;
+        self.app.wait("editing", "true")?;
         if MAC {
             self.press(&[Key::Meta, Key::Char('w')]);
         } else {
@@ -595,10 +676,24 @@ impl Test {
         }
         expect(self.app.wait_for_end()?, || "it ended with an error".into())?;
         self.app.wait("quit", "true")?;
+        self.app.wait("editing", "false")?;
         self.app = Running::start(places);
         let same = |s: &Seen| (s.x, s.y, s.w, s.h) == (before.x, before.y, before.w, before.h);
         self.window(&format!("the window to be as before, {before:?}"), same)?;
         self.app.wait("active", "true")
+    }
+
+    /// Updates go on while the window that they were sent from goes away.
+    fn loses_the_main_window(&mut self) -> Result {
+        self.show_other_window()?;
+        until("the other window", || self.look(OTHER))?;
+        self.app.tell("hurry");
+        self.app.tell("close");
+        until("the main window to close", || self.look(TITLE).is_none().then_some(()))?;
+        expect(self.app.get("calm").is_none(), || "it only closed when the updates ended".into())?;
+        self.app.wait("calm", "true")?;
+        self.app.tell("echo still there");
+        self.app.wait("echo", "still there")
     }
 }
 

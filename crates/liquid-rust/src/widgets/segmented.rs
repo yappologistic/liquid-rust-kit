@@ -471,7 +471,7 @@ impl<S: 'static> Rating<S> {
     }
     /// How many stars there are. The default is 5.
     pub fn stars(mut self, n: usize) -> Self {
-        self.stars = n;
+        self.stars = n.min(100);
         self
     }
     /// Lets the user give half a star.

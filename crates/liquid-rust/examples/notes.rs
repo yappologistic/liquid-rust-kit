@@ -23,6 +23,8 @@ pub struct Notes {
     pub email: String,
     pub error: Option<String>,
     pub sent: Vec<String>,
+    /// Why a file could not be opened or saved.
+    pub problem: Option<String>,
 }
 impl Default for Notes {
     fn default() -> Self {
@@ -45,6 +47,7 @@ impl Default for Notes {
             email: String::new(),
             error: None,
             sent: Vec::new(),
+            problem: None,
         }
     }
 }
@@ -81,6 +84,25 @@ impl Notes {
         self.query.clear();
         cx.focus("title");
     }
+    fn open(&mut self, cx: &mut Cx) {
+        let dialog = FileDialog::new().filter("Text", ["txt", "md"]);
+        cx.pick_file(dialog, |app: &mut Notes, path, _| match std::fs::read_to_string(&path) {
+            Ok(body) => {
+                let title = path.file_stem().unwrap_or_default().to_string_lossy().into();
+                app.notes.push(Note { title, body });
+                app.show(app.notes.len() - 1);
+            }
+            Err(e) => app.problem = Some(e.to_string()),
+        });
+    }
+    fn save(&mut self, cx: &mut Cx) {
+        let n = &self.notes[self.open];
+        let dialog = FileDialog::new().filter("Text", ["txt"]).name(format!("{}.txt", n.title));
+        let body = n.body.clone();
+        cx.save_file(dialog, |app: &mut Notes, path, _| {
+            app.problem = std::fs::write(path, body).err().map(|e| e.to_string());
+        });
+    }
     fn share(&mut self) {
         let valid = self.email.split_once('@').is_some_and(|(name, host)| !name.is_empty() && host.contains('.'));
         if valid {
@@ -93,13 +115,18 @@ impl Notes {
 
 pub fn view(app: &Notes, cx: &ViewCx) -> El<Notes> {
     let open = (app.reading || !cx.is_compact()).then(|| note(app, cx));
-    list_detail(list(app), open, |app: &mut Notes, _| app.reading = false).list_width(250.0).el()
+    list_detail(list(app), open, |app: &mut Notes, _| app.reading = false).list_width(250.0).alert_for(
+        app.problem.as_ref(),
+        |app: &mut Notes, _| app.problem = None,
+        |why| dialog("This did not work").message(why),
+    )
 }
 
 fn list(app: &Notes) -> PageView<Notes> {
     let found: std::rc::Rc<[usize]> = app.found().into();
     let new = icon_button(icons::SQUARE_PEN, "New note").hotkey("cmd+n").on_press(Notes::add);
-    let bar = toolbar("Notes").trailing(new);
+    let open = icon_button(icons::FOLDER_OPEN, "Open a file").hotkey("cmd+o").on_press(Notes::open);
+    let bar = toolbar("Notes").trailing(open).trailing(new);
     let page = if found.is_empty() {
         fixed_page(bar, empty_state(icons::SEARCH_X, "Nothing found").message("Try another word."))
     } else {
@@ -185,7 +212,8 @@ fn note(app: &Notes, cx: &ViewCx) -> PageView<Notes> {
     .items(Align::Stretch)
     // Each note has its own caret and undo history.
     .key(i);
-    fixed_page(toolbar("").inline_title(), page)
+    let save = icon_button(icons::DOWNLOAD, "Save as a file").hotkey("cmd+s").on_press(Notes::save);
+    fixed_page(toolbar("").inline_title().trailing(save), page)
 }
 
 #[allow(dead_code)]
