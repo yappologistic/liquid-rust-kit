@@ -267,12 +267,30 @@ impl<S: 'static> Widget<S> for Tap<S> {
                 }
             }
             Event::PointerCancel => st.0 = false,
+            Event::KeyDown(k) if k.is_activation() && cx.is_focused() => {
+                cx.stop();
+                if !k.repeat {
+                    cx.emit(&self.action);
+                }
+            }
             Event::Activate => cx.emit(&self.action),
             _ => {}
         }
     }
+    fn paint(&mut self, _: &mut Pressed, cx: &mut PaintCx<S>) {
+        cx.paint_children();
+        cx.focus_ring(cx.bounds(), 8.0);
+    }
+    fn access(&self, _: &Pressed, cx: &AccessCx) -> Option<accesskit::Node> {
+        let mut n = (self.clicks == 1).then(|| cx.node(accesskit::Role::Button, ""))?;
+        n.add_action(accesskit::Action::Click);
+        Some(n)
+    }
     fn hit_test(&self) -> bool {
         true
+    }
+    fn focusable_alone(&self, _: &Pressed, env: &Env) -> bool {
+        self.clicks == 1 && !env.disabled
     }
 }
 
@@ -346,6 +364,7 @@ pub(crate) struct AccessLabel(pub String);
 impl<S: 'static> Widget<S> for AccessLabel {
     type State = ();
     fn access(&self, _: &(), cx: &AccessCx) -> Option<accesskit::Node> {
+        cx.as_one();
         Some(cx.node(accesskit::Role::Group, self.0.clone()))
     }
 }

@@ -13,7 +13,7 @@ use super::scroll::{Refresh, Trace, catch_up, rubber, unrubber};
 use crate::{
     AccessCx, Action, Animated, BuildCx, Color, Constraints, Corners, Cx, El, Env, Event, EventCx, Icon, Id, Insets,
     KeyEvent, LayoutCx, Modifiers, NamedKey, OnChange, PaintCx, Point, PointerButton, PointerEvent, Rect, ScrollState,
-    Size, Spring, TextOptions, View, WheelEvent, WheelPhase, Widget, key_of, pt, rect, size,
+    ScrollStep, Size, Spring, TextOptions, View, WheelEvent, WheelPhase, Widget, key_of, pt, rect, size,
 };
 
 mod heights;
@@ -1393,21 +1393,8 @@ impl<S: 'static> ListBox<S> {
             if j == i { i.saturating_add_signed(dir as isize).min(n - 1) } else { j }
         };
         if !cx.is_focused() || !self.interactive() {
-            // A control inside a row has the focus, or nothing at all: only scroll.
-            if k.mods != Default::default() {
-                return;
-            }
-            let now = st.heights.index_at(st.scroll.position());
-            st.goal = Some(match &k.key {
-                crate::Key::Named(NamedKey::PageUp) => (page(st, now, -1.0), Goal::Top),
-                crate::Key::Named(NamedKey::PageDown) => (page(st, now, 1.0), Goal::Top),
-                crate::Key::Named(NamedKey::Home) => (0, Goal::Top),
-                crate::Key::Named(NamedKey::End) => (n - 1, Goal::Bottom),
-                _ => return,
-            });
-            st.gliding = false;
-            cx.request_layout();
-            return cx.stop();
+            // A control inside a row has the focus.
+            return;
         }
         if matches!(k.key, crate::Key::Named(_)) {
             self.find_cursor(st, cx.app);
@@ -1438,6 +1425,7 @@ impl<S: 'static> ListBox<S> {
             && let Some(typed) = k.text.as_deref().filter(|t| plain && !t.contains(char::is_control))
             && (!k.is(NamedKey::Space) || st.typed.is_typing(cx.now()))
         {
+            self.find_cursor(st, cx.app);
             let (now, app) = (cx.now(), &*cx.app);
             if let Some(i) = st.typed.find(typed, now, st.cursor, n, |i| Some(words(app, i))) {
                 self.move_to(st, cx, i, false);
@@ -1511,6 +1499,28 @@ impl<S: 'static> ListBox<S> {
             _ => return,
         };
         self.move_to(st, cx, next, k.mods.shift);
+        cx.stop();
+    }
+    /// Scrolls by keyboard, unless the keys are for choosing rows.
+    fn step(&self, st: &mut ListState, cx: &mut EventCx<S>, s: ScrollStep) {
+        let n = self.list.count;
+        if n == 0 || cx.is_focused() && self.interactive() {
+            return;
+        }
+        // Rows that were never seen may not be as high as they are thought to be, so the ends
+        // are places in the list and not offsets.
+        st.goal = match s {
+            ScrollStep::Start => Some((0, Goal::Top)),
+            ScrollStep::End => Some((n - 1, Goal::Bottom)),
+            _ => None,
+        };
+        if st.goal.is_some() {
+            st.gliding = false;
+            cx.request_layout();
+        } else if !st.scroll.step(s, self.list.inset) {
+            return;
+        }
+        cx.request_frame();
         cx.stop();
     }
     fn move_to(&self, st: &mut ListState, cx: &mut EventCx<S>, i: usize, extend: bool) {
@@ -2081,7 +2091,7 @@ impl<S: 'static> Widget<S> for ListBox<S> {
         if self.list.indicators {
             st.scroll.paint_bars(cx, r, self.bar_inset());
         }
-        if self.interactive() && st.cursor.is_none() && cx.is_focus_visible() {
+        if (st.cursor.is_none() || !self.interactive()) && cx.is_focus_visible() {
             cx.scene.stroke(r.expand(-1.0), RADIUS, 2.0, cx.env().ring());
         }
     }
@@ -2105,6 +2115,7 @@ impl<S: 'static> Widget<S> for ListBox<S> {
                     cx.emit(&r.run);
                 }
             }
+            Event::Scroll(s) => self.step(st, cx, *s),
             Event::ScrollIntoView(t) if !t.is_empty() && !cx.is_own_place(*t) => {
                 let y = (t.y - r.y) as f64;
                 let title = if self.list.section.is_some() { TITLE } else { 0.0 };
@@ -2175,6 +2186,9 @@ impl<S: 'static> Widget<S> for ListBox<S> {
     }
     fn focusable(&self) -> bool {
         self.interactive()
+    }
+    fn focusable_alone(&self, st: &ListState, _: &Env) -> bool {
+        st.scroll.max_offset().y > 0.0
     }
     fn clips(&self) -> bool {
         true

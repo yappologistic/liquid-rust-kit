@@ -163,6 +163,11 @@ pub(crate) struct Core {
     pub commands: Vec<Command>,
     pub timers: Vec<Timer>,
     pub clipboard: Clipboard,
+    /// What the classic control keys of macOS cut and insert instead of the clipboard.
+    pub killed: String,
+    /// The key being handled belongs to the text it was pressed in, even if that has no use
+    /// for it, so it must not scroll.
+    pub key_taken: bool,
     pub proxy: Box<dyn Any>,
     /// The type of the app's state, for error messages.
     pub state_name: &'static str,
@@ -227,6 +232,8 @@ impl Core {
             clipboard,
             proxy: Box::new(proxy),
             state_name: type_name::<S>(),
+            killed: String::new(),
+            key_taken: false,
             settings: Settings::default(),
             system: SystemSettings::default(),
         }

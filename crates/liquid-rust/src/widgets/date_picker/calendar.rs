@@ -870,6 +870,10 @@ impl<S: 'static, V: DateValue> Widget<S> for Grid<S, V> {
         let n = self.nav.borrow();
         let mut node = cx.node(accesskit::Role::Grid, self.cal.page_name(&n));
         node.set_value(self.cal.locale.format_long(n.cursor));
+        let at = |cell: &usize| self.cal.date_at(n.level, n.shown, 0, *cell);
+        if let Some(i) = self.children.iter().position(|c| at(c).is_some_and(|d| n.level.same_cell(d, n.cursor))) {
+            cx.set_active_child(i);
+        }
         Some(node)
     }
     fn hit_test(&self) -> bool {

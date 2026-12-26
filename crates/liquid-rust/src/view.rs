@@ -149,9 +149,14 @@ pub trait View<S: 'static>: Sized {
 
     /// Runs `f` when the view is clicked or tapped. Prefer a
     /// [`button`](crate::button()) for anything that is one.
+    ///
+    /// Unless there are controls inside, the Tab key, Space and Enter work as well, and
+    /// screen readers present the view as a button with the text it contains.
     fn on_tap(self, f: impl Fn(&mut S, &mut Cx) + 'static) -> El<S> {
         wrap(self, Tap { action: Rc::new(f), clicks: 1 })
     }
+    /// Runs `f` on a double click. The keyboard and screen readers do not get here, so offer
+    /// another way to do the same.
     fn on_double_tap(self, f: impl Fn(&mut S, &mut Cx) + 'static) -> El<S> {
         wrap(self, Tap { action: Rc::new(f), clicks: 2 })
     }
@@ -243,7 +248,8 @@ pub trait View<S: 'static>: Sized {
     fn control_size(self, s: ControlSize) -> El<S> {
         wrap(self, EnvMod(Rc::new(move |e| e.size = s)))
     }
-    /// Describes the view to screen readers as one unit with this label.
+    /// Describes the view to screen readers as one unit with this label. Of what is inside,
+    /// they only find controls.
     fn access_label(self, l: impl Into<String>) -> El<S> {
         wrap(self, AccessLabel(l.into()))
     }
