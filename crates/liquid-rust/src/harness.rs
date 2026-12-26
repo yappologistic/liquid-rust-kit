@@ -333,6 +333,10 @@ impl<S: 'static> Harness<S> {
         self.input(Input::Modifiers(Modifiers::NONE));
     }
     /// Presses a combination such as `"cmd+a"`.
+    ///
+    /// # Panics
+    ///
+    /// If `s` is not a [`Shortcut`].
     pub fn shortcut(&mut self, s: &str) {
         let s = Shortcut::parse(s).expect("valid shortcut");
         self.send_key(KeyEvent { key: s.key, text: None, mods: s.mods, repeat: false });
