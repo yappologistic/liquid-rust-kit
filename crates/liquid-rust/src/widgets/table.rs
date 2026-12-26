@@ -146,8 +146,9 @@ impl<S: 'static> RowSpec<S> {
 }
 
 impl<S: 'static> Table<S> {
-    /// The column that rows are sorted by. Clicking a header changes it; the app then
-    /// sorts its data, for example in [`Binding::and_then`].
+    /// The column that rows are sorted by. Clicking the header of a column that is
+    /// [`sortable`](TableColumn::sortable) changes it; the app then sorts its data, for
+    /// example in [`Binding::and_then`].
     pub fn sort(mut self, b: impl Into<Binding<S, Option<TableSort>>>) -> Self {
         self.sort = Some(b.into());
         self
@@ -303,6 +304,10 @@ impl<S: 'static> Widget<S> for TableBox<S> {
     }
     fn build(&mut self, st: &mut Rc<Widths>, cx: &mut BuildCx<S>) {
         let Some(mut list) = self.list.take() else { return };
+        if self.sort.as_ref().is_some_and(|s| s.set.is_some()) && !self.columns.iter().any(|c| c.sortable) {
+            let m = format!("no column of the table {:?} is .sortable(), so .sort(..) has no effect", self.label);
+            cx.core.mistake(m);
+        }
         self.top = list.inset.top;
         list.inset = Insets { top: self.top + HEADER, ..list.inset };
         list.header = self.top + HEADER;

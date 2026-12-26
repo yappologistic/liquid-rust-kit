@@ -610,8 +610,9 @@ opt-level = 2
 The first build compiles about 250 crates on Linux and 160 on Windows and macOS, which takes a
 few minutes. After that only your own code is compiled.
 
-Liquid-Rust says what goes wrong, such as opening a window that was never registered,
-through the [`log`](https://docs.rs/log) crate. To see it, add `env_logger`, call
-`env_logger::init()` first in `main`, and set `RUST_LOG=warn`.
+A debug build tells you in the terminal about code that cannot work, such as opening a window
+that was never registered. Everything else that goes wrong is said through the
+[`log`](https://docs.rs/log) crate. To see it, add `env_logger`, call `env_logger::init()` first
+in `main`, and set `RUST_LOG=warn`.
 
 When your app is ready for others, see [how to ship it](platforms.md#building).

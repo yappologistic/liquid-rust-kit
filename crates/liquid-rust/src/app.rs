@@ -17,7 +17,7 @@ use winit::monitor::MonitorHandle;
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 use winit::window::{Fullscreen, ResizeDirection, Window, WindowId};
 
-use crate::core::{Clipboard, Command, Cx, Input, Proxy, TouchPhase};
+use crate::core::{Clipboard, Command, Cx, Input, Proxy, TouchPhase, mistake};
 use crate::event::{ImeEvent, Key, KeyEvent, Modifiers, PointerButton, WheelPhase};
 use crate::places::{Place, Places};
 use crate::ui::{Ui, ViewCx, ViewFn};
@@ -527,7 +527,8 @@ impl<S: 'static> Shell<S> {
             Some(n) => match self.others.get(n) {
                 Some(w) => w.clone(),
                 None => {
-                    log::error!("no window is registered as {n:?}");
+                    let known: Vec<_> = self.others.keys().collect();
+                    mistake(&format!("App::window has registered no window as {n:?}, only {known:?}"));
                     return Ok(());
                 }
             },

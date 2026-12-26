@@ -151,13 +151,14 @@ impl<S: 'static> Ui<S> {
         true
     }
     /// Finds a mistake that is easy to make, such as dragging a `&str` to what takes a `String`.
-    fn warn_if_useless(&self, load: &Load<S>) {
+    fn warn_if_useless(&mut self, load: &Load<S>) {
         fn any<S>(el: &El<S>, f: &impl Fn(&El<S>) -> bool) -> bool {
             f(el) || el.children.iter().any(|c| any(c, f))
         }
         let takes = |e: &El<S>| matches!(&e.part, Some(Part::Target(t)) if t.type_name == load.type_name);
         if !self.trees().any(|t| any(t, &takes)) {
-            log::warn!("nothing in the window takes a `{}` that is dropped on it", load.type_name);
+            let m = format!("nothing in the window takes a `{}` that is dropped on it", load.type_name);
+            self.core.mistake(m);
         }
     }
     /// Draws the preview an app has made, next to the pointer. Returns where it is.

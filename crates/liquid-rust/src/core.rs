@@ -84,7 +84,19 @@ pub(crate) struct TabFold {
     seen: Vec<(Id, f64, f64)>,
 }
 
+/// Says that something in the app cannot work, such as a window that opens by a name which no
+/// window has. While the app is being developed, this goes to the terminal unless a logger
+/// listens, because nobody would look for it.
+pub(crate) fn mistake(m: &str) {
+    if cfg!(debug_assertions) && log::max_level() < log::Level::Error {
+        eprintln!("liquid-rust: {m}");
+    }
+    log::error!("{m}");
+}
+
 pub(crate) struct Core {
+    /// What was said about [mistakes](mistake). Once is enough.
+    pub mistakes: Vec<String>,
     pub text: Rc<RefCell<TextSystem>>,
     pub now: f64,
     /// When something last happened that motion can be the answer to.
@@ -170,6 +182,7 @@ pub(crate) struct Core {
 impl Core {
     pub fn new<S: 'static>(text: Rc<RefCell<TextSystem>>, proxy: Proxy<S>, clipboard: Clipboard) -> Self {
         Core {
+            mistakes: Vec::new(),
             text,
             now: 0.0,
             cause: f64::NEG_INFINITY,
@@ -223,6 +236,13 @@ impl Core {
             state_name: type_name::<S>(),
             settings: Settings::default(),
             system: SystemSettings::default(),
+        }
+    }
+    /// Says that something in the app [cannot work](mistake).
+    pub fn mistake(&mut self, m: String) {
+        if !self.mistakes.contains(&m) {
+            mistake(&m);
+            self.mistakes.push(m);
         }
     }
     #[must_use = "a value that moves needs another frame"]
