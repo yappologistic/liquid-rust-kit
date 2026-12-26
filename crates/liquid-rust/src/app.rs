@@ -175,6 +175,9 @@ impl<S: 'static> App<S> {
         self
     }
     /// Shows the main window and runs until the last window is closed.
+    ///
+    /// For smoke tests, set the environment variable `LIQUID_EXIT_AFTER` to a number of
+    /// seconds. The app then quits by itself, with an error if it could not show anything.
     pub fn run(self) -> Result<(), AppError> {
         let event_loop = EventLoop::<UserEvent>::with_user_event().build().map_err(AppError::EventLoop)?;
         let wake = event_loop.create_proxy();
@@ -204,6 +207,8 @@ impl<S: 'static> App<S> {
             wake,
             epoch: Instant::now(),
             error: None,
+            frames: 0,
+            exit_after: std::env::var("LIQUID_EXIT_AFTER").ok().and_then(|s| s.parse().ok()),
         };
         event_loop.run_app(&mut shell).map_err(AppError::EventLoop)?;
         shell.error.map_or(Ok(()), Err)
@@ -221,9 +226,11 @@ impl From<accesskit_winit::Event> for UserEvent {
 }
 
 struct Win<S: 'static> {
-    // Dropped before the window it belongs to.
-    surface: WindowSurface,
-    renderer: Renderer,
+    /// `None` only while the graphics device is being replaced. Must be dropped before
+    /// the window.
+    graphics: Option<(WindowSurface, Renderer)>,
+    /// When to try again after a frame could not be shown.
+    retry: Option<f64>,
     access: accesskit_winit::Adapter,
     access_active: bool,
     ui: Ui<S>,
@@ -236,6 +243,12 @@ struct Win<S: 'static> {
     touches: usize,
     shown: bool,
     window: Arc<Window>,
+}
+
+impl<S: 'static> Win<S> {
+    fn next_wake(&self) -> Option<f64> {
+        self.ui.next_wake().into_iter().chain(self.retry).reduce(f64::min)
+    }
 }
 
 struct Shell<S: 'static> {
@@ -254,6 +267,9 @@ struct Shell<S: 'static> {
     wake: EventLoopProxy<UserEvent>,
     epoch: Instant,
     error: Option<AppError>,
+    /// How many frames have been shown.
+    frames: u64,
+    exit_after: Option<f64>,
 }
 
 use liquid_render::wgpu;
@@ -295,27 +311,8 @@ impl<S: 'static> Shell<S> {
         let window = Arc::new(el.create_window(attrs).map_err(|e| AppError::Window(e.to_string()))?);
         let access = accesskit_winit::Adapter::with_event_loop_proxy(el, &window, self.wake.clone());
 
-        let instance = self
-            .instance
-            .get_or_insert_with(|| {
-                wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(
-                    el.owned_display_handle(),
-                )))
-            })
-            .clone();
-        let surface = instance.create_surface(window.clone()).map_err(|e| AppError::Window(e.to_string()))?;
-        let gpu = match &self.gpu {
-            Some(g) => g.clone(),
-            None => {
-                let g = Gpu::new(instance, Some(&surface)).map_err(AppError::Gpu)?;
-                self.gpu = Some(g.clone());
-                g
-            }
-        };
-        let renderer = Renderer::new(&gpu);
+        let graphics = self.graphics(el, &window, transparent)?;
         let px = window.inner_size();
-        let surface =
-            WindowSurface::new(&gpu, &renderer, surface, px.width, px.height, transparent).map_err(AppError::Gpu)?;
 
         let mut ui = Ui::new(view, self.text.clone(), self.proxy.clone(), self.clipboard.clone());
         ui.apply_settings(self.settings.clone());
@@ -327,8 +324,8 @@ impl<S: 'static> Shell<S> {
         self.windows.insert(
             window.id(),
             Win {
-                surface,
-                renderer,
+                graphics: Some(graphics),
+                retry: None,
                 access,
                 access_active: false,
                 ui,
@@ -346,6 +343,54 @@ impl<S: 'static> Shell<S> {
         Ok(())
     }
 
+    /// Prepares drawing to a window. The first call opens the graphics device.
+    fn graphics(
+        &mut self,
+        el: &ActiveEventLoop,
+        window: &Arc<Window>,
+        transparent: bool,
+    ) -> Result<(WindowSurface, Renderer), AppError> {
+        let instance = self
+            .instance
+            .get_or_insert_with(|| {
+                wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(
+                    el.owned_display_handle(),
+                )))
+            })
+            .clone();
+        let surface = instance.create_surface(window.clone()).map_err(|e| AppError::Window(e.to_string()))?;
+        let gpu = match &self.gpu {
+            Some(g) => g.clone(),
+            None => self.gpu.insert(Gpu::new(instance, Some(&surface)).map_err(AppError::Gpu)?).clone(),
+        };
+        let renderer = Renderer::new(&gpu);
+        let px = window.inner_size();
+        let surface =
+            WindowSurface::new(&gpu, &renderer, surface, px.width, px.height, transparent).map_err(AppError::Gpu)?;
+        Ok((surface, renderer))
+    }
+
+    /// Starts over with a new graphics device after the old one was lost.
+    fn replace_gpu(&mut self, el: &ActiveEventLoop) -> Result<(), AppError> {
+        log::warn!("replacing the graphics device");
+        // A window can only have one surface at a time.
+        for w in self.windows.values_mut() {
+            w.graphics = None;
+        }
+        (self.gpu, self.instance) = (None, None);
+        let ids: Vec<_> = self.windows.keys().copied().collect();
+        for id in ids {
+            let w = &self.windows[&id];
+            let (window, transparent) = (w.window.clone(), w.options.backdrop != Backdrop::Solid);
+            let g = self.graphics(el, &window, transparent)?;
+            if let Some(w) = self.windows.get_mut(&id) {
+                w.graphics = Some(g);
+            }
+            window.request_redraw();
+        }
+        Ok(())
+    }
+
     fn fail(&mut self, el: &ActiveEventLoop, e: AppError) {
         log::error!("{e}");
         self.error = Some(e);
@@ -353,6 +398,12 @@ impl<S: 'static> Shell<S> {
     }
 
     fn redraw(&mut self, el: &ActiveEventLoop, id: WindowId) {
+        if self.gpu.as_ref().is_some_and(Gpu::is_lost) {
+            if let Err(e) = self.replace_gpu(el) {
+                self.fail(el, e);
+            }
+            return;
+        }
         let now = self.now();
         let Some(w) = self.windows.get_mut(&id) else { return };
         w.ui.frame(&mut self.state, now);
@@ -363,11 +414,12 @@ impl<S: 'static> Shell<S> {
         };
         let scale = w.ui.core.scale;
         let window = w.window.clone();
-        let drawn = w.renderer.render(&mut w.surface, w.ui.scene(), scale, clear, || window.pre_present_notify());
-        match drawn {
-            Ok(_) => {}
+        let Some((surface, renderer)) = &mut w.graphics else { return };
+        let drawn = match renderer.render(surface, w.ui.scene(), scale, clear, || window.pre_present_notify()) {
+            Ok(d) => d,
             Err(e) => return self.fail(el, AppError::Gpu(e)),
-        }
+        };
+        self.frames += drawn as u64;
         if !w.shown {
             w.shown = true;
             w.window.set_visible(true);
@@ -389,8 +441,11 @@ impl<S: 'static> Shell<S> {
                 w.window.set_ime_cursor_area(LogicalPosition::new(r.x, r.y), LogicalSize::new(r.w, r.h));
             }
         }
-        // Presenting waits for the display, which paces animations.
-        if w.ui.needs_frame() && drawn.is_ok_and(|d| d) {
+        // Presenting waits for the display, which paces animations. A window that cannot
+        // be shown, because it is covered or on a display that sleeps, only checks back
+        // now and then.
+        w.retry = (!drawn).then_some(now + 0.25);
+        if w.ui.needs_frame() && drawn {
             w.window.request_redraw();
         }
         self.run_commands(el, id);
@@ -498,14 +553,20 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
     fn new_events(&mut self, _: &ActiveEventLoop, cause: StartCause) {
         if matches!(cause, StartCause::ResumeTimeReached { .. }) {
             let now = self.now();
-            for w in self.windows.values().filter(|w| w.ui.next_wake().is_some_and(|t| t <= now + 0.001)) {
+            for w in self.windows.values().filter(|w| w.next_wake().is_some_and(|t| t <= now + 0.001)) {
                 w.window.request_redraw();
             }
         }
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
-        let next = self.windows.values().filter_map(|w| w.ui.next_wake()).reduce(f64::min);
+        if self.exit_after.is_some_and(|t| self.now() >= t) {
+            if self.frames == 0 {
+                self.error = Some(AppError::Window("nothing was shown".into()));
+            }
+            return el.exit();
+        }
+        let next = self.windows.values().filter_map(Win::next_wake).chain(self.exit_after).reduce(f64::min);
         el.set_control_flow(match next {
             Some(t) => ControlFlow::WaitUntil(self.epoch + Duration::from_secs_f64(t.max(0.0))),
             None => ControlFlow::Wait,
@@ -547,7 +608,9 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
                 if px.width == 0 || px.height == 0 {
                     return;
                 }
-                w.surface.resize(px.width, px.height);
+                if let Some((surface, _)) = &mut w.graphics {
+                    surface.resize(px.width, px.height);
+                }
                 let k = scale as f32;
                 w.window.request_redraw();
                 let maximized = w.window.is_maximized();

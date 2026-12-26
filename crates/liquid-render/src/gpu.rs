@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
 use bytemuck::{Pod, Zeroable};
@@ -43,9 +44,17 @@ pub struct Gpu {
     pub adapter: wgpu::Adapter,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
+    lost: Arc<AtomicBool>,
 }
 
 impl Gpu {
+    /// Whether the device has stopped working, for example because its driver was
+    /// updated or the graphics card was unplugged. Everything made with it has to be
+    /// created again from a new [`Gpu`].
+    pub fn is_lost(&self) -> bool {
+        self.lost.load(Ordering::Relaxed)
+    }
+
     /// Opens the default adapter. Pass a surface to make sure it can present to it.
     pub fn new(instance: wgpu::Instance, surface: Option<&wgpu::Surface<'_>>) -> Result<Self, GpuError> {
         pollster::block_on(async {
@@ -77,7 +86,23 @@ impl Gpu {
                     })
                     .await
                     .map_err(|e| GpuError::NoDevice(e.to_string()))?;
-                return Ok(Gpu { instance, adapter, device, queue });
+                let lost = Arc::new(AtomicBool::new(false));
+                device.set_device_lost_callback({
+                    let lost = lost.clone();
+                    move |reason, message| {
+                        // Dropping the device at exit also ends up here.
+                        if !message.is_empty() {
+                            log::warn!("the graphics device was lost ({reason:?}): {message}");
+                        }
+                        lost.store(true, Ordering::Relaxed);
+                    }
+                });
+                // A wrong frame is better than a crash of the whole app. While developing,
+                // mistakes should be loud.
+                if !cfg!(debug_assertions) {
+                    device.on_uncaptured_error(Arc::new(|e: wgpu::Error| log::error!("graphics error: {e}")));
+                }
+                return Ok(Gpu { instance, adapter, device, queue, lost });
             }
             Err(GpuError::NoAdapter(last))
         })
@@ -564,6 +589,11 @@ impl Renderer {
         clear: Color,
         before_present: impl FnOnce(),
     ) -> Result<bool, GpuError> {
+        // Losing the device is only noticed while polling.
+        let _ = self.gpu.device.poll(wgpu::PollType::Poll);
+        if self.gpu.is_lost() {
+            return Ok(false);
+        }
         if surface.dirty {
             surface.surface.configure(&self.gpu.device, &surface.config);
             surface.dirty = false;
@@ -1400,4 +1430,18 @@ fn plan_capture(prims: &[Prim], first: Rect, k: f32, window: Rect) -> Vec<Rect> 
     }
     regions.retain(|r| !r.is_empty());
     regions
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notices_a_lost_device() {
+        let gpu = Gpu::headless().unwrap();
+        assert!(!gpu.is_lost());
+        gpu.device.destroy();
+        gpu.device.poll(wgpu::PollType::Poll).ok();
+        assert!(gpu.is_lost());
+    }
 }
