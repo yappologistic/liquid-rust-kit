@@ -415,6 +415,11 @@ impl<S: 'static> Widget<S> for TableBox<S> {
     }
     fn build(&mut self, st: &mut Rc<Widths>, cx: &mut BuildCx<S>) {
         let Some(mut list) = self.list.take() else { return };
+        let movable = self.order.as_ref().is_some_and(|o| o.set.is_some()) && !cx.env().disabled;
+        if !movable || st.order.borrow().len() != self.columns.len() {
+            // Nobody will say when the title is let go.
+            st.carried.set(st.carried.get().filter(|c| !c.held));
+        }
         if st.held().is_none() {
             let order = self.order();
             if *st.order.borrow() != order {
@@ -465,7 +470,7 @@ impl<S: 'static> Widget<S> for TableBox<S> {
     fn layout(&mut self, st: &mut Rc<Widths>, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         // The list goes first because it determines the column widths.
         let mut s = cx.layout_child(0, c);
-        if let Some(Fitting { place: i, before, cell }) = st.fitting.take() {
+        if let Some(Fitting { place: i, before, cell }) = st.fitting.take().filter(|f| f.place < self.columns.len()) {
             let mut w = st.span(i).1;
             if w == before {
                 let style = title_style(cx.theme());
@@ -611,7 +616,7 @@ impl Header {
     /// Moves the carried title with the pointer, or to its place after it was let go.
     fn carry<S: 'static>(&self, cx: &mut PaintCx<S>) {
         const ZONE: f32 = 40.0;
-        self.widths.push.set(0.0);
+        let before = self.widths.push.take();
         // The rows may have scrolled beneath it.
         if self.widths.make_way() {
             cx.request_rebuild();
@@ -629,8 +634,10 @@ impl Header {
         let left = c.at + c.from;
         lead.snap(left.clamp(-w / 2.0, r.w - w / 2.0) + self.widths.offset.get().x - x);
         let over = if left < 0.0 { left } else { (left + w - r.w).max(0.0) };
-        self.widths.push.set(over.clamp(-ZONE, ZONE) * 14.0);
-        if over != 0.0 {
+        let push = over.clamp(-ZONE, ZONE) * 14.0;
+        self.widths.push.set(push);
+        // Once the rows move, they ask for frames themselves until they reach the end.
+        if push != before {
             cx.request_frame();
         }
     }
@@ -749,7 +756,10 @@ impl<S: 'static> Head<S> {
     }
     /// Follows a press that may move the column. Returns `true` if it does.
     fn drag(&self, st: &mut HeadState, cx: &mut EventCx<S>, e: &Event) -> bool {
-        let Some(set) = self.set_order.as_ref().filter(|_| !cx.is_disabled()) else { return false };
+        let Some(set) = self.set_order.as_ref().filter(|_| !cx.is_disabled()) else {
+            st.down = None;
+            return false;
+        };
         match e {
             Event::PointerDown(p) if p.button == PointerButton::Primary => {
                 st.down = Some((*p, cx.now()));
@@ -805,7 +815,7 @@ impl<S: 'static> Widget<S> for Head<S> {
     type State = HeadState;
     fn paint(&mut self, st: &mut HeadState, cx: &mut PaintCx<S>) {
         // Holding a finger picks the column up.
-        if let Some((down, since)) = st.down.filter(|(p, _)| p.touch) {
+        if let Some((down, since)) = st.down.filter(|(p, _)| p.touch && self.set_order.is_some() && !cx.is_disabled()) {
             let left = since + 0.4 - cx.now();
             if left <= 0.0 {
                 self.pick_up(st, down, down.pos.x);
@@ -930,8 +940,12 @@ impl<S: 'static> Widget<S> for Grip<S> {
         cx.scene.fill(Rect::from_center_size(r.center(), size(w, h)), 1.0, color);
     }
     fn event(&mut self, st: &mut GripState, cx: &mut EventCx<S>, e: &Event) {
+        if cx.is_disabled() {
+            st.grab = None;
+            return;
+        }
         match e {
-            Event::PointerDown(p) if p.button == PointerButton::Primary && !cx.is_disabled() => {
+            Event::PointerDown(p) if p.button == PointerButton::Primary => {
                 cx.stop();
                 if p.clicks == 2 {
                     let (place, before) = (self.place, self.widths.span(self.place).1);

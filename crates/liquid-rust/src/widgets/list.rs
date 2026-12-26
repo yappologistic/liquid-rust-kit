@@ -1968,7 +1968,12 @@ impl<S: 'static> Widget<S> for ListBox<S> {
         }
         self.auto_scroll(st, cx, dt);
         if let Some(w) = self.list.wide.as_ref().filter(|w| w.push.get() != 0.0) {
-            st.scroll.offset = st.scroll.clamp(st.scroll.offset + pt(w.push.get() * dt, 0.0));
+            let to = st.scroll.clamp(st.scroll.offset + pt(w.push.get() * dt, 0.0));
+            // Without time passed, it is only about to move.
+            if to != st.scroll.offset || dt == 0.0 {
+                st.scroll.offset = to;
+                cx.request_frame();
+            }
         }
 
         let (r, inset, k) = (cx.bounds(), self.list.inset, cx.scale_factor());

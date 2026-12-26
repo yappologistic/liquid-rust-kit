@@ -581,3 +581,45 @@ fn tab_goes_on_from_a_button_that_its_own_press_has_disabled() {
     h.key_with(NamedKey::Tab, Modifiers::SHIFT);
     assert_eq!(h.focused().unwrap().label, "First", "nobody can go to it again");
 }
+
+/// A table whose columns can be moved, with one less if the app has text.
+fn columns(s: &S, _: &ViewCx) -> El<S> {
+    let column = |c: u32| table_column(format!("C{c}"), move |s: &S, i| text((s.rows[i] * c).to_string()));
+    let order = Binding::new(Vec::new(), |s: &mut S, o, _| s.log.push(format!("{o:?}")));
+    let count = if s.text.is_empty() { 4 } else { 1 };
+    table((1..=count).map(column), s.rows.len()).order(order).disabled(s.off)
+}
+#[test]
+fn a_title_that_is_being_moved_lets_go_when_that_becomes_impossible() {
+    let changes: [fn(&mut S); 2] = [|s| s.off = true, |s| s.text = "fewer".into()];
+    for f in changes {
+        let mut h = harness(columns);
+        let (from, to) = (center(&h, "C4"), center(&h, "C2"));
+        h.move_to(from);
+        h.press();
+        h.move_to(to);
+        h.run(0.2);
+        change(&mut h, f);
+        h.move_to(from);
+        h.move_to(to);
+        h.release();
+        h.settle();
+        assert!(h.state.log.is_empty());
+        change(&mut h, |s| (s.off, s.text) = (false, String::new()));
+        // Neither does the next title that the pointer passes come along.
+        h.move_to(from);
+        h.move_to(to);
+        h.settle();
+        let x: Vec<_> = (1..=4).map(|c| h.get(&format!("C{c}")).rect.x).collect();
+        assert!(x.is_sorted(), "{x:?}");
+    }
+}
+#[test]
+fn a_title_that_is_held_beyond_the_end_comes_to_rest() {
+    let mut h = harness(columns);
+    let from = center(&h, "C1");
+    h.move_to(from);
+    h.press();
+    h.move_to(pt(-60.0, from.y));
+    h.settle();
+}
