@@ -110,13 +110,15 @@ fn what_opens_is_mirrored_in_right_to_left() {
             });
             p.check(&format!("{kind} {size}"));
         }
-        for opens in ["Arrange", "Sheet", "Popover", "Alert", "Actions", "With action"] {
+        for opens in ["Arrange", "New album", "Details", "Delete", "Move", "Delete photo"] {
             let mut p = Pair::new(Page::Overlays, w, h);
             p.both(|h| {
-                h.click_label(opens);
-                h.settle();
-                if opens == "Arrange" {
-                    h.click_label("Share");
+                for step in match opens {
+                    "Arrange" => vec!["Arrange", "Export"],
+                    "Delete photo" => vec!["Delete", "Delete photo"],
+                    _ => vec![opens],
+                } {
+                    h.click_label(step);
                     h.settle();
                 }
             });
