@@ -1301,7 +1301,7 @@ impl<S: 'static> ListBox<S> {
                 st.lift();
                 cx.lock_pointer();
                 cx.request_frame();
-            } else if self.is_multiple() && !press.at.mods.command() {
+            } else if self.is_multiple() && !press.at.mods.command() && !cx.core.can_carry {
                 if st.sweep.replace(y).is_none() && !press.at.mods.shift {
                     st.pivot = Some(press.index);
                 }
