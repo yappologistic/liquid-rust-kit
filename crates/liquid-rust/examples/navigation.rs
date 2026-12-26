@@ -143,7 +143,7 @@ pub fn view(app: &Guide, cx: &ViewCx) -> El<Guide> {
     let content = if compact {
         let tabs = [
             tab(Section::All, "Trails", icons::MAP),
-            tab(Section::Saved, "Saved", icons::HEART).badge(app.count(Section::Saved).to_string()),
+            tab(Section::Saved, "Saved", icons::HEART),
             tab(Section::Walked, "Walked", icons::FOOTPRINTS),
         ];
         tab_view(tabs, section.clone(), pages(app, cx))
@@ -171,7 +171,7 @@ fn surprise(app: &mut Guide, _: &mut Cx) {
 }
 
 fn places(app: &Guide, section: Binding<Guide, Section>) -> El<Guide> {
-    let item = |s: Section, icon| sidebar_item(s, s.title()).icon(icon).badge(app.count(s).to_string());
+    let item = |s: Section, icon| sidebar_item(s, s.title()).icon(icon).badge(app.count(s));
     sidebar(
         [
             sidebar_section(
