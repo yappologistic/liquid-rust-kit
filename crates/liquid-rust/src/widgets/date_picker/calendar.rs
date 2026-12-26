@@ -421,7 +421,7 @@ impl<S: 'static> Widget<S> for Title {
         cx.scene.text(&t, pt(r.x + 8.0, r.center().y - t.size().h / 2.0), color);
         if !self.last {
             let at = rect(r.x + 8.0 + t.size().w + 3.0, r.center().y - icon / 2.0, icon, icon);
-            cx.scene.icon(icons::CHEVRON_RIGHT, at, 2.8, env.tint.fade(color.a));
+            cx.scene.icon(icons::CHEVRON_RIGHT, at, 2.8, env.tint_ink().fade(color.a));
         }
         cx.focus_ring(r, r.h / 3.0);
     }

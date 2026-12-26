@@ -453,7 +453,7 @@ impl<S: 'static> Widget<S> for DisclosureHead<S> {
         let r = cx.bounds();
         let dim = if env.disabled { 0.42 } else { 1.0 - 0.35 * press.clamp(0.0, 1.0) };
         cx.scene.push_opacity(dim);
-        paint_chevron(cx.scene, pt(r.x + 8.0, r.center().y), turn, env.tint);
+        paint_chevron(cx.scene, pt(r.x + 8.0, r.center().y), turn, env.tint_ink());
         let style = self.style(&env);
         let t = cx.text(&self.title, &style, TextOptions::width((r.w - 22.0).max(0.0)));
         cx.scene.text(&t, pt(r.x + 22.0, (r.center().y - t.size().h / 2.0).round()), env.label());

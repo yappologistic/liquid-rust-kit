@@ -831,7 +831,7 @@ impl<S: 'static> Widget<S> for Field<S> {
 
         let i = env.size.icon_size();
         let at = Rect::from_center_size(button.center() - pt(2.0, 0.0), Size::square(i));
-        let color: Color = if st.open { env.tint } else { k.secondary_label };
+        let color: Color = if st.open { env.tint_ink() } else { k.secondary_label };
         cx.scene.icon(self.icon(), at, 2.0, color);
         cx.paint_children();
         cx.scene.pop_opacity();

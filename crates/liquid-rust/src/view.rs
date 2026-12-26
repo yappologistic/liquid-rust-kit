@@ -190,9 +190,10 @@ pub trait View<S: 'static>: Sized {
     fn direction(self, d: crate::LayoutDirection) -> El<S> {
         wrap(self, EnvMod(Rc::new(move |e| e.direction = d)))
     }
-    /// Colour of prominent controls inside the view.
+    /// Colour of prominent controls inside the view. Every control uses the same shade of it,
+    /// the one that [`Theme::fill_color`](crate::Theme::fill_color) gives.
     fn tint(self, c: Color) -> El<S> {
-        wrap(self, EnvMod(Rc::new(move |e| e.tint = c)))
+        wrap(self, EnvMod(Rc::new(move |e| e.tint = e.theme.fill_color(c).0)))
     }
     /// Colour of text and icons inside the view.
     fn foreground(self, c: Color) -> El<S> {

@@ -266,3 +266,40 @@ fn quiet_badges_follow_the_wanted_contrast() {
         assert!(contrast >= least, "{contrast} instead of {least}");
     }
 }
+
+#[test]
+fn controls_and_buttons_share_one_shade_of_the_accent() {
+    for dark in [false, true] {
+        let k = if dark { Theme::dark() } else { Theme::light() }.colors;
+        for accent in
+            [None, Some(k.pink), Some(k.purple), Some(k.green), Some(Color::BLACK), Some(Color::hex(0x102060))]
+        {
+            let mut h = harness(|_, _| {
+                let all = column((
+                    toggle("Switch", true).hide_label(),
+                    slider(0.0..=1.0, 1.0).label("Slider").width(100.0),
+                    checkbox("Box", true),
+                    row((button("Glass").prominent(), button("Flat").prominent())).glass(8.0),
+                    progress_bar(1.0).label("Bar").width(100.0),
+                ));
+                all.gap(12.0).el()
+            });
+            if dark {
+                h = h.dark();
+            }
+            h.settings(Settings { accent, reduce_motion: true, ..Default::default() });
+            let p = h.render();
+            let at = |name: &str, x: f32, y: f32| {
+                let r = h.get(name).rect;
+                color(&p, pt(r.x + x, r.y + r.h * y))
+            };
+            let all = [at("Switch", 6.0, 0.5), at("Slider", 4.0, 0.5), at("Box", 4.5, 0.4), at("Flat", 7.0, 0.5)];
+            for c in all {
+                assert!(close(c, all[0]), "{all:?}, dark: {dark}, accent: {accent:?}");
+                // It can be seen.
+                let behind = if dark { k.background } else { k.surface };
+                assert!(c.contrast(behind) > if accent == Some(k.green) { 2.0 } else { 3.0 }, "{c:?}, dark: {dark}");
+            }
+        }
+    }
+}
