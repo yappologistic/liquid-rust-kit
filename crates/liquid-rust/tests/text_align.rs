@@ -30,7 +30,7 @@ fn show(kind: Kind, value: &str, align: TextAlign, direction: LayoutDirection) -
         column((v,)).items(Align::Stretch).padding(Insets { left: 30.0, top: 40.0, right: 50.0, bottom: 20.0 })
     })
     .scale(2.0);
-    h.settings(Settings { direction, ..Default::default() });
+    h.settings(Settings { direction: Some(direction), ..Default::default() });
     h.settle();
     h
 }

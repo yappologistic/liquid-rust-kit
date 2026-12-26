@@ -8,6 +8,9 @@
 | Follows light and dark | Yes | Yes | Yes, on desktops with a settings portal, such as GNOME and KDE |
 | Follows reduced motion and contrast | Yes | Yes | Yes, as above |
 | Follows reduced transparency | Yes | Yes | There is no such setting |
+| Follows the size of text | There is no such setting | Yes | Yes, on GNOME |
+| Follows the language and the region | Yes | Yes | Yes, from `LANG` and the like |
+| Follows changes to the clock and the week | Yes | Yes | The clock, on GNOME |
 | Rounded window corners | By the system | By the system on Windows 11 | By `window_frame` |
 | Shadow of such windows | By the system | By the system | By `window_frame` on X11, none on Wayland |
 | Screen readers | VoiceOver | Narrator, NVDA | Orca |
@@ -63,7 +66,7 @@ app bundle and code signing are up to you; `cargo-bundle` and `cargo-packager` c
 
 Liquid-Rust is under the GPL, version 3, and so is an app built with it once you distribute it:
 offer its source code along with it, and include the licence and the
-[notices of the typeface and the icons](../README.md#third-party-material).
+[notices of the typeface, the icons and the names in other languages](../README.md#third-party-material).
 
 ## Requirements
 

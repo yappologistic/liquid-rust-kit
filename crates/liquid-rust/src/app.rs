@@ -256,16 +256,34 @@ impl<S: 'static> App<S> {
         self.settings.accent = Some(c);
         self
     }
-    /// Which way the interface runs, for apps in Arabic, Hebrew and the like.
-    /// [`Cx::set_direction`] changes it later.
+    /// The languages in which the app has its own text, such as `["en", "de", "pt-BR"]`. Of
+    /// these, the one is used that the user reads best, by the settings of the system, and the
+    /// first one if there is none. [`Cx::set_language`] lets users choose another one.
+    ///
+    /// The components then speak the same language, and in Arabic, Hebrew and the like the
+    /// interface runs from right to left. An app that says nothing here stays in English.
     ///
     /// ```
     /// # use liquid_rust::*;
+    /// fn view(_: &(), cx: &ViewCx) -> El<()> {
+    ///     text(match cx.locale.language() {
+    ///         "de" => "Guten Tag",
+    ///         "ar" => "مرحبًا",
+    ///         _ => "Hello",
+    ///     })
+    ///     .el()
+    /// }
     /// # let app =
-    /// App::new((), |_: &(), _| text("مرحبا").el()).direction(LayoutDirection::RightToLeft);
+    /// App::new((), view).languages(["en", "de", "ar"]);
     /// ```
-    pub fn direction(mut self, d: crate::LayoutDirection) -> Self {
-        self.settings.direction = d;
+    pub fn languages(mut self, tags: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.settings.languages = tags.into_iter().map(Into::into).collect();
+        self
+    }
+    /// Which way the interface runs, whatever its language is. Only for apps in a language
+    /// that the toolkit does not know: otherwise [`App::languages`] sees to it.
+    pub fn direction(mut self, d: impl Into<Option<crate::LayoutDirection>>) -> Self {
+        self.settings.direction = d.into();
         self
     }
     /// Makes a font file available through [`FontFace::Named`](crate::FontFace).
@@ -347,9 +365,9 @@ impl<S: 'static> App<S> {
             }
         }
         let (news, system_news) = channel();
-        watch_system(news, wake.clone());
+        let system = watch_system(news, wake.clone());
         let mut shell = Shell {
-            system: SystemSettings::default(),
+            system,
             system_news,
             state: self.state,
             main: self.main,
@@ -575,13 +593,14 @@ impl<S: 'static> Shell<S> {
         if self.windows.is_empty() {
             // A window that starts light and then turns dark is worse than a short wait.
             // By now the answer has normally arrived.
-            self.system = self.system_news.recv_timeout(Duration::from_millis(100)).unwrap_or(self.system);
+            self.system =
+                self.system_news.recv_timeout(Duration::from_millis(100)).unwrap_or_else(|_| self.system.clone());
         }
         #[cfg(any(windows, target_os = "macos"))]
         {
             self.system = crate::system::read(appearance(window.theme()));
         }
-        ui.core.system = self.system;
+        ui.core.system = self.system.clone();
         // Windows rounds the corners of all other windows by itself.
         let rounds = !cfg!(windows) || options.backdrop == Backdrop::Transparent;
         ui.core.round_corners = rounds && graphics.0.is_transparent() && self.composited;
@@ -985,10 +1004,10 @@ impl<S: 'static> Shell<S> {
         if self.system == s {
             return;
         }
-        self.system = s;
+        self.system = s.clone();
         let now = self.now();
         for w in self.windows.values_mut() {
-            w.ui.input(&mut self.state, now, Input::System(s));
+            w.ui.input(&mut self.state, now, Input::System(s.clone()));
             w.window.request_redraw();
         }
     }
@@ -1157,7 +1176,7 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
                 return;
             }
             WindowEvent::ThemeChanged(t) => {
-                return self.set_system(SystemSettings { appearance: appearance(Some(t)), ..self.system });
+                return self.set_system(SystemSettings { appearance: appearance(Some(t)), ..self.system.clone() });
             }
             WindowEvent::Focused(a) => {
                 // The user may just have been to the system's settings.
@@ -1406,13 +1425,19 @@ fn integrated(a: winit::window::WindowAttributes, _: Backdrop) -> winit::window:
     a.with_decorations(false)
 }
 
-/// Reports what the user has set for all apps, now and whenever it changes.
+/// Reports what the user has set for all apps, now and whenever it changes. Returns what is
+/// known at once.
 #[cfg(not(any(windows, target_os = "macos")))]
-fn watch_system(news: Sender<SystemSettings>, wake: EventLoopProxy<UserEvent>) {
-    crate::system::portal::watch(move |s| news.send(s).is_ok() && wake.send_event(UserEvent::Wake).is_ok());
+fn watch_system(news: Sender<SystemSettings>, wake: EventLoopProxy<UserEvent>) -> SystemSettings {
+    let base = crate::system::spoken(|name| std::env::var(name).ok());
+    let tell = move |s| news.send(s).is_ok() && wake.send_event(UserEvent::Wake).is_ok();
+    crate::system::portal::watch(base.clone(), tell);
+    base
 }
 #[cfg(any(windows, target_os = "macos"))]
-fn watch_system(_: Sender<SystemSettings>, _: EventLoopProxy<UserEvent>) {}
+fn watch_system(_: Sender<SystemSettings>, _: EventLoopProxy<UserEvent>) -> SystemSettings {
+    SystemSettings::default()
+}
 
 fn instance(el: &ActiveEventLoop, see_through: bool) -> wgpu::Instance {
     let mut d = wgpu::InstanceDescriptor::new_with_display_handle(Box::new(el.owned_display_handle()));

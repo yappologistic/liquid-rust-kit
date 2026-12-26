@@ -7,7 +7,9 @@ use super::super::button::paint_quiet;
 use super::super::menu::on_new_surface;
 use super::super::modifiers::EnvMod;
 use super::super::text_field::FieldButton;
-use super::{Date, DateLocale, DateOrder, DateTime, Time, calendar, days_in_month};
+use super::locale::{Pattern, Piece, pieces};
+use super::{Date, DateLocale, DateTime, Time, calendar, days_in_month};
+use crate::locale::digit;
 use crate::words::tr;
 use crate::{
     AccessCx, AnchorAlign, Animated, Binding, BuildCx, Color, Constraints, Cx, Decor, Edge, El, Env, Event, EventCx,
@@ -342,11 +344,28 @@ enum Unit {
     Half,
 }
 
+/// A part with the text that follows it.
+struct Part {
+    unit: Unit,
+    after: String,
+}
+impl Part {
+    /// The text without a space at its end, which is not measured.
+    fn mark(&self) -> &str {
+        self.after.trim_end()
+    }
+    fn has_gap(&self) -> bool {
+        self.after.ends_with(char::is_whitespace)
+    }
+}
+
 #[derive(Default)]
 struct FieldState {
     active: usize,
     /// Digits or letters typed into the active part so far.
     typed: String,
+    /// The last key filled a part, so a space that follows separates and does not press.
+    went_on: bool,
     open: bool,
     /// The pointer went down on the button, or a finger anywhere.
     pressed: bool,
@@ -371,28 +390,43 @@ struct Field<S: 'static> {
 }
 
 impl<S: 'static> Field<S> {
-    /// The parts in display order, each with the text that follows it.
-    fn units(&self) -> &'static [(Unit, &'static str)] {
-        use Unit::*;
-        match (self.kind, self.locale.order) {
-            (Kind::Date { numeric: false }, DateOrder::MonthDayYear) => &[(Month, " "), (Day, ", "), (Year, "")],
-            (Kind::Date { numeric: false }, DateOrder::DayMonthYear) => &[(Day, " "), (Month, " "), (Year, "")],
-            (Kind::Date { .. }, DateOrder::MonthDayYear) => &[(Month, "/"), (Day, "/"), (Year, "")],
-            (Kind::Date { .. }, DateOrder::DayMonthYear) => &[(Day, "/"), (Month, "/"), (Year, "")],
-            (Kind::Date { .. }, DateOrder::YearMonthDay) => &[(Year, "-"), (Month, "-"), (Day, "")],
-            (Kind::Time { hour12: true, seconds: true, .. }, _) => {
-                &[(Hour, ":"), (Minute, ":"), (Second, " "), (Half, "")]
+    /// The parts in display order.
+    fn parts(&self) -> Vec<Part> {
+        let mut parts: Vec<Part> = Vec::new();
+        let pattern = match self.kind {
+            Kind::Date { numeric } => {
+                self.locale.pattern(if numeric { Pattern::Numeric } else { Pattern::Short }).to_owned()
             }
-            (Kind::Time { hour12: true, .. }, _) => &[(Hour, ":"), (Minute, " "), (Half, "")],
-            (Kind::Time { seconds: true, .. }, _) => &[(Hour, ":"), (Minute, ":"), (Second, "")],
-            (Kind::Time { .. }, _) => &[(Hour, ":"), (Minute, "")],
+            Kind::Time { hour12, seconds, .. } => self.locale.time_pattern(hour12, seconds),
+        };
+        for p in pieces(&pattern) {
+            let unit = match p {
+                Piece::Value('y', _) => Unit::Year,
+                Piece::Value('M', _) => Unit::Month,
+                Piece::Value('d', _) => Unit::Day,
+                Piece::Value('h' | 'H', _) => Unit::Hour,
+                Piece::Value('m', _) => Unit::Minute,
+                Piece::Value('s', _) => Unit::Second,
+                Piece::Value(..) => Unit::Half,
+                Piece::Text(t) => {
+                    if let Some(last) = parts.last_mut() {
+                        last.after = t;
+                    }
+                    continue;
+                }
+            };
+            parts.push(Part { unit, after: String::new() });
         }
+        parts
+    }
+    fn unit(&self, i: usize) -> Option<Unit> {
+        self.parts().get(i).map(|p| p.unit)
     }
     fn hour12(&self) -> bool {
         matches!(self.kind, Kind::Time { hour12: true, .. })
     }
     fn named_months(&self) -> bool {
-        self.kind == Kind::Date { numeric: false } && self.locale.order != DateOrder::YearMonthDay
+        self.kind == Kind::Date { numeric: false } && self.locale.pattern(Pattern::Short).contains("MMM")
     }
     fn get(&self, u: Unit) -> i32 {
         let (d, t) = (self.value.date, self.value.time);
@@ -437,10 +471,10 @@ impl<S: 'static> Field<S> {
     }
     fn text(&self, u: Unit, typed: Option<&str>) -> String {
         if let Some(t) = typed.filter(|t| t.starts_with(|c: char| c.is_ascii_digit())) {
-            return t.to_owned();
+            return self.locale.digits(t);
         }
         let v = self.get(u);
-        match u {
+        let text = match u {
             Unit::Month if self.named_months() => self.locale.short_months[v as usize - 1].clone(),
             Unit::Half if v == 0 => self.locale.am.clone(),
             Unit::Half => self.locale.pm.clone(),
@@ -448,7 +482,8 @@ impl<S: 'static> Field<S> {
             Unit::Day if self.named_months() => v.to_string(),
             Unit::Hour if self.hour12() => v.to_string(),
             _ => format!("{v:02}"),
-        }
+        };
+        self.locale.digits(text)
     }
 
     fn change(&mut self, cx: &mut EventCx<S>, v: DateTime) {
@@ -474,8 +509,8 @@ impl<S: 'static> Field<S> {
         if self.empty {
             return self.change(cx, self.value);
         }
-        let Some((u, _)) = self.units().get(st.active) else { return };
-        let ((lo, hi), v) = (self.range(*u), self.get(*u));
+        let Some(u) = self.unit(st.active) else { return };
+        let ((lo, hi), v) = (self.range(u), self.get(u));
         let by = match (u, self.kind) {
             // From 10:07 in steps of five to 10:10, not 10:12.
             (Unit::Minute, Kind::Time { step, .. }) => {
@@ -492,17 +527,18 @@ impl<S: 'static> Field<S> {
             }
             _ => by,
         };
-        let n = self.with(*u, lo + (v - lo + by).rem_euclid(hi - lo + 1));
+        let n = self.with(u, lo + (v - lo + by).rem_euclid(hi - lo + 1));
         self.change(cx, n);
     }
     /// Takes a digit or letter. Moves on when the part cannot get any longer.
     fn type_char(&mut self, st: &mut FieldState, cx: &mut EventCx<S>, c: char) {
-        let units = self.units();
-        let Some((u, _)) = units.get(st.active).copied() else { return };
-        let Some(digit) = c.to_digit(10) else { return self.type_letter(st, cx, u, c) };
-        if u == Unit::Half {
-            return;
+        let last = self.parts().len().saturating_sub(1);
+        let Some(digit) = digit(c) else { return self.type_letter(st, cx, c) };
+        let after_name = self.unit(st.active) == Some(Unit::Half) || st.typed.starts_with(char::is_alphabetic);
+        if after_name && st.active < last {
+            self.activate(st, cx, st.active + 1);
         }
+        let Some(u) = self.unit(st.active).filter(|u| *u != Unit::Half) else { return };
         if self.empty {
             self.change(cx, self.value);
         }
@@ -511,10 +547,10 @@ impl<S: 'static> Field<S> {
         }
         // The full month length counts while typing, as the month may follow the day.
         let (lo, hi) = if u == Unit::Day { (1, 31) } else { self.range(u) };
-        st.typed.push(c);
+        st.typed.push_str(&digit.to_string());
         let mut v = st.typed.parse::<i32>().unwrap_or(0);
         if v > hi {
-            st.typed = c.to_string();
+            st.typed = digit.to_string();
             v = digit as i32;
         }
         let full = if u == Unit::Year { st.typed.len() == 4 } else { st.typed.len() == 2 || v * 10 > hi };
@@ -524,42 +560,42 @@ impl<S: 'static> Field<S> {
         }
         if full {
             st.typed.clear();
-            st.active = (st.active + 1).min(units.len() - 1);
+            st.active = (st.active + 1).min(last);
+            st.went_on = true;
         }
         cx.request_frame();
     }
-    fn type_letter(&mut self, st: &mut FieldState, cx: &mut EventCx<S>, u: Unit, c: char) {
-        let starts = |name: &str, t: &str| name.to_lowercase().starts_with(t);
-        let c: String = c.to_lowercase().collect();
-        match u {
-            Unit::Half => {
-                let i = [&self.locale.am, &self.locale.pm].iter().position(|n| starts(n, &c));
-                if let Some(i) = i {
-                    self.change(cx, self.with(u, i as i32));
-                }
-            }
+    /// Chooses the first name that begins with the letters typed so far.
+    fn type_letter(&mut self, st: &mut FieldState, cx: &mut EventCx<S>, c: char) {
+        let Some(u) = self.unit(st.active) else { return };
+        let l = self.locale.clone();
+        let names: Vec<Vec<&str>> = match u {
+            // Many people have no key for their own words, such as 午前.
+            Unit::Half => vec![vec![&l.am, "am"], vec![&l.pm, "pm"]],
             Unit::Month if self.named_months() => {
-                let find = |t: &str| {
-                    let all = self.locale.short_months.iter().zip(&self.locale.months);
-                    all.enumerate().find(|(_, (s, l))| starts(s, t) || starts(l, t)).map(|(i, _)| i)
-                };
-                let longer = format!("{}{c}", st.typed);
-                let hit = match find(&longer) {
-                    Some(i) => Some((i, longer)),
-                    None => find(&c).map(|i| (i, c)),
-                };
-                if let Some((i, typed)) = hit {
-                    st.typed = typed;
-                    self.change(cx, self.with(u, i as i32 + 1));
-                }
+                (0..12).map(|i| vec![&*l.short_months[i], &*l.months[i], &*l.months_after_day[i]]).collect()
             }
-            _ => {}
+            _ => return,
+        };
+        let find = |t: &str| {
+            let starts = |name: &&str| name.to_lowercase().starts_with(t);
+            names.iter().position(|all| all.iter().any(starts))
+        };
+        let c: String = c.to_lowercase().collect();
+        let longer = format!("{}{c}", st.typed);
+        let hit = match find(&longer) {
+            Some(i) => Some((i, longer)),
+            None => find(&c).map(|i| (i, c)),
+        };
+        if let Some((i, typed)) = hit {
+            st.typed = typed;
+            self.change(cx, self.with(u, i as i32 + self.range(u).0));
         }
     }
     /// Completes a year typed with two digits, and forgets what was typed.
     fn finish(&mut self, st: &mut FieldState, cx: &mut EventCx<S>) {
         let typed = std::mem::take(&mut st.typed);
-        if let Some((Unit::Year, _)) = self.units().get(st.active)
+        if self.unit(st.active) == Some(Unit::Year)
             && let Ok(v) = typed.parse::<i32>()
             && v > 0
         {
@@ -587,23 +623,24 @@ impl<S: 'static> Field<S> {
             Kind::Time { .. } => self.value.time.to_string(),
         }
     }
-    fn set_iso(&mut self, st: &mut FieldState, cx: &mut EventCx<S>, t: &str) {
+    /// Takes a date or time as text, in the way of the language or as `iso` writes it.
+    fn set_text(&mut self, st: &mut FieldState, cx: &mut EventCx<S>, t: &str) {
         if t.is_empty() && self.optional {
             return self.clear(st, cx);
         }
         let DateTime { date, time } = self.value;
         let v = match self.kind {
-            Kind::Date { .. } => t.parse().map(|d: Date| d.at(time)),
-            Kind::Time { .. } => t.parse().map(|t: Time| date.at(t)),
+            Kind::Date { .. } => self.locale.parse_date(t).map(|d| d.at(time)),
+            Kind::Time { .. } => self.locale.parse_time(t).map(|t| date.at(t)),
         };
-        if let Ok(v) = v {
+        if let Some(v) = v {
             st.typed.clear();
             self.change(cx, v);
         }
     }
     /// Returns whether the key was used.
     fn key(&mut self, st: &mut FieldState, cx: &mut EventCx<S>, k: &KeyEvent) -> bool {
-        let last = self.units().len() - 1;
+        let last = self.parts().len() - 1;
         if k.mods.command() {
             match &k.key {
                 Key::Character(c) if c.eq_ignore_ascii_case("c") && !self.empty => {
@@ -612,7 +649,7 @@ impl<S: 'static> Field<S> {
                 }
                 Key::Character(c) if c.eq_ignore_ascii_case("v") => {
                     if let Some(t) = cx.cx().clipboard().filter(|t| !t.is_empty()) {
-                        self.set_iso(st, cx, &t);
+                        self.set_text(st, cx, &t);
                     }
                 }
                 _ => return false,
@@ -622,9 +659,13 @@ impl<S: 'static> Field<S> {
         if k.mods.ctrl || k.mods.meta || (k.mods.alt && !k.is(NamedKey::ArrowDown)) {
             return false;
         }
+        let went_on = std::mem::take(&mut st.went_on);
         match &k.key {
             Key::Named(n) => match n {
                 NamedKey::ArrowDown if k.mods.alt => self.open(st, cx),
+                // A separator, as in 5 Mar.
+                NamedKey::Space if went_on => {}
+                NamedKey::Space if !st.typed.is_empty() => self.activate(st, cx, (st.active + 1).min(last)),
                 NamedKey::Enter | NamedKey::Space | NamedKey::F4 if !k.repeat => self.open(st, cx),
                 NamedKey::ArrowUp => self.step(st, cx, 1),
                 NamedKey::ArrowDown => self.step(st, cx, -1),
@@ -646,7 +687,8 @@ impl<S: 'static> Field<S> {
             },
             Key::Character(c) => {
                 for c in c.chars() {
-                    if c.is_alphanumeric() {
+                    // Names may have signs inside that are not letters, as in Hindi.
+                    if c.is_alphanumeric() || !c.is_ascii() && !c.is_whitespace() {
                         self.type_char(st, cx, c);
                     } else if !st.typed.is_empty() {
                         // A separator ends a part early, as in 3/14.
@@ -671,7 +713,7 @@ impl<S: 'static> Field<S> {
     }
     /// Index of the part next to the active one on screen, or of the active one at the ends.
     fn beside(&self, st: &FieldState, after: bool) -> usize {
-        let n = self.units().len();
+        let n = self.parts().len();
         if st.spans.len() != n {
             return if after { (st.active + 1).min(n - 1) } else { st.active.saturating_sub(1) };
         }
@@ -722,15 +764,16 @@ impl<S: 'static> Widget<S> for Field<S> {
         let mut width = |t: &str| cx.text(t, &font, TextOptions::default()).size().w;
         // Room for the longest month name, so that nothing moves while stepping.
         let mut w = 0.0;
-        for (u, after) in self.units() {
-            w += width(after).max(if after.contains(' ') { width("a a") - width("aa") } else { 0.0 });
-            w += match u {
+        let (two, four) = (width(&self.locale.digits("00")), width(&self.locale.digits("0000")));
+        for p in self.parts() {
+            w += width(p.mark()) + if p.has_gap() { width("a a") - width("aa") } else { 0.0 };
+            w += match p.unit {
                 Unit::Month if self.named_months() => {
                     self.locale.short_months.iter().map(|m| width(m)).fold(0.0, f32::max)
                 }
                 Unit::Half => width(&self.locale.am).max(width(&self.locale.pm)),
-                Unit::Year => width("0000"),
-                _ => width("00"),
+                Unit::Year => four,
+                _ => two,
             };
         }
         let h = env.size.height();
@@ -769,26 +812,28 @@ impl<S: 'static> Widget<S> for Field<S> {
             let t = cx.text(&self.placeholder, &font, TextOptions::default());
             cx.scene.text(&t, pt(x, r.center().y - t.size().h / 2.0), k.secondary_label);
         }
-        let units: &[(Unit, &str)] = if self.empty { &[] } else { self.units() };
-        let shown: Vec<_> = (0..units.len())
+        let parts = if self.empty { Vec::new() } else { self.parts() };
+        let shown: Vec<_> = (0..parts.len())
             .map(|i| {
-                let (u, after) = units[i];
+                let p = &parts[i];
                 let active = focused && i == st.active && !env.disabled;
                 let typed = (active && !st.typed.is_empty()).then_some(st.typed.as_str());
-                let t = cx.text(&self.text(u, typed), &font, TextOptions::default());
-                let sep = cx.text(after.trim_end(), &font, TextOptions::default());
-                (t, sep, if after.ends_with(' ') { space } else { 0.0 }, active)
+                let t = cx.text(&self.text(p.unit, typed), &font, TextOptions::default());
+                let sep = cx.text(p.mark(), &font, TextOptions::default());
+                (t, sep, if p.has_gap() { space } else { 0.0 }, active)
             })
             .collect();
         // Where each part and what follows it go.
-        let mut at = vec![(0.0, 0.0); units.len()];
+        let mut at = vec![(0.0, 0.0); parts.len()];
         let rtl = env.direction.is_rtl();
         let mut first = 0;
         // Everything runs left to right if the names do, and otherwise at least numbers
-        // without a space between them, such as 10:09.
+        // without a space between them, such as 10:09. Arabic dates have a mark that turns
+        // even those round.
         let names = if self.named_months() { &self.locale.short_months[0] } else { &self.locale.am };
         let names_rtl = names.contains(is_right_to_left);
-        for group in units.chunk_by(|a, _| !names_rtl || !a.1.ends_with(' ')) {
+        let ends = |p: &Part| p.after.contains('\u{200f}') || names_rtl && p.after.contains(char::is_whitespace);
+        for group in parts.chunk_by(|a, _| !ends(a)) {
             let end = first + group.len();
             for n in first..end {
                 let i = if rtl { first + end - 1 - n } else { n };
@@ -877,7 +922,7 @@ impl<S: 'static> Widget<S> for Field<S> {
             Event::Activate => self.open(st, cx),
             Event::Increment => self.step(st, cx, 1),
             Event::Decrement => self.step(st, cx, -1),
-            Event::SetValue(v) => self.set_iso(st, cx, v),
+            Event::SetValue(v) => self.set_text(st, cx, v),
             _ => {}
         }
     }

@@ -9,8 +9,8 @@ use crate::widgets::toggle::{Drag, INSET, Knob, Slide, also, dim, is_drag, label
 use crate::words::tr;
 use crate::{
     AccessCx, Animated, Binding, BuildCx, Color, Constraints, Corners, Cx, El, Event, EventCx, Icon, KeyEvent,
-    LayoutCx, NamedKey, OnChange, PaintCx, Point, PointerButton, Rect, Size, Spring, TextOptions, TextStyle, View,
-    Widget, icons, impl_view, pt, rect, size,
+    LayoutCx, Locale, NamedKey, OnChange, PaintCx, Point, PointerButton, Rect, Size, Spring, TextOptions, TextStyle,
+    View, Widget, icons, impl_view, pt, rect, size,
 };
 
 /// An option of a [`segmented`] control, a [`picker`](crate::picker) or a
@@ -617,8 +617,9 @@ impl<S: 'static> Widget<S> for Rating<S> {
         let scale = self.scale();
         let v = scale.clamp(self.value.value as f64);
         let mut n = cx.node(Role::Slider, self.label.clone());
-        let score = ((v * 10.0).round() / 10.0).to_string();
-        let text = tr("{score} of {most} stars").replace("{score}", &score).replace("{most}", &self.stars.to_string());
+        let l = Locale::shared();
+        let score = l.plain((v * 10.0).round() / 10.0);
+        let text = tr("{score} of {most} stars").replace("{score}", &score).replace("{most}", &l.plain(self.stars));
         scale.describe(&mut n, v, text, self.is_editable());
         Some(n)
     }

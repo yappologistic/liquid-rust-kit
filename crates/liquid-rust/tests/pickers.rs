@@ -1015,7 +1015,7 @@ fn every_value_of_a_chart_can_be_read() {
     h.key(NamedKey::PageDown);
     assert_eq!(h.get("Long").value.as_deref(), Some("500 500"));
     h.key(NamedKey::End);
-    assert_eq!(h.get("Long").value.as_deref(), Some("4999 4999"));
+    assert_eq!(h.get("Long").value.as_deref(), Some("4999 4,999"));
 }
 
 #[test]
@@ -1135,7 +1135,7 @@ fn looks_series() {
             h = h.dark();
         }
         let appearance = if dark { Some(Appearance::Dark) } else { None };
-        h.settings(Settings { direction, appearance, ..Settings::default() });
+        h.settings(Settings { direction: Some(direction), appearance, ..Settings::default() });
         h.settle();
         if let Some(at) = at {
             h.move_to(h.get(at).rect.center() - pt(if ["Apps", "Food"].contains(&at) { 0.0 } else { 20.0 }, 0.0));

@@ -34,7 +34,7 @@ struct S {
 
 fn harness(w: f32, h: f32, s: S, view: impl Fn(&S, &ViewCx) -> El<S> + 'static) -> Harness<S> {
     let mut h = Harness::with_size(s, w, h, view);
-    h.settings(Settings { direction: RTL, ..Default::default() });
+    h.settings(Settings { direction: Some(RTL), ..Default::default() });
     h.settle();
     h
 }
@@ -541,7 +541,7 @@ fn the_mail_example_is_mirrored() {
     for (size, w, h) in [("wide", 1160.0, 760.0), ("narrow", 390.0, 780.0)] {
         let open = |direction| {
             let mut h = Harness::with_size(mail::Mail::default(), w, h, mail::view).scale(2.0);
-            h.settings(Settings { direction, ..Default::default() });
+            h.settings(Settings { direction: Some(direction), ..Default::default() });
             h.settle();
             h
         };

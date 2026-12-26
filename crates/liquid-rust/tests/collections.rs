@@ -1052,7 +1052,7 @@ fn a_column_on_the_move_looks_right() {
             Harness::with_size(s, 420.0, 260.0, |s: &S, _: &ViewCx| sample_table(s).order(bind!(s.order)).zebra().el());
         h.settings(Settings {
             appearance: Some(if dark { Appearance::Dark } else { Appearance::Light }),
-            direction: if rtl { LayoutDirection::RightToLeft } else { LayoutDirection::LeftToRight },
+            direction: rtl.then_some(LayoutDirection::RightToLeft),
             ..Default::default()
         });
         h.wheel(pt(100.0, 150.0), -50.0);
@@ -1442,7 +1442,7 @@ fn sections_look_right() {
         let mut h = Harness::with_size(s, 340.0, 480.0, view);
         h.settings(Settings {
             appearance: Some(if dark { Appearance::Dark } else { Appearance::Light }),
-            direction: if rtl { LayoutDirection::RightToLeft } else { LayoutDirection::LeftToRight },
+            direction: rtl.then_some(LayoutDirection::RightToLeft),
             ..Default::default()
         });
         h.wheel(pt(170.0, 300.0), by);

@@ -146,7 +146,7 @@ impl<S: 'static> Widget<S> for Clock {
 ```
 
 `cx.env().direction` tells which way it goes, for the rare case that something else depends
-on it. To test a widget, give the `Harness` `Settings { direction, ..Default::default() }`.
+on it. To test a widget, give the `Harness` `Settings { direction: Some(direction), ..Default::default() }`.
 `Found::rect`, clicks and screenshots are always in real window coordinates.
 
 ## Overlays

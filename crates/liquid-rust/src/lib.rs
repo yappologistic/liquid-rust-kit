@@ -33,6 +33,7 @@ mod event;
 mod harness;
 mod history;
 pub mod icons;
+mod locale;
 mod overlay;
 mod places;
 mod system;
@@ -64,6 +65,7 @@ pub use event::{
 };
 pub use harness::{Found, Harness};
 pub use history::History;
+pub use locale::Locale;
 pub use overlay::{AnchorAlign, Overlay, Placement, Transition, key_of};
 pub use places::data_folder;
 pub use system::SystemSettings;

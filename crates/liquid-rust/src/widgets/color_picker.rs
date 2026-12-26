@@ -9,9 +9,9 @@ use super::modifiers::EnvMod;
 use crate::words::tr;
 use crate::{
     AccessCx, Align, Animated, Binding, BuildCx, Color, Constraints, Corners, Cx, Decor, El, Env, Event, EventCx,
-    GlassKind, Gradient, GradientKind, Key, KeyEvent, LayoutCx, Local, NamedKey, OnChange, Overlay, PaintCx, Point,
-    PointerButton, PressState, Rect, Scene, Size, Spring, TextOptions, TextStyle, View, Widget, column, pt, rect, row,
-    size, view::wrap, with_state,
+    GlassKind, Gradient, GradientKind, Key, KeyEvent, LayoutCx, Local, Locale, NamedKey, OnChange, Overlay, PaintCx,
+    Point, PointerButton, PressState, Rect, Scene, Size, Spring, TextOptions, TextStyle, View, Widget, column, pt,
+    rect, row, size, view::wrap, with_state,
 };
 
 /// Names of the parts of a colour picker for screen readers.
@@ -425,7 +425,8 @@ impl<S: 'static> Widget<S> for Shades<S> {
     fn access(&self, _: &Animated<f32>, cx: &AccessCx) -> Option<accesskit::Node> {
         let p = self.0.get();
         let mut n = cx.node(accesskit::Role::Slider, self.0.names.shades.clone());
-        n.set_value(format!("{:.0}%, {:.0}%", p.s * 100.0, p.v * 100.0));
+        let l = Locale::shared();
+        n.set_value(format!("{}, {}", l.percent(p.s as f64), l.percent(p.v as f64)));
         n.add_action(accesskit::Action::Increment);
         n.add_action(accesskit::Action::Decrement);
         Some(n)
@@ -521,19 +522,19 @@ impl<S: 'static> Widget<S> for Track<S> {
             Event::Decrement => self.set(cx, self.value() - 0.05),
             Event::SetValue(v) => {
                 let most = if self.alpha { 100.0 } else { 360.0 };
-                if let Some(v) = v.trim_end_matches(['%', '°']).parse::<f32>().ok().filter(|v| v.is_finite()) {
-                    self.set(cx, v / most);
+                if let Some(v) = Locale::shared().parse_number(v.trim_matches(|c| "%٪° ".contains(c))) {
+                    self.set(cx, v as f32 / most);
                 }
             }
             _ => {}
         }
     }
     fn access(&self, _: &Animated<f32>, cx: &AccessCx) -> Option<accesskit::Node> {
-        let (label, most, unit) =
-            if self.alpha { (&self.h.names.opacity, 100.0, '%') } else { (&self.h.names.hue, 360.0, '°') };
+        let (label, most) = if self.alpha { (&self.h.names.opacity, 100.0) } else { (&self.h.names.hue, 360.0) };
         let v = (self.value() * most).round();
         let mut n = cx.node(accesskit::Role::Slider, label.clone());
-        n.set_value(format!("{v}{unit}"));
+        let l = Locale::shared();
+        n.set_value(if self.alpha { l.percent(self.value() as f64) } else { l.plain(v) + "°" });
         n.set_numeric_value(v as f64);
         n.set_min_numeric_value(0.0);
         n.set_max_numeric_value(most as f64);

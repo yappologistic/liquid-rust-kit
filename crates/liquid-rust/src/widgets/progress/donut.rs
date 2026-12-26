@@ -252,7 +252,7 @@ impl<S: 'static> Widget<S> for DonutChart {
     fn access(&self, st: &DonutState, cx: &AccessCx) -> Option<accesskit::Node> {
         let mut n = cx.node(accesskit::Role::GraphicsObject, self.label.clone());
         let parts = self.parts();
-        let say = |i: usize| format!("{}, {:.0}%", self.number(self.values[i]), parts[i].1 * 100.0);
+        let say = |i: usize| format!("{}, {}", self.number(self.values[i]), super::percent(parts[i].1));
         let all = |i: usize| format!("{} {}", self.names[i], say(i));
         n.set_value(match st.active.filter(|i| st.by_key && *i < self.names.len()) {
             Some(i) => all(i),

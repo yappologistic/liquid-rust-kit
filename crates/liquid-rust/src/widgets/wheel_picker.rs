@@ -6,10 +6,11 @@ use std::time::Duration;
 
 use super::badge::also;
 use super::scroll::{rubber, unrubber};
+use crate::words::tr;
 use crate::{
     AccessCx, Animated, Binding, BuildCx, Color, Constraints, Corners, Cx, DateLocale, El, Event, EventCx, Glass,
-    KeyEvent, LayoutCx, NamedKey, PaintCx, PointerButton, Rect, Size, Spring, TextOptions, TextStyle, Time, View,
-    WheelEvent, WheelPhase, Widget, pt, rect, size,
+    KeyEvent, LayoutCx, Locale, NamedKey, PaintCx, PointerButton, Rect, Size, Spring, TextOptions, TextStyle, Time,
+    View, WheelEvent, WheelPhase, Widget, pt, rect, size,
 };
 
 /// How much larger the row under the lens is.
@@ -722,7 +723,11 @@ impl<S: 'static> View<S> for TimeWheel<S> {
         let whole = Rc::new(Cell::new(t));
         let make = |h: u8, m: u8, s: u8| Time::hm(h, m).add_seconds(s.min(59) as i64);
         let hours = if twelve { 12 } else { 24 };
-        let hour_text = move |i: usize| if twelve { ((i + 11) % 12 + 1).to_string() } else { format!("{i:02}") };
+        let l = locale.clone();
+        let two = move |i: usize| l.digits(format!("{i:02}"));
+        let l = locale.clone();
+        let hour_text =
+            move |i: usize| l.digits(if twelve { ((i + 11) % 12 + 1).to_string() } else { format!("{i:02}") });
         let hour = part(&whole, &set, t.hour() as usize % hours, move |t, i| {
             let half = if twelve && t.is_pm() { 12 } else { 0 };
             make(i as u8 + half, t.minute(), t.second())
@@ -733,20 +738,29 @@ impl<S: 'static> View<S> for TimeWheel<S> {
             part(&whole, &set, (t.minute() / step) as usize, move |t, i| make(t.hour(), i as u8 * step, t.second()));
         let minutes = 60usize.div_ceil(step as usize);
         wheels.push(
-            wheel_picker_with(minutes, move |i| format!("{:02}", i * step as usize), minute)
-                .label(&locale.minute)
-                .looping(),
+            wheel_picker_with(
+                minutes,
+                {
+                    let two = two.clone();
+                    move |i| two(i * step as usize)
+                },
+                minute,
+            )
+            .label(&locale.minute)
+            .looping(),
         );
         if seconds {
             let second = part(&whole, &set, t.second() as usize, move |t, i| make(t.hour(), t.minute(), i as u8));
-            wheels.push(wheel_picker_with(60, |i| format!("{i:02}"), second).label(&locale.second).looping());
+            wheels.push(wheel_picker_with(60, two, second).label(&locale.second).looping());
         }
         let clock = wheels.len();
         if twelve {
             let half = part(&whole, &set, t.is_pm() as usize, move |t, i| {
                 make(t.hour() % 12 + 12 * i as u8, t.minute(), t.second())
             });
-            wheels.push(wheel_picker([&locale.am, &locale.pm], half).label(&locale.period));
+            let half = wheel_picker([&locale.am, &locale.pm], half).label(&locale.period);
+            // In East Asia it comes first.
+            wheels.insert(if locale.twelve_hours.starts_with('a') { 0 } else { clock }, half);
         }
         WheelGroup { clock, ..wheel_group(wheels) }.el()
     }
@@ -770,13 +784,7 @@ pub struct DurationWheel<S: 'static> {
 /// # }
 /// ```
 pub fn duration_wheel<S: 'static>(value: impl Into<Binding<S, Duration>>) -> DurationWheel<S> {
-    DurationWheel {
-        value: value.into(),
-        max_hours: 23,
-        step: 1,
-        seconds: false,
-        units: ["h", "min", "s"].map(String::from),
-    }
+    DurationWheel { value: value.into(), max_hours: 23, step: 1, seconds: false, units: ["h", "min", "s"].map(tr) }
 }
 impl<S: 'static> DurationWheel<S> {
     /// Runs when the user picks a duration.
@@ -821,9 +829,10 @@ impl<S: 'static> View<S> for DurationWheel<S> {
             let (h, _, s) = split(d);
             make(h, i as u64 * step, s)
         });
+        let number = |i: usize| Locale::shared().plain(i);
         let mut wheels = vec![
-            wheel_picker_with(max_hours + 1, |i| i.to_string(), hours).label(&h).unit(h),
-            wheel_picker_with(60u64.div_ceil(step) as usize, move |i| (i as u64 * step).to_string(), minutes)
+            wheel_picker_with(max_hours + 1, number, hours).label(&h).unit(h),
+            wheel_picker_with(60u64.div_ceil(step) as usize, move |i| number(i * step as usize), minutes)
                 .label(&m)
                 .unit(m)
                 .looping(),
@@ -833,7 +842,7 @@ impl<S: 'static> View<S> for DurationWheel<S> {
                 let (h, m, _) = split(d);
                 make(h, m, i as u64)
             });
-            wheels.push(wheel_picker_with(60, |i| i.to_string(), secs).label(&s).unit(s).looping());
+            wheels.push(wheel_picker_with(60, number, secs).label(&s).unit(s).looping());
         }
         wheel_group(wheels).el()
     }

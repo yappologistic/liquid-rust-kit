@@ -111,5 +111,7 @@ These come with the toolkit, so their notices have to be part of what you ship:
 
 - [Inter](https://rsms.me/inter) typeface, SIL Open Font License: `crates/liquid-render/assets/Inter-OFL.txt`
 - [Lucide](https://lucide.dev) icons, ISC and MIT licences: `crates/liquid-rust/LICENSE-LUCIDE`
+- Names of months and weekdays and the customs of regions, from the [Unicode CLDR](https://cldr.unicode.org),
+  Unicode License: `crates/liquid-rust/LICENSE-UNICODE`
 
 This project is not affiliated with Apple.

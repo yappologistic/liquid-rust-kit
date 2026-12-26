@@ -221,6 +221,8 @@ fn act<S: 'static>(r: &mut Rng, h: &mut Harness<S>, touches: &mut Vec<(u64, Poin
                 reduce_motion: r.below(3) == 0,
                 reduce_transparency: r.below(4) == 0,
                 increase_contrast: r.below(4) == 0,
+                region: r.pick(&["US", "DE", "EG", "JP"]).to_string(),
+                ..Default::default()
             };
             say(format!("{s:?}"));
             h.input(Input::System(s));
