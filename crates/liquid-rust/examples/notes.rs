@@ -157,7 +157,7 @@ fn note(app: &Notes, cx: &ViewCx) -> PageView<Notes> {
         .plain();
     let count = match app.query.is_empty() {
         true => format!("{} words", n.body.split_whitespace().count()),
-        false => format!("{} matches", matches(&n.body, &app.query).len()),
+        false => format!("Matches: {}", matches(&n.body, &app.query).len()),
     };
     let email = text_field(app.email.clone())
         .on_change(|app: &mut Notes, v, _| {
