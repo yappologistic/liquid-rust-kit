@@ -74,8 +74,8 @@ pub(crate) struct Ui<S: 'static> {
     /// The overlay and the element they belong to come first.
     shortcuts: Vec<(Option<Id>, Id, Shortcut, crate::Action<S>)>,
     rebuilt: bool,
-    /// The tab order before the last rebuild, and the first of what followed the focus in it
-    /// if the focused element is gone since then.
+    /// The tab order before the last rebuild, and what was next to the focus in it if the
+    /// focused element is gone since then.
     tab_order: Vec<Id>,
     tab_from: Option<Id>,
     scene: Scene,
@@ -454,8 +454,10 @@ impl<S: 'static> Ui<S> {
             self.core.frame = true;
             // The Tab key goes on from where it was, as after deleting something with a button
             // that is part of it.
-            let after = self.tab_order.iter().skip_while(|i| **i != f).skip(1);
-            self.tab_from = after.copied().find(|i| self.trees().any(|t| t.reaches(*i)));
+            let i = self.tab_order.iter().position(|i| *i == f).unwrap_or(0);
+            let (before, after) = self.tab_order.split_at(i);
+            let here = |i: &&Id| self.trees().any(|t| t.reaches(**i));
+            self.tab_from = after.iter().find(here).or_else(|| before.iter().rev().find(here)).copied();
         }
         self.flush(app);
         if self.pointer.is_some() {
@@ -1342,6 +1344,10 @@ fn access_nodes<S: 'static>(
         if one && !nodes[first..].iter().any(|(_, k)| does_something(k)) {
             nodes.truncate(first);
             kids.clear();
+        }
+        let framed = |k: &(accesskit::NodeId, accesskit::Node)| kids == [k.0] && k.1.role() == Role::AlertDialog;
+        if n.role() == Role::Dialog && nodes[first..].iter().any(framed) {
+            return parent.extend(kids);
         }
         if n.role() == Role::Dialog && n.label().is_none() {
             // The first text is the title, or all there is.

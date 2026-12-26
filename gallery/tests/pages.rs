@@ -187,3 +187,28 @@ fn the_direction_can_be_switched() {
     turn(&mut h);
     assert_eq!(h.get("Sidebar").rect, left);
 }
+
+#[test]
+fn everything_has_a_name_and_the_tab_key_gets_to_all_of_it() {
+    for page in Page::ALL {
+        let mut h = open(page, 1120.0, 760.0);
+        let nameless: Vec<_> = h.nodes().into_iter().filter(|n| does_something(n) && n.label.is_empty()).collect();
+        assert!(nameless.is_empty(), "{page:?}: {nameless:?}");
+
+        let mut seen = Vec::new();
+        for _ in 0..80 {
+            h.key(NamedKey::Tab);
+            h.settle();
+            let f = h.focused().unwrap_or_else(|| panic!("{page:?}: lost after {seen:?}"));
+            seen.push(f.label);
+        }
+        for n in h.nodes().iter().filter(|n| n.node.supports_action(accesskit::Action::Focus)) {
+            // Of the choices in a group, only the chosen one is a stop.
+            assert!(seen.contains(&n.label), "{page:?}: {:?} {:?} is out of reach", n.role, n.label);
+        }
+    }
+}
+fn does_something(n: &Found) -> bool {
+    use accesskit::Action::*;
+    n.role != Role::ScrollView && [Click, Focus, Increment, SetValue].iter().any(|a| n.node.supports_action(*a))
+}

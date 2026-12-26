@@ -58,7 +58,9 @@ const PLANETS: [(&str, f32, u32); 8] = [
 
 pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
     let kinds = [(Kind::Form, "Form"), (Kind::Million, "Long list"), (Kind::Table, "Table"), (Kind::Tree, "Tree")];
-    let switch = segmented(kinds, bind!(app.lists.kind)).label("Kind of list").align(Align::Center);
+    // The pages are built differently, so the focus has to be told to stay.
+    let kind = bind!(app.lists.kind).and_then(|_, cx| cx.focus("kinds"));
+    let switch = segmented(kinds, kind).label("Kind of list").align(Align::Center).key("kinds");
     if app.lists.kind == Kind::Form {
         return page(app, cx, column((switch, settings(app, cx))).gap(20.0).items(Align::Stretch));
     }

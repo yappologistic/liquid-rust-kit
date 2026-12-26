@@ -205,4 +205,26 @@ fn tab_goes_on_from_where_the_focus_was_lost() {
     press(&mut h);
     h.key_with(NamedKey::Tab, Modifiers::SHIFT);
     assert_eq!(h.focused().unwrap().label, "a");
+    h.key(NamedKey::Tab);
+    press(&mut h);
+    h.key(NamedKey::Tab);
+    assert_eq!(h.focused().unwrap().label, "a", "nothing comes after it");
+}
+
+#[test]
+fn the_app_decides_where_a_choice_sends_the_focus() {
+    let mut h = window(|s, _| {
+        let open = Binding::new(s.open, |s: &mut S, v, cx| {
+            s.open = v;
+            cx.focus("name");
+        });
+        column((
+            segmented([(false, "Guest"), (true, "Member")], open),
+            text_field(bind!(s.text)).label("Name").key("name"),
+        ))
+        .el()
+    });
+    h.key(NamedKey::Tab);
+    h.key(NamedKey::ArrowRight);
+    assert_eq!(h.focused().unwrap().label, "Name");
 }

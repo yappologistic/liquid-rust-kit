@@ -119,3 +119,15 @@ fn swatches_say_which_colour_the_keys_are_at() {
     h.settle();
     assert_ne!(at(&h), first);
 }
+
+#[test]
+fn a_question_is_one_dialog() {
+    let mut h = Harness::new(false, |s, _| {
+        let sheet = || dialog("Export").message("Choose a format.").action("PNG", |_, _| {});
+        button("Export").on_press(|s: &mut bool, _| *s = true).action_sheet(*s, |s: &mut bool, _| *s = false, sheet)
+    });
+    h.click_label("Export");
+    h.settle();
+    let dialogs = |n: &Found| matches!(n.role, accesskit::Role::Dialog | accesskit::Role::AlertDialog);
+    assert_eq!(h.nodes().iter().filter(|n| dialogs(n)).count(), 1);
+}
