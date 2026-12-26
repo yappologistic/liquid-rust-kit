@@ -105,7 +105,7 @@ pointer passes through it with everything inside, and `cursor` which cursor to s
   | `INTERACTIVE` | What follows a finger | hardly any |
   | `QUICK` | Hover and press feedback | none |
   | `FADE` | What comes, goes or changes its colour in place | none |
-  | `SNAPPY` | Parts of controls, menus and dialogs | slight |
+  | `SNAPPY` | Parts of controls, and menus | slight |
   | `SMOOTH` | Content and selections that move or change their size | none |
   | `PAGE` | Pages, sheets, sidebars and toolbars | none |
   | `BOUNCY` | Small glass that has been let go | visible |

@@ -596,6 +596,57 @@ fn a_menu_flows_out_of_its_button_and_back() {
 }
 
 #[test]
+fn an_alert_comes_from_what_was_clicked() {
+    let ask = || dialog("Delete?").destructive_action("Delete", |s: &mut S, _| s.on = true).cancel("Keep");
+    let make = move || {
+        harness(700.0, 500.0, move |s, _| {
+            let b = button("Ask").on_press(|s: &mut S, _| s.open = true).position_in(Align::Start, Align::End);
+            // The alert belongs to the page, as it often does, and Delete also takes the button away.
+            layers(((!s.on).then_some(b),)).alert(s.open, |s: &mut S, _| s.open = false, ask)
+        })
+    };
+    let glass = |h: &H| h.drawn().into_iter().rfind(|d| d.kind == "glass" && d.rect.w > 1.0).map(|d| d.rect);
+    let middle = pt(350.0, 250.0);
+    let mut h = make();
+    let button = h.get("Ask").rect;
+    let near = |r: Rect| edges(r).iter().zip(edges(button)).all(|(a, b)| (a - b).abs() < 8.0);
+    click(&mut h, "Ask");
+    h.step(1.0 / 240.0);
+    let mut last = glass(&h).unwrap();
+    assert!(near(last), "{last:?}");
+    while h.is_animating() {
+        h.step(1.0 / 240.0);
+        let r = glass(&h).unwrap();
+        assert!(r.center().distance(middle) <= last.center().distance(middle) + 0.1, "{r:?} after {last:?}");
+        last = r;
+    }
+    assert!(last.center().distance(middle) < 1.0);
+    // And back.
+    let leave = |h: &mut H| {
+        let mut end = Rect::ZERO;
+        while h.is_animating() {
+            end = glass(h).unwrap_or(end);
+            h.step(1.0 / 240.0);
+        }
+        end
+    };
+    h.key(NamedKey::Escape);
+    let end = leave(&mut h);
+    assert!(near(end), "{end:?}");
+    // The button is gone, so there is nothing to go back to.
+    click(&mut h, "Ask");
+    h.settle();
+    click(&mut h, "Delete");
+    assert!(leave(&mut h).center().distance(middle) < 1.0);
+    // Nobody has clicked anything.
+    let mut h = make();
+    h.run(1.0);
+    h.update(|s| s.open = true);
+    h.step(1.0 / 60.0);
+    assert!(glass(&h).unwrap().center().distance(middle) < 1.0);
+}
+
+#[test]
 fn toolbars_stay_while_pages_move() {
     let icon = |h: &H, i: Icon| {
         let mut l = harness(50.0, 50.0, move |_, _| icon(i).el());
@@ -623,6 +674,22 @@ fn toolbars_stay_while_pages_move() {
     press(&mut h, back);
     h.release();
     assert!(h.state.path.is_empty());
+}
+
+#[test]
+fn there_is_a_title_all_the_time_while_pages_move() {
+    let mut h = bars();
+    for path in [vec![1], vec![1, 2], vec![]] {
+        h.update(|s| s.path = path);
+        while h.is_animating() {
+            h.step(1.0 / 120.0);
+            let titles = |d: &Drawn| d.kind == "text" && d.rect.y < 50.0 && (140.0..260.0).contains(&d.rect.center().x);
+            let seen: Vec<_> = h.drawn().into_iter().filter(titles).collect();
+            assert!(seen.iter().map(|d| d.alpha).sum::<f32>() > 0.75, "{seen:?}");
+            // The new one never covers the old one.
+            assert!(seen.len() < 2 || !seen[0].rect.intersects(&seen[1].rect), "{seen:?}");
+        }
+    }
 }
 
 /// The largest picture of a label or icon that can be seen.
@@ -661,6 +728,31 @@ fn a_selection_that_moves_is_a_lens() {
     assert_eq!(glass(&h), resting);
 }
 
+#[test]
+fn a_lens_shows_tabs_in_one_colour_up_to_its_rim() {
+    let view = |s: &S, _: &ViewCx| {
+        let tabs = [tab(0, icons::HOUSE, "Home"), tab(1, icons::HEART, "Saved"), tab(2, icons::USER, "Me")];
+        tab_bar(tabs, bind!(s.choice)).center().background(Color::hex(0x7A2020), 0.0)
+    };
+    let mut h = Harness::with_size(S::default(), 400.0, 120.0, view).scale(2.0).dark();
+    h.settle();
+    let (home, saved) = (mid(&h, "Home"), mid(&h, "Saved"));
+    press(&mut h, home);
+    // Its rim goes through the house and the heart.
+    h.move_to(home.lerp(saved, 0.5));
+    h.settle();
+    let lens = h.drawn().into_iter().rfind(|d| d.kind == "glass").unwrap().rect.expand(-3.0);
+    let p = h.render();
+    let round = lens.h / 2.0;
+    let inside =
+        |at: Point| (at - pt(at.x.clamp(lens.x + round, lens.right() - round), lens.center().y)).length() < round;
+    for (x, y) in (0..p.height).flat_map(|y| (0..p.width).map(move |x| (x, y))) {
+        let [r, g, b, _] = p.get(x, y);
+        let at = pt(x as f32, y as f32) / 2.0;
+        assert!(!inside(at) || r.min(g).min(b) < 190, "white at {at:?}: {r} {g} {b}");
+    }
+}
+
 /// The widest glass and the brightest light of the frames that follow.
 fn swell(h: &mut H, frames: usize) -> f32 {
     let glass = |h: &H| h.drawn().iter().filter(|d| d.kind == "glass").map(|d| d.rect.w).fold(0.0, f32::max);
@@ -676,22 +768,6 @@ fn glass_answers_to_every_press_and_to_a_pull() {
     // On the very next frame.
     let mut h = make();
     let p = mid(&h, "Go");
-#[test]
-fn there_is_a_title_all_the_time_while_pages_move() {
-    let mut h = bars();
-    for path in [vec![1], vec![1, 2], vec![]] {
-        h.update(|s| s.path = path);
-        while h.is_animating() {
-            h.step(1.0 / 120.0);
-            let titles = |d: &Drawn| d.kind == "text" && d.rect.y < 50.0 && (140.0..260.0).contains(&d.rect.center().x);
-            let seen: Vec<_> = h.drawn().into_iter().filter(titles).collect();
-            assert!(seen.iter().map(|d| d.alpha).sum::<f32>() > 0.75, "{seen:?}");
-            // The new one never covers the old one.
-            assert!(seen.len() < 2 || !seen[0].rect.intersects(&seen[1].rect), "{seen:?}");
-        }
-    }
-}
-
     press(&mut h, p);
     assert!(swell(&mut h, 1) > 100.1);
     h.settle();
@@ -744,31 +820,6 @@ fn light_and_dark_pass_into_each_other() {
     while h.is_animating() {
         h.step(1.0 / 60.0);
         seen.push(h.render().get(5, 5)[0]);
-#[test]
-fn a_lens_shows_tabs_in_one_colour_up_to_its_rim() {
-    let view = |s: &S, _: &ViewCx| {
-        let tabs = [tab(0, icons::HOUSE, "Home"), tab(1, icons::HEART, "Saved"), tab(2, icons::USER, "Me")];
-        tab_bar(tabs, bind!(s.choice)).center().background(Color::hex(0x7A2020), 0.0)
-    };
-    let mut h = Harness::with_size(S::default(), 400.0, 120.0, view).scale(2.0).dark();
-    h.settle();
-    let (home, saved) = (mid(&h, "Home"), mid(&h, "Saved"));
-    press(&mut h, home);
-    // Its rim goes through the house and the heart.
-    h.move_to(home.lerp(saved, 0.5));
-    h.settle();
-    let lens = h.drawn().into_iter().rfind(|d| d.kind == "glass").unwrap().rect.expand(-3.0);
-    let p = h.render();
-    let round = lens.h / 2.0;
-    let inside =
-        |at: Point| (at - pt(at.x.clamp(lens.x + round, lens.right() - round), lens.center().y)).length() < round;
-    for (x, y) in (0..p.height).flat_map(|y| (0..p.width).map(move |x| (x, y))) {
-        let [r, g, b, _] = p.get(x, y);
-        let at = pt(x as f32, y as f32) / 2.0;
-        assert!(!inside(at) || r.min(g).min(b) < 190, "white at {at:?}: {r} {g} {b}");
-    }
-}
-
     }
     assert!(light > 200 && seen.last().is_some_and(|c| *c < 50));
     // The soft edge of the dark passes by. In a window this small that does not take long.
