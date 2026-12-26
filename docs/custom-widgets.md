@@ -105,6 +105,9 @@ pointer passes through it with everything inside, and `cursor` which cursor to s
 - **Glass on glass looks muddy.** Check `cx.env().on_glass` and use a plain fill there.
 - Glass elements that can be drawn from the same captured backdrop are nearly free;
   each layer of glass *above other glass* costs another capture.
+- **Only what looks different is drawn again**, so something small may move all the time.
+  Glass keeps its backdrop while nothing beneath it changes. Animating a background behind
+  glass is the most expensive thing to do.
 - Use `Shortcut`/`KeyEvent` helpers: `cmd` means Command on macOS and Ctrl elsewhere.
 
 ## Right to left

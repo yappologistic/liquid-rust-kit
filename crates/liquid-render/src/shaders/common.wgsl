@@ -2,7 +2,7 @@ struct Globals {
     size: vec2f,
     atlas: vec2f,
     scale: f32,
-    pad0: f32,
+    base: f32, // first level of the pyramid
     pyramid: vec2f,
 }
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -43,8 +43,8 @@ fn sd_rrect(p: vec2f, half: vec2f, radii: vec4f) -> vec3f {
         let u = q / mx;
         let l = mx * pow(pow(u.x, n) + pow(u.y, n), 1.0 / n);
         let gr = pow(q / l, vec2f(n - 1.0));
-        let gl = max(length(gr), 0.001);
-        return vec3f((l - big) / gl, s * gr / gl);
+        let len = max(length(gr), 0.001);
+        return vec3f((l - big) / len, s * gr / len);
     }
     return select(vec3f(q.y - big, 0.0, s.y), vec3f(q.x - big, s.x, 0.0), q.x > q.y);
 }

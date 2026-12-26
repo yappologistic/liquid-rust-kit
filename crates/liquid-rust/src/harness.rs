@@ -17,7 +17,10 @@ use std::sync::mpsc::Receiver;
 use crate::core::{Clipboard, Command, Cx, Input, Proxy, TouchPhase};
 use crate::event::{ImeEvent, Key, KeyEvent, Modifiers, NamedKey, PointerButton, Shortcut, WheelPhase};
 use crate::ui::{Ui, ViewCx};
-use crate::{Appearance, El, FrameStats, Gpu, Pixels, Point, Rect, Renderer, Settings, Size, TextSystem, pt, rect};
+use crate::{
+    Appearance, Color, El, FrameStats, Gpu, GpuError, Pixels, Point, Rect, Renderer, Scene, Settings, Size, TextSystem,
+    pt, rect,
+};
 
 type Jobs<S> = Receiver<Box<dyn FnOnce(&mut S, &mut Cx) + Send>>;
 
@@ -366,12 +369,32 @@ impl<S: 'static> Harness<S> {
 
     /// Renders the current frame. Needs a graphics adapter; software ones will do.
     pub fn render(&mut self) -> Pixels {
-        let (w, h) = ((self.size.w * self.scale).round() as u32, (self.size.h * self.scale).round() as u32);
+        self.with_renderer(|r, scene, (w, h), k, clear| r.render_to_image(scene, w, h, k, clear))
+    }
+    /// Draws the whole frame and returns what that cost.
+    pub fn draw(&mut self) -> FrameStats {
+        self.with_renderer(|r, _, _, _, _| {
+            r.forget_frame();
+            Ok(())
+        });
+        self.draw_changes()
+    }
+    /// Draws the way a window does, which is only what has changed since the last time, and
+    /// returns what that cost.
+    pub fn draw_changes(&mut self) -> FrameStats {
+        self.with_renderer(|r, scene, (w, h), k, clear| r.render_offscreen(scene, w, h, k, clear))
+    }
+    fn with_renderer<T>(
+        &self,
+        f: impl FnOnce(&mut Renderer, &Scene, (u32, u32), f32, Color) -> Result<T, GpuError>,
+    ) -> T {
+        let px = |v: f32| (v * self.scale).round() as u32;
         RENDERER.with(|r| {
             let mut r = r.borrow_mut();
             let r = r
                 .get_or_insert_with(|| ManuallyDrop::new(Renderer::new(&Gpu::headless().expect("a graphics adapter"))));
-            r.render_to_image(self.ui.scene(), w, h, self.scale, self.ui.background()).expect("rendering works")
+            let size = (px(self.size.w), px(self.size.h));
+            f(r, self.ui.scene(), size, self.scale, self.ui.background()).expect("rendering works")
         })
     }
     /// What the last rendered frame cost.
