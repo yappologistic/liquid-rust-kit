@@ -37,12 +37,19 @@ pub struct ListRow<S: 'static> {
     action: Option<Action<S>>,
 }
 
-/// ```ignore
+/// A row that takes the available width. Everything but the title is optional.
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { page: Page }
+/// # enum Page { Wifi }
+/// # fn view(app: &App, cx: &ViewCx) -> impl View<App> {
 /// list_row("Wi-Fi")
-///     .icon_tile(icons::WIFI, theme.colors.blue)
+///     .icon_tile(icons::WIFI, cx.theme.colors.blue)
 ///     .detail("Home")
 ///     .chevron()
 ///     .on_press(|app: &mut App, _| app.page = Page::Wifi)
+/// # }
 /// ```
 pub fn list_row<S: 'static>(title: impl Into<String>) -> ListRow<S> {
     ListRow {
@@ -60,6 +67,14 @@ pub fn list_row<S: 'static>(title: impl Into<String>) -> ListRow<S> {
     }
 }
 /// A label with a control at the end of the row, for use in a [`section`].
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { volume: f32 }
+/// # fn view(app: &App) -> impl View<App> {
+/// form_row("Volume", slider(0.0..=1.0, bind!(app.volume)).label("Volume").width(180.0))
+/// # }
+/// ```
 pub fn form_row<S: 'static>(label: impl Into<String>, control: impl View<S>) -> ListRow<S> {
     list_row(label).trailing(control)
 }
@@ -368,11 +383,15 @@ fn paint_tile(scene: &mut Scene, i: Icon, c: Color, r: Rect) {
 /// A titled card with rows. The header and footer can be strings or other views; use
 /// `()` for none.
 ///
-/// ```ignore
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { dark: bool, page: u32 }
+/// # fn view(app: &App) -> impl View<App> {
 /// section("Display", (
 ///     form_row("Dark mode", toggle("Dark mode", bind!(app.dark)).hide_label()),
 ///     list_row("Text size").detail("Medium").chevron().on_press(|app: &mut App, _| app.page = 2),
 /// ), "Changes apply to all windows.")
+/// # }
 /// ```
 ///
 /// Rows are separated by lines that start at their text. Views other than
@@ -384,6 +403,17 @@ pub fn section<S: 'static>(header: impl View<S>, rows: impl Children<S>, footer:
 }
 
 /// Stacks sections in a scrolling page with comfortable margins, as in settings.
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { mute: bool }
+/// # fn view(app: &App) -> impl View<App> {
+/// form((
+///     section("Sound", [toggle("Mute", bind!(app.mute))], ()),
+///     section("Account", [list_row("Sign out").destructive()], "You stay signed in elsewhere."),
+/// ))
+/// # }
+/// ```
 pub fn form<S: 'static>(sections: impl Children<S>) -> Scroll<S> {
     let page = column(sections).gap(24.0).items(Align::Stretch).fill_width().max_width(680.0);
     scroll(page.padding(20.0).position_in(Align::Center, Align::Start))

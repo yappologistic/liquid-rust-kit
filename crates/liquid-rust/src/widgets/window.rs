@@ -14,8 +14,13 @@ use crate::{
 /// It is a [`toolbar`] that acts as [`window_bar`](Toolbar::window_bar), so it can hold
 /// controls too.
 ///
-/// ```ignore
+/// ```
+/// # use liquid_rust::*;
+/// # struct App;
+/// # fn view(app: &App) -> impl View<App> {
+/// # let content = text("Hello");
 /// column((title_bar("Notes"), content.flex(1.0))).items(Align::Stretch)
+/// # }
 /// ```
 pub fn title_bar<S: 'static>(title: impl Into<String>) -> Toolbar<S> {
     toolbar(title).window_bar().compact()
@@ -23,6 +28,14 @@ pub fn title_bar<S: 'static>(title: impl Into<String>) -> Toolbar<S> {
 
 /// Lets the user move the window by dragging the empty parts of `child`, and maximise it
 /// with a double click.
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App;
+/// # fn view(app: &App) -> impl View<App> {
+/// window_drag_area(row((text("Player"), spacer(), window_controls())).padding(8.0))
+/// # }
+/// ```
 pub fn window_drag_area<S: 'static>(child: impl View<S>) -> El<S> {
     wrap(child, DragArea)
 }
@@ -88,6 +101,14 @@ pub struct WindowControls {
 /// [`Toolbar::window_bar`] include them already.
 ///
 /// On macOS, where the system draws the buttons, this is an empty view of their size.
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App;
+/// # fn view(app: &App) -> impl View<App> {
+/// row((text("Player"), spacer(), window_controls()))
+/// # }
+/// ```
 pub fn window_controls() -> WindowControls {
     WindowControls { style: WindowControlsStyle::platform() }
 }
@@ -226,8 +247,13 @@ pub struct WindowFrame<S: 'static> {
 /// [transparent](crate::Backdrop::Transparent). On macOS the system does all of this and
 /// the content is returned unchanged.
 ///
-/// ```ignore
+/// ```
+/// # use liquid_rust::*;
+/// # struct State;
+/// # fn content(_: &State, _: &ViewCx) -> El<State> { spacer() }
+/// # fn app(state: State) -> App<State> {
 /// App::new(state, |app, cx| window_frame(content(app, cx)).el()).integrated_title_bar()
+/// # }
 /// ```
 pub fn window_frame<S: 'static>(content: impl View<S>) -> WindowFrame<S> {
     WindowFrame { content: content.el(), radius: 14.0, resizable: true }

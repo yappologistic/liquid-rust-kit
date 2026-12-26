@@ -88,10 +88,16 @@ pub struct Sheet<S: 'static> {
 }
 /// Wraps the content of a sheet to configure it.
 ///
-/// ```ignore
-/// view.sheet(app.editing, |app, _| app.editing = false, || {
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { editing: bool }
+/// # fn editor(_: &App) -> El<App> { spacer() }
+/// # fn view(app: &App) -> impl View<App> {
+/// # let page = text("Profile");
+/// page.sheet(app.editing, |app: &mut App, _| app.editing = false, || {
 ///     sheet(editor(app)).title("Edit profile").detents([0.5, 1.0])
 /// })
+/// # }
 /// ```
 pub fn sheet<S: 'static>(content: impl View<S>) -> Sheet<S> {
     Sheet {
@@ -368,6 +374,17 @@ pub struct Popover<S: 'static> {
     inset: Insets,
 }
 /// Wraps the content of a popover to configure it.
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { explaining: bool }
+/// # fn view(app: &App) -> impl View<App> {
+/// # let info_button = icon_button(icons::INFO, "Info");
+/// info_button.popover(app.explaining, |app: &mut App, _| app.explaining = false, || {
+///     popover("Only you can see this.").side(Edge::Right)
+/// })
+/// # }
+/// ```
 pub fn popover<S: 'static>(content: impl View<S>) -> Popover<S> {
     Popover { content: content.el(), side: Edge::Bottom, inset: Insets::all(16.0) }
 }
@@ -473,14 +490,19 @@ pub struct Dialog<S: 'static> {
     content: Option<El<S>>,
     buttons: Vec<(String, DialogRole, Option<Action<S>>)>,
 }
-/// Every button closes the dialog after running its action. Without any buttons there
-/// is a single "OK".
+/// A question or message. Every button closes the dialog after running its action.
+/// Without any buttons there is a single "OK".
 ///
-/// ```ignore
+/// ```
+/// # use liquid_rust::*;
+/// # struct App;
+/// # impl App { fn delete(&mut self) {} }
+/// # fn view(app: &App) -> Dialog<App> {
 /// dialog("Delete this photo?")
 ///     .message("This cannot be undone.")
-///     .destructive_action("Delete", |app, _| app.delete())
+///     .destructive_action("Delete", |app: &mut App, _| app.delete())
 ///     .cancel("Cancel")
+/// # }
 /// ```
 pub fn dialog<S: 'static>(title: impl Into<String>) -> Dialog<S> {
     Dialog { title: title.into(), message: String::new(), icon: None, content: None, buttons: Vec::new() }

@@ -39,6 +39,15 @@ pub struct TableColumn<S: 'static> {
 /// `cell` builds the content for a row from the app's state, like the rows of a
 /// [`lazy_list`](crate::lazy_list). Use [`single_line`](crate::Text::single_line) for
 /// texts that should be shortened instead of wrapped.
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { songs: Vec<Song> }
+/// # struct Song { year: u32 }
+/// # fn view(app: &App) -> TableColumn<App> {
+/// table_column("Year", |app: &App, i| text(app.songs[i].year.to_string())).width(70.0).align(Align::End)
+/// # }
+/// ```
 pub fn table_column<S: 'static, V: View<S>>(
     title: impl Into<String>,
     cell: impl Fn(&S, usize) -> V + 'static,
@@ -99,7 +108,13 @@ pub struct Table<S: 'static> {
 
 /// Creates a table with `count` rows, of which only the visible ones are created.
 ///
-/// ```ignore
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { files: Vec<File>, sort: Option<TableSort>, selected: Selection }
+/// # struct File { name: String }
+/// # impl File { fn size_text(&self) -> String { String::new() } }
+/// # impl App { fn sort_files(&mut self) {} }
+/// # fn view(app: &App) -> impl View<App> {
 /// table(
 ///     [
 ///         table_column("Name", |app: &App, i| text(&app.files[i].name).single_line()).flex(2.0).sortable(),
@@ -109,6 +124,7 @@ pub struct Table<S: 'static> {
 /// )
 /// .sort(bind!(app.sort).and_then(|app, _| app.sort_files()))
 /// .selection(bind!(app.selected))
+/// # }
 /// ```
 pub fn table<S: 'static>(columns: impl IntoIterator<Item = TableColumn<S>>, count: usize) -> Table<S> {
     Table {

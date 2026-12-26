@@ -21,6 +21,14 @@ pub struct Scroll<S: 'static> {
 }
 
 /// Scrolls vertically.
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { lines: Vec<String> }
+/// # fn view(app: &App) -> impl View<App> {
+/// scroll(column(app.lines.iter().map(text)).padding(20.0))
+/// # }
+/// ```
 pub fn scroll<S: 'static>(child: impl View<S>) -> Scroll<S> {
     Scroll {
         child: child.el(),

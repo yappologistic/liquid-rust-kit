@@ -44,10 +44,18 @@ struct Select<S: 'static, T> {
 /// `children` returns those below an item, and `row` shows one. Both receive the app's
 /// state and run only for what is open and visible, so the tree can be huge.
 ///
-/// ```ignore
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { roots: Vec<u32>, open_folders: std::collections::HashSet<u32>, folder: Option<u32> }
+/// # impl App {
+/// #     fn children(&self, _: u32) -> Vec<u32> { Vec::new() }
+/// #     fn name(&self, _: u32) -> String { String::new() }
+/// # }
+/// # fn view(app: &App) -> impl View<App> {
 /// outline(app.roots.clone(), |app: &App, id| app.children(*id), |app: &App, id| app.name(*id))
 ///     .expanded(bind!(app.open_folders))
 ///     .selection(bind!(app.folder))
+/// # }
 /// ```
 ///
 /// The left and right arrow keys close and open branches and move between levels.
@@ -360,8 +368,12 @@ impl<S: 'static> Widget<S> for Chevron<S> {
 
 /// A title that shows or hides the content below it.
 ///
-/// ```ignore
-/// disclosure("Advanced", bind!(app.show_advanced), column((..)))
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { show_advanced: bool, log: bool }
+/// # fn view(app: &App) -> impl View<App> {
+/// disclosure("Advanced", bind!(app.show_advanced), toggle("Log everything", bind!(app.log)))
+/// # }
 /// ```
 ///
 /// Closed content does not exist, so state of its own starts afresh when it is opened.

@@ -63,8 +63,15 @@ pub struct Toast<S: 'static> {
     /// `None` until dismissed.
     seconds: Option<f64>,
 }
-/// ```ignore
+/// A message to show with [`Toasts::push`].
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { toasts: Toasts<App> }
+/// # impl App { fn undo(&mut self) {} }
+/// # fn delete(app: &mut App, _: &mut Cx) {
 /// app.toasts.push(toast("Photo deleted").icon(icons::TRASH).action("Undo", |app: &mut App, _| app.undo()));
+/// # }
 /// ```
 pub fn toast<S: 'static>(title: impl Into<String>) -> Toast<S> {
     Toast {
@@ -173,8 +180,13 @@ pub struct ToastHost<S: 'static> {
 /// Place this once, as the last of the [`layers`](crate::layers) of the window. The
 /// second argument tells it how to reach the toasts to remove them.
 ///
-/// ```ignore
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { toasts: Toasts<App> }
+/// # fn page(_: &App) -> El<App> { spacer() }
+/// # fn view(app: &App) -> impl View<App> {
 /// layers((page(app), toasts(&app.toasts, |app| &mut app.toasts)))
+/// # }
 /// ```
 pub fn toasts<S: 'static>(list: &Toasts<S>, access: impl Fn(&mut S) -> &mut Toasts<S> + 'static) -> ToastHost<S> {
     ToastHost { items: list.list.iter().take(VISIBLE).cloned().collect(), access: Rc::new(access), edge: Edge::Bottom }

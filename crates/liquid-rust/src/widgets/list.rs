@@ -99,11 +99,17 @@ pub(crate) struct RowSpec<S: 'static> {
 /// Creates a list of `count` rows. `row` builds the row at an index from the app's state
 /// when it is about to become visible.
 ///
-/// ```ignore
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { files: Vec<File>, selected: Selection }
+/// # struct File { id: u64, name: String }
+/// # impl App { fn open(&mut self, _: usize) {} }
+/// # fn view(app: &App) -> impl View<App> {
 /// lazy_list(app.files.len(), |app: &App, i| list_row(&app.files[i].name))
 ///     .row_key(|app: &App, i| app.files[i].id)
 ///     .selection(bind!(app.selected))
 ///     .on_activate(|app, i, _| app.open(i))
+/// # }
 /// ```
 ///
 /// # What rows can use
@@ -295,6 +301,18 @@ pub struct SwipeAction<S: 'static> {
     color: Option<Color>,
     action: Option<Action<S>>,
 }
+/// An action for [`LazyList::swipe_actions`]. The label is below the icon in rows that are
+/// high enough.
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { mail: Vec<String> }
+/// # fn view(app: &App) -> impl View<App> {
+/// lazy_list(app.mail.len(), |app: &App, i| list_row(&app.mail[i])).swipe_actions(|_, i| {
+///     vec![swipe_action(icons::TRASH, "Delete").on_press(move |app: &mut App, _| { app.mail.remove(i); })]
+/// })
+/// # }
+/// ```
 pub fn swipe_action<S: 'static>(icon: Icon, label: impl Into<String>) -> SwipeAction<S> {
     SwipeAction { label: label.into(), icon, color: None, action: None }
 }

@@ -40,6 +40,14 @@ pub struct Sparkline {
     label: String,
 }
 /// Shows a trend in the space of a word, for use next to text. The last value has a dot.
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App;
+/// # fn view(app: &App) -> impl View<App> {
+/// row((text("Visitors"), spacer(), sparkline([3.0, 5.0, 4.0, 8.0])))
+/// # }
+/// ```
 pub fn sparkline(values: impl Into<Vec<f32>>) -> Sparkline {
     Sparkline { values: values.into(), label: String::new() }
 }
@@ -90,14 +98,26 @@ pub struct Chart {
 /// Compares amounts. Takes the available width and is 160 high unless told otherwise.
 /// Pointing at a bar, or the arrow keys, show its value.
 ///
-/// ```ignore
+/// ```
+/// # use liquid_rust::*;
+/// # struct App;
+/// # fn view(app: &App) -> impl View<App> {
 /// bar_chart([("Mon", 3.0), ("Tue", 5.0), ("Wed", 2.0)]).label("Tasks done")
+/// # }
 /// ```
 pub fn bar_chart<T: Into<String>>(points: impl IntoIterator<Item = (T, f32)>) -> Chart {
     let (names, values) = points.into_iter().map(|(n, v)| (n.into(), v)).unzip();
     Chart { names, values, line: false, label: String::new(), format: None }
 }
 /// Shows how one value changes, usually over time. NaN leaves a gap.
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App;
+/// # fn view(app: &App) -> impl View<App> {
+/// line_chart([("Jan", 2.5), ("Feb", 4.0), ("Mar", 9.5)]).label("Temperature").format(|v| format!("{v} °C"))
+/// # }
+/// ```
 pub fn line_chart<T: Into<String>>(points: impl IntoIterator<Item = (T, f32)>) -> Chart {
     Chart { line: true, ..bar_chart(points) }
 }

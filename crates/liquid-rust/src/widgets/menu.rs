@@ -26,13 +26,18 @@ impl<S: 'static> Clone for Menu<S> {
 
 /// Collects menu items.
 ///
-/// ```ignore
+/// ```
+/// # use liquid_rust::*;
+/// # struct App;
+/// # impl App { fn duplicate(&mut self) {} fn delete(&mut self) {} }
+/// # fn view(app: &App) -> Menu<App> {
 /// menu([
-///     menu_item("Duplicate").icon(icons::COPY).shortcut("cmd+d").on_select(|app, _| app.duplicate()),
+///     menu_item("Duplicate").icon(icons::COPY).shortcut("cmd+d").on_select(|app: &mut App, _| app.duplicate()),
 ///     menu_item("Share").submenu(menu([menu_item("Copy link"), menu_item("Email")])),
 ///     menu_separator(),
-///     menu_item("Delete").destructive().on_select(|app, _| app.delete()),
+///     menu_item("Delete").destructive().on_select(|app: &mut App, _| app.delete()),
 /// ])
+/// # }
 /// ```
 pub fn menu<S: 'static>(items: impl IntoIterator<Item = MenuItem<S>>) -> Menu<S> {
     Menu { items: items.into_iter().collect() }
@@ -66,6 +71,14 @@ pub struct MenuItem<S: 'static> {
 }
 
 /// Something that can be chosen from a menu.
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { hidden: bool }
+/// # fn view(app: &App) -> MenuItem<App> {
+/// menu_item("Show hidden files").checked(app.hidden).on_select(|app: &mut App, _| app.hidden ^= true)
+/// # }
+/// ```
 pub fn menu_item<S: 'static>(label: impl Into<String>) -> MenuItem<S> {
     MenuItem {
         kind: Kind::Item,
@@ -81,10 +94,26 @@ pub fn menu_item<S: 'static>(label: impl Into<String>) -> MenuItem<S> {
     }
 }
 /// A small title above a group of items.
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App;
+/// # fn view(app: &App) -> Menu<App> {
+/// menu([menu_header("Sort by"), menu_item("Name").selected(true), menu_item("Date").selected(false)])
+/// # }
+/// ```
 pub fn menu_header<S: 'static>(label: impl Into<String>) -> MenuItem<S> {
     MenuItem { kind: Kind::Header, ..menu_item(label) }
 }
 /// A line between groups of items.
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App;
+/// # fn view(app: &App) -> Menu<App> {
+/// menu([menu_item("Rename"), menu_separator(), menu_item("Delete").destructive()])
+/// # }
+/// ```
 pub fn menu_separator<S: 'static>() -> MenuItem<S> {
     MenuItem { kind: Kind::Separator, ..menu_item("") }
 }
@@ -842,9 +871,17 @@ pub struct MenuButton<S: 'static> {
 /// A button that opens a menu. Press, drag to an item and release, or click twice.
 /// Shortcuts in the menu work while the button is on screen.
 ///
-/// ```ignore
-/// menu_button("Sort by", menu([..]))
-/// menu_button(icon_button(icons::ELLIPSIS, "More"), menu([..]))
+/// ```
+/// # use liquid_rust::*;
+/// # struct App;
+/// # fn show(_: impl View<App>) {}
+/// # fn view(app: &App) {
+/// # show(
+/// menu_button("Sort by", menu([menu_item("Name"), menu_item("Date")]))
+/// # ); show(
+/// menu_button(icon_button(icons::ELLIPSIS, "More"), menu([menu_item("Rename")]))
+/// # );
+/// # }
 /// ```
 pub fn menu_button<S: 'static>(label: impl Into<MenuLabel<S>>, menu: Menu<S>) -> MenuButton<S> {
     MenuButton { button: label.into().0, menu }
@@ -1073,11 +1110,16 @@ pub struct MenuBar<S: 'static> {
 ///
 /// When there is not enough room for all titles, they move into a single menu.
 ///
-/// ```ignore
+/// ```
+/// # use liquid_rust::*;
+/// # struct App;
+/// # impl App { fn new_file(&mut self) {} }
+/// # fn view(app: &App) -> impl View<App> {
 /// menu_bar([
-///     ("File", menu([menu_item("New").shortcut("cmd+n").on_select(|app, _| app.new_file())])),
-///     ("Edit", menu([..])),
+///     ("File", menu([menu_item("New").shortcut("cmd+n").on_select(|app: &mut App, _| app.new_file())])),
+///     ("View", menu([menu_item("Zoom in").shortcut("cmd+plus")])),
 /// ])
+/// # }
 /// ```
 pub fn menu_bar<S: 'static, T: Into<String>>(menus: impl IntoIterator<Item = (T, Menu<S>)>) -> MenuBar<S> {
     MenuBar { menus: menus.into_iter().map(|(t, m)| (t.into(), m)).collect() }
@@ -1298,8 +1340,14 @@ pub struct Picker<S: 'static, T: 'static> {
 /// A pop-up button to choose one of several values. The menu opens with the current
 /// choice on top of the button.
 ///
-/// ```ignore
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { sort: Sort }
+/// # #[derive(Clone, PartialEq)]
+/// # enum Sort { Name, Date }
+/// # fn view(app: &App) -> impl View<App> {
 /// picker([(Sort::Name, "Name"), (Sort::Date, "Date modified")], bind!(app.sort)).label("Sort by")
+/// # }
 /// ```
 pub fn picker<S: 'static, T: Clone + PartialEq + 'static, C: Into<Choice<T>>>(
     choices: impl IntoIterator<Item = C>,

@@ -30,8 +30,12 @@ pub struct WheelPicker<S: 'static> {
 /// A drum with the options one below the other. The value is the index of the option
 /// in the middle. Drag, scroll, use the arrow keys or type the beginning of an option.
 ///
-/// ```ignore
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { size: usize }
+/// # fn view(app: &App) -> impl View<App> {
 /// wheel_picker(["Small", "Medium", "Large"], bind!(app.size)).label("Size")
+/// # }
 /// ```
 pub fn wheel_picker<S: 'static, T: Into<String>>(
     options: impl IntoIterator<Item = T>,
@@ -41,6 +45,14 @@ pub fn wheel_picker<S: 'static, T: Into<String>>(
     wheel_picker_with(options.len(), move |i| options.get(i).cloned().unwrap_or_default(), selected)
 }
 /// Like [`wheel_picker`], for long lists: `text` is only called for rows that show.
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { number: usize }
+/// # fn view(app: &App) -> impl View<App> {
+/// wheel_picker_with(10_000, |i| format!("No. {i}"), bind!(app.number)).label("Number")
+/// # }
+/// ```
 pub fn wheel_picker_with<S: 'static>(
     count: usize,
     text: impl Fn(usize) -> String + 'static,
@@ -97,11 +109,15 @@ pub struct WheelGroup<S: 'static> {
 }
 /// Puts drums next to each other under one lens, for values made of several parts.
 ///
-/// ```ignore
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { count: usize, unit: usize }
+/// # fn view(app: &App) -> impl View<App> {
 /// wheel_group([
-///     wheel_picker((1..=20).map(|n| n.to_string()), bind!(app.count)),
+///     wheel_picker((0..=20).map(|n| n.to_string()), bind!(app.count)),
 ///     wheel_picker(["days", "weeks"], bind!(app.unit)),
 /// ])
+/// # }
 /// ```
 pub fn wheel_group<S: 'static>(wheels: impl IntoIterator<Item = WheelPicker<S>>) -> WheelGroup<S> {
     WheelGroup { wheels: wheels.into_iter().collect(), rows: 5 }
@@ -608,8 +624,12 @@ pub struct TimeWheel<S: 'static> {
 }
 /// Drums for hours and minutes, for picking a time without typing.
 ///
-/// ```ignore
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { alarm: Time }
+/// # fn view(app: &App) -> impl View<App> {
 /// time_wheel(bind!(app.alarm)).minute_step(5)
+/// # }
 /// ```
 pub fn time_wheel<S: 'static>(value: impl Into<Binding<S, Time>>) -> TimeWheel<S> {
     TimeWheel { value: value.into(), locale: DateLocale::shared(), hour12: None, step: 1, seconds: false }
@@ -701,6 +721,14 @@ pub struct DurationWheel<S: 'static> {
     units: [String; 3],
 }
 /// Drums for hours and minutes that pick a length of time instead of a time of day.
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { timer: std::time::Duration }
+/// # fn view(app: &App) -> impl View<App> {
+/// duration_wheel(bind!(app.timer)).max_hours(5).minute_step(5)
+/// # }
+/// ```
 pub fn duration_wheel<S: 'static>(value: impl Into<Binding<S, Duration>>) -> DurationWheel<S> {
     DurationWheel {
         value: value.into(),
