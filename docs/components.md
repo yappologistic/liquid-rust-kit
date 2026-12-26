@@ -8,8 +8,8 @@ take a binding (`bind!(app.field)`), or a plain value together with `.on_change(
 
 | Component | Options worth knowing |
 | --- | --- |
-| `button(label)` | `.prominent()`, `.bordered()`, `.plain()`, `.destructive()`, `.icon(..)` |
-| `icon_button(icon, label)` | The label is for screen readers |
+| `button(label)` | `.prominent()`, `.bordered()`, `.plain()`, `.destructive()`, `.icon(..)`, `.hotkey("cmd+s")`. Enter presses a prominent one in a sheet |
+| `icon_button(icon, label)` | The label is for screen readers, and for whoever rests the pointer on it |
 | `toggle(label, on)`, `checkbox(label, on)` | `.hide_label()`, `.mixed(..)` |
 | `radio_group(choices, value)`, `segmented(choices, value)` | Choices are `(value, "Label")` or `(value, icon, "Label")` |
 | `picker(choices, value)` | A menu to choose from |
@@ -44,7 +44,7 @@ unfolded. `memo(data, view)` does not make a view again until the data changes.
 | Decorate it | `.background(paint, radius)`, `.border(width, color, radius)`, `.glass(radius)`, `.glass_style(..)`, `.clip(radius)`, `.opacity(..)`, `.edge_blur(edge)`, and `.decor(..)` for shadows |
 | Set the style inside | `.font(..)`, `.foreground(color)`, `.tint(color)`, `.control_size(..)`, `.appearance(..)`, `.direction(..)`, `.disabled(..)` |
 | React | `.on_tap(..)`, `.on_double_tap(..)`, `.on_hover(..)`, `.on_files_dropped(..)`, `.shortcut("cmd+s", ..)`, `.context_menu(..)` |
-| Drag it to another view | `.draggable(value)`, or `.draggable_with(value, preview)` for several things at once, and `.on_drop(..)` or `.on_drop_if(accepts, ..)` where they land |
+| Drag it to another view | `.draggable(value)`, or `.draggable_with(value, preview)` for several things at once, and `.on_drop(..)`, `.on_drop_if(accepts, ..)` or, between the children of a column, `.on_drop_between(..)` where they land |
 | Show something above it | `.sheet(..)`, `.popover(..)`, `.alert(..)`, `.action_sheet(..)`, `.tooltip(..)`, `.bottom_bar(..)` |
 | Describe it to screen readers | `.access_label(..)`, or `.ignore_pointer()` for mere decoration. `cx.announce(..)` says something that the focus does not lead to |
 | Keep its state while others come and go | `.key(id)` |
@@ -74,7 +74,7 @@ removed, so that the same things stay selected. An `outline` always works like t
 | `.command_palette(open, command_palette(menus))` | Finds commands by typing, after Cmd+K or Ctrl+K. Takes the menus of a `menu_bar`. `.shortcut(..)`, `.placeholder(..)`, `.recent(..)` |
 | `.sheet(open, dismissed, ..)`, `.popover(..)` | Sheets rise from the bottom in narrow windows. `.detents(..)`. `.sheet_for(item, ..)` and `.alert_for(item, ..)` are open while there is an item |
 | `.alert(..)`, `.action_sheet(..)` | Built with `dialog(title)` |
-| `toast(title)`, `toasts(..)` | `.action(..)`, `.seconds(..)`, `.persistent()` |
+| `toast(title)`, `toasts(..)` | `.undo(..)`, `.action(..)`, `.seconds(..)`, `.persistent()` |
 | `.tooltip(text)` | For any view. Screen readers read it as the description |
 
 ## Navigation and windows
