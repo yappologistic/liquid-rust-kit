@@ -1500,11 +1500,19 @@ fn access_nodes<S: 'static>(
         n.set_bounds(access_rect(el.node.window_rect(), core.scale));
         let named_by_content =
             matches!(n.role(), Role::ListItem | Role::TreeItem | Role::Row | Role::Cell | Role::Button | Role::Heading);
+        // The words beside a switch or a slider are for the eyes if it has the same name.
+        if let Some((_, words)) = first.checked_sub(1).map(|i| &mut nodes[i]).filter(|w| parent.last() == Some(&w.0))
+            && words.role() == Role::Label
+            && !matches!(n.role(), Role::Label | Role::Heading)
+            && words.value().is_some_and(|w| Some(w) == n.label())
+        {
+            words.set_hidden();
+        }
         if n.label().is_none() && named_by_content {
             // Rows are announced as a whole, but only know their content as children.
             let parts: Vec<_> = nodes[first..]
                 .iter()
-                .filter(|(id, k)| kids.contains(id) && k.role() != Role::DisclosureTriangle)
+                .filter(|(id, k)| kids.contains(id) && k.role() != Role::DisclosureTriangle && !k.is_hidden())
                 .filter_map(|(_, k)| k.label().or(k.value()))
                 .collect();
             let label = parts.join(", ");
@@ -1584,13 +1592,13 @@ fn window_command(e: &KeyEvent) -> Option<Command> {
     }
 }
 
-/// Assistive technology counts in device pixels.
 /// Whether there is more to do with a node than to read it.
 fn does_something(n: &accesskit::Node) -> bool {
     use accesskit::Action::*;
     n.live().is_some() || [Click, Focus, Increment, SetValue].iter().any(|a| n.supports_action(*a))
 }
 
+/// Assistive technology counts in device pixels.
 pub(crate) fn access_rect(r: Rect, scale: f32) -> accesskit::Rect {
     let k = scale as f64;
     accesskit::Rect { x0: r.x as f64 * k, y0: r.y as f64 * k, x1: r.right() as f64 * k, y1: r.bottom() as f64 * k }
