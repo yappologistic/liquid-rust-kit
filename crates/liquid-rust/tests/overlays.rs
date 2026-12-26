@@ -720,6 +720,31 @@ fn action_sheets_point_at_their_button_or_rise_from_the_bottom() {
 // ---- popover and tooltip -------------------------------------------------------
 
 #[test]
+fn a_popover_follows_its_view_when_the_page_scrolls() {
+    for direction in [LayoutDirection::LeftToRight, LayoutDirection::RightToLeft] {
+        let mut h = harness(|s, _| {
+            let b = button("Info").on_press(|s: &mut S, _| s.open = true);
+            let b = b.popover(
+                s.open,
+                |s: &mut S, _| s.open = false,
+                || popover(text("Inside").size(60.0, 40.0)).side(Edge::Bottom),
+            );
+            scroll(column((spacer().height(150.0), b, spacer().height(900.0)))).el()
+        });
+        h.settings(Settings { direction, ..Default::default() });
+        h.key(NamedKey::Tab);
+        h.move_to(pt(20.0, 20.0));
+        h.input(Input::Wheel { delta: pt(0.0, -60.0), precise: false, phase: WheelPhase::Moved });
+        h.step(0.016);
+        // The page still moves when the popover opens.
+        h.key(NamedKey::Enter);
+        h.settle();
+        let place = h.get("Inside").rect;
+        h.update(|_| {});
+        assert_eq!(place, h.get("Inside").rect);
+    }
+}
+#[test]
 fn a_popover_sits_next_to_its_view() {
     let mut h = harness(|s, _| {
         let b = button("Info").on_press(|s: &mut S, _| s.open = true);
