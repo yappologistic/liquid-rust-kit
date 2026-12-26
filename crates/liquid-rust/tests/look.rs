@@ -473,3 +473,16 @@ fn the_selected_part_of_a_time_leaves_the_colon_visible() {
     let dots = (-6..=6).any(|y| row(y as f32)[end + 1..end + 10].iter().any(|c| c.contrast(Color::WHITE) > 3.5));
     assert!(dots);
 }
+
+#[test]
+fn the_percentage_in_a_ring_keeps_clear_of_it() {
+    let mut h = harness(|_, _| on_white(progress_ring(1.0).size(80.0).show_percent().label("Ring")));
+    let p = h.render();
+    let r = h.get("Ring").rect;
+    let inner = 80.0 / 2.0 - 80.0 / 8.0;
+    let c = r.center();
+    for side in [-1.0, 1.0] {
+        let gap = along(&p, c + pt(side * (inner - 5.0), 0.0), c + pt(side * (inner - 2.0), 0.0));
+        assert!(gap.iter().all(|c| close(*c, Color::WHITE)), "{gap:?}");
+    }
+}
