@@ -307,6 +307,7 @@ fn a_press_is_not_for_a_toolbar_that_cannot_be_seen_yet() {
 struct Rooms {
     path: Vec<u32>,
     sidebar: bool,
+    question: u32,
     log: Vec<String>,
 }
 fn tap_soon(h: &mut Harness<Rooms>, p: Point) {
@@ -360,4 +361,29 @@ fn what_a_sidebar_on_its_way_out_still_hides_is_not_pressed() {
     h.press();
     h.release();
     assert_eq!(h.state.log, ["Beneath"]);
+}
+
+/// The next question may come from another thread while the button is held.
+#[test]
+fn a_press_does_not_answer_a_question_that_came_after_it() {
+    let mut h = Harness::with_size(Rooms::default(), 420.0, 600.0, |app, _| {
+        let n = app.question;
+        text("").alert(
+            true,
+            |_: &mut Rooms, _| {},
+            move || {
+                let delete = move |app: &mut Rooms, _: &mut Cx| app.log.push(format!("deleted {n}"));
+                dialog(format!("Delete room {n}?")).destructive_action("Delete", delete).cancel("Cancel")
+            },
+        )
+    });
+    h.settle();
+    h.move_to(h.get("Delete").rect.center());
+    h.press();
+    h.update(|app| app.question = 1);
+    h.release();
+    assert!(h.state.log.is_empty(), "{:?}", h.state.log);
+    h.press();
+    h.release();
+    assert_eq!(h.state.log, ["deleted 1"]);
 }

@@ -330,6 +330,9 @@ impl<S: 'static> Ui<S> {
             if rebuilt {
                 self.tell_lost(app);
             }
+            if std::mem::take(&mut self.core.not_meant) {
+                self.cancel_press(app);
+            }
             self.run_edit(app);
             if std::mem::take(&mut self.core.before_paint) {
                 self.run_timers(app);
