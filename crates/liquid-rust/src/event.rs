@@ -242,6 +242,19 @@ pub enum Event {
     FilesDropped(Point, Vec<std::path::PathBuf>),
 }
 impl Event {
+    /// The event with its position somewhere else, if it has one.
+    pub(crate) fn moved(&self, to: impl Fn(Point) -> Point) -> Event {
+        let pointer = |p: &PointerEvent| PointerEvent { pos: to(p.pos), ..*p };
+        match self {
+            Event::PointerDown(p) => Event::PointerDown(pointer(p)),
+            Event::PointerMove(p) => Event::PointerMove(pointer(p)),
+            Event::PointerUp(p) => Event::PointerUp(pointer(p)),
+            Event::Wheel(w) => Event::Wheel(WheelEvent { pos: to(w.pos), ..*w }),
+            Event::Pinch(p, k) => Event::Pinch(to(*p), *k),
+            Event::FilesDropped(p, f) => Event::FilesDropped(to(*p), f.clone()),
+            other => other.clone(),
+        }
+    }
     /// The event as it looks in a mirrored window that is `width` wide: positions change
     /// sides, and the left and right arrow keys change places.
     pub(crate) fn mirrored(&self, width: f32) -> Event {
