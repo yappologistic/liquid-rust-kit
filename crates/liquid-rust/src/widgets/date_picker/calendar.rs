@@ -334,18 +334,22 @@ impl<S: 'static, V: DateValue> View<S> for Calendar<S, V> {
 }
 
 impl<S: 'static, V: DateValue> Calendar<S, V> {
-    /// The name of what is shown, and buttons to go elsewhere.
-    fn header(cal: &Rc<Self>, nav: &Local<Nav>) -> El<S> {
-        let n = nav.borrow();
+    /// What is shown, such as "June 2026".
+    fn page_name(&self, n: &Nav) -> String {
         let shown = n.shown;
-        let name = match n.level {
-            Level::Days => format!("{} {}", cal.locale.month(shown), shown.year()),
+        match n.level {
+            Level::Days => format!("{} {}", self.locale.month(shown), shown.year()),
             Level::Months => shown.year().to_string(),
             Level::Years => {
                 let first = shown.year().div_euclid(12) * 12;
                 format!("{first} – {}", first + 11)
             }
-        };
+        }
+    }
+    /// The name of what is shown, and buttons to go elsewhere.
+    fn header(cal: &Rc<Self>, nav: &Local<Nav>) -> El<S> {
+        let n = nav.borrow();
+        let name = cal.page_name(&n);
         let arrow = |icon, label: &str, by| {
             let possible = cal.can_turn(&n, by);
             let (cal, nav) = (cal.clone(), nav.clone());
@@ -858,7 +862,7 @@ impl<S: 'static, V: DateValue> Widget<S> for Grid<S, V> {
 
     fn access(&self, _: &(), cx: &AccessCx) -> Option<accesskit::Node> {
         let n = self.nav.borrow();
-        let mut node = cx.node(accesskit::Role::Grid, "");
+        let mut node = cx.node(accesskit::Role::Grid, self.cal.page_name(&n));
         node.set_value(self.cal.locale.format_long(n.cursor));
         Some(node)
     }

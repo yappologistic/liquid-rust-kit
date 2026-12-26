@@ -140,7 +140,8 @@ pub trait View<S: 'static>: Sized {
         let s = Shortcut::parse(s).unwrap_or_else(|| panic!("invalid shortcut {s:?}"));
         wrap(self, OnShortcut(s, Rc::new(f)))
     }
-    /// Lets the pointer pass through to what is beneath.
+    /// For decoration: the pointer reaches what is beneath, and screen readers skip the view.
+    /// An [`avatar`](crate::avatar) next to the name it stands for is an example.
     fn ignore_pointer(self) -> El<S> {
         wrap(self, Inert)
     }

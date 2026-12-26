@@ -243,7 +243,7 @@ fn message_row(app: &Mail, id: u32) -> El<Mail> {
         row((from.flex(1.0), flag, text(&m.when).footnote().secondary())).gap(6.0),
         text(&m.subject).subheadline().secondary().single_line(),
     ));
-    row((dot.width(10.0), avatar(&m.from), words.gap(2.0).items(Align::Stretch).flex(1.0)))
+    row((dot.width(10.0), avatar(&m.from).ignore_pointer(), words.gap(2.0).items(Align::Stretch).flex(1.0)))
         .gap(10.0)
         .padding((14.0, 9.0))
         .context_menu(menu([
@@ -272,7 +272,7 @@ fn message_page(m: &Message, cx: &ViewCx) -> PageView<Mail> {
         button(icons::TRASH, "Delete").on_press(move |app: &mut Mail, _| app.delete(id)),
     )));
     let head = row((
-        avatar(&m.from).size(44.0),
+        avatar(&m.from).size(44.0).ignore_pointer(),
         column((text(&m.from).headline(), text("To: me").footnote().secondary())).gap(2.0).flex(1.0),
         text(&m.when).footnote().secondary(),
     ));
