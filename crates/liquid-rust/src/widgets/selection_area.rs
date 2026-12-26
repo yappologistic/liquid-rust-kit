@@ -243,7 +243,7 @@ impl<S: 'static> Widget<S> for SelectionArea {
                 if st.drag.is_some() {
                     st.extend(cx, real(cx, p.pos));
                     // Dragged past the edge, it goes on.
-                    cx.scroll_into_view(Rect::from_origin_size(p.pos - own.origin(), Size::ZERO));
+                    cx.scroll_into_view(Rect::from_center_size(p.pos - own.origin(), Size::square(1.0)));
                 }
                 let at = real(cx, p.pos);
                 st.over_text = st.pieces(cx).iter().any(|t| t.rect.contains(at));

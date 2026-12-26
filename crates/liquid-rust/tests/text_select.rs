@@ -751,3 +751,33 @@ fn matches_are_marked_where_they_are() {
     assert_eq!(rows[0], rows[1], "whether it can be selected or not");
     assert!(!rows[2].contains(&true));
 }
+
+#[test]
+fn a_selection_goes_on_past_the_edge_of_the_window() {
+    let mut h = Harness::with_size(S::default(), 260.0, 300.0, |_, _| {
+        let parts = (0..30).map(|i| {
+            let head = text(format!("Part {i}")).headline();
+            let words = "Words about it that need two lines and a [link] in them.";
+            let link = text(words).link(41..47, |s: &mut S, _| s.taps += 1);
+            column((head, link)).gap(4.0)
+        });
+        scroll(selection_area(column(parts.collect::<Vec<_>>()).gap(14.0)).padding(20.0)).el()
+    })
+    .dark();
+    let from = h.get("Part 1").rect;
+    h.move_to(from.origin() + pt(1.0, 8.0));
+    h.press();
+    for i in 0..40 {
+        h.move_to(pt(150.0 + (i % 2) as f32, 310.0));
+        h.run(0.05);
+    }
+    h.screenshot("selection-area-long");
+    h.release();
+    h.shortcut("cmd+c");
+    let t = h.clipboard().unwrap();
+    assert!(t.starts_with("Part 1\nWords") && t.contains("them.\n\nPart 6\n"), "{t}");
+    // A link in it is still a link.
+    let link = h.nodes().into_iter().filter(|n| n.role == Role::Link).find(|n| n.rect.y > 100.0).unwrap().rect;
+    h.click(link.center());
+    assert_eq!(h.state.taps, 1);
+}
