@@ -911,10 +911,8 @@ impl<S: 'static> Ui<S> {
         if !e.precise {
             self.scroll(app, e);
         } else if e.phase == WheelPhase::Began {
-            if self.gesture.is_some() {
-                // With a finger on the screen and two on the trackpad.
-                self.scroll(app, WheelEvent { delta: Point::ZERO, phase: WheelPhase::Ended, ..e });
-            }
+            // With a finger on the screen and two on the trackpad.
+            self.cancel_gesture(app, e);
             let over = self.hits(e.pos).iter().map(|at| self.ids_along(at)).collect();
             self.gesture = Some(Gesture { over, aimed: e.delta != Point::ZERO });
             self.scroll(app, e);
@@ -935,15 +933,25 @@ impl<S: 'static> Ui<S> {
         self.update_hover(app);
     }
 
+    /// Ends a gesture that the user did not finish.
+    fn cancel_gesture(&mut self, app: &mut S, e: WheelEvent) {
+        for at in self.gesture_over() {
+            self.dispatch(app, &at, &Event::PointerCancel, true);
+        }
+        if self.gesture.is_some() {
+            self.scroll(app, WheelEvent { delta: Point::ZERO, phase: WheelPhase::Ended, ..e });
+            self.gesture = None;
+        }
+    }
+
+    /// The elements where the gesture began, topmost first.
+    fn gesture_over(&self) -> Vec<(Layer, Vec<usize>)> {
+        // Rows may have been recycled since, but not the list they were in.
+        let last = |ids: &Vec<Id>| ids.iter().rev().find_map(|id| self.locate(*id));
+        self.gesture.iter().flat_map(|g| &g.over).filter_map(last).collect()
+    }
     fn scroll(&mut self, app: &mut S, e: WheelEvent) {
-        let over: Vec<_> = match &self.gesture {
-            Some(g) if e.precise => {
-                // Rows may have been recycled since, but not the list they were in.
-                let last = |ids: &Vec<Id>| ids.iter().rev().find_map(|id| self.locate(*id));
-                g.over.iter().filter_map(last).collect()
-            }
-            _ => Vec::new(),
-        };
+        let over = if e.precise { self.gesture_over() } else { Vec::new() };
         // Bars floating over a list let the list scroll.
         for at in if over.is_empty() { self.hits(e.pos) } else { over } {
             if self.dispatch(app, &at, &Event::Wheel(e), true) {
@@ -1012,7 +1020,9 @@ impl<S: 'static> Ui<S> {
             }
             TouchPhase::Up | TouchPhase::Cancel => {
                 let Some(t) = self.touch.take() else { return };
-                if t.panning {
+                if t.panning && phase == TouchPhase::Cancel {
+                    self.cancel_gesture(app, wheel(Point::ZERO, WheelPhase::Ended, self.mods));
+                } else if t.panning {
                     // A finger that rested before lifting does not fling.
                     let v = t.trace.velocity(now);
                     self.wheel(app, wheel(v, WheelPhase::Ended, self.mods));

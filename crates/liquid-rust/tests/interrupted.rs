@@ -477,3 +477,35 @@ fn a_gesture_ends_when_another_begins() {
     h.settle();
     assert_eq!(h.get("upper 0").rect.y, y);
 }
+
+fn swiped(s: &S, _: &ViewCx) -> El<S> {
+    let list = lazy_list(s.rows.len(), |s: &S, i| text(format!("row {}", s.rows[i])).height(30.0))
+        .row_key(|s: &S, i| s.rows[i])
+        .swipe_actions(|s: &S, i| {
+            let id = s.rows[i];
+            vec![swipe_action(icons::TRASH, "Delete").on_press(move |s: &mut S, _| s.rows.retain(|r| *r != id))]
+        });
+    list.el().height(300.0)
+}
+fn swipe_far(h: &mut Harness<S>, p: Point) {
+    touch(h, TouchPhase::Down, p);
+    for i in 1..=10 {
+        touch(h, TouchPhase::Move, p - pt(35.0 * i as f32, 0.0));
+        h.run(0.016);
+    }
+}
+
+#[test]
+fn a_swipe_that_is_cancelled_does_nothing() {
+    let mut h = harness(swiped);
+    let p = pt(390.0, center(&h, "row 3").y);
+    swipe_far(&mut h, p);
+    touch(&mut h, TouchPhase::Cancel, p - pt(350.0, 0.0));
+    h.settle();
+    assert_eq!(h.state.rows, (0..10).collect::<Vec<_>>());
+    // Lifting the finger there would have deleted it.
+    swipe_far(&mut h, p);
+    touch(&mut h, TouchPhase::Up, p - pt(350.0, 0.0));
+    h.settle();
+    assert!(!h.state.rows.contains(&3));
+}

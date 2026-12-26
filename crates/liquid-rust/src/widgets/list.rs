@@ -1755,8 +1755,12 @@ impl<S: 'static> Widget<S> for ListBox<S> {
                     let from = d.from;
                     self.drop_row(st, cx, Drag { to: from, ..d });
                 }
+                st.maybe_swipe = None;
                 if let Some(s) = &mut st.swipe {
                     s.pressed = None;
+                    if std::mem::take(&mut s.held) {
+                        s.raw = 0.0;
+                    }
                 }
                 cx.request_frame();
             }
