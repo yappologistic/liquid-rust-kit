@@ -59,7 +59,7 @@ take a binding (`bind!(app.field)`), or a plain value together with `.on_change(
 | --- | --- |
 | `split_view(sidebar, content)` | `.inspector(..)`, `.behind(..)`. Turns into a drawer in narrow windows |
 | `toolbar_group(buttons)`, `toolbar_button(icon, label)` | Buttons without room move into a menu |
-| `sidebar(sections, selection)`, `tab_view(tabs, selection, page)`, `tab_bar(..)` | `.badge(..)` |
+| `sidebar(sections, selection)`, `tab_view(tabs, selection, page)`, `tab_bar(..)` | `.badge(..)`, and for tab views `.folds_on_scroll()`, which makes room while reading on a phone-sized window |
 | `navigation_stack(path, root, page)` | Goes back with a button, Alt+Left (Cmd+[ on macOS), a mouse or a swipe |
 | `list_page(toolbar, lazy_list)` | `.pinned(..)`, `.margin(..)` |
 | `list_detail(list, detail, back)` | `.empty(..)`, `.list_width(..)`, `.window_bar()` |

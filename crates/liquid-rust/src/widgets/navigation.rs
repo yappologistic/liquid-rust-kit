@@ -1321,6 +1321,12 @@ struct TabState {
     /// Where the pointer drags the selection to, relative to the bar.
     drag: Option<f32>,
     hover: Option<f32>,
+    /// 1 while only the current tab is left of the bar.
+    fold: Animated<f32>,
+    /// Room for the labels, whatever the fold.
+    widths: Vec<f32>,
+    /// Pressed while folded, which opens the bar.
+    opening: bool,
 }
 impl TabState {
     fn tile_at(&self, x: f32) -> Option<usize> {
@@ -1333,6 +1339,12 @@ const TAB_PAD: f32 = 4.0;
 const TAB_GAP: f32 = 10.0;
 /// Height of the bar in compact and in wide windows.
 const TAB_HEIGHT: (f32, f32) = (58.0, 40.0);
+/// Size of what is left of it while folded.
+const TAB_FOLDED: f32 = 48.0;
+
+fn between(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
 
 impl<S: 'static> TabBox<S> {
     fn font(env: &Env, compact: bool) -> TextStyle {
@@ -1370,22 +1382,31 @@ impl<S: 'static> Widget<S> for TabBox<S> {
 
     fn layout(&mut self, st: &mut TabState, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         st.compact = cx.window_size().w < 640.0;
-        let h = if st.compact { TAB_HEIGHT.0 } else { TAB_HEIGHT.1 };
+        let full = if st.compact { TAB_HEIGHT.0 } else { TAB_HEIGHT.1 };
+        let folded = cx.core.fold.enabled && cx.core.fold.folded;
+        let fold = cx.animate(&mut st.fold, folded as u8 as f32, Spring::new(0.38, 0.88)).clamp(0.0, 1.0);
+        cx.core.fold.amount = fold;
+        let h = between(full, TAB_FOLDED, fold);
         let font = TabBox::<S>::font(cx.env(), st.compact);
         let n = self.tabs.len();
         let extra = if cx.child_count() > n { h + TAB_GAP } else { 0.0 };
+        let room = if cx.child_count() > n { full + TAB_GAP } else { 0.0 };
         let mut widths = Vec::with_capacity(n);
         for t in &self.tabs {
             let w = cx.text(&t.label, &font, TextOptions::default()).size().w.ceil();
             widths.push(if st.compact { (w + 22.0).clamp(66.0, 96.0) } else { w + 16.0 + 6.0 + 30.0 });
         }
         let total: f32 = widths.iter().sum();
-        let room = (c.max.w - extra - TAB_PAD * 2.0).max(0.0);
+        let room = (c.max.w - room - TAB_PAD * 2.0).max(0.0);
         let k = if total > room { room / total } else { 1.0 };
         let mut x = TAB_PAD;
         st.tiles.clear();
+        st.widths.clear();
         for (i, w) in widths.into_iter().enumerate() {
-            let r = rect(x, TAB_PAD, w * k, h - TAB_PAD * 2.0);
+            st.widths.push(w * k);
+            // All but the current tab give up their room.
+            let left = if self.selected.unwrap_or(0) == i { TAB_FOLDED - TAB_PAD * 2.0 } else { 0.0 };
+            let r = rect(x, TAB_PAD, between(w * k, left, fold), h - TAB_PAD * 2.0);
             cx.layout_child(i, Constraints::tight(r.size()));
             cx.place_child(i, r.origin());
             st.tiles.push(r);
@@ -1425,8 +1446,16 @@ impl<S: 'static> Widget<S> for TabBox<S> {
             (None, Some(i)) => st.tiles.get(i).copied(),
             (None, None) => None,
         };
+        let fold = st.fold.value().clamp(0.0, 1.0);
+        if cx.core.focus_visible && cx.children.iter().any(|c| cx.core.focus == Some(c.node.id)) {
+            cx.core.fold_tabs(false);
+        }
         let mut blob = None;
         if let Some(t) = target {
+            if fold > 0.0 {
+                // Folding moves the tab, and the selection with it.
+                st.blob.snap(t);
+            }
             // It catches up with a finger before it sticks to it.
             let far = (st.blob.value().x - t.x).abs() > t.w * 0.4;
             let spring = match st.drag {
@@ -1447,14 +1476,17 @@ impl<S: 'static> Widget<S> for TabBox<S> {
             cx.scene.fill(st.tiles[i].translate(o), Corners::CAPSULE, colors.label.alpha(0.045));
         }
         if let Some(b) = blob {
-            cx.scene.fill(b, Corners::CAPSULE, colors.secondary_fill.fade(1.0 - lift));
+            cx.scene.fill(b, Corners::CAPSULE, colors.secondary_fill.fade((1.0 - lift) * (1.0 - fold)));
         }
         let font = TabBox::<S>::font(&env, st.compact);
-        for (t, r) in self.tabs.iter().zip(&st.tiles) {
-            let r = r.translate(o);
+        for (i, t) in self.tabs.iter().enumerate() {
+            let r = st.tiles[i].translate(o);
             let lit = blob.map_or(0.0, |b| b.intersect(&r).w / r.w.max(1.0));
             let color = env.label().mix(env.tint, lit);
-            paint_tab(cx, t, r, &font, st.compact, color);
+            let current = self.selected.unwrap_or(0) == i;
+            cx.scene.push_opacity(if current { 1.0 } else { 1.0 - fold * 2.5 });
+            paint_tab(cx, t, r, st.widths[i], &font, st.compact, fold, color);
+            cx.scene.pop_opacity();
         }
         if let Some(b) = blob.filter(|_| lift > 0.01) {
             let dark = env.theme.is_dark();
@@ -1484,7 +1516,10 @@ impl<S: 'static> Widget<S> for TabBox<S> {
         match e {
             Event::PointerDown(p) if p.button == PointerButton::Primary => {
                 cx.stop();
-                if self.select.is_some() && st.body.contains(p.pos - o) {
+                st.opening = cx.core.fold.enabled && cx.core.fold.folded && st.body.contains(p.pos - o);
+                if st.opening {
+                    cx.lock_pointer();
+                } else if self.select.is_some() && st.body.contains(p.pos - o) {
                     st.drag = Some(p.pos.x - o.x);
                     // Sliding along the bar must not scroll what is beneath.
                     cx.lock_pointer();
@@ -1499,6 +1534,9 @@ impl<S: 'static> Widget<S> for TabBox<S> {
                 cx.request_frame();
             }
             Event::PointerUp(p) => {
+                if std::mem::take(&mut st.opening) && cx.bounds().expand(20.0).contains(p.pos) {
+                    cx.core.fold_tabs(false);
+                }
                 if let Some(i) = st.drag.take().and_then(|x| st.tile_at(x))
                     && cx.bounds().expand(40.0).contains(p.pos)
                     && let Some(a) = self.choose(i)
@@ -1508,7 +1546,7 @@ impl<S: 'static> Widget<S> for TabBox<S> {
                 cx.request_frame();
             }
             Event::PointerCancel => {
-                st.drag = None;
+                (st.drag, st.opening) = (None, false);
                 cx.request_frame();
             }
             Event::PointerLeave => st.hover = None,
@@ -1540,15 +1578,26 @@ impl<S: 'static> Widget<S> for TabBox<S> {
     }
 }
 
-fn paint_tab<S: 'static>(cx: &mut PaintCx<S>, t: &TabFace, r: Rect, font: &TextStyle, compact: bool, color: Color) {
+#[allow(clippy::too_many_arguments)]
+fn paint_tab<S: 'static>(
+    cx: &mut PaintCx<S>,
+    t: &TabFace,
+    r: Rect,
+    width: f32,
+    font: &TextStyle,
+    compact: bool,
+    fold: f32,
+    color: Color,
+) {
     let icon = if compact { 21.0 } else { 16.0 };
     let gap = if compact { 3.0 } else { 6.0 };
-    let room = r.w - if compact { 6.0 } else { icon + gap + 12.0 };
+    let room = width - if compact { 6.0 } else { icon + gap + 12.0 };
     let label = (room > 12.0).then(|| cx.text(&t.label, font, TextOptions::single_line(room)));
     let text = label.as_ref().map_or(Size::ZERO, |l| l.size());
     let c = r.center();
     let (icon_at, text_at) = if compact {
-        let y = c.y - (icon + gap + text.h) / 2.0;
+        // Without its label, the icon moves to the middle.
+        let y = c.y - (icon + (gap + text.h) * (1.0 - fold)) / 2.0;
         (pt(c.x, y + icon / 2.0), pt(c.x - text.w / 2.0, y + icon + gap))
     } else {
         let x = c.x - (icon + gap + text.w) / 2.0;
@@ -1557,7 +1606,7 @@ fn paint_tab<S: 'static>(cx: &mut PaintCx<S>, t: &TabFace, r: Rect, font: &TextS
     let icon_box = Rect::from_center_size(icon_at, Size::square(icon));
     cx.scene.icon(t.icon, icon_box, 2.1, color);
     if let Some(l) = &label {
-        cx.scene.text(l, text_at, color);
+        cx.scene.text(l, text_at, color.fade((1.0 - fold * 2.5).max(0.0)));
     }
     if let Some(b) = &t.badge {
         let red = cx.theme().colors.red;
@@ -1571,7 +1620,7 @@ fn paint_tab<S: 'static>(cx: &mut PaintCx<S>, t: &TabFace, r: Rect, font: &TextS
             return;
         }
         let style = cx.theme().type_.caption.clone().size(10.0).weight(650.0);
-        let l = cx.text(b, &style, TextOptions::single_line(r.w * 0.5));
+        let l = cx.text(b, &style, TextOptions::single_line(width * 0.5));
         let s = size((l.size().w + 8.0).max(15.0), 15.0);
         let pill = rect(at.x - 5.0, at.y - s.h / 2.0, s.w, s.h);
         cx.scene.fill(pill, Corners::CAPSULE, red);
@@ -1656,6 +1705,7 @@ pub struct TabView<S: 'static, T> {
     bar: TabBar<S, T>,
     content: El<S>,
     window_bar: bool,
+    folds: bool,
 }
 
 /// Shows `content`, the view for the selected tab, with a [`tab_bar`] floating above it:
@@ -1684,7 +1734,7 @@ pub fn tab_view<S: 'static, T: Clone + PartialEq + 'static>(
     selection: impl Into<Binding<S, T>>,
     content: impl View<S>,
 ) -> TabView<S, T> {
-    TabView { bar: tab_bar(tabs, selection), content: content.el(), window_bar: false }
+    TabView { bar: tab_bar(tabs, selection), content: content.el(), window_bar: false, folds: false }
 }
 impl<S: 'static, T: Clone + PartialEq + 'static> TabView<S, T> {
     /// Runs after the user chose something else, in addition to what a binding does.
@@ -1705,11 +1755,18 @@ impl<S: 'static, T: Clone + PartialEq + 'static> TabView<S, T> {
         self.window_bar = true;
         self
     }
+    /// In compact windows, folds the bar into a circle with the current tab while content
+    /// scrolls down beneath it, which leaves more room to read. Scrolling up or tapping the
+    /// circle opens it again.
+    pub fn folds_on_scroll(mut self) -> Self {
+        self.folds = true;
+        self
+    }
 }
 impl<S: 'static, T: Clone + PartialEq + 'static> View<S> for TabView<S, T> {
     fn el(self) -> El<S> {
         let key = key_of(self.bar.selected());
-        let pages = TabPages { first_read: 0, key, window_bar: self.window_bar };
+        let pages = TabPages { first_read: 0, key, window_bar: self.window_bar, folds: self.folds };
         let mut e = El::with_children(pages, vec![self.content, self.bar.el()]);
         e.keep = true;
         e
@@ -1720,6 +1777,7 @@ struct TabPages {
     first_read: usize,
     key: u64,
     window_bar: bool,
+    folds: bool,
 }
 struct TabPagesState<S: 'static> {
     shown: Option<u64>,
@@ -1739,6 +1797,7 @@ impl<S: 'static> Widget<S> for TabPages {
     fn build(&mut self, st: &mut TabPagesState<S>, cx: &mut BuildCx<S>) {
         let old = cx.take_previous();
         if let Some(left) = st.shown.replace(self.key).filter(|k| *k != self.key) {
+            cx.core.fold_tabs(false);
             if let Some(mut e) = old.into_iter().find(|e| e.key == Some(left)) {
                 e.restore_states(&mut cx.shared.states);
                 st.hidden.insert(left, e);
@@ -1757,6 +1816,7 @@ impl<S: 'static> Widget<S> for TabPages {
         }));
         if compact {
             cx.core.tabs = cx.env().safe_area.bottom + TAB_HEIGHT.0 + TAB_MARGIN;
+            cx.core.fold.enabled = self.folds;
         }
         let mut page = El::with_children(env, vec![cx.children.remove(0)]);
         page.key = Some(self.key);
@@ -1788,7 +1848,10 @@ impl<S: 'static> Widget<S> for TabPages {
         } else {
             area.top + TAB_MARGIN
         };
-        cx.place_child(tabs, pt(area.left + ((free - bar.w) / 2.0).round(), y));
+        // Folded, it makes way to where lines begin.
+        let x = between((free - bar.w) / 2.0, TAB_MARGIN + 8.0, if compact { cx.core.fold.amount } else { 0.0 });
+        let k = cx.scale_factor();
+        cx.place_child(tabs, pt(area.left + (x * k).round() / k, y));
         own
     }
 }

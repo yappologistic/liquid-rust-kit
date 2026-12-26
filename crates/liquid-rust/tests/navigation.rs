@@ -356,6 +356,60 @@ fn the_tab_bar_moves_with_the_size_of_the_window() {
 }
 
 #[test]
+fn the_tab_bar_folds_while_reading_on() {
+    let view = |app: &S, _: &ViewCx| {
+        let t = [tab(0, "One", icons::HOUSE), tab(1, "Two", icons::HEART).badge("3"), tab(2, "Three", icons::STAR)];
+        tab_view(t, bind!(app.tab), scroll_page(format!("Part {}", app.tab), lines(&format!("t{}", app.tab))))
+            .action(icons::SEARCH, "Search", |s: &mut S, _| s.pressed.push("find".into()))
+            .folds_on_scroll()
+            .el()
+    };
+    let mut h = harness(390.0, 600.0, S::default(), view);
+    let bar = |h: &Harness<S>| h.nodes().into_iter().find(|n| n.role == Role::TabList).unwrap().rect;
+    let open = bar(&h);
+    let scroll = |h: &mut Harness<S>, dy: f32| {
+        h.wheel(pt(200.0, 200.0), dy);
+        h.settle();
+    };
+    scroll(&mut h, -20.0);
+    assert_eq!(bar(&h), open, "a small movement is no reason to fold");
+    scroll(&mut h, -200.0);
+    let folded = bar(&h);
+    assert!(folded.w < 120.0 && folded.x < open.x && folded.bottom() == open.bottom(), "{folded:?}");
+    h.screenshot("tabs-folded");
+    // What the bar no longer covers belongs to the page again.
+    let beside = pt(300.0, folded.center().y);
+    h.wheel(beside, -10.0);
+    // The other button still works, and a tap on the circle only opens the bar.
+    h.click_label("Search");
+    assert_eq!(h.state.pressed, ["find"]);
+    h.click(pt(folded.x + 24.0, folded.center().y));
+    h.settle();
+    assert_eq!((bar(&h), h.state.tab), (open, 0));
+    // Scrolling back opens it too, as do another tab and the keyboard.
+    scroll(&mut h, -200.0);
+    assert_eq!(bar(&h), folded);
+    scroll(&mut h, 30.0);
+    assert_eq!(bar(&h), open);
+    scroll(&mut h, -200.0);
+    h.access("Two", accesskit::Action::Click, None);
+    h.settle();
+    assert_eq!((bar(&h), h.state.tab), (open, 1));
+    scroll(&mut h, -200.0);
+    assert_eq!(bar(&h), folded);
+    h.access("Two", accesskit::Action::Focus, None);
+    h.key(NamedKey::ArrowRight);
+    h.settle();
+    assert_eq!((bar(&h), h.state.tab), (open, 2));
+    // Wide windows have room for it.
+    h.resize(900.0, 600.0);
+    h.settle();
+    let wide = bar(&h);
+    scroll(&mut h, -300.0);
+    assert_eq!(bar(&h), wide);
+}
+
+#[test]
 fn the_selection_follows_a_finger_along_the_bar() {
     let mut h = harness(390.0, 600.0, S::default(), tabs);
     let (one, three) = (h.get("One").rect.center(), h.get("Three").rect.center());

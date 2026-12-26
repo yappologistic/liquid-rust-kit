@@ -118,7 +118,10 @@ pub fn view(app: &Guide, cx: &ViewCx) -> El<Guide> {
             tab(Section::Saved, "Saved", icons::HEART).badge(app.count(Section::Saved).to_string()),
             tab(Section::Walked, "Walked", icons::FOOTPRINTS),
         ];
-        tab_view(tabs, section.clone(), pages(app, cx)).action(icons::DICES, "Surprise me", surprise).el()
+        tab_view(tabs, section.clone(), pages(app, cx))
+            .action(icons::DICES, "Surprise me", surprise)
+            .folds_on_scroll()
+            .el()
     } else {
         pages(app, cx)
     };

@@ -70,6 +70,20 @@ pub(crate) struct Timer {
 /// which motion makes up. Longer ones would let it skip ahead.
 const START_WITHIN: f64 = 0.035;
 
+/// Folds a tab bar while content scrolls down beneath it.
+#[derive(Default)]
+pub(crate) struct TabFold {
+    /// The tab bar on screen wants this.
+    pub enabled: bool,
+    pub folded: bool,
+    /// How far it has folded, for the view that places it.
+    pub amount: f32,
+    /// Distance scrolled in the same direction so far.
+    travel: f64,
+    /// Where the areas beneath the bar were scrolled to, and when they were last seen.
+    seen: Vec<(Id, f64, f64)>,
+}
+
 pub(crate) struct Core {
     pub text: Rc<RefCell<TextSystem>>,
     pub now: f64,
@@ -126,6 +140,7 @@ pub(crate) struct Core {
     pub settings: Settings,
     /// Height of a tab bar at the bottom of the window.
     pub tabs: f32,
+    pub fold: TabFold,
     pub system: SystemSettings,
 }
 impl Core {
@@ -153,6 +168,7 @@ impl Core {
             rings: Vec::new(),
             focus_key: None,
             tabs: 0.0,
+            fold: TabFold::default(),
             frame: true,
             relayout: true,
             layout_moves: false,
@@ -191,6 +207,34 @@ impl Core {
     /// otherwise move unevenly against the shapes around them.
     pub fn to_pixels(&self, d: f32) -> f32 {
         (d * self.scale).round() / self.scale
+    }
+    /// Tells the tab bar that the scroll area `id` in `view` shows its content from `at` on.
+    pub fn scrolled(&mut self, id: Id, view: Rect, at: f64) {
+        if !self.fold.enabled || view.bottom() <= self.window.h - self.tabs {
+            return;
+        }
+        let (now, f) = (self.now, &mut self.fold);
+        let moved = f.seen.iter().find(|s| s.0 == id).map_or(0.0, |s| at - s.1);
+        // Areas that have not been seen for a while belong to pages that were left.
+        let fresh = !f.seen.iter().any(|s| s.0 == id && now - s.2 < 0.5);
+        f.seen.retain(|s| s.0 != id && now - s.2 < 0.5);
+        f.seen.push((id, at, now));
+        if moved == 0.0 && !fresh {
+            return;
+        }
+        f.travel = if f.travel * moved < 0.0 { moved } else { f.travel + moved };
+        if at <= 1.0 || f.travel < -10.0 {
+            self.fold_tabs(false);
+        } else if f.travel > 30.0 {
+            self.fold_tabs(true);
+        }
+    }
+    pub fn fold_tabs(&mut self, on: bool) {
+        self.fold.travel = 0.0;
+        if self.fold.folded != on {
+            self.fold.folded = on;
+            self.layout_moves = true;
+        }
     }
     /// How far the focus ring of an element has appeared, from 0 to 1.
     pub fn ring(&mut self, id: Id, on: bool, reduce: bool) -> f32 {

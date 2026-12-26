@@ -169,7 +169,7 @@ pub fn view(app: &Mail, cx: &ViewCx) -> El<Mail> {
     let page = if cx.is_compact() {
         let tabs = [Place::Inbox, Place::Flagged, Place::Settings]
             .map(|p| tab(p, p.name(), p.icon()).badge((p == Place::Inbox).then(|| app.unread())));
-        tab_view(tabs, place, page).el()
+        tab_view(tabs, place, page).folds_on_scroll().el()
     } else {
         let item = |p: Place| sidebar_item(p, p.name()).icon(p.icon()).badge((p == Place::Inbox).then(|| app.unread()));
         let sections = [

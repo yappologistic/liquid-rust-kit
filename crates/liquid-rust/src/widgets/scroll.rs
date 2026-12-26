@@ -460,6 +460,8 @@ impl ScrollState {
     /// Blurs content within these distances of the top and bottom of `view`. Call after
     /// painting the content.
     pub fn paint_fades<S: 'static>(&self, cx: &mut PaintCx<S>, view: Rect, (top_h, bottom_h): (f32, f32)) {
+        let end = self.max_offset().y as f64 + self.beyond.0 + self.beyond.1;
+        cx.core.scrolled(cx.node.id, view, self.position().clamp(0.0, end));
         let tint = cx.theme().colors.background.alpha(0.55);
         // The blur grows with the distance scrolled, so nothing changes abruptly.
         let top = (self.offset.y / 24.0).clamp(0.0, 1.0);

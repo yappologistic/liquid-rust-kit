@@ -215,6 +215,7 @@ impl<S: 'static> Ui<S> {
         self.core.rebuild = false;
         self.core.relayout = true;
         self.core.tabs = 0.0;
+        self.core.fold.enabled = false;
         self.rebuilt = true;
         let theme = self.core.settings.theme(&self.core.system);
         if *self.theme != theme {
