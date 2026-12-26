@@ -43,7 +43,8 @@ nothing changes: display and font libraries are loaded when the app starts, not 
 built.
 
 `cargo build --release` gives you one file to ship. For Windows, start `main.rs` with
-`#![windows_subsystem = "windows"]` so that no console opens. An icon, an installer, a macOS
+`#![windows_subsystem = "windows"]` so that no console opens. `App::icon` sets the icon of
+windows, and `App::id` connects them to your `.desktop` file on Linux. An installer, a macOS
 app bundle and code signing are up to you; `cargo-bundle` and `cargo-packager` can help.
 
 ## Requirements
@@ -58,6 +59,12 @@ app bundle and code signing are up to you; `cargo-bundle` and `cargo-packager` c
 - GNOME has no blur behind windows, so `Backdrop::Blurred` shows a tinted background there.
 - On X11 without a compositor, rounded window corners are black.
 - Windows without system decorations have no shadow on Linux.
+
+## Not included
+
+File dialogs, tray icons, notifications and global shortcuts belong to the system rather than
+to your window. Crates such as `rfd`, `tray-icon` and `notify-rust` provide them; call blocking
+ones from `cx.spawn`.
 
 ## Smoke tests
 

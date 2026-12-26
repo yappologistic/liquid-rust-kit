@@ -8,7 +8,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
-use winit::dpi::{LogicalPosition, LogicalSize};
+use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition};
 use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::PhysicalKey;
@@ -18,7 +18,7 @@ use crate::core::{Clipboard, Command, Cx, Input, Proxy, TouchPhase};
 use crate::event::{ImeEvent, Key, KeyEvent, Modifiers, PointerButton, WheelPhase};
 use crate::ui::{Ui, ViewCx, ViewFn};
 use crate::{
-    Appearance, Color, Edge, El, Gpu, GpuError, Rect, Renderer, Settings, Size, SystemSettings, TextSystem,
+    Appearance, Color, Edge, El, Gpu, GpuError, Image, Rect, Renderer, Settings, Size, SystemSettings, TextSystem,
     WindowSurface, pt,
 };
 use liquid_render::wgpu;
@@ -79,6 +79,30 @@ impl WindowOptions {
     }
 }
 
+/// What the system knows the app by.
+#[derive(Default)]
+struct Identity {
+    id: Option<String>,
+    icon: Option<Image>,
+}
+impl Identity {
+    fn apply(&self, a: winit::window::WindowAttributes) -> winit::window::WindowAttributes {
+        let icon = self.icon.as_ref().and_then(|i| {
+            let s = i.size();
+            winit::window::Icon::from_rgba(i.rgba().to_vec(), s.w as u32, s.h as u32).ok()
+        });
+        #[cfg(windows)]
+        let a = winit::platform::windows::WindowAttributesExtWindows::with_taskbar_icon(a, icon.clone());
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let a = match &self.id {
+            // Wayland uses the same value.
+            Some(id) => winit::platform::x11::WindowAttributesExtX11::with_name(a, id, id),
+            None => a,
+        };
+        a.with_window_icon(icon)
+    }
+}
+
 type Job<S> = Box<dyn FnOnce(&mut S, &mut Cx) + Send>;
 type Start<S> = Box<dyn FnOnce(&mut S, &mut Cx)>;
 
@@ -99,6 +123,7 @@ pub struct App<S: 'static> {
     main: (ViewFn<S>, WindowOptions),
     others: HashMap<String, (ViewFn<S>, WindowOptions)>,
     settings: Settings,
+    identity: Identity,
     fonts: Vec<Vec<u8>>,
     start: Option<Start<S>>,
 }
@@ -128,12 +153,25 @@ impl<S: 'static> App<S> {
             main: (Rc::new(view), WindowOptions::default()),
             others: HashMap::new(),
             settings: Settings::default(),
+            identity: Identity::default(),
             fonts: Vec::new(),
             start: None,
         }
     }
     pub fn title(mut self, t: impl Into<String>) -> Self {
         self.main.1.title = t.into();
+        self
+    }
+    /// Shown in title bars and the taskbar on Windows and X11. Square, ideally 256 pixels.
+    /// macOS and Wayland take the icon from the app's bundle or desktop file instead.
+    pub fn icon(mut self, i: Image) -> Self {
+        self.identity.icon = Some(i);
+        self
+    }
+    /// A name like `org.example.Notes`. On Linux it has to be the name of the app's
+    /// `.desktop` file, for the desktop to know which windows belong to it.
+    pub fn id(mut self, id: impl Into<String>) -> Self {
+        self.identity.id = Some(id.into());
         self
     }
     pub fn size(mut self, w: f32, h: f32) -> Self {
@@ -212,6 +250,7 @@ impl<S: 'static> App<S> {
             main: self.main,
             others: self.others,
             settings: self.settings,
+            identity: self.identity,
             start: self.start,
             windows: HashMap::new(),
             gpu: None,
@@ -272,6 +311,7 @@ struct Shell<S: 'static> {
     main: (ViewFn<S>, WindowOptions),
     others: HashMap<String, (ViewFn<S>, WindowOptions)>,
     settings: Settings,
+    identity: Identity,
     start: Option<Start<S>>,
     windows: HashMap<WindowId, Win<S>>,
     gpu: Option<Gpu>,
@@ -315,17 +355,17 @@ impl<S: 'static> Shell<S> {
         let transparent = options.see_through();
         let mut attrs = Window::default_attributes()
             .with_title(options.title.clone())
-            .with_inner_size(LogicalSize::new(options.size.w, options.size.h))
             .with_min_inner_size(LogicalSize::new(options.min_size.w, options.min_size.h))
             .with_resizable(options.resizable)
             .with_transparent(transparent)
             .with_blur(options.backdrop == Backdrop::Blurred)
             // Shown after the first frame, so that it never flashes empty.
             .with_visible(false);
+        attrs = place(attrs, el, &options);
         if options.title_bar == TitleBar::Integrated {
             attrs = integrated(attrs, options.backdrop);
         }
-        attrs = material(attrs, options.backdrop);
+        attrs = self.identity.apply(material(attrs, options.backdrop));
         let window = Arc::new(el.create_window(attrs).map_err(|e| AppError::Window(e.to_string()))?);
         #[cfg(target_os = "macos")]
         if options.title_bar == TitleBar::Integrated {
@@ -802,6 +842,33 @@ fn direction(h: Option<Edge>, v: Option<Edge>) -> Option<ResizeDirection> {
         _ => return None,
     })
 }
+/// Opens a window in the middle of the screen, and no larger than fits there.
+fn place(
+    a: winit::window::WindowAttributes,
+    el: &ActiveEventLoop,
+    o: &WindowOptions,
+) -> winit::window::WindowAttributes {
+    let Some(m) = el.primary_monitor().or_else(|| el.available_monitors().next()) else {
+        return a.with_inner_size(LogicalSize::new(o.size.w, o.size.h));
+    };
+    let (scale, at) = (m.scale_factor(), m.position());
+    let screen = m.size().to_logical::<f32>(scale);
+    let size = fitting(o.size, o.min_size, Size::new(screen.width, screen.height));
+    let a = a.with_inner_size(LogicalSize::new(size.w, size.h));
+    // macOS does this by itself, and Wayland does not let apps choose.
+    if cfg!(target_os = "macos") {
+        return a;
+    }
+    let middle = |start: i32, all: f32, own: f32| start + ((all - own).max(0.0) as f64 / 2.0 * scale) as i32;
+    a.with_position(PhysicalPosition::new(middle(at.x, screen.width, size.w), middle(at.y, screen.height, size.h)))
+}
+/// Leaves room for a title bar and a taskbar.
+fn fitting(want: Size, min: Size, screen: Size) -> Size {
+    if screen.w < 200.0 || screen.h < 200.0 {
+        return want;
+    }
+    Size::new(want.w.min(screen.w - 32.0).max(min.w), want.h.min(screen.h - 112.0).max(min.h))
+}
 #[cfg(target_os = "macos")]
 fn integrated(a: winit::window::WindowAttributes, _: Backdrop) -> winit::window::WindowAttributes {
     use winit::platform::macos::WindowAttributesExtMacOS;
@@ -873,6 +940,14 @@ fn material(a: winit::window::WindowAttributes, _: Backdrop) -> winit::window::W
 mod tests {
     use super::*;
     use winit::keyboard::KeyCode;
+
+    #[test]
+    fn windows_open_no_larger_than_the_screen() {
+        let (want, min) = (Size::new(1120.0, 760.0), Size::new(360.0, 700.0));
+        assert_eq!(fitting(want, min, Size::new(1920.0, 1080.0)), want);
+        assert_eq!(fitting(want, min, Size::new(1024.0, 768.0)), Size::new(992.0, 700.0));
+        assert_eq!(fitting(want, min, Size::ZERO), want, "some systems do not say");
+    }
 
     #[test]
     fn shortcuts_work_on_every_keyboard_layout() {
