@@ -88,8 +88,8 @@ windows alike: `cargo run --release -p liquid-rust --example mail`.
 - Glass refracts the content of your own window. What is *behind* the window can only be
   blurred, and only by the operating system.
 - It is for desktops: Windows, macOS and Linux. Phones, tablets and browsers are not supported.
-- Other parts of the system are up to other crates: file dialogs, notifications, tray icons, and
-  the menu bar at the top of the screen on macOS. Printing is not covered either.
+- Other parts of the system are up to other crates: file dialogs, notifications and tray icons.
+  Printing is not covered either.
 - Views can be dragged within a window, not to other windows or apps.
 - `lazy_list`, `table` and `outline` take any number of rows. Grids build all their cells, so
   keep them to a few hundred.

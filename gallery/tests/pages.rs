@@ -324,6 +324,16 @@ fn photos_are_sorted_out_without_a_mouse() {
     assert!(h.exists("Blue hour"));
 }
 
+#[test]
+fn delete_is_about_the_photo_with_the_focus() {
+    let mut h = open(Page::Overlays, 1120.0, 760.0);
+    h.click_label("Slow light");
+    h.key(NamedKey::ArrowRight);
+    h.key(NamedKey::Delete);
+    h.settle();
+    assert!(h.exists("Delete “Blue hour”?"), "not about the one that was chosen before");
+}
+
 /// With this setting glass is solid, which would hide the words and the hearts.
 #[test]
 fn pages_can_be_read_without_transparency() {

@@ -340,37 +340,54 @@ impl Atlas {
         if let Some(e) = self.icons.get_mut(&key) {
             return Ok(e.as_mut().map(|e| e.now(self.frame)));
         }
-        let k = size / d.view_box;
-        let path = crate::svg::parse(d.path.as_str());
-        let mut stroke = zeno::Stroke::new(d.stroke);
-        stroke.join(zeno::Join::Round).cap(zeno::Cap::Round);
-        let style: zeno::Style = if d.stroke > 0.0 { stroke.into() } else { zeno::Fill::NonZero.into() };
-        let mut transform = zeno::Transform::scale(k, k);
-        if d.mirrored {
-            transform = zeno::Transform::scale(-k, k).then_translate(size, 0.0);
-        }
-        let transform = Some(transform);
-        // A round pen reaches half its width out of the line. Following its outline would take as
-        // long as drawing it.
-        let b = zeno::bounds(&path, zeno::Fill::NonZero, transform);
-        let reach = zeno::Vector::new(1.0, 1.0) * (d.stroke.max(0.0) * k / 2.0);
-        let (min, max) = ((b.min - reach).floor(), (b.max + reach).ceil());
-        let (w, h) = (max.x - min.x, max.y - min.y);
-        // Checked before drawing, which would need memory for all of it.
-        let fits = |v: f32| v > 0.0 && v < self.max as f32 - 2.0;
-        let e = if path.is_empty() || !(fits(w) && fits(h)) {
-            None
-        } else {
-            let (w, h) = (w as u32, h as u32);
-            let mut m = zeno::Mask::new(&path);
-            let (data, _) = m.style(style).transform(transform).size(w, h).offset(min * -1.0).render();
-            let (x, y) = self.mask.add(w, h, &data)?;
-            let (left, top) = (min.x as i32, min.y as i32);
-            Some(Entry { x, y, w, h, left, top, color: false, used: self.frame })
+        let e = match draw_icon(d, size, self.max as f32 - 2.0) {
+            Some(i) => {
+                let (x, y) = self.mask.add(i.w, i.h, &i.data)?;
+                Some(Entry { x, y, w: i.w, h: i.h, left: i.left, top: i.top, color: false, used: self.frame })
+            }
+            None => None,
         };
         self.icons.insert(key, e);
         Ok(e)
     }
+}
+
+/// How much of each pixel an icon covers, in the smallest rectangle that holds it.
+pub(crate) struct Drawing {
+    pub left: i32,
+    pub top: i32,
+    pub w: u32,
+    pub h: u32,
+    pub data: Vec<u8>,
+}
+/// Draws an icon so that its view box is `size` pixels wide. `None` if there is nothing to see or
+/// if a side would be longer than `max`.
+pub(crate) fn draw_icon(d: &IconData, size: f32, max: f32) -> Option<Drawing> {
+    let k = size / d.view_box;
+    let path = crate::svg::parse(d.path.as_str());
+    let mut stroke = zeno::Stroke::new(d.stroke);
+    stroke.join(zeno::Join::Round).cap(zeno::Cap::Round);
+    let style: zeno::Style = if d.stroke > 0.0 { stroke.into() } else { zeno::Fill::NonZero.into() };
+    let mut transform = zeno::Transform::scale(k, k);
+    if d.mirrored {
+        transform = zeno::Transform::scale(-k, k).then_translate(size, 0.0);
+    }
+    let transform = Some(transform);
+    // A round pen reaches half its width out of the line. Following its outline would take as
+    // long as drawing it.
+    let b = zeno::bounds(&path, zeno::Fill::NonZero, transform);
+    let reach = zeno::Vector::new(1.0, 1.0) * (d.stroke.max(0.0) * k / 2.0);
+    let (min, end) = ((b.min - reach).floor(), (b.max + reach).ceil());
+    let (w, h) = (end.x - min.x, end.y - min.y);
+    // Checked before drawing, which would need memory for all of it.
+    let fits = |v: f32| v > 0.0 && v < max;
+    if path.is_empty() || !(fits(w) && fits(h)) {
+        return None;
+    }
+    let (w, h) = (w as u32, h as u32);
+    let mut m = zeno::Mask::new(&path);
+    let (data, _) = m.style(style).transform(transform).size(w, h).offset(min * -1.0).render();
+    Some(Drawing { left: min.x as i32, top: min.y as i32, w, h, data })
 }
 
 #[cfg(test)]

@@ -17,8 +17,8 @@ use crate::words::tr;
 use crate::{
     AccessCx, Action, Animated, Binding, BuildCx, Color, Corners, Cursor, Env, Event, EventCx, Glass, Icon, ImeEvent,
     Insets, Key, KeyEvent, LayoutDirection, Menu, Modifiers, NamedKey, OnChange, PaintCx, Point, PointerButton,
-    PointerEvent, Rect, ScrollState, Spring, TextAlign, TextOptions, TextSpan, TextStyle, TextSystem, WheelEvent,
-    icons, menu, menu_item, menu_separator, pt, rect, size,
+    PointerEvent, Rect, ScrollState, Shortcut, Spring, TextAlign, TextOptions, TextSpan, TextStyle, TextSystem,
+    WheelEvent, icons, menu, menu_item, menu_separator, pt, rect, size,
 };
 use document::{Caret, Preedit, characters, diff};
 pub(crate) use document::{Document, Look, range_rects, word_rects};
@@ -43,7 +43,7 @@ pub enum TextFieldStyle {
 ///
 /// A menu asks [`EditState::can`] which items to enable, and runs one with
 /// [`EditState::run`] from the event handler of the widget that owns the text.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum EditCommand {
     Undo,
     Redo,
@@ -51,6 +51,40 @@ pub(crate) enum EditCommand {
     Copy,
     Paste,
     SelectAll,
+}
+impl EditCommand {
+    pub const ALL: [EditCommand; 6] = {
+        use EditCommand::*;
+        [Undo, Redo, Cut, Copy, Paste, SelectAll]
+    };
+    /// One of the [built-in words](crate::BUILT_IN_WORDS).
+    pub fn name(self) -> &'static str {
+        ["Undo", "Redo", "Cut", "Copy", "Paste", "Select all"][self as usize]
+    }
+    pub fn icon(self) -> Icon {
+        use icons::*;
+        [UNDO_2, REDO_2, SCISSORS, COPY, CLIPBOARD_PASTE, TEXT_CURSOR][self as usize]
+    }
+    pub fn shortcut(self) -> Shortcut {
+        let keys = ["cmd+z", "cmd+shift+z", "cmd+x", "cmd+c", "cmd+v", "cmd+a"][self as usize];
+        Shortcut::parse(keys).expect("a valid shortcut")
+    }
+}
+/// What can be done to the text that has the focus.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Edits([bool; 6]);
+impl Edits {
+    #[cfg(any(test, target_os = "macos"))]
+    pub const ALL: Edits = Edits([true; 6]);
+    pub fn new(can: impl Fn(EditCommand) -> bool) -> Self {
+        Edits(EditCommand::ALL.map(can))
+    }
+    pub fn has(&self, c: EditCommand) -> bool {
+        self.0[c as usize]
+    }
+    pub fn or(self, other: Edits) -> Self {
+        Edits::new(|c| self.has(c) || other.has(c))
+    }
 }
 
 /// The part of a field's or editor's description that concerns the text.
@@ -808,26 +842,21 @@ impl EditState {
         if let Some(m) = &o.menu {
             return self.menu.show(cx, m);
         }
-        let item = |c: EditCommand, label: &str, icon: Icon, keys: &str| {
+        let item = |c: EditCommand| {
             let chosen = self.chosen.clone();
-            let item = menu_item(tr(label)).icon(icon).shortcut(keys).disabled(!self.can(c, o));
+            let mut item = menu_item(tr(c.name())).icon(c.icon()).disabled(!self.can(c, o));
+            item.shortcut = Some(c.shortcut());
             item.on_select(move |_: &mut S, _| chosen.set(Some(c)))
         };
-        let undo = o.is_editable().then(|| {
-            [
-                item(EditCommand::Undo, "Undo", icons::UNDO_2, "cmd+z"),
-                item(EditCommand::Redo, "Redo", icons::REDO_2, "cmd+shift+z"),
-                menu_separator(),
-                item(EditCommand::Cut, "Cut", icons::SCISSORS, "cmd+x"),
-            ]
-        });
-        let mut items: Vec<_> = undo.into_iter().flatten().collect();
-        items.push(item(EditCommand::Copy, "Copy", icons::COPY, "cmd+c"));
+        let mut items = Vec::new();
         if o.is_editable() {
-            items.push(item(EditCommand::Paste, "Paste", icons::CLIPBOARD_PASTE, "cmd+v"));
+            items.extend([item(EditCommand::Undo), item(EditCommand::Redo), menu_separator(), item(EditCommand::Cut)]);
         }
-        items.push(menu_separator());
-        items.push(item(EditCommand::SelectAll, "Select all", icons::TEXT_CURSOR, "cmd+a"));
+        items.push(item(EditCommand::Copy));
+        if o.is_editable() {
+            items.push(item(EditCommand::Paste));
+        }
+        items.extend([menu_separator(), item(EditCommand::SelectAll)]);
         self.menu.show(cx, &menu(items));
     }
 
@@ -840,6 +869,12 @@ impl EditState {
             EditCommand::Copy => selected && !o.secure,
             EditCommand::Paste => edit,
             EditCommand::SelectAll => self.doc.end() > 0,
+        }
+    }
+    /// Says what a menu can do while the text has the focus.
+    fn tell_edits<S: 'static>(&self, cx: &mut PaintCx<S>, o: &Editable<S>) {
+        if cx.core.focus == Some(cx.id()) && !cx.is_disabled() {
+            cx.core.edits = Edits::new(|c| self.can(c, o));
         }
     }
     /// Deletes everything, as pressing Escape in a search field does.
@@ -1566,6 +1601,7 @@ impl EditState {
     /// Draws the text into `view`, scrolled so that the caret is visible. `inset` is
     /// space around the text that scrolls with it.
     pub fn paint<S: 'static>(&mut self, cx: &mut PaintCx<S>, o: &Editable<S>, view: Rect, inset: Insets) {
+        self.tell_edits(cx, o);
         let k = cx.scale_factor();
         let snap = |v: f32| (v * k).round() / k;
         let now = cx.now();
@@ -1638,6 +1674,7 @@ impl EditState {
 
     /// Draws text that is only there to be read, at the place of its element.
     pub fn paint_display<S: 'static>(&mut self, cx: &mut PaintCx<S>, o: &Editable<S>, color: Color) {
+        self.tell_edits(cx, o);
         let sys = cx.text_system();
         let sys = &mut *sys.borrow_mut();
         let l = self.doc.layout(sys, 0);

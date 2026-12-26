@@ -11,6 +11,7 @@ use std::time::Duration;
 use crate::el::Id;
 use crate::event::Cursor;
 use crate::overlay::key_of;
+use crate::widgets::editing::{EditCommand, Edits};
 use crate::{
     Animatable, Animated, Appearance, Color, Edge, LayoutDirection, Locale, Rect, Size, Spring, SystemSettings,
     TextSystem, Theme,
@@ -253,6 +254,16 @@ pub(crate) struct Core {
     pub wake_at: Option<f64>,
     /// What the user is doing concerns the element that is being painted, or one inside.
     pub involved: bool,
+    /// The system shows the menus of [`menu_bar`](crate::menu_bar()), so the window does not.
+    pub system_menus: bool,
+    /// The menus, or what can be done with them, may have changed. Reset by who shows them.
+    pub menus_changed: bool,
+    /// What can be done to the text that has the focus, or had it before a menu opened.
+    pub edits: Edits,
+    /// For which of these commands the app has shortcuts of its own.
+    pub own_edits: Edits,
+    /// What should be done to that text once no menu is open.
+    pub edit: Option<EditCommand>,
     /// Everything has to be painted, also what cannot be seen, because something happened that
     /// any element may react to.
     pub repaint: bool,
@@ -357,6 +368,11 @@ impl Core {
             changed: false,
             wake_at: None,
             involved: false,
+            system_menus: false,
+            menus_changed: true,
+            edits: Edits::default(),
+            own_edits: Edits::default(),
+            edit: None,
             repaint: true,
             dismiss: None,
             pointer_is_touch: false,
