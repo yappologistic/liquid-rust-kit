@@ -270,3 +270,35 @@ fn pages_and_their_bars_can_be_used_while_they_move() {
     }
     assert!(acted > 40, "{acted}");
 }
+
+#[test]
+fn a_press_is_not_for_a_toolbar_that_cannot_be_seen_yet() {
+    #[derive(Default)]
+    struct Guide {
+        path: Vec<usize>,
+        log: Vec<usize>,
+    }
+    let page = |n: usize| {
+        let tool = button("Mark").on_press(move |app: &mut Guide, _| app.log.push(n));
+        fixed_page(toolbar(format!("Page {n}")).trailing(tool), spacer())
+    };
+    // Both have a button at the same place, and pages come and go.
+    for (from, to) in [(vec![], vec![1]), (vec![1], vec![])] {
+        let there = to.len();
+        let path = from.clone();
+        let mut h = Harness::with_size(Guide { path, ..Guide::default() }, 420.0, 600.0, move |app: &Guide, _| {
+            navigation_stack(bind!(app.path), page(0), move |n| page(*n)).el()
+        });
+        h.settle();
+        h.move_to(h.get("Mark").rect.center());
+        h.update(|app| app.path = to);
+        h.step(1.0 / 120.0);
+        h.press();
+        h.release();
+        assert!(h.state.log.is_empty(), "{:?} from {from:?}", h.state.log);
+        h.settle();
+        h.press();
+        h.release();
+        assert_eq!(h.state.log, [there]);
+    }
+}

@@ -13,6 +13,9 @@ const FLOW: f32 = 14.0;
 const GAP: f32 = 12.0;
 const FURTHEST: f32 = 110.0;
 
+/// With less of a toolbar than this, its controls can hardly be seen.
+pub(super) const SEEN: f32 = 0.4;
+
 /// Controls have less space, and must not run into those that stay.
 const NUDGE: f32 = 14.0;
 
@@ -21,6 +24,8 @@ const NUDGE: f32 = 14.0;
 pub(super) struct Stage {
     /// How far the page that is being drawn is out of place, if its toolbar is to stay.
     pub shift: Cell<Option<f32>>,
+    /// How much of that toolbar there is, up to 1.
+    pub share: Cell<f32>,
     /// The toolbar of the page that has just been drawn.
     pub bar: RefCell<Option<BarPicture>>,
 }

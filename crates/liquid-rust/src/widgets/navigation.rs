@@ -538,6 +538,9 @@ impl<S: 'static> Widget<S> for Bar {
             let color = cx.env().label().fade(show * if cx.is_window_active() { 1.0 } else { 0.6 });
             cx.scene.text(&l, r.origin() + pt(x.round(), y), color);
         }
+        // Where two toolbars turn into each other, nobody means the one that is not seen.
+        let faint = self.stage.as_ref().is_some_and(|s| s.shift.get().is_some() && s.share.get() < bars::SEEN);
+        cx.children[..2].iter_mut().for_each(|c| c.node.faint = faint);
         for i in 0..3 {
             ends[i + 1] = cx.scene.len();
             if i < cx.child_count() && (i < 2 || !self.no_controls.get()) {
@@ -1232,13 +1235,15 @@ impl<S: 'static> Widget<S> for NavBox<S> {
             }
             // On glass, toolbars have none of their own that others could come out of.
             st.stage.shift.set((!see_through).then_some(at));
+            let there = if i == 0 { 1.0 } else { (1.0 - out).clamp(0.0, 1.0) };
+            let share = there * (1.0 - covered.clamp(0.0, 1.0));
+            st.stage.share.set(share);
             paint_page(cx, &mut st.gone, l.page, at);
             st.stage.shift.set(None);
             if let Some(bar) = st.stage.bar.take() {
                 let way = (out - covered).clamp(-1.0, 1.0);
                 let way = if cx.env().direction.is_rtl() { -way } else { way };
-                let there = if i == 0 { 1.0 } else { (1.0 - out).clamp(0.0, 1.0) };
-                bars.push((bar, there * (1.0 - covered.clamp(0.0, 1.0)), way));
+                bars.push((bar, share, way));
             }
         }
         if !bars.is_empty() {
