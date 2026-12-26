@@ -70,7 +70,8 @@ pub(crate) struct Ui<S: 'static> {
     overlays: Vec<Entry<S>>,
     shared: Shared<S>,
     /// Shortcuts with the overlay they were declared in, if any.
-    shortcuts: Vec<(Option<Id>, Shortcut, crate::Action<S>)>,
+    /// The overlay and the element they belong to come first.
+    shortcuts: Vec<(Option<Id>, Id, Shortcut, crate::Action<S>)>,
     rebuilt: bool,
     scene: Scene,
     pointer: Option<Point>,
@@ -256,7 +257,12 @@ impl<S: 'static> Ui<S> {
     }
 
     fn take_shortcuts(&mut self, layer: Option<Id>) {
-        self.shortcuts.extend(self.shared.shortcuts.drain(..).map(|(s, a)| (layer, s, a)));
+        let new = std::mem::take(&mut self.shared.shortcuts);
+        if !new.is_empty() {
+            // Rows come back without a rebuild when they are scrolled into view again.
+            self.shortcuts.retain(|old| new.iter().all(|n| n.0 != old.1));
+        }
+        self.shortcuts.extend(new.into_iter().map(|(id, s, a)| (layer, id, s, a)));
     }
 
     fn layout(&mut self, app: &S) {
@@ -1096,7 +1102,9 @@ impl<S: 'static> Ui<S> {
             (Some(_), None) => false,
             (Some(m), Some(id)) => self.overlays[m..].iter().any(|o| o.id == *id),
         };
-        let hit = self.shortcuts.iter().find(|(l, s, _)| allowed(l) && s.matches(e)).map(|s| s.2.clone());
+        // Rows that were scrolled away are gone, and so are their shortcuts.
+        let hit = self.shortcuts.iter().find(|(l, id, s, _)| allowed(l) && s.matches(e) && self.find(*id).is_some());
+        let hit = hit.map(|s| s.3.clone());
         if let Some(a) = hit {
             a(app, &mut Cx { core: &mut self.core });
             self.core.changed = true;

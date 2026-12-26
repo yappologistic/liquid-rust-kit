@@ -537,7 +537,8 @@ pub(crate) type States = HashMap<Id, Box<dyn Any>>;
 pub(crate) struct Shared<S: 'static> {
     pub states: States,
     pub overlays: Vec<(Id, Rc<Env>, Overlay<S>)>,
-    pub shortcuts: Vec<(Shortcut, Action<S>)>,
+    /// With the elements that declared them.
+    pub shortcuts: Vec<(Id, Shortcut, Action<S>)>,
 }
 impl<S: 'static> Default for Shared<S> {
     fn default() -> Self {
@@ -666,7 +667,7 @@ impl<S: 'static> BuildCx<'_, S> {
     /// Runs `action` when the shortcut is pressed anywhere in the window.
     pub fn shortcut(&mut self, s: Shortcut, action: Action<S>) {
         if !self.node.env.disabled {
-            self.shared.shortcuts.push((s, action));
+            self.shared.shortcuts.push((self.node.id, s, action));
         }
     }
 }

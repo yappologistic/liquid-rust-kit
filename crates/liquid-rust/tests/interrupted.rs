@@ -345,3 +345,23 @@ fn closing_a_panel_leaves_the_focus_that_has_moved_on() {
     change(&mut h, |s| s.off = false);
     assert_eq!(h.focused().unwrap().label, "Two");
 }
+
+#[test]
+fn shortcuts_of_rows_that_were_scrolled_away_are_gone() {
+    let mut h = harness(|_, _| {
+        lazy_list(500, |_: &S, i| {
+            let row = text(format!("row {i}")).height(30.0);
+            if i == 1 { row.shortcut("cmd+1", |s: &mut S, _| s.n += 1) } else { row }
+        })
+        .el()
+    });
+    h.shortcut("cmd+1");
+    assert_eq!(h.state.n, 1);
+    for _ in 0..20 {
+        h.wheel(pt(100.0, 100.0), -300.0);
+        h.run(0.05);
+    }
+    assert!(!h.exists("row 1"));
+    h.shortcut("cmd+1");
+    assert_eq!(h.state.n, 1);
+}
