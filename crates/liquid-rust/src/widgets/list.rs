@@ -1690,7 +1690,7 @@ impl<S: 'static> ListBox<S> {
             cx.scene.fill(mark, RADIUS, c.fill.fade(0.7 * st.glow_alpha.value()));
         }
         if st.cursor == Some(i) && (!selected || st.roams) && cx.is_focus_visible() {
-            let ink = if selected { cx.env().tint.on_color().fade(0.7) } else { cx.env().ring() };
+            let ink = if selected { cx.theme().fill_color(cx.env().tint).1.fade(0.7) } else { cx.env().ring() };
             cx.scene.stroke(mark.expand(if selected { -2.0 } else { 0.0 }).expand_xy(0.0, -1.0), RADIUS, 2.0, ink);
         }
         if list.separators && i + 1 < list.count && !last && !selected && !below && solid < 1.0 {
