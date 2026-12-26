@@ -412,6 +412,94 @@ fn several_rows_are_selected_with_the_keyboard() {
 }
 
 #[test]
+fn rows_are_selected_by_dragging_across_them() {
+    let mut h =
+        harness(items(1000), |s, _| list(s).selection(bind!(s.many)).on_activate(|s, i, _| s.opened.push(i)).el());
+    let at = |h: &Harness<S>, label: &str| row_of(h, label).rect.center();
+    h.move_to(at(&h, "item 3"));
+    h.press();
+    h.move_to(at(&h, "item 3") + pt(0.0, 3.0));
+    assert_eq!(selected(&h), [3]);
+    h.move_to(at(&h, "item 6"));
+    assert_eq!(selected(&h), [3, 4, 5, 6]);
+    h.move_to(at(&h, "item 2"));
+    assert_eq!(selected(&h), [2, 3], "the other way");
+    // Beyond the end of the list it scrolls on.
+    h.move_to(pt(100.0, 320.0));
+    h.run(1.0);
+    let far = h.state.many.last().unwrap();
+    assert!(h.state.many.first() == Some(3) && (20..60).contains(&far) && h.state.many.len() == far - 2);
+    h.release();
+    h.run(0.5);
+    assert_eq!((h.state.many.last(), h.state.opened.len()), (Some(far), 0));
+    // The keyboard goes on from there.
+    h.key_with(NamedKey::ArrowDown, Modifiers::SHIFT);
+    assert_eq!(h.state.many.ranges().to_vec(), Selection::from(3..far + 2).ranges());
+}
+
+#[test]
+fn rows_that_are_not_next_to_each_other_are_selected_with_keys() {
+    let mut h = harness(items(1000), |s, _| by_key(s).el());
+    click_with(&mut h, "item 1", Modifiers::NONE);
+    click_with(&mut h, "item 4", Modifiers::COMMAND);
+    let both = Modifiers { shift: true, ..Modifiers::COMMAND };
+    click_with(&mut h, "item 6", both);
+    assert_eq!(keys(&h), [1, 4, 5, 6], "a range is added");
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    h.key_with(NamedKey::ArrowDown, Modifiers::COMMAND);
+    h.key_with(NamedKey::ArrowDown, Modifiers::COMMAND);
+    assert_eq!(keys(&h), [1, 4, 5, 6]);
+    h.key_with(NamedKey::Space, Modifiers::COMMAND);
+    assert_eq!(keys(&h), [1, 4, 5, 6, 8]);
+    h.key_with(NamedKey::Space, Modifiers::COMMAND);
+    assert_eq!(keys(&h), [1, 4, 5, 6]);
+}
+
+#[test]
+fn typing_selects_a_row_that_begins_with_it() {
+    let names = ["Apple", "banana", "Bilberry", "Blackberry", "cherry", "\u{c4}pfel two"];
+    let mut h =
+        harness(items(6), move |s, _| list(s).selection(bind!(s.one)).type_to_select(move |_, i| names[i].into()).el());
+    h.key(NamedKey::Tab);
+    h.type_text("bl");
+    assert_eq!(h.state.one, Some(3));
+    h.run(1.1);
+    let mut seen = Vec::new();
+    for _ in 0..4 {
+        h.type_text("B");
+        seen.extend(h.state.one);
+    }
+    assert_eq!(seen, [1, 2, 3, 1]);
+    h.run(1.1);
+    h.type_text("\u{e4}pfel t");
+    assert_eq!(h.state.one, Some(5), "with spaces");
+    h.run(1.1);
+    h.type_text("x");
+    assert_eq!(h.state.one, Some(5));
+}
+
+#[test]
+fn the_keyboard_goes_on_where_rows_were_deleted() {
+    let mut h = harness(items(100), |s, _| by_key(s).on_delete(|s, _| s.items.retain(|i| !s.keys.contains(i))).el());
+    click_with(&mut h, "item 5", Modifiers::NONE);
+    click_with(&mut h, "item 7", Modifiers::SHIFT);
+    h.key(NamedKey::Delete);
+    h.settle();
+    assert!(!h.exists("item 5") && marked(&h).is_empty());
+    h.key(NamedKey::ArrowDown);
+    assert_eq!(keys(&h), [8], "the one that took their place");
+    h.key(NamedKey::Delete);
+    h.key(NamedKey::ArrowUp);
+    assert_eq!(keys(&h), [4]);
+    h.key(NamedKey::End);
+    h.key(NamedKey::Delete);
+    h.key(NamedKey::ArrowDown);
+    assert_eq!(keys(&h), [98], "or the last one");
+}
+
+#[test]
 fn the_current_row_moves_with_its_key() {
     let mut h = harness(items(100), |s, _| list(s).selection(bind!(s.many)).el());
     click_with(&mut h, "item 5", Modifiers::NONE);

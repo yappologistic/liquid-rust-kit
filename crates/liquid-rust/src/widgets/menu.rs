@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use accesskit::{HasPopup, Role};
 
+use super::list::TypeAhead;
 use crate::words::tr;
 use crate::{
     AccessCx, Action, AnchorAlign, Binding, BuildCx, Button, Choice, Color, Constraints, ControlSize, Cx, Edge, El,
@@ -317,8 +318,7 @@ struct PanelState {
     /// When the row under the pointer opens its submenu or closes another one.
     timer: Option<f64>,
     pressed: bool,
-    typed: String,
-    typed_at: f64,
+    typed: TypeAhead,
 }
 
 /// Declares the overlay of a menu that was opened by a control.
@@ -414,23 +414,13 @@ impl<S: 'static> Panel<S> {
             cx.request_frame();
         }
     }
-    /// Finds the row that starts with what was typed. Typing one letter repeatedly
-    /// goes through all rows that start with it.
+    /// Finds the row that starts with what was typed.
     fn type_ahead(&self, st: &mut PanelState, cx: &mut EventCx<S>, t: &str) {
-        if cx.now() - st.typed_at > 1.0 {
-            st.typed.clear();
-        }
-        st.typed_at = cx.now();
-        st.typed.push_str(&t.to_lowercase());
-        let first = st.typed.chars().next();
-        let repeated = st.typed.chars().all(|c| Some(c) == first);
-        let word = if repeated { first.map(String::from).unwrap_or_default() } else { st.typed.clone() };
-        let n = self.menu.items.len();
-        let from = st.link.active.get().map_or(0, |a| if repeated { a + 1 } else { a });
-        let hit = (0..n).map(|d| (from + d) % n).find(|i| {
-            let item = &self.menu.items[*i];
-            item.enabled() && item.label.to_lowercase().starts_with(&word)
-        });
+        let text = |i: usize| {
+            let item = &self.menu.items[i];
+            item.enabled().then(|| item.label.clone())
+        };
+        let hit = st.typed.find(t, cx.now(), st.link.active.get(), self.menu.items.len(), text);
         self.go(st, cx, hit);
     }
     /// Returns whether the key was used.

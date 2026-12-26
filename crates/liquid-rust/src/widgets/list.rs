@@ -44,6 +44,8 @@ pub struct LazyList<S: 'static> {
     pub(crate) picker: Option<Picker<S>>,
     pub(crate) on_activate: Option<OnChange<S, usize>>,
     pub(crate) on_key: Option<KeyHook<S>>,
+    /// The words that typing looks for.
+    pub(crate) words: Option<PerRow<S, String>>,
     pub(crate) wide: Option<Wide>,
     /// Height at the top that a header covers. On glass, where the header cannot be
     /// another layer of glass, rows end below it.
@@ -85,6 +87,8 @@ enum Chosen<S> {
 /// What the user does to the selection.
 enum Pick {
     Rows(Selection),
+    /// Selects these as well.
+    Add(Range<usize>),
     Toggle(usize),
 }
 impl<S: 'static> Picker<S> {
@@ -95,6 +99,11 @@ impl<S: 'static> Picker<S> {
             Rc::new(move |app, pick, cx| {
                 let rows = match pick {
                     Pick::Rows(rows) => rows,
+                    Pick::Add(more) => {
+                        let mut rows = now.clone();
+                        rows.insert_range(more);
+                        rows
+                    }
                     Pick::Toggle(i) => {
                         let mut rows = now.clone();
                         rows.toggle(i);
@@ -118,6 +127,15 @@ impl<S: 'static> Picker<S> {
                 let next = match pick {
                     Pick::Rows(rows) => T::from_items(rows.iter().filter_map(|i| key(app, i)).collect()),
                     // What is selected but not in the list right now stays selected.
+                    Pick::Add(more) => {
+                        let mut next = T::clone(&now);
+                        for k in more.filter_map(|i| key(app, i)) {
+                            if !next.is_selected(&k) {
+                                next.toggle(k);
+                            }
+                        }
+                        next
+                    }
                     Pick::Toggle(i) => {
                         let mut next = T::clone(&now);
                         key(app, i).into_iter().for_each(|k| next.toggle(k));
@@ -226,6 +244,7 @@ impl<S: 'static> LazyList<S> {
             picker: None,
             on_activate: None,
             on_key: None,
+            words: None,
             wide: None,
             header: 0.0,
             role: accesskit::Role::List,
@@ -305,6 +324,23 @@ impl<S: 'static> LazyList<S> {
     /// the change, for example with [`Reorder::apply`].
     pub fn on_reorder(mut self, f: impl Fn(&mut S, Reorder, &mut Cx) + 'static) -> Self {
         self.on_reorder = Some(Rc::new(f));
+        self
+    }
+    /// Lets the user find a row by typing how its text begins, while the list has the focus.
+    /// Typing one letter again and again goes through all rows that begin with it. The rows
+    /// have to be selectable.
+    ///
+    /// ```
+    /// # use liquid_rust::*;
+    /// # struct App { files: Vec<String>, selected: Option<usize> }
+    /// # fn view(app: &App) -> impl View<App> {
+    /// lazy_list(app.files.len(), |app: &App, i| list_row(&app.files[i]))
+    ///     .selection(bind!(app.selected))
+    ///     .type_to_select(|app, i| app.files[i].clone())
+    /// # }
+    /// ```
+    pub fn type_to_select(mut self, text: impl Fn(&S, usize) -> String + 'static) -> Self {
+        self.words = Some(Box::new(text));
         self
     }
     /// Runs `f` when Delete or Backspace is pressed in the list.
@@ -483,8 +519,17 @@ struct ListState {
     cursor: Option<usize>,
     pivot: Option<usize>,
     cursor_key: Option<u64>,
+    /// The current row has been moved without selecting it.
+    roams: bool,
+    /// What took the place of the current row when that was removed. The keyboard goes on
+    /// from here.
+    resume: Option<usize>,
+    typed: TypeAhead,
     active: Option<Id>,
     press: Option<Press>,
+    /// The pointer selects all rows that it passes. This is where it is, from the top of the
+    /// list.
+    sweep: Option<f32>,
     /// The row that shows press feedback.
     glow: Option<u64>,
     glow_alpha: Animated<f32>,
@@ -530,6 +575,44 @@ struct Gone {
     fade: Animated<f32>,
     /// It had been swiped away, so that only its action was left to see.
     swiped: Option<Option<Color>>,
+}
+/// What has just been typed, to find something that begins with it.
+#[derive(Default)]
+pub(crate) struct TypeAhead {
+    text: String,
+    at: f64,
+}
+impl TypeAhead {
+    /// Whether the next key goes on with a word.
+    pub fn is_typing(&self, now: f64) -> bool {
+        !self.text.is_empty() && now - self.at < 1.0
+    }
+    /// Adds what was typed. Returns the index of an item among `n` that begins with it,
+    /// looking from `current` on. Typing one letter repeatedly goes through all that begin
+    /// with it.
+    pub fn find(
+        &mut self,
+        typed: &str,
+        now: f64,
+        current: Option<usize>,
+        n: usize,
+        mut text: impl FnMut(usize) -> Option<String>,
+    ) -> Option<usize> {
+        if !self.is_typing(now) {
+            self.text.clear();
+        }
+        self.at = now;
+        self.text.push_str(&typed.to_lowercase());
+        let first = self.text.chars().next()?;
+        let repeated = self.text.chars().all(|c| c == first);
+        let word = if repeated { first.to_string() } else { self.text.clone() };
+        let from = current.map_or(0, |i| i + repeated as usize);
+        let begins = |t: String| {
+            let mut letters = t.chars().flat_map(char::to_lowercase);
+            word.chars().all(|c| letters.next() == Some(c))
+        };
+        (0..n).map(|d| (from + d) % n).find(|i| text(*i).is_some_and(begins))
+    }
 }
 /// How far a mouse has to move to pick a row up.
 const LIFT: f32 = 4.0;
@@ -653,6 +736,10 @@ impl<S: 'static> ListBox<S> {
     fn key(&self, app: &S, i: usize) -> u64 {
         self.list.key.as_ref().map_or(i as u64, |k| k(app, i))
     }
+    /// Whether several rows can be selected.
+    fn is_multiple(&self) -> bool {
+        self.list.picker.as_ref().is_some_and(|p| p.multiple)
+    }
     fn is_selected(&self, app: &S, i: usize) -> bool {
         self.list.picker.as_ref().is_some_and(|p| p.contains(app, i))
     }
@@ -701,6 +788,11 @@ impl<S: 'static> ListBox<S> {
             if new != st.cursor {
                 (st.cursor, st.pivot) = (new, new);
             }
+            if new.is_none() {
+                let after = st.rows.iter().skip((i + 1).saturating_sub(st.start));
+                let next = after.into_iter().find_map(|r| find(i, &|i| self.key(app, i) == r.key));
+                st.resume = Some(next.unwrap_or(n));
+            }
         }
         if st.heights.len() != n {
             st.heights.resize(n);
@@ -721,7 +813,7 @@ impl<S: 'static> ListBox<S> {
         if let (Some(p), Some(i)) = (&mut st.press, press) {
             p.index = i;
         } else {
-            (st.press, st.glow) = (None, None);
+            (st.press, st.glow, st.sweep) = (None, None, None);
         }
         if let (Some(d), Some(i)) = (&mut st.drag, drag) {
             (d.from, d.to) = (i, (i + d.to).saturating_sub(d.from).min(n - 1));
@@ -979,9 +1071,8 @@ impl<S: 'static> ListBox<S> {
     /// Makes `i` the current row. `extend` selects everything from the last row that
     /// was chosen without it.
     fn go_to(&self, st: &mut ListState, cx: &mut EventCx<S>, i: usize, extend: bool) {
-        (st.cursor, st.cursor_key) = (Some(i), None);
-        let multiple = self.list.picker.as_ref().is_some_and(|p| p.multiple);
-        if extend && multiple {
+        (st.cursor, st.cursor_key, st.roams) = (Some(i), None, false);
+        if extend && self.is_multiple() {
             let p = *st.pivot.get_or_insert(i);
             self.select(cx, (p.min(i)..p.max(i) + 1).into());
         } else {
@@ -989,6 +1080,32 @@ impl<S: 'static> ListBox<S> {
             self.select(cx, (i..i + 1).into());
         }
         cx.request_layout();
+    }
+    /// Selects or deselects one row, or selects everything up to it as well.
+    fn toggle(&self, st: &mut ListState, cx: &mut EventCx<S>, i: usize, extend: bool) {
+        let from = st.pivot.filter(|_| extend).unwrap_or(i);
+        (st.cursor, st.pivot, st.cursor_key) = (Some(i), Some(from), None);
+        let pick = if extend { Pick::Add(from.min(i)..from.max(i) + 1) } else { Pick::Toggle(i) };
+        if let Some(set) = self.list.picker.as_ref().and_then(|p| p.set.as_ref()) {
+            cx.change(set, pick);
+        }
+    }
+    /// The row that the pointer has reached while it selects one after another.
+    fn swept(&self, st: &ListState) -> Option<usize> {
+        let y = st.sweep?;
+        let last = st.range().end.checked_sub(1)?;
+        let shown = |r: &Row| r.drawn + r.h > 0.0 && r.drawn < st.scroll.viewport.h;
+        let first = st.rows.iter().position(shown)?;
+        let below = st.rows.iter().rposition(|r| shown(r) && r.drawn <= y);
+        Some((st.start + below.unwrap_or(first)).min(last))
+    }
+    /// Goes on selecting while the list scrolls beneath the pointer.
+    fn sweep(&self, st: &mut ListState, cx: &mut PaintCx<S>) {
+        let Some(i) = self.swept(st).filter(|i| st.cursor != Some(*i)) else { return };
+        let Some(set) = self.list.picker.as_ref().and_then(|p| p.set.clone()) else { return };
+        (st.cursor, st.cursor_key) = (Some(i), None);
+        let from = *st.pivot.get_or_insert(i);
+        cx.cx().after(0.0, move |s: &mut S, cx| set(s, Pick::Rows((from.min(i)..from.max(i) + 1).into()), cx));
     }
     fn activate(&self, cx: &mut EventCx<S>, i: usize) {
         if let Some(f) = &self.list.on_activate {
@@ -1015,7 +1132,7 @@ impl<S: 'static> ListBox<S> {
             cx.focus();
         }
         cx.stop();
-        let multiple = self.list.picker.as_ref().is_some_and(|k| k.multiple);
+        let multiple = self.is_multiple();
         let Some(i) = st.row_at(p.pos.y - r.y) else {
             if multiple && !p.touch {
                 self.select(cx, Selection::new());
@@ -1028,10 +1145,7 @@ impl<S: 'static> ListBox<S> {
         // A touch may still turn into scrolling, so it selects when it ends.
         if self.list.picker.is_some() && !p.touch {
             if multiple && p.mods.command() {
-                (st.cursor, st.pivot, st.cursor_key) = (Some(i), Some(i), None);
-                if let Some(set) = self.list.picker.as_ref().and_then(|p| p.set.as_ref()) {
-                    cx.change(set, Pick::Toggle(i));
-                }
+                self.toggle(st, cx, i, p.mods.shift);
             } else if multiple && p.mods.shift {
                 self.go_to(st, cx, i, true);
             } else if self.is_selected(cx.app, i) {
@@ -1054,9 +1168,21 @@ impl<S: 'static> ListBox<S> {
             cx.request_frame();
         } else if let Some(press) = &mut st.press {
             press.y = y;
-            if self.list.on_reorder.is_some() && !p.touch && press.at.pos.distance(p.pos) > LIFT {
+            if p.touch || press.at.pos.distance(p.pos) <= LIFT {
+                return;
+            }
+            if self.list.on_reorder.is_some() {
                 st.lift();
                 cx.lock_pointer();
+                cx.request_frame();
+            } else if self.is_multiple() && !press.at.mods.command() {
+                if st.sweep.replace(y).is_none() && !press.at.mods.shift {
+                    st.pivot = Some(press.index);
+                }
+                press.collapse = false;
+                if let Some(i) = self.swept(st) {
+                    self.go_to(st, cx, i, true);
+                }
                 cx.request_frame();
             }
         }
@@ -1073,6 +1199,8 @@ impl<S: 'static> ListBox<S> {
             }
         } else if let Some(d) = st.drag.take() {
             self.drop_row(st, cx, d);
+        } else if st.sweep.take().is_some() {
+            st.press = None;
         } else if let Some(press) = st.press.take() {
             let i = press.index;
             if st.row_at(p.pos.y - cx.bounds().y) != Some(i) || !cx.bounds().contains(p.pos) {
@@ -1178,8 +1306,18 @@ impl<S: 'static> ListBox<S> {
             // The row may have a menu of its own.
             return cx.offer_key(row, k);
         }
-        let multiple = self.list.picker.as_ref().is_some_and(|p| p.multiple);
+        let multiple = self.is_multiple();
         let plain = !(k.mods.ctrl || k.mods.alt || k.mods.meta);
+        if let Some(words) = &self.list.words
+            && let Some(typed) = k.text.as_deref().filter(|t| plain && !t.contains(char::is_control))
+            && (!k.is(NamedKey::Space) || st.typed.is_typing(cx.now()))
+        {
+            let (now, app) = (cx.now(), &*cx.app);
+            if let Some(i) = st.typed.find(typed, now, st.cursor, n, |i| Some(words(app, i))) {
+                self.move_to(st, cx, i, false);
+            }
+            return cx.stop();
+        }
         let crate::Key::Named(named) = &k.key else {
             if multiple && matches!(&k.key, crate::Key::Character(c) if c.eq_ignore_ascii_case("a")) && k.mods.command()
             {
@@ -1191,7 +1329,24 @@ impl<S: 'static> ListBox<S> {
         let cursor = st.cursor;
         // Without a current row, the first press chooses the first one on screen.
         let first = st.heights.index_at(st.scroll.position());
+        let resume = st.resume.filter(|_| cursor.is_none());
         let next = match named {
+            // The usual way on Windows and Linux to select rows that are not next to each other.
+            NamedKey::ArrowUp | NamedKey::ArrowDown | NamedKey::Space
+                if multiple && k.mods == Modifiers::COMMAND && !cfg!(target_os = "macos") =>
+            {
+                if let Some(i) = cursor {
+                    if *named == NamedKey::Space {
+                        self.toggle(st, cx, i, false);
+                    } else {
+                        let to = if *named == NamedKey::ArrowUp { i.saturating_sub(1) } else { (i + 1).min(n - 1) };
+                        (st.cursor, st.pivot, st.cursor_key, st.roams) = (Some(to), Some(to), None, true);
+                        self.show(st, cx, to);
+                    }
+                    cx.request_frame();
+                }
+                return cx.stop();
+            }
             NamedKey::ArrowUp | NamedKey::ArrowDown if k.mods.alt && self.list.on_reorder.is_some() => {
                 let down = *named == NamedKey::ArrowDown;
                 if let Some(from) = cursor
@@ -1203,8 +1358,8 @@ impl<S: 'static> ListBox<S> {
                 return cx.stop();
             }
             _ if !plain => return,
-            NamedKey::ArrowUp => cursor.map_or(first, |i| i.saturating_sub(1)),
-            NamedKey::ArrowDown => cursor.map_or(first, |i| (i + 1).min(n - 1)),
+            NamedKey::ArrowUp => cursor.or(resume).map_or(first, |i| i.saturating_sub(1)),
+            NamedKey::ArrowDown => cursor.map(|i| i + 1).or(resume).unwrap_or(first).min(n - 1),
             NamedKey::Home => 0,
             NamedKey::End => n - 1,
             NamedKey::PageUp => page(st, cursor.unwrap_or(first), -1.0),
@@ -1319,15 +1474,16 @@ impl<S: 'static> ListBox<S> {
 
     // ---- drawing -----------------------------------------------------------------
 
-    /// Scrolls while a row is dragged near an edge.
+    /// Scrolls while a row is dragged or rows are selected near an edge.
     fn auto_scroll(&self, st: &mut ListState, cx: &mut PaintCx<S>, dt: f32) {
-        let Some(d) = &st.drag else { return };
         const ZONE: f32 = 40.0;
+        let Some(y) = st.drag.as_ref().map(|d| d.y).or(st.sweep) else { return };
         let (top, bottom) = (self.list.inset.top + ZONE, st.scroll.viewport.h - self.list.inset.bottom - ZONE);
-        let over = if d.y < top { d.y - top } else { (d.y - bottom).max(0.0) };
+        let over = if y < top { y - top } else { (y - bottom).max(0.0) };
         // All rows from the dragged one to here exist, so do not go too far.
         let range = st.range();
-        if over == 0.0 || (over < 0.0 && d.from > range.start + 400) || (over > 0.0 && d.from + 400 < range.end) {
+        let too_far = |d: &Drag| if over < 0.0 { d.from > range.start + 400 } else { d.from + 400 < range.end };
+        if over == 0.0 || st.drag.as_ref().is_some_and(too_far) {
             return;
         }
         let y = st.scroll.offset.y + over.clamp(-ZONE, ZONE) * 14.0 * dt;
@@ -1399,8 +1555,10 @@ impl<S: 'static> ListBox<S> {
         if st.glow == Some(key) || st.glow_alpha.value() > 0.0 && st.last_glow == Some(key) {
             cx.scene.fill(mark, RADIUS, c.fill.fade(0.7 * st.glow_alpha.value()));
         }
-        if st.cursor == Some(i) && !selected && cx.is_focus_visible() {
-            cx.scene.stroke(mark.expand_xy(0.0, -1.0), RADIUS, 2.0, cx.env().tint.fade(0.65));
+        if st.cursor == Some(i) && (!selected || st.roams) && cx.is_focus_visible() {
+            let tint = cx.env().tint;
+            let ink = if selected { tint.on_color().fade(0.7) } else { tint.fade(0.65) };
+            cx.scene.stroke(mark.expand(if selected { -2.0 } else { 0.0 }).expand_xy(0.0, -1.0), RADIUS, 2.0, ink);
         }
         if list.separators && i + 1 < list.count && !selected && !below && solid < 1.0 {
             let px = 1.0 / cx.scale_factor();
@@ -1468,7 +1626,7 @@ impl<S: 'static> Widget<S> for ListBox<S> {
         let old_start = st.start;
         if cx.is_disabled() {
             // Nothing tells a disabled list when the pointer goes up.
-            (st.press, st.glow, st.drag) = (None, None, None);
+            (st.press, st.glow, st.drag, st.sweep) = (None, None, None, None);
             st.scroll.let_go();
         }
         let old = (!self.ready).then(|| self.refresh(st, cx.app()));
@@ -1676,6 +1834,7 @@ impl<S: 'static> Widget<S> for ListBox<S> {
         if let Some(k) = on_top {
             self.paint_row(st, cx, k, x, lift);
         }
+        self.sweep(st, cx);
         cx.scene.pop_clip();
 
         if let Some(f) = &self.list.on_end
@@ -1744,7 +1903,7 @@ impl<S: 'static> Widget<S> for ListBox<S> {
             Event::PointerMove(p) if cx.has_pointer() => self.pointer_move(st, cx, p),
             Event::PointerUp(p) if cx.has_pointer() => self.pointer_up(st, cx, p),
             Event::PointerCancel => {
-                (st.press, st.glow) = (None, None);
+                (st.press, st.glow, st.sweep) = (None, None, None);
                 if let Some(d) = st.drag.take() {
                     let from = d.from;
                     self.drop_row(st, cx, Drag { to: from, ..d });
