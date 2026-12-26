@@ -18,7 +18,7 @@ impl Rng {
     fn unit(&mut self) -> f32 {
         self.below(10_000) as f32 / 9_999.0
     }
-    fn pick<T: Clone>(&mut self, all: &[T]) -> T {
+    pub fn pick<T: Clone>(&mut self, all: &[T]) -> T {
         all[self.below(all.len())].clone()
     }
 }
@@ -63,15 +63,42 @@ const SHORTCUTS: [&str; 12] =
     ["cmd+a", "cmd+c", "cmd+x", "cmd+v", "cmd+z", "cmd+shift+z", "cmd+f", "cmd+n", "cmd+1", "cmd+2", "cmd+w", "cmd+,"];
 
 /// Does `steps` things to `h` and checks it all along.
+#[allow(dead_code)]
 pub fn play<S: 'static>(name: &str, seed: u64, steps: usize, h: &mut Harness<S>) {
+    play_with(name, seed, steps, h, |_, _| {}, |_| {});
+}
+/// Like [`play`], while `shake` changes the state of the app at any moment, and `rest` looks at
+/// the interface whenever it has come to rest.
+pub fn play_with<S: 'static>(
+    name: &str,
+    seed: u64,
+    steps: usize,
+    h: &mut Harness<S>,
+    shake: impl Fn(&mut Rng, &mut S),
+    rest: impl Fn(&mut Harness<S>),
+) {
     DONE.with(|d| d.borrow_mut().clear());
     let _report = Report(format!("{name} with seed {seed}"));
     let mut r = Rng::new(seed);
     let mut touches: Vec<(u64, Point)> = Vec::new();
     for step in 0..steps {
         act(&mut r, h, &mut touches);
+        if r.below(12) == 0 {
+            let before = r.0;
+            h.update(|app| shake(&mut r, app));
+            if before != r.0 {
+                say(format!("the app changes ({before})"));
+            }
+        }
         if step % 8 == 0 {
             check(h);
+        }
+        if r.below(40) == 0 {
+            say("rest".into());
+            h.settle();
+            check(h);
+            check_at_rest(h);
+            rest(h);
         }
     }
     // Let go of everything, and it has to be as good as new.
@@ -86,15 +113,19 @@ pub fn play<S: 'static>(name: &str, seed: u64, steps: usize, h: &mut Harness<S>)
     h.input(Input::PointerLeft);
     h.input(Input::WindowActive(true));
     h.input(Input::System(SystemSettings { reduce_motion: true, ..Default::default() }));
-    h.resize(1120.0, 760.0);
-    for _ in 0..8 {
+    h.input(Input::Resized { size: Size::new(1120.0, 760.0), scale: 1.0 });
+    // Each press closes one thing at most, and some have more to do before that.
+    for _ in 0..12 {
         h.key(NamedKey::Escape);
         h.run(0.5);
     }
+    assert_eq!(h.open_overlays(), 0, "Escape closes everything");
     // Toasts leave by themselves.
     h.run(12.0);
     h.settle();
     check(h);
+    check_at_rest(h);
+    rest(h);
 }
 
 fn say(s: String) {
@@ -155,6 +186,8 @@ fn act<S: 'static>(r: &mut Rng, h: &mut Harness<S>, touches: &mut Vec<(u64, Poin
                 r.below(2) == 0,
                 r.pick(&[WheelPhase::Began, WheelPhase::Moved, WheelPhase::Moved, WheelPhase::Ended]),
             );
+            // Notches do not begin or end.
+            let phase = if precise { phase } else { WheelPhase::Moved };
             say(format!("wheel {delta:?} {phase:?} precise: {precise} at {p:?}"));
             h.move_to(p);
             h.input(Input::Wheel { delta, precise, phase });
@@ -213,7 +246,7 @@ fn act<S: 'static>(r: &mut Rng, h: &mut Harness<S>, touches: &mut Vec<(u64, Poin
                 r.pick(&[(1120.0, 760.0), (390.0, 800.0), (700.0, 500.0), (120.0, 90.0), (1.0, 1.0), (2400.0, 300.0)]);
             let scale = r.pick(&[1.0, 1.25, 1.5, 2.0]);
             say(format!("resize to {w} x {hh} at {scale}"));
-            h.resize(w, hh);
+            h.input(Input::Resized { size: Size::new(w, hh), scale });
         }
         28 => {
             let s = SystemSettings {
@@ -236,6 +269,11 @@ fn act<S: 'static>(r: &mut Rng, h: &mut Harness<S>, touches: &mut Vec<(u64, Poin
             };
             say(format!("{i:?}"));
             h.input(i);
+        }
+        34 if r.below(3) == 0 => {
+            let direction = r.pick(&[LayoutDirection::LeftToRight, LayoutDirection::RightToLeft]);
+            say(format!("{direction:?}"));
+            h.settings(Settings { direction, ..Default::default() });
         }
         30..=31 => {
             // A screen reader may act on anything, and on what has just gone.
@@ -294,8 +332,123 @@ fn act<S: 'static>(r: &mut Rng, h: &mut Harness<S>, touches: &mut Vec<(u64, Poin
     h.step(r.pick(&[0.0, 0.004, 0.016, 0.05]));
 }
 
+/// Roles of things that do something, and need a name for that.
+const CONTROLS: [accesskit::Role; 14] = {
+    use accesskit::Role::*;
+    [
+        Button,
+        CheckBox,
+        Switch,
+        Slider,
+        TextInput,
+        MultilineTextInput,
+        ComboBox,
+        Tab,
+        MenuItem,
+        RadioButton,
+        SpinButton,
+        ColumnHeader,
+        Link,
+        SearchInput,
+    ]
+};
+
+/// Where nothing fits, estimates and the last few pixels decide what is seen of it.
+fn is_tiny<S: 'static>(h: &Harness<S>) -> bool {
+    h.size().w.min(h.size().h) < 100.0
+}
+/// What has to be true whenever nothing moves.
+fn check_at_rest<S: 'static>(h: &mut Harness<S>) {
+    for n in h.nodes() {
+        let (y, lo, hi) = (n.node.scroll_y(), n.node.scroll_y_min(), n.node.scroll_y_max());
+        if let (Some(y), Some(lo), Some(hi)) = (y, lo, hi) {
+            // Fingers may hold it beyond an end.
+            let least = if h.is_held() { -1.0e4 } else { lo - 0.51 };
+            assert!(
+                y >= least && (h.is_held() || y <= hi + 0.51),
+                "{:?} {:?} is at {y} of {lo} to {hi}",
+                n.role,
+                n.label
+            );
+        }
+    }
+    if is_tiny(h) {
+        return;
+    }
+    // Scroll indicators fade after a while.
+    h.run(1.2);
+    h.settle();
+    // Measuring more rows of a list tells the indicator more about its length.
+    let drawn = |h: &Harness<S>| {
+        let mut all = h.drawn();
+        all.retain(|d| d.kind != "fill" || d.radius < 1.0e4 || d.rect.w.min(d.rect.h) > 10.0);
+        all
+    };
+    let before = drawn(h);
+    h.update(|_| {});
+    compare(&before, &drawn(h), "the same state looks different when it is built again");
+}
+/// An interface that nobody has used, with the same state, has to look like this one, unless
+/// something is scrolled or open that the app does not know about.
+#[allow(dead_code)]
+pub fn compare_with_unused<S: Clone + std::fmt::Debug + 'static>(h: &mut Harness<S>) {
+    if h.is_held() || is_tiny(h) {
+        return;
+    }
+    let rest = |h: &mut Harness<S>| {
+        h.input(Input::PointerLeft);
+        h.input(Input::WindowActive(false));
+        h.settle();
+        h.run(1.5);
+        h.settle();
+    };
+    // Leaving a field may change the state.
+    rest(h);
+    let mut other = h.unused(h.state.clone());
+    rest(&mut other);
+    let (a, b) = (h.offsets(), other.offsets());
+    let as_far = a.len() == b.len() && a.iter().zip(&b).all(|(a, b)| a.distance(*b) < 0.02);
+    // A window may ask for changes when it opens, such as to close a sidebar without room.
+    let same = format!("{:?}", h.state) == format!("{:?}", other.state);
+    // Text shows its selection only while it has the focus.
+    let selected = h.focused().is_some_and(|n| n.node.text_selection().is_some());
+    if as_far && same && !selected && h.open_overlays() == other.open_overlays() {
+        // What was used last may lie on top.
+        let sorted = |h: &Harness<S>| {
+            let mut all = h.drawn();
+            // These turn.
+            all.retain(|d| d.kind != "line");
+            all.sort_by(|a, b| a.rect.y.total_cmp(&b.rect.y).then_with(|| format!("{a:?}").cmp(&format!("{b:?}"))));
+            all
+        };
+        compare(&sorted(&other), &sorted(h), "use has left traces");
+    }
+    h.input(Input::WindowActive(true));
+}
+/// Fails with the first difference between two frames.
+pub fn compare(a: &[Drawn], b: &[Drawn], what: &str) {
+    let near = |a: &Drawn, b: &Drawn| {
+        let (p, q) = (a.rect, b.rect);
+        let far = [p.x - q.x, p.y - q.y, p.w - q.w, p.h - q.h].iter().any(|d| d.abs() > 0.02);
+        a.kind == b.kind && a.id == b.id && !far && (a.alpha - b.alpha).abs() < 0.01
+    };
+    let seen = |d: &[Drawn]| d.iter().filter(|d| d.alpha > 0.005).cloned().collect::<Vec<_>>();
+    let (a, b) = (seen(a), seen(b));
+    let same = |i: &usize| matches!((a.get(*i), b.get(*i)), (Some(a), Some(b)) if near(a, b));
+    if let Some(i) = (0..a.len().max(b.len())).find(|i| !same(i)) {
+        let line = |d: &Drawn| format!("  {} {} {:?} radius {} alpha {}", d.kind, d.id, d.rect, d.radius, d.alpha);
+        let part = |d: &[Drawn]| d.iter().skip(i.saturating_sub(1)).take(5).map(line).collect::<Vec<_>>().join("\n");
+        panic!("{what}, from item {i} of {} and {}:\n{}\ninstead of\n{}", a.len(), b.len(), part(&b), part(&a));
+    }
+}
+
 /// What always has to be true.
 fn check<S: 'static>(h: &Harness<S>) {
+    assert_eq!(h.faults(), Vec::<String>::new());
+    for n in h.nodes() {
+        let named = !n.label.trim().is_empty() || n.node.description().is_some();
+        assert!(named || !CONTROLS.contains(&n.role), "a {:?} at {:?} has no name", n.role, n.rect);
+    }
     let tree = h.access_tree();
     let ids: std::collections::HashSet<_> = tree.nodes.iter().map(|n| n.0).collect();
     assert_eq!(ids.len(), tree.nodes.len(), "two elements share an id");

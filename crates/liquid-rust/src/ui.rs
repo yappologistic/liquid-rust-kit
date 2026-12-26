@@ -672,6 +672,43 @@ impl<S: 'static> Ui<S> {
         out
     }
 
+    // ---- for tests -----------------------------------------------------------
+
+    pub fn view(&self) -> ViewFn<S> {
+        self.view.clone()
+    }
+    /// What only the user decides: how far everything is scrolled, where columns are, and
+    /// how far rows are swiped. Also of what is beneath a sheet.
+    pub fn offsets(&self) -> Vec<Point> {
+        use accesskit::Role;
+        let (mut nodes, mut top) = (Vec::new(), Vec::new());
+        self.trees().for_each(|t| access_nodes(t, &self.core, &mut nodes, &mut top));
+        let at = |v: Option<f64>| v.unwrap_or(0.0) as f32;
+        let place = |(_, n): &(accesskit::NodeId, accesskit::Node)| match (n.role(), n.bounds()) {
+            (Role::ListItem | Role::ColumnHeader, Some(b)) => Some(pt(b.x0 as f32, b.width() as f32)),
+            _ if n.scroll_x().or(n.scroll_y()).is_some() => Some(pt(at(n.scroll_x()), at(n.scroll_y()))),
+            _ => None,
+        };
+        nodes.iter().filter_map(place).collect()
+    }
+    pub fn open_overlays(&self) -> usize {
+        self.overlays.iter().filter(|o| !o.leaving && o.spec.dismissable).count()
+    }
+    pub fn is_held(&self) -> bool {
+        self.core.capture.is_some() || self.touch.is_some() || self.gesture.as_ref().is_some_and(|g| g.left.is_none())
+    }
+    /// What must never be true after a frame.
+    pub fn faults(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(f) = self.core.focus
+            && !self.is_reachable(f)
+        {
+            let there = self.find(f).map(|e| (e.node.window_rect(), e.node.env.disabled));
+            out.push(format!("the focus is where the keyboard cannot reach: {there:?}"));
+        }
+        out
+    }
+
     // ---- input ---------------------------------------------------------------
 
     fn dispatch(&mut self, app: &mut S, at: &(Layer, Vec<usize>), e: &Event, bubble: bool) -> bool {
@@ -692,6 +729,7 @@ impl<S: 'static> Ui<S> {
             (None, Event::FocusOut) => self.lose(&[id], vec![Event::FocusOut]),
             _ => {}
         }
+        false
     }
 
     /// Delivers the follow-ups of an event: focus changes and overlay dismissals.
