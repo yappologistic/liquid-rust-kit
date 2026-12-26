@@ -101,6 +101,9 @@ pointer passes through it with everything inside, and `cursor` which cursor to s
 - **Moving something in `paint`** is much cheaper than running layout again: use
   `cx.place_child` or `cx.scene.push_transform`. If size changes over time, use
   `LayoutCx::animate`, which keeps layout running until it settles.
+- **What cannot be seen is not painted** while content scrolls or something else moves: an
+  element that is scrolled out of sight is left out as long as it asked for nothing the last
+  time, such as another frame. It is painted again after each rebuild, layout or key press.
 - **Text** comes from `cx.text(..)`, which caches. Use the same options in `layout` and
   `paint` to hit the cache.
 - **Colours** come from `cx.theme().colors`, and `cx.env().label()` for the main text

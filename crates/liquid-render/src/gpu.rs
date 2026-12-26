@@ -7,18 +7,19 @@
 //! glass controls usually needs a single one. See `frame.rs` for how that is decided.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use bytemuck::{Pod, Zeroable};
-use foldhash::HashMap;
 use parley::PositionedLayoutItem;
 
 use crate::atlas::{Atlas, AtlasFull, Coords, Entry, GlyphKey};
 use crate::frame::{
     Backdrop, Frame, FrameStats, GlassData, GlassQuad, Item, Kind, Op, PaintData, Quad, Region, ShapeData, Solid,
 };
-use crate::scene::{Clip, ImageData, Prim, PrimKind, Round};
-use crate::{Color, Corners, Edge, Gradient, GradientKind, Image, Paint, Point, Rect, Scene, pt, rect};
+use crate::pictures::Pictures;
+use crate::scene::{Clip, Prim, PrimKind, Round};
+use crate::{Color, Corners, Edge, Gradient, GradientKind, Paint, Point, Rect, Scene, pt, rect};
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const LEVELS: u32 = 6;
@@ -131,6 +132,14 @@ impl Gpu {
             Err(last)
         })
     }
+    /// Whether the graphics card can show pictures in the window of this surface.
+    pub fn can_present(&self, surface: &wgpu::Surface<'_>) -> bool {
+        self.adapter.is_surface_supported(surface)
+    }
+    /// Compiles what every [`Renderer`] needs. Otherwise the first one does it.
+    pub fn compile(&self) {
+        self.pipes();
+    }
     fn pipes(&self) -> &Pipes {
         self.pipes.get_or_init(|| Pipes::new(&self.device))
     }
@@ -221,14 +230,6 @@ struct Past {
     of: Arc<Scene>,
     size: (u32, u32),
     view: wgpu::TextureView,
-}
-
-struct CachedImage {
-    bind: wgpu::BindGroup,
-    levels: u32,
-    source: Weak<ImageData>,
-    /// The number of the last frame it was in.
-    used: u64,
 }
 
 /// Pixels read back from the GPU: tightly packed, premultiplied RGBA.
@@ -666,8 +667,9 @@ pub struct Renderer {
     shapes: Buf,
     quad_bind: Option<(wgpu::BindGroup, u64)>,
     glass_bind: Option<wgpu::BindGroup>,
-    no_image: wgpu::BindGroup,
-    images: HashMap<u64, CachedImage>,
+    pictures: Pictures,
+    /// Whether large pictures are to be complete in the next frame, however long that takes.
+    waits: bool,
     /// The number of the last frame that needed all of the pyramid.
     fitted: u64,
     /// How many frames have been drawn.
@@ -679,6 +681,10 @@ pub struct Renderer {
     /// The one before. Only kept for its memory once the new one is complete.
     last: Frame,
     look: Option<Look>,
+    /// How many bitmaps the last frame needed that were new, and the bytes of all that was sent
+    /// to the graphics card for them and for new pictures.
+    added: (usize, u64),
+    preparing: Duration,
 }
 /// If any of this changes, everything looks different.
 #[derive(Clone, Copy, PartialEq)]
@@ -708,8 +714,6 @@ impl Renderer {
             usage: U::UNIFORM | U::COPY_DST,
             mapped_at_creation: false,
         });
-        let blank = Image::from_rgba(1, 1, vec![0; 4]);
-        let no_image = blank.map(|i| upload_image(gpu, pipes, &i.0).bind);
         Renderer {
             atlas: Atlas::new(device),
             sampler,
@@ -721,14 +725,16 @@ impl Renderer {
             shapes: Buf::new(device, U::STORAGE, size_of::<ShapeData>() as u64 * 32),
             quad_bind: None,
             glass_bind: None,
-            no_image: no_image.expect("a 1x1 image is valid"),
-            images: HashMap::default(),
+            pictures: Pictures::new(device, &gpu.queue, &pipes.image_layout),
+            waits: true,
             fitted: 0,
             targets: None,
             past: None,
             frame: Frame::default(),
             last: Frame::default(),
             look: None,
+            added: (0, 0),
+            preparing: Duration::ZERO,
             frames: 0,
             gpu: gpu.clone(),
         }
@@ -738,7 +744,12 @@ impl Renderer {
     }
     /// Statistics for the most recent frame.
     pub fn stats(&self) -> FrameStats {
-        self.frame.stats()
+        FrameStats { rasterized: self.added.0, uploaded: self.added.1, ..self.frame.stats() }
+    }
+    /// How long the processor worked on the most recent frame before it could be handed to the
+    /// graphics card.
+    pub fn preparing(&self) -> Duration {
+        self.preparing
     }
 
     /// Waits until the window can take another frame. Call this before preparing the scene,
@@ -778,6 +789,12 @@ impl Renderer {
         Ok(surface.next.is_some())
     }
 
+    /// Whether something in the last frame of a window will look better in the next one, because
+    /// large pictures are still being prepared.
+    pub fn is_unfinished(&self) -> bool {
+        self.pictures.awaits()
+    }
+
     /// Draws `scene` to a window. `scale` converts logical to device pixels.
     /// `before_present` runs right before the frame is handed to the system.
     ///
@@ -797,6 +814,7 @@ impl Renderer {
         let Some((tex, again)) = surface.next.take() else { return Ok(false) };
         surface.dirty = again;
         let (w, h) = surface.content();
+        self.waits = false;
         self.keep_past(scene, w, h, scale);
         let mut enc = self.gpu.device.create_command_encoder(&Default::default());
         self.draw(&mut enc, scene, w, h, scale, clear);
@@ -864,6 +882,7 @@ impl Renderer {
         clear: Color,
     ) -> Result<FrameStats, GpuError> {
         let mut enc = self.gpu.device.create_command_encoder(&Default::default());
+        self.waits = false;
         self.draw(&mut enc, scene, width.max(1), height.max(1), scale, clear);
         self.gpu.queue.submit([enc.finish()]);
         self.wait()?;
@@ -967,6 +986,7 @@ impl Renderer {
         if width.max(height) > limits.max_texture_dimension_2d || row * height as u64 > limits.max_buffer_size {
             return Err(GpuError::Surface(format!("{width} by {height} pixels are too many")));
         }
+        self.waits = true;
         self.forget_frame();
         self.keep_past(scene, width, height, scale);
         let mut enc = self.gpu.device.create_command_encoder(&Default::default());
@@ -976,7 +996,7 @@ impl Renderer {
         self.read_back(composed.as_ref(), width, height, row as u32)
     }
     /// Reads `texture` or the last frame, whose rows take `row` bytes each when copied.
-    fn read_back(
+    pub(crate) fn read_back(
         &self,
         texture: Option<&wgpu::Texture>,
         width: u32,
@@ -1015,30 +1035,30 @@ impl Renderer {
 
     /// Brings the offscreen target up to date.
     fn draw(&mut self, enc: &mut wgpu::CommandEncoder, scene: &Scene, w: u32, h: u32, scale: f32, clear: Color) {
+        let start = Instant::now();
+        self.added = (0, 0);
+        self.record(enc, scene, w, h, scale, clear);
+        self.preparing = start.elapsed();
+    }
+    fn record(&mut self, enc: &mut wgpu::CommandEncoder, scene: &Scene, w: u32, h: u32, scale: f32, clear: Color) {
         let gpu = self.gpu.clone();
         if self.targets.as_ref().is_none_or(|t| (t.width, t.height) != (w, h)) {
             self.targets = Some(self.make_targets(w, h));
             (self.glass_bind, self.look) = (None, None);
         }
         self.frames += 1;
-        for p in &scene.prims {
-            if let PrimKind::Image { image, .. } = &p.kind {
-                let i = self.images.entry(image.0.id).or_insert_with(|| upload_image(&gpu, gpu.pipes(), &image.0));
-                i.used = self.frames;
-            }
-        }
-        // The app may keep pictures that it has not shown for a long time.
-        self.images.retain(|_, i| i.source.strong_count() > 0 && self.frames - i.used < 1000);
+        self.added.1 += self.pictures.prepare(&gpu.device, &gpu.queue, scene, scale, self.waits);
         std::mem::swap(&mut self.frame, &mut self.last);
         // Making room in the atlas moves glyphs, so start over afterwards.
         loop {
             self.frame.clear();
             match self.encode(scene, w, h, scale, clear) {
-                Err(full) if self.atlas.make_room(&gpu.device, full) => {}
+                Err(full) if self.atlas.make_room(&gpu, full) => {}
                 _ => break,
             }
         }
-        self.atlas.end_frame();
+        let added = self.atlas.end_frame(&gpu.queue);
+        self.added = (added.0, self.added.1 + added.1);
         self.fit_pyramid();
 
         let window = rect(0.0, 0.0, w as f32, h as f32);
@@ -1142,9 +1162,8 @@ impl Renderer {
                         }
                         Op::Capture(_) => break,
                     };
-                    let img = image.and_then(|id| self.images.get(&id)).map_or(&self.no_image, |c| &c.bind);
                     pass.set_bind_group(0, quad_bind, &[]);
-                    pass.set_bind_group(1, img, &[]);
+                    pass.set_bind_group(1, self.pictures.bind(image), &[]);
                     pass.set_vertex_buffer(0, self.quads.buffer.slice(..));
                     pass.draw(0..4, range);
                 }
@@ -1498,14 +1517,14 @@ impl Renderer {
                 self.frame.quads.push(q);
             }
             PrimKind::Image { image, rect: r, radii, uv } => {
-                let Some(img) = self.images.get(&image.0.id) else { return Ok(()) };
+                let Some(s) = self.pictures.sampling(image, uv.w / (r.w * k), uv.h / (r.h * k)) else { return Ok(()) };
                 let mut q = shaped(*r, *radii);
                 q.misc[0] = 5.0;
                 // The quad is one pixel larger on each side than the picture.
                 let (px, py) = (uv.w / (r.w * k), uv.h / (r.h * k));
                 q.uv = [uv.x - px, uv.y - py, uv.w + 2.0 * px, uv.h + 2.0 * py];
-                let texels = (uv.w * image.0.width as f32 / (r.w * k)).max(uv.h * image.0.height as f32 / (r.h * k));
-                q.params[0] = (texels.log2() - 0.35).clamp(0.0, img.levels as f32 - 1.0);
+                // The shader has no use for the second one, but a new version has to be drawn.
+                (q.params[0], q.params[1]) = (s.lod, s.version);
                 self.frame.quads.push(q);
             }
             PrimKind::Icon { data, rect: r, rest, color } => {
@@ -1513,7 +1532,7 @@ impl Renderer {
                 let near = is_near(r.w / rest.w);
                 let (drawn, scale) = if near { (rest.w, r.w / rest.w) } else { (r.w, 1.0) };
                 let size = (drawn * k * 4.0).round() / 4.0;
-                if let Some(e) = self.atlas.icon(&self.gpu.queue, data, size)? {
+                if let Some(e) = self.atlas.icon(data, size)? {
                     let snap = |v: f32, rest: f32| {
                         if near { v * k + sharpen(rest * k, 1.0, scale) } else { (v * k).round() }
                     };
@@ -1634,7 +1653,7 @@ impl Renderer {
                         embolden: syn.embolden(),
                         coords: coords.clone(),
                     };
-                    let Some(e) = self.atlas.glyph(&self.gpu.queue, key, font.data.data())? else { continue };
+                    let Some(e) = self.atlas.glyph(key, font.data.data())? else { continue };
                     let gr = rect(
                         ix + e.left as f32 * stretch,
                         y - e.top as f32 * stretch,
@@ -1717,79 +1736,6 @@ fn paint_data(g: &Gradient) -> PaintData {
     d
 }
 
-fn upload_image(gpu: &Gpu, pipes: &Pipes, data: &Arc<ImageData>) -> CachedImage {
-    let max = gpu.device.limits().max_texture_dimension_2d;
-    // Filtering needs premultiplied colour, or transparent texels bleed into edges.
-    let mut level: Vec<u8> = data
-        .rgba
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .flat_map(|p| {
-            let a = p[3] as u32;
-            let m = |c: u8| ((c as u32 * a + 127) / 255) as u8;
-            [m(p[0]), m(p[1]), m(p[2]), p[3]]
-        })
-        .collect();
-    let (mut w, mut h) = (data.width, data.height);
-    while w > max || h > max {
-        (level, w, h) = halve(&level, w, h);
-    }
-    let levels = 32 - w.max(h).leading_zeros();
-    let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("image"),
-        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-        mip_level_count: levels,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: FORMAT,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        texture_binding_view_dimension: None,
-        view_formats: &[],
-    });
-    for i in 0..levels {
-        if i > 0 {
-            (level, w, h) = halve(&level, w, h);
-        }
-        gpu.queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &texture,
-                mip_level: i,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            &level,
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: None },
-            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-        );
-    }
-    let bind = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("image"),
-        layout: &pipes.image_layout,
-        entries: &[wgpu::BindGroupEntry {
-            binding: 0,
-            resource: wgpu::BindingResource::TextureView(&texture.create_view(&Default::default())),
-        }],
-    });
-    CachedImage { bind, levels, source: Arc::downgrade(data), used: 0 }
-}
-
-fn halve(src: &[u8], w: u32, h: u32) -> (Vec<u8>, u32, u32) {
-    let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
-    let mut out = Vec::with_capacity((nw * nh * 4) as usize);
-    for y in 0..nh {
-        for x in 0..nw {
-            let (x0, y0) = (x * 2, y * 2);
-            let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
-            for c in 0..4 {
-                let at = |x: u32, y: u32| src[((y * w + x) * 4 + c) as usize] as u32;
-                out.push(((at(x0, y0) + at(x1, y0) + at(x0, y1) + at(x1, y1) + 2) / 4) as u8);
-            }
-        }
-    }
-    (out, nw, nh)
-}
-
 fn begin<'e>(
     enc: &'e mut wgpu::CommandEncoder,
     label: &str,
@@ -1859,7 +1805,7 @@ fn sharpen(rest: f32, step: f32, scale: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Glass, GlassStyle};
+    use crate::{Glass, GlassStyle, Image};
 
     #[test]
     fn glyphs_that_are_no_longer_used_make_room_for_new_ones() {
@@ -1882,6 +1828,38 @@ mod tests {
         draw(&mut r, 0..300);
         assert!(sizes(&r).0 > 1024, "one frame needs more");
         assert_eq!(sizes(&r).1, 512, "none of the glyphs has colours");
+    }
+
+    #[test]
+    fn what_stays_visible_is_not_drawn_again_when_room_is_made() {
+        let gpu = Gpu::headless().unwrap();
+        let (mut r, mut other) = (Renderer::new(&gpu), Renderer::new(&gpu));
+        let mut t = crate::TextSystem::new();
+        let mut line = |s: &mut Scene, text: &str, size: f32, y: f32| {
+            s.text(&t.layout(text, &crate::TextStyle::new(size, 400.0), Default::default()), pt(4.0, y), Color::BLACK);
+        };
+        let (mut moved, mut most) = (0, 0);
+        for i in 0..400 {
+            let mut s = Scene::new();
+            for n in 0..6 {
+                line(&mut s, "The quick brown fox jumps over the lazy dog", 20.0 + n as f32, 30.0 * n as f32);
+            }
+            let icon = crate::Icon { name: "corner", path: "M4 4h16v16z", view_box: 24 };
+            s.icon(icon, rect(300.0, 180.0, 24.0, 24.0), 2.0, Color::BLACK);
+            line(&mut s, "abcdef", 30.0 + i as f32 * 0.1, 180.0);
+            let before = r.atlas.generation;
+            let picture = r.render_to_image(&s, 600, 240, 1.0, Color::WHITE).unwrap();
+            if r.atlas.generation == before {
+                most = most.max(if i > 0 { r.stats().rasterized } else { 0 });
+                continue;
+            }
+            moved += 1;
+            assert!(r.stats().rasterized <= most, "{:?}", r.stats());
+            other.forget_frame();
+            let fresh = other.render_to_image(&s, 600, 240, 1.0, Color::WHITE).unwrap();
+            assert!(picture.data == fresh.data, "it looks different after moving");
+        }
+        assert!(moved > 0 && r.atlas.mask.size == 1024);
     }
 
     /// Everything an app can put on the screen, at random places. Glass is always there.

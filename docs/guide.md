@@ -417,6 +417,31 @@ Rows are built while the list scrolls, after the view function has returned. Tha
 closure gets the state again. Clone other things that it needs into it, such as
 `let theme = cx.theme.clone();`.
 
+### Other views with a lot in them
+
+The view function runs after everything the user does, which is quick for a few hundred
+elements. If something much larger stands next to a text field, `memo` leaves it as it is until
+the data that it shows has changed:
+
+```rust
+use liquid_rust::*;
+struct Shop {
+    search: String,
+    orders: Vec<(String, u32)>,
+}
+
+fn view(app: &Shop, _: &ViewCx) -> El<Shop> {
+    let orders = memo(&app.orders, |app: &Shop| {
+        let row = |(name, count): &(String, u32)| row((text(name), spacer(), text(count.to_string())));
+        column(app.orders.iter().map(row).collect::<Vec<_>>())
+    });
+    column((search_field(bind!(app.search)), scroll(orders))).el()
+}
+```
+
+The first argument has to contain all of the app's state that the view uses. What is missing
+there does not show up when it changes.
+
 ## Dragging to other views
 
 A view that is `.draggable(value)` can be dragged to any view of the window with `.on_drop` for
@@ -668,6 +693,9 @@ fn load(app: &mut App, cx: &mut Cx) {
     );
 }
 ```
+
+That goes for reading pictures, too: `Image::decode` takes about a tenth of a second for the
+photo of a phone. Show a `spinner()` until it is there.
 
 `cx.after(seconds, ..)` runs something later. For news that keep coming, such as those of a
 network connection, `cx.proxy()` gives you a handle that can update the app from any thread and

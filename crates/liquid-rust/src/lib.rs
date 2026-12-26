@@ -64,7 +64,7 @@ pub use liquid_render::{
 #[doc(hidden)]
 pub use liquid_render::Drawn;
 
-pub use crate::core::{Command, Cx, Input, Proxy, Settings, TouchPhase};
+pub use crate::core::{Command, Cx, Input, Proxy, Settings, TouchPhase, Work};
 pub use app::{App, AppError, Backdrop, TitleBar, WindowOptions};
 pub use el::{AccessCx, Action, Align, BuildCx, Constraints, El, EventCx, Id, LayoutCx, OnChange, PaintCx, Widget};
 pub use event::{
@@ -87,6 +87,7 @@ pub use widgets::date_picker::*;
 pub use widgets::dialog::*;
 pub use widgets::list::*;
 pub use widgets::list_detail::{ListDetail, list_detail};
+pub use widgets::memo::*;
 pub use widgets::menu::*;
 pub use widgets::modifiers::*;
 pub use widgets::navigation::*;
