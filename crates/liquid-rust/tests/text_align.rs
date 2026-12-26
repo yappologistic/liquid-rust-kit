@@ -212,7 +212,8 @@ fn the_selection_and_its_handles_are_where_the_characters_are() {
         h.key(NamedKey::Escape);
         h.settle();
         assert_eq!(selection(&h).0..selection(&h).1, a..b, "{name}");
-        let solid = |p: [u8; 4]| p[2] as i32 - p[0] as i32 > 150;
+        // Fuller than the ring around a field.
+        let solid = |p: [u8; 4]| p[2] as i32 - p[0] as i32 > 200;
         let image = h.render();
         let knobs =
             [(r.y - 8.0, r.y - 2.0), (r.bottom() + 2.0, r.bottom() + 8.0)].map(|y| columns(&image, x, y, solid));
