@@ -405,3 +405,16 @@ fn the_parts_of_a_narrow_date_field_end_before_its_button() {
         assert!(ends.len() == 3 && ends.iter().all(|x| *x < f64::from(w - 32)), "{w}: {ends:?}");
     }
 }
+
+#[test]
+fn pickers_in_a_form_are_as_wide_as_the_widest() {
+    let h = harness(|s, _| {
+        let short = picker([(0, "On"), (1, "Off")], bind!(s.pick)).label("Short");
+        let long = picker([(0, "Never"), (1, "When it is connected to power")], bind!(s.pick)).label("Long");
+        let own = picker([(0, "Own")], bind!(s.pick)).label("Own").width(90.0);
+        section("", (form_row("Sound", short), form_row("Sleep", long), form_row("Width", own)), "")
+    });
+    let [short, long, own] = ["Short", "Long", "Own"].map(|n| h.get(n).rect);
+    assert_eq!((short.x, short.w), (long.x, long.w));
+    assert_eq!((own.w, own.right()), (90.0, long.right()));
+}
