@@ -658,6 +658,8 @@ pub struct Renderer {
     glass_bind: Option<wgpu::BindGroup>,
     no_image: wgpu::BindGroup,
     images: HashMap<u64, CachedImage>,
+    /// The number of the last frame that needed all of the pyramid.
+    fitted: u64,
     /// How many frames have been drawn.
     frames: u64,
     targets: Option<Targets>,
@@ -711,6 +713,7 @@ impl Renderer {
             glass_bind: None,
             no_image: no_image.expect("a 1x1 image is valid"),
             images: HashMap::default(),
+            fitted: 0,
             targets: None,
             past: None,
             frame: Frame::default(),
@@ -1191,16 +1194,26 @@ impl Renderer {
         });
         Targets { width: w, height: h, scene, scene_view, blit, pyramid: None }
     }
-    /// Makes sure that there is a pyramid if any glass needs one, and that it has all levels.
+    /// Makes sure that there is a pyramid with all levels if any glass needs one, and that it
+    /// does not stay for ever.
     fn fit_pyramid(&mut self) {
-        let mut needs = self.frame.items.iter().filter_map(|i| i.backdrop.as_ref()).map(|b| b.region.sharp).peekable();
-        let Some(t) = self.targets.as_mut().filter(|_| needs.peek().is_some()) else { return };
-        let sharp = needs.any(|s| s);
-        if t.pyramid.as_ref().is_some_and(|p| p.sharp >= sharp) {
+        // For how many frames it may be larger than needed. It takes a while to make, but also
+        // more memory than the window itself.
+        const SPARE: u64 = 600;
+        let backdrops = self.frame.items.iter().filter_map(|i| i.backdrop.as_ref());
+        // Whether level 0 is needed, or `None` if nothing is.
+        let sharp = backdrops.map(|b| b.region.sharp).reduce(|a, b| a || b);
+        let Some(t) = &mut self.targets else { return };
+        let has = t.pyramid.as_ref().map(|p| p.sharp);
+        if has > sharp && self.frames - self.fitted < SPARE {
+            return;
+        }
+        self.fitted = self.frames;
+        if has == sharp {
             return;
         }
         t.pyramid = None;
-        let p = self.targets.as_ref().map(|t| self.make_pyramid(t, sharp));
+        let p = self.targets.as_ref().zip(sharp).map(|(t, sharp)| self.make_pyramid(t, sharp));
         if let Some(t) = &mut self.targets {
             t.pyramid = p;
         }
@@ -1910,6 +1923,29 @@ mod tests {
         draw(0.0);
         let s = draw(5.0);
         assert!(s.passes == 1 && s.shaded < 5000, "{s:?}");
+    }
+
+    #[test]
+    fn what_blurs_the_backdrop_goes_when_no_glass_has_needed_it_for_a_while() {
+        let mut r = Renderer::new(&Gpu::headless().unwrap());
+        let mut draw = |style: Option<GlassStyle>, n: usize| {
+            let mut s = Scene::new();
+            s.fill(rect(0.0, 0.0, 50.0, 100.0), 0.0, Color::BLACK);
+            if let Some(style) = style {
+                s.glass(Glass::new(rect(20.0, 20.0, 60.0, 60.0), 20.0, style));
+            }
+            for _ in 0..n {
+                r.render_offscreen(&s, 100, 100, 1.0, Color::WHITE).unwrap();
+            }
+            r.targets.as_ref().and_then(|t| t.pyramid.as_ref()).map(|p| p.sharp)
+        };
+        let (light, clear) = (GlassStyle::LIGHT, GlassStyle { blur: 0.0, ..GlassStyle::CLEAR });
+        assert_eq!(draw(Some(light), 1), Some(false));
+        assert_eq!(draw(Some(clear), 1), Some(true));
+        assert_eq!(draw(Some(light), 10), Some(true), "it may soon be needed again");
+        assert_eq!(draw(Some(light), 600), Some(false));
+        assert_eq!(draw(None, 700), None);
+        assert_eq!(draw(Some(light), 1), Some(false));
     }
 
     #[test]
