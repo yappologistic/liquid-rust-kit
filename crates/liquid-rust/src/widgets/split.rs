@@ -240,7 +240,9 @@ impl<S: 'static> Widget<S> for SplitBox<S> {
                 let used = drawer && open == scrim && p.shown.set.is_some();
                 El::new(Grip { shared: shared.clone(), side, scrim, used, shown: p.shown.clone() })
             };
-            let glass = content.decor(Decor::new(RADIUS).glass(GlassKind::Panel).clip());
+            let mut decor = Decor::new(RADIUS).glass(GlassKind::Panel).clip();
+            decor.resting = !drawer;
+            let glass = content.decor(decor);
             let mut body = El::with_children(Cover(Rc::new(Cell::new(!open))), vec![glass]);
             body.key = Some(key);
             let handle = El::new(Handle {

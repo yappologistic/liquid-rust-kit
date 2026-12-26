@@ -25,12 +25,12 @@ pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
     let accents = [("Blue", k.blue), ("Purple", k.purple), ("Pink", k.pink), ("Orange", k.orange), ("Green", k.green)]
         .map(|(name, c)| {
             let selected = s.accent.unwrap_or(k.blue) == c;
-            let dot = icon(icons::CHECK).size(15.0).weight(3.0).color(if selected { Color::WHITE } else { c });
-            dot.center()
+            icon_button(icons::CHECK, name)
+                .plain()
+                .on_press(change(move |s| s.accent = Some(c)))
+                .foreground(if selected { Color::WHITE } else { c })
                 .size(28.0, 28.0)
                 .background(c, Corners::CAPSULE)
-                .on_tap(change(move |s| s.accent = Some(c)))
-                .access_label(name)
         });
     let switch = |label: &str, on: bool, set: fn(&mut Settings, bool)| {
         let t = toggle(label, on).hide_label();

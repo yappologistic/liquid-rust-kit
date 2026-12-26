@@ -3,11 +3,13 @@
 use std::rc::Rc;
 
 use super::badge::also;
+use super::menu::on_new_surface;
+use super::modifiers::EnvMod;
 use crate::{
     AccessCx, Align, Animated, Binding, BuildCx, Color, Constraints, Corners, Cx, Decor, El, Env, Event, EventCx,
     GlassKind, Gradient, GradientKind, Key, KeyEvent, LayoutCx, Local, NamedKey, OnChange, Overlay, PaintCx, Point,
     PointerButton, PressState, Rect, Scene, Size, Spring, TextOptions, TextStyle, View, Widget, column, pt, rect, row,
-    size, with_state,
+    size, view::wrap, with_state,
 };
 
 /// Names of the parts of a colour picker for screen readers.
@@ -175,7 +177,7 @@ impl<S: 'static> Widget<S> for Well<S> {
         st.open &= !cx.is_disabled();
         if let Some(p) = self.panel.take().filter(|_| st.open) {
             let panel = p.padding(14.0).decor(Decor::new(24.0).glass(GlassKind::Panel));
-            cx.overlay(Overlay::new(panel));
+            cx.overlay(Overlay::new(wrap(panel, EnvMod(Rc::new(on_new_surface)))));
         }
     }
     fn layout(&mut self, _: &mut WellState, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
@@ -189,6 +191,9 @@ impl<S: 'static> Widget<S> for Well<S> {
         cx.scene.push_opacity(if env.disabled { 0.42 } else { 1.0 });
         cx.scene.push_transform(1.0 - 0.04 * press, r.center(), Point::ZERO);
         cx.scene.fill(r, Corners::CAPSULE, k.tertiary_fill.mix(k.fill, 0.7 * hover));
+        if env.theme.increase_contrast {
+            cx.scene.stroke(r, Corners::CAPSULE, 1.0, k.separator);
+        }
         let inner = r.expand(-(r.h * 0.12).round());
         sample(cx.scene, inner, inner.h / 2.0, self.value, k.separator);
         cx.scene.pop_transform();

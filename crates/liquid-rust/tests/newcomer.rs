@@ -125,9 +125,9 @@ fn zero_hides_badges_and_iterators_are_children() {
     a.n = 0;
     let h = Harness::with_size(a, 390.0, 300.0, view);
     assert!(!h.nodes().iter().any(|n| n.label == "0" || n.value.as_deref() == Some("0")));
-    let names = vec![String::from("a"), String::from("b")];
+    let names = [String::from("a"), String::from("b")];
     let h = Harness::new((), move |_: &(), _| {
-        column((&names[0], row(names.iter().map(|n| button(n))), names.iter().any(|n| n == "c").then_some("c"))).el()
+        column((&names[0], row(names.iter().map(button)), names.iter().any(|n| n == "c").then_some("c"))).el()
     });
     assert!(h.exists("a") && h.exists("b"));
 }

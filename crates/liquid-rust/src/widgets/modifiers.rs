@@ -146,10 +146,20 @@ pub struct Decor {
     shadow: Option<Shadow>,
     glass: Option<GlassKind>,
     clip: bool,
+    /// Weakens the shadow of glass that rests beside content rather than above it.
+    pub(crate) resting: bool,
 }
 impl Decor {
     pub fn new(radius: impl Into<Corners>) -> Self {
-        Decor { radius: radius.into(), fill: None, border: None, shadow: None, glass: None, clip: false }
+        Decor {
+            radius: radius.into(),
+            fill: None,
+            border: None,
+            shadow: None,
+            glass: None,
+            clip: false,
+            resting: false,
+        }
     }
     pub fn fill(mut self, p: impl Into<Paint>) -> Self {
         self.fill = Some(p.into());
@@ -184,7 +194,10 @@ impl<S: 'static> Widget<S> for Decor {
             cx.scene.shadow(r, self.radius, s.blur, pt(0.0, s.y), s.color, true);
         }
         if let Some(g) = self.glass {
-            let style = g.style(cx.env());
+            let mut style = g.style(cx.env());
+            if self.resting && !cx.theme().is_dark() {
+                style.shadow = style.shadow.fade(0.45);
+            }
             cx.scene.glass(Glass::new(r, self.radius, style));
         }
         if let Some(f) = &self.fill {

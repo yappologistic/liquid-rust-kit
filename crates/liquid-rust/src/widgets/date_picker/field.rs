@@ -3,11 +3,13 @@
 use std::rc::Rc;
 
 use super::super::badge::also;
+use super::super::menu::on_new_surface;
+use super::super::modifiers::EnvMod;
 use super::{Date, DateLocale, DateOrder, DateTime, Time, calendar, days_in_month};
 use crate::{
     AccessCx, AnchorAlign, Animated, Binding, BuildCx, Color, Constraints, Corners, Cx, Decor, Edge, El, Env, Event,
     EventCx, GlassKind, Icon, Key, KeyEvent, LayoutCx, NamedKey, OnChange, Overlay, PaintCx, Placement, PointerButton,
-    Rect, Size, Spring, TextOptions, TextStyle, View, Widget, icons, pt, rect, size, time_wheel,
+    Rect, Size, Spring, TextOptions, TextStyle, View, Widget, icons, pt, rect, size, time_wheel, view::wrap,
 };
 
 /// Edits a [`Date`] in a compact field. Create one with [`date_picker`].
@@ -534,6 +536,7 @@ impl<S: 'static> Widget<S> for Field<S> {
         st.open &= !cx.is_disabled();
         if let Some(content) = self.popover.take().filter(|_| st.open) {
             let panel = content().decor(Decor::new(22.0).glass(GlassKind::Panel));
+            let panel = wrap(panel, EnvMod(Rc::new(on_new_surface)));
             let place = Placement::Anchored { side: Edge::Bottom, align: AnchorAlign::Start, gap: 6.0 };
             cx.overlay(Overlay::new(panel).placement(place));
         }
@@ -570,6 +573,9 @@ impl<S: 'static> Widget<S> for Field<S> {
         let focused = cx.is_focused();
         cx.scene.push_opacity(if env.disabled { 0.42 } else { 1.0 });
         cx.scene.fill(r, Corners::CAPSULE, k.tertiary_fill.mix(k.secondary_fill, hover));
+        if env.theme.increase_contrast {
+            cx.scene.stroke(r, Corners::CAPSULE, 1.0, k.separator);
+        }
 
         let font = self.font(&env);
         let button = self.button(r);
