@@ -132,6 +132,14 @@ impl Gpu {
             Err(last)
         })
     }
+    /// Whether the graphics card can show pictures in the window of this surface.
+    pub fn can_present(&self, surface: &wgpu::Surface<'_>) -> bool {
+        self.adapter.is_surface_supported(surface)
+    }
+    /// Compiles what every [`Renderer`] needs. Otherwise the first one does it.
+    pub fn compile(&self) {
+        self.pipes();
+    }
     fn pipes(&self) -> &Pipes {
         self.pipes.get_or_init(|| Pipes::new(&self.device))
     }

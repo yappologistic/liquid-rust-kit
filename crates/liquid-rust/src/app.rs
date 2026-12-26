@@ -6,12 +6,13 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy, OwnedDisplayHandle};
 use winit::keyboard::PhysicalKey;
 use winit::monitor::MonitorHandle;
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
@@ -337,18 +338,26 @@ impl<S: 'static> App<S> {
     /// For smoke tests, set the environment variable `LIQUID_EXIT_AFTER` to a number of
     /// seconds. The app then quits by itself, with an error if it could not show anything.
     pub fn run(self) -> Result<(), AppError> {
+        let fonts = self.fonts;
+        // The two things that take longest at the start do not wait for each other, nor for
+        // the window system.
+        let text = std::thread::spawn(move || {
+            let mut text = TextSystem::new();
+            for f in fonts {
+                if text.register_font(f).is_empty() {
+                    log::warn!("a font passed to App::font could not be read");
+                }
+            }
+            text
+        });
         let event_loop = EventLoop::<UserEvent>::with_user_event().build().map_err(AppError::EventLoop)?;
+        let display = event_loop.owned_display_handle();
+        let card = cfg!(target_os = "linux").then(|| std::thread::spawn(|| open_card(display)));
         let wake = event_loop.create_proxy();
         let (proxy, jobs) = Proxy::new(Arc::new({
             let wake = wake.clone();
             move || drop(wake.send_event(UserEvent::Wake))
         }));
-        let mut text = TextSystem::new();
-        for f in self.fonts {
-            if text.register_font(f).is_empty() {
-                log::warn!("a font passed to App::font could not be read");
-            }
-        }
         let (news, system_news) = channel();
         watch_system(news, wake.clone());
         let mut shell = Shell {
@@ -365,8 +374,10 @@ impl<S: 'static> App<S> {
             places: self.places.map(Places::read),
             windows: HashMap::new(),
             gpu: None,
+            card,
             without_gpu: None,
-            text: Rc::new(RefCell::new(text)),
+            loading: Some(text),
+            text: None,
             clipboard: Clipboard::system(),
             proxy,
             jobs,
@@ -518,9 +529,13 @@ struct Shell<S: 'static> {
     places: Option<Places>,
     windows: HashMap<WindowId, Win<S>>,
     gpu: Option<Gpu>,
+    /// A graphics card that is being opened for the first window.
+    card: Option<JoinHandle<Option<Gpu>>>,
     /// Since when there has been no graphics device, after one was lost.
     without_gpu: Option<f64>,
-    text: Rc<RefCell<TextSystem>>,
+    /// Fonts that are still being read, until the first window needs them.
+    loading: Option<JoinHandle<TextSystem>>,
+    text: Option<Rc<RefCell<TextSystem>>>,
     system: SystemSettings,
     /// New system settings on Linux. Elsewhere they are read when needed.
     system_news: Receiver<SystemSettings>,
@@ -548,6 +563,14 @@ impl<S: 'static> Shell<S> {
         self.epoch.elapsed().as_secs_f64()
     }
 
+    fn text(&mut self) -> Rc<RefCell<TextSystem>> {
+        let read = || {
+            let text = self.loading.take().and_then(|t| t.join().ok()).unwrap_or_default();
+            Rc::new(RefCell::new(text))
+        };
+        self.text.get_or_insert_with(read).clone()
+    }
+
     fn open(&mut self, el: &ActiveEventLoop, name: Option<String>) -> Result<(), AppError> {
         if let Some(w) = self.windows.values().find(|w| w.name == name) {
             w.window.set_minimized(false);
@@ -572,7 +595,7 @@ impl<S: 'static> Shell<S> {
         let transparent = options.see_through();
         self.look_around(el);
         let mut has_margin = self.margins && options.title_bar == TitleBar::Integrated && {
-            let (text, proxy, clipboard) = (self.text.clone(), self.proxy.clone(), self.clipboard.clone());
+            let (text, proxy, clipboard) = (self.text(), self.proxy.clone(), self.clipboard.clone());
             Ui::new(view.clone(), text, proxy, clipboard).brings_frame(&self.state)
         };
         let around = if has_margin { MARGIN as f32 } else { 0.0 };
@@ -608,7 +631,7 @@ impl<S: 'static> Shell<S> {
             let _ = window.request_inner_size(with_margin(options.size, 0.0));
         }
 
-        let mut ui = Ui::new(view, self.text.clone(), self.proxy.clone(), self.clipboard.clone());
+        let mut ui = Ui::new(view, self.text(), self.proxy.clone(), self.clipboard.clone());
         ui.apply_settings(self.settings.clone());
         if self.windows.is_empty() {
             // A window that starts light and then turns dark is worse than a short wait.
@@ -699,16 +722,19 @@ impl<S: 'static> Shell<S> {
         let (gpu, surface) = match &self.gpu {
             Some(g) => (g.clone(), surface_of(&g.instance)?),
             None => {
-                let see_through = std::iter::once(&self.main).chain(self.others.values()).any(|(_, o)| o.see_through());
-                let open = |instance: wgpu::Instance| {
-                    let surface = surface_of(&instance)?;
-                    Ok((Gpu::new(instance, Some(&surface)).map_err(AppError::Gpu)?, surface))
+                let card = self.card.take().and_then(|t| t.join().ok()).flatten();
+                let card = card.and_then(|g| surface_of(&g.instance).ok().map(|s| (g, s)));
+                // The first card may not be the one that the display is connected to.
+                let (gpu, surface) = match card.filter(|(g, s)| g.can_present(s)) {
+                    Some(c) => c,
+                    None => {
+                        let mut windows = std::iter::once(&self.main).chain(self.others.values());
+                        let see_through = windows.any(|(_, o)| o.see_through());
+                        let instance = instance(el.owned_display_handle(), see_through, wgpu::Backends::all());
+                        let surface = surface_of(&instance)?;
+                        (Gpu::new(instance, Some(&surface)).map_err(AppError::Gpu)?, surface)
+                    }
                 };
-                // Loading OpenGL takes time and memory, which is wasted next to a Vulkan driver.
-                let vulkan = cfg!(target_os = "linux").then(|| instance(el, see_through, wgpu::Backends::VULKAN));
-                let vulkan = vulkan.filter(Gpu::has_card).and_then(|i| open(i).ok());
-                let all = || open(instance(el, see_through, wgpu::Backends::all()));
-                let (gpu, surface) = vulkan.map_or_else(all, Ok)?;
                 (self.gpu.insert(gpu).clone(), surface)
             }
         };
@@ -932,6 +958,8 @@ impl<S: 'static> Shell<S> {
         if !w.shown {
             w.shown = true;
             w.window.set_visible(true);
+            // Nothing else is urgent now.
+            w.ui.core.text.borrow().look_ahead();
             // Some systems discard what was drawn while hidden.
             surface.forget_frame();
             w.window.request_redraw();
@@ -1513,8 +1541,16 @@ fn watch_system(news: Sender<SystemSettings>, wake: EventLoopProxy<UserEvent>) {
 #[cfg(any(windows, target_os = "macos"))]
 fn watch_system(_: Sender<SystemSettings>, _: EventLoopProxy<UserEvent>) {}
 
-fn instance(el: &ActiveEventLoop, see_through: bool, backends: wgpu::Backends) -> wgpu::Instance {
-    let mut d = wgpu::InstanceDescriptor::new_with_display_handle(Box::new(el.owned_display_handle()));
+/// Opens a graphics card before there is a window. Loading OpenGL takes time and memory, which
+/// is wasted next to a Vulkan driver, so only that is tried.
+fn open_card(display: OwnedDisplayHandle) -> Option<Gpu> {
+    let instance = instance(display, false, wgpu::Backends::VULKAN);
+    let gpu = Gpu::has_card(&instance).then(|| Gpu::new(instance, None))?.ok()?;
+    gpu.compile();
+    Some(gpu)
+}
+fn instance(display: OwnedDisplayHandle, see_through: bool, backends: wgpu::Backends) -> wgpu::Instance {
+    let mut d = wgpu::InstanceDescriptor::new_with_display_handle(Box::new(display));
     d.backends = backends;
     if cfg!(windows) && see_through {
         // The only combination that reliably shows what is behind a window.

@@ -238,6 +238,19 @@ impl TextSystem {
         self.latest.clear();
         ids.iter().filter_map(|(id, _)| self.fonts.collection.family_name(*id).map(str::to_owned)).collect()
     }
+    /// Finds the fonts for code, emoji and other scripts, on another thread. The first text that
+    /// needs one of them would otherwise wait for the system to look through all of its fonts.
+    pub fn look_ahead(&self) {
+        let mut text = TextSystem::with(self.fonts.clone());
+        let find = move || {
+            for (face, sample) in [(FontFace::Mono, "a"), (FontFace::System, "\u{1F600}字"), (FontFace::Serif, "a")] {
+                text.layout(sample, &TextStyle::new(14.0, 400.0).face(face), TextOptions::default());
+            }
+        };
+        if let Err(e) = std::thread::Builder::new().name("fonts".into()).spawn(find) {
+            log::warn!("no thread for finding fonts: {e}");
+        }
+    }
     /// Forgets layouts that nobody holds and that were not requested since the last few calls.
     /// Call once per frame.
     pub fn end_frame(&mut self) {
