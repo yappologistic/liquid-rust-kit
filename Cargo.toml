@@ -1,0 +1,64 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "gallery"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96"
+repository = "https://github.com/yappologistic/Liquid-Rust"
+license = "GPL-3.0-only"
+
+[workspace.dependencies]
+liquid-render = { path = "crates/liquid-render", version = "0.1.0" }
+liquid-rust = { path = "crates/liquid-rust", version = "0.1.0" }
+wgpu = "31"
+winit = "0.30.13"
+parley = { version = "0.14", features = ["complex-scripts"] }
+# Loads fontconfig when the app starts, so that building needs no system packages.
+fontique = { version = "0.14", features = ["fontconfig-dlopen"] }
+swash = "0.2.11"
+zeno = "0.3.3"
+bytemuck = { version = "1", features = ["derive"] }
+pollster = "1"
+accesskit = "0.25"
+accesskit_winit = "0.34"
+# Reads the tree the way the adapters for each system do. Only for tests.
+accesskit_consumer = "0.39"
+# Without the feature, the clipboard of a Wayland session goes through X11.
+arboard = { version = "3.7", features = ["wayland-data-control"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+log = "0.4"
+# For reading what the user has set for all apps.
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Registry",
+    "Win32_System_Time",
+    "Win32_UI_Accessibility",
+    "Win32_UI_WindowsAndMessaging",
+] }
+libc = "0.2"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "NSAccessibility",
+    "NSResponder",
+    "NSToolbar",
+    "NSView",
+    "NSWindow",
+    "NSWorkspace",
+] }
+
+# Text shaping and rasterisation are slow without optimisation, so keep the
+# dependencies optimised even in debug builds.
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4

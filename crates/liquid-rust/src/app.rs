@@ -1,0 +1,1090 @@
+//! The native window shell for macOS, Windows and Linux.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
+
+use winit::application::ApplicationHandler;
+use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition};
+use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::keyboard::PhysicalKey;
+use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
+use winit::window::{Fullscreen, ResizeDirection, Window, WindowId};
+
+use crate::core::{Clipboard, Command, Cx, Input, Proxy, TouchPhase};
+use crate::event::{ImeEvent, Key, KeyEvent, Modifiers, PointerButton, WheelPhase};
+use crate::ui::{Ui, ViewCx, ViewFn};
+use crate::{
+    Appearance, Color, Edge, El, Gpu, GpuError, Image, Rect, Renderer, Settings, Size, SystemSettings, TextSystem,
+    WindowSurface, pt,
+};
+use liquid_render::wgpu;
+
+/// Who draws the title bar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TitleBar {
+    /// The operating system.
+    #[default]
+    System,
+    /// The app. Content reaches the top of the window. On macOS the standard window
+    /// buttons stay in place; elsewhere the app provides its own.
+    Integrated,
+}
+
+/// What shows through where the app draws nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Backdrop {
+    /// The theme's background colour.
+    #[default]
+    Solid,
+    /// The blurred desktop, where the system supports it: vibrancy on macOS, Mica or
+    /// Acrylic on Windows, and compositor blur on some Linux desktops. Falls back to
+    /// a translucent background.
+    Blurred,
+    /// Nothing at all.
+    Transparent,
+}
+
+#[derive(Clone, Debug)]
+pub struct WindowOptions {
+    pub title: String,
+    pub size: Size,
+    pub min_size: Size,
+    pub resizable: bool,
+    pub title_bar: TitleBar,
+    pub backdrop: Backdrop,
+}
+impl Default for WindowOptions {
+    fn default() -> Self {
+        WindowOptions {
+            title: "App".into(),
+            size: Size::new(960.0, 640.0),
+            min_size: Size::new(320.0, 240.0),
+            resizable: true,
+            title_bar: TitleBar::System,
+            backdrop: Backdrop::Solid,
+        }
+    }
+}
+
+impl WindowOptions {
+    /// Whether anything behind the window may show through.
+    fn see_through(&self) -> bool {
+        // On Linux nobody else rounds the corners of a window without decorations.
+        let rounds = !cfg!(any(windows, target_os = "macos")) && self.title_bar == TitleBar::Integrated;
+        self.backdrop != Backdrop::Solid || rounds
+    }
+}
+
+/// What the system knows the app by.
+#[derive(Default)]
+struct Identity {
+    id: Option<String>,
+    icon: Option<Image>,
+}
+impl Identity {
+    fn apply(&self, a: winit::window::WindowAttributes) -> winit::window::WindowAttributes {
+        let icon = self.icon.as_ref().and_then(|i| {
+            let s = i.size();
+            winit::window::Icon::from_rgba(i.rgba().to_vec(), s.w as u32, s.h as u32).ok()
+        });
+        #[cfg(windows)]
+        let a = winit::platform::windows::WindowAttributesExtWindows::with_taskbar_icon(a, icon.clone());
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let a = match &self.id {
+            // Wayland uses the same value.
+            Some(id) => winit::platform::x11::WindowAttributesExtX11::with_name(a, id, id),
+            None => a,
+        };
+        a.with_window_icon(icon)
+    }
+}
+
+type Job<S> = Box<dyn FnOnce(&mut S, &mut Cx) + Send>;
+type Start<S> = Box<dyn FnOnce(&mut S, &mut Cx)>;
+
+/// An application: its state, and the windows that show it.
+///
+/// ```no_run
+/// use liquid_rust::*;
+///
+/// App::new(0, |count: &i32, _| {
+///     button(format!("Pressed {count} times")).on_press(|c, _| *c += 1).center()
+/// })
+/// .title("Counter")
+/// .run()
+/// .unwrap();
+/// ```
+pub struct App<S: 'static> {
+    state: S,
+    main: (ViewFn<S>, WindowOptions),
+    others: HashMap<String, (ViewFn<S>, WindowOptions)>,
+    settings: Settings,
+    identity: Identity,
+    fonts: Vec<Vec<u8>>,
+    start: Option<Start<S>>,
+}
+
+#[derive(Debug)]
+pub enum AppError {
+    /// The window system is not available.
+    EventLoop(winit::error::EventLoopError),
+    Window(String),
+    Gpu(GpuError),
+}
+impl std::fmt::Display for AppError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            AppError::EventLoop(e) => write!(f, "could not connect to the window system: {e}"),
+            AppError::Window(e) => write!(f, "could not open a window: {e}"),
+            AppError::Gpu(e) => e.fmt(f),
+        }
+    }
+}
+impl std::error::Error for AppError {}
+
+impl<S: 'static> App<S> {
+    pub fn new(state: S, view: impl Fn(&S, &ViewCx) -> El<S> + 'static) -> Self {
+        App {
+            state,
+            main: (Rc::new(view), WindowOptions::default()),
+            others: HashMap::new(),
+            settings: Settings::default(),
+            identity: Identity::default(),
+            fonts: Vec::new(),
+            start: None,
+        }
+    }
+    pub fn title(mut self, t: impl Into<String>) -> Self {
+        self.main.1.title = t.into();
+        self
+    }
+    /// Shown in title bars and the taskbar on Windows and X11. Square, ideally 256 pixels.
+    /// macOS and Wayland take the icon from the app's bundle or desktop file instead.
+    pub fn icon(mut self, i: Image) -> Self {
+        self.identity.icon = Some(i);
+        self
+    }
+    /// A name like `org.example.Notes`. On Linux it has to be the name of the app's
+    /// `.desktop` file, for the desktop to know which windows belong to it.
+    pub fn id(mut self, id: impl Into<String>) -> Self {
+        self.identity.id = Some(id.into());
+        self
+    }
+    pub fn size(mut self, w: f32, h: f32) -> Self {
+        self.main.1.size = Size::new(w, h);
+        self
+    }
+    pub fn min_size(mut self, w: f32, h: f32) -> Self {
+        self.main.1.min_size = Size::new(w, h);
+        self
+    }
+    /// Lets the app draw its own title bar.
+    pub fn integrated_title_bar(mut self) -> Self {
+        self.main.1.title_bar = TitleBar::Integrated;
+        self
+    }
+    pub fn backdrop(mut self, b: Backdrop) -> Self {
+        self.main.1.backdrop = b;
+        self
+    }
+    /// All options of the main window at once.
+    pub fn options(mut self, o: WindowOptions) -> Self {
+        self.main.1 = o;
+        self
+    }
+    /// Registers another window, to be shown with [`Cx::open_window`].
+    pub fn window(
+        mut self,
+        name: impl Into<String>,
+        options: WindowOptions,
+        view: impl Fn(&S, &ViewCx) -> El<S> + 'static,
+    ) -> Self {
+        self.others.insert(name.into(), (Rc::new(view), options));
+        self
+    }
+    pub fn settings(mut self, s: Settings) -> Self {
+        self.settings = s;
+        self
+    }
+    pub fn accent(mut self, c: Color) -> Self {
+        self.settings.accent = Some(c);
+        self
+    }
+    /// Which way the interface runs, for apps in Arabic, Hebrew and the like.
+    /// [`Cx::set_direction`] changes it later.
+    ///
+    /// ```
+    /// # use liquid_rust::*;
+    /// # let app =
+    /// App::new((), |_: &(), _| text("مرحبا").el()).direction(LayoutDirection::RightToLeft);
+    /// ```
+    pub fn direction(mut self, d: crate::LayoutDirection) -> Self {
+        self.settings.direction = d;
+        self
+    }
+    /// Makes a font file available through [`FontFace::Named`](crate::FontFace).
+    pub fn font(mut self, data: Vec<u8>) -> Self {
+        self.fonts.push(data);
+        self
+    }
+    /// Runs once before the first frame, for example to start background work.
+    pub fn on_start(mut self, f: impl FnOnce(&mut S, &mut Cx) + 'static) -> Self {
+        self.start = Some(Box::new(f));
+        self
+    }
+    /// Shows the main window and runs until the last window is closed.
+    ///
+    /// For smoke tests, set the environment variable `LIQUID_EXIT_AFTER` to a number of
+    /// seconds. The app then quits by itself, with an error if it could not show anything.
+    pub fn run(self) -> Result<(), AppError> {
+        let event_loop = EventLoop::<UserEvent>::with_user_event().build().map_err(AppError::EventLoop)?;
+        let wake = event_loop.create_proxy();
+        let (proxy, jobs) = Proxy::new(Arc::new({
+            let wake = wake.clone();
+            move || drop(wake.send_event(UserEvent::Wake))
+        }));
+        let mut text = TextSystem::new();
+        for f in self.fonts {
+            if text.register_font(f).is_empty() {
+                log::warn!("a font passed to App::font could not be read");
+            }
+        }
+        let (news, system_news) = channel();
+        watch_system(news, wake.clone());
+        let mut shell = Shell {
+            system: SystemSettings::default(),
+            system_news,
+            state: self.state,
+            main: self.main,
+            others: self.others,
+            settings: self.settings,
+            identity: self.identity,
+            start: self.start,
+            windows: HashMap::new(),
+            gpu: None,
+            instance: None,
+            text: Rc::new(RefCell::new(text)),
+            clipboard: Clipboard::system(),
+            proxy,
+            jobs,
+            wake,
+            epoch: Instant::now(),
+            error: None,
+            frames: 0,
+            exit_after: std::env::var("LIQUID_EXIT_AFTER").ok().and_then(|s| s.parse().ok()),
+        };
+        event_loop.run_app(&mut shell).map_err(AppError::EventLoop)?;
+        shell.error.map_or(Ok(()), Err)
+    }
+}
+
+enum UserEvent {
+    Wake,
+    Access(accesskit_winit::Event),
+}
+impl From<accesskit_winit::Event> for UserEvent {
+    fn from(e: accesskit_winit::Event) -> Self {
+        UserEvent::Access(e)
+    }
+}
+
+struct Win<S: 'static> {
+    /// `None` only while the graphics device is being replaced. Must be dropped before
+    /// the window.
+    graphics: Option<(WindowSurface, Renderer)>,
+    /// When to try again after a frame could not be shown.
+    retry: Option<f64>,
+    /// Since when the system owes a chance to draw. It may never come for a window that
+    /// cannot be seen.
+    asked: Option<f64>,
+    access: accesskit_winit::Adapter,
+    access_active: bool,
+    ui: Ui<S>,
+    name: Option<String>,
+    options: WindowOptions,
+    title: String,
+    ime_area: Option<Rect>,
+    cursor: crate::Cursor,
+    mods: Modifiers,
+    touches: usize,
+    shown: bool,
+    /// Whether the system has said that nothing of the window can be seen.
+    hidden: bool,
+    /// Whether this frame has been put off once to look for newer input.
+    waited: bool,
+    window: Arc<Window>,
+}
+
+/// Seconds to wait for the system to let a window draw.
+const PATIENCE: f64 = 0.25;
+
+impl<S: 'static> Win<S> {
+    fn next_wake(&self) -> Option<f64> {
+        let t = self.ui.next_wake().into_iter().chain(self.retry).reduce(f64::min)?;
+        // Without a pause the event loop would spin until the window can be seen again.
+        Some(self.asked.map_or(t, |a| t.max(a + PATIENCE)))
+    }
+}
+
+struct Shell<S: 'static> {
+    state: S,
+    main: (ViewFn<S>, WindowOptions),
+    others: HashMap<String, (ViewFn<S>, WindowOptions)>,
+    settings: Settings,
+    identity: Identity,
+    start: Option<Start<S>>,
+    windows: HashMap<WindowId, Win<S>>,
+    gpu: Option<Gpu>,
+    instance: Option<wgpu::Instance>,
+    text: Rc<RefCell<TextSystem>>,
+    system: SystemSettings,
+    /// New system settings on Linux. Elsewhere they are read when needed.
+    system_news: Receiver<SystemSettings>,
+    clipboard: Clipboard,
+    proxy: Proxy<S>,
+    jobs: Receiver<Job<S>>,
+    wake: EventLoopProxy<UserEvent>,
+    epoch: Instant,
+    error: Option<AppError>,
+    /// How many frames have been shown.
+    frames: u64,
+    exit_after: Option<f64>,
+}
+
+impl<S: 'static> Shell<S> {
+    fn now(&self) -> f64 {
+        self.epoch.elapsed().as_secs_f64()
+    }
+
+    fn open(&mut self, el: &ActiveEventLoop, name: Option<String>) -> Result<(), AppError> {
+        if let Some(w) = self.windows.values().find(|w| w.name == name) {
+            w.window.set_minimized(false);
+            w.window.focus_window();
+            return Ok(());
+        }
+        let (view, options) = match &name {
+            None => self.main.clone(),
+            Some(n) => match self.others.get(n) {
+                Some(w) => w.clone(),
+                None => {
+                    log::error!("no window is registered as {n:?}");
+                    return Ok(());
+                }
+            },
+        };
+        let transparent = options.see_through();
+        let mut attrs = Window::default_attributes()
+            .with_title(options.title.clone())
+            .with_min_inner_size(LogicalSize::new(options.min_size.w, options.min_size.h))
+            .with_resizable(options.resizable)
+            .with_transparent(transparent)
+            .with_blur(options.backdrop == Backdrop::Blurred)
+            // Shown after the first frame, so that it never flashes empty.
+            .with_visible(false);
+        attrs = place(attrs, el, &options);
+        if options.title_bar == TitleBar::Integrated {
+            attrs = integrated(attrs, options.backdrop);
+        }
+        attrs = self.identity.apply(material(attrs, options.backdrop));
+        let window = Arc::new(el.create_window(attrs).map_err(|e| AppError::Window(e.to_string()))?);
+        #[cfg(target_os = "macos")]
+        if options.title_bar == TitleBar::Integrated {
+            tall_title_bar(&window);
+        }
+        let access = accesskit_winit::Adapter::with_event_loop_proxy(el, &window, self.wake.clone());
+
+        let graphics = self.graphics(el, &window, transparent)?;
+        let px = window.inner_size();
+
+        let mut ui = Ui::new(view, self.text.clone(), self.proxy.clone(), self.clipboard.clone());
+        ui.apply_settings(self.settings.clone());
+        if self.windows.is_empty() {
+            // A window that starts light and then turns dark is worse than a short wait.
+            // By now the answer has normally arrived.
+            self.system = self.system_news.recv_timeout(Duration::from_millis(100)).unwrap_or(self.system);
+        }
+        #[cfg(any(windows, target_os = "macos"))]
+        {
+            self.system = crate::system::read(appearance(window.theme()));
+        }
+        ui.core.system = self.system;
+        // Windows rounds the corners of all other windows by itself.
+        let rounds = !cfg!(windows) || options.backdrop == Backdrop::Transparent;
+        ui.core.round_corners = rounds && graphics.0.is_transparent();
+        if options.backdrop == Backdrop::Blurred {
+            // Without blur, a clearly visible desktop makes text hard to read, and on Linux
+            // there is no way to know.
+            ui.core.frame_opacity = if cfg!(target_os = "linux") { 0.88 } else { 0.66 };
+        }
+        let scale = window.scale_factor() as f32;
+        let size = Size::new(px.width as f32 / scale, px.height as f32 / scale);
+        ui.input(&mut self.state, self.epoch.elapsed().as_secs_f64(), Input::Resized { size, scale });
+        let id = window.id();
+        self.windows.insert(
+            id,
+            Win {
+                graphics: Some(graphics),
+                retry: None,
+                asked: None,
+                access,
+                access_active: false,
+                ui,
+                name,
+                title: options.title.clone(),
+                options,
+                ime_area: None,
+                cursor: Default::default(),
+                mods: Modifiers::NONE,
+                touches: 0,
+                shown: false,
+                hidden: false,
+                waited: false,
+                window,
+            },
+        );
+        if let (Some(f), Some(w)) = (self.start.take(), self.windows.get_mut(&id)) {
+            let state = &mut self.state;
+            w.ui.with_cx(self.epoch.elapsed().as_secs_f64(), |cx| f(state, cx));
+            w.ui.invalidate();
+        }
+        // Drawn right here, because hidden windows are never asked to draw on Windows.
+        self.redraw(el, id);
+        Ok(())
+    }
+
+    /// Prepares drawing to a window. The first call opens the graphics device.
+    fn graphics(
+        &mut self,
+        el: &ActiveEventLoop,
+        window: &Arc<Window>,
+        transparent: bool,
+    ) -> Result<(WindowSurface, Renderer), AppError> {
+        let instance = match &self.instance {
+            Some(i) => i.clone(),
+            None => {
+                let see_through = std::iter::once(&self.main).chain(self.others.values()).any(|(_, o)| o.see_through());
+                self.instance.insert(instance(el, see_through)).clone()
+            }
+        };
+        let surface = instance.create_surface(window.clone()).map_err(|e| AppError::Window(e.to_string()))?;
+        let gpu = match &self.gpu {
+            Some(g) => g.clone(),
+            None => self.gpu.insert(Gpu::new(instance, Some(&surface)).map_err(AppError::Gpu)?).clone(),
+        };
+        let renderer = Renderer::new(&gpu);
+        let px = window.inner_size();
+        let surface =
+            WindowSurface::new(&gpu, &renderer, surface, px.width, px.height, transparent).map_err(AppError::Gpu)?;
+        Ok((surface, renderer))
+    }
+
+    /// Starts over with a new graphics device after the old one was lost.
+    fn replace_gpu(&mut self, el: &ActiveEventLoop) -> Result<(), AppError> {
+        log::warn!("replacing the graphics device");
+        // A window can only have one surface at a time.
+        for w in self.windows.values_mut() {
+            w.graphics = None;
+        }
+        (self.gpu, self.instance) = (None, None);
+        let ids: Vec<_> = self.windows.keys().copied().collect();
+        for id in ids {
+            let w = &self.windows[&id];
+            let (window, transparent) = (w.window.clone(), w.options.see_through());
+            let g = self.graphics(el, &window, transparent)?;
+            if let Some(w) = self.windows.get_mut(&id) {
+                w.graphics = Some(g);
+            }
+            window.request_redraw();
+        }
+        Ok(())
+    }
+
+    fn fail(&mut self, el: &ActiveEventLoop, e: AppError) {
+        log::error!("{e}");
+        self.error = Some(e);
+        el.exit();
+    }
+
+    fn redraw(&mut self, el: &ActiveEventLoop, id: WindowId) {
+        if self.gpu.as_ref().is_some_and(Gpu::is_lost) {
+            if let Err(e) = self.replace_gpu(el) {
+                self.fail(el, e);
+            }
+            return;
+        }
+        let start = Instant::now();
+        let Some(w) = self.windows.get_mut(&id) else { return };
+        w.asked = None;
+        let mut ready = false;
+        if let Some((surface, renderer)) = &mut w.graphics
+            && !(w.hidden && w.shown)
+        {
+            ready = match renderer.acquire(surface) {
+                Ok(r) => r,
+                Err(e) => return self.fail(el, AppError::Gpu(e)),
+            };
+        }
+        // This is where the display sets the pace. What the user did in the meantime should
+        // be in this frame and not in the next.
+        if ready && w.shown && !w.waited && start.elapsed() > Duration::from_millis(1) {
+            w.waited = true;
+            w.window.request_redraw();
+            return;
+        }
+        w.waited = false;
+        let now = self.now();
+        self.update(id, now);
+        let Some(w) = self.windows.get_mut(&id) else { return };
+        let clear = if w.ui.core.framed && w.ui.core.round_corners {
+            Color::TRANSPARENT
+        } else {
+            let k = w.ui.background();
+            k.fade(if w.options.backdrop == Backdrop::Transparent { 0.0 } else { w.ui.core.frame_opacity })
+        };
+        let scale = w.ui.core.scale;
+        let window = w.window.clone();
+        let Some((surface, renderer)) = &mut w.graphics else { return };
+        let mut drawn = false;
+        if ready {
+            drawn = match renderer.render(surface, w.ui.scene(), scale, clear, || window.pre_present_notify()) {
+                Ok(d) => d,
+                Err(e) => return self.fail(el, AppError::Gpu(e)),
+            };
+        }
+        self.frames += drawn as u64;
+        if !w.shown {
+            w.shown = true;
+            w.window.set_visible(true);
+            // Some systems discard what was drawn while hidden.
+            w.window.request_redraw();
+        }
+        if w.access_active {
+            let (ui, title) = (&w.ui, &w.title);
+            w.access.update_if_active(|| ui.access_tree(title));
+        }
+        if w.cursor != w.ui.core.cursor {
+            w.cursor = w.ui.core.cursor;
+            w.window.set_cursor(w.cursor);
+        }
+        if w.ime_area != w.ui.core.ime_area {
+            w.ime_area = w.ui.core.ime_area;
+            w.window.set_ime_allowed(w.ime_area.is_some());
+            if let Some(r) = w.ime_area {
+                w.window.set_ime_cursor_area(LogicalPosition::new(r.x, r.y), LogicalSize::new(r.w, r.h));
+            }
+        }
+        // A window that cannot be shown, for example because its display sleeps, only checks
+        // back now and then. The system tells when a hidden one can be seen again.
+        w.retry = (!drawn && !w.hidden).then_some(now + PATIENCE);
+        if w.ui.needs_frame() && drawn {
+            w.window.request_redraw();
+        }
+        self.run_commands(el, id);
+    }
+
+    /// Brings a window's interface up to date without showing it.
+    fn update(&mut self, id: WindowId, now: f64) {
+        let Some(w) = self.windows.get_mut(&id) else { return };
+        w.ui.frame(&mut self.state, now);
+        if std::mem::take(&mut w.ui.core.changed) {
+            self.refresh(|w| w != id);
+        }
+    }
+
+    fn run_commands(&mut self, el: &ActiveEventLoop, id: WindowId) {
+        let Some(w) = self.windows.get_mut(&id) else { return };
+        let mut closing = false;
+        for c in w.ui.take_commands() {
+            let Some(w) = self.windows.get_mut(&id) else { return };
+            match c {
+                // Last, because another window may be opened to take its place.
+                Command::CloseWindow => closing = true,
+                Command::Minimize => w.window.set_minimized(true),
+                Command::ToggleMaximize => w.window.set_maximized(!w.window.is_maximized()),
+                Command::ToggleFullscreen => {
+                    let on = w.window.fullscreen().is_none();
+                    w.window.set_fullscreen(on.then_some(Fullscreen::Borderless(None)));
+                }
+                Command::DragWindow => log_err(w.window.drag_window()),
+                Command::ResizeWindow(h, v) => {
+                    if let Some(d) = direction(h, v) {
+                        log_err(w.window.drag_resize_window(d));
+                    }
+                }
+                Command::SetTitle(t) => {
+                    w.window.set_title(&t);
+                    w.title = t;
+                }
+                Command::OpenWindow(n) => {
+                    if let Err(e) = self.open(el, Some(n)) {
+                        self.fail(el, e);
+                    }
+                }
+                Command::Settings(s) => {
+                    self.settings = s.clone();
+                    for w in self.windows.values_mut() {
+                        w.ui.apply_settings(s.clone());
+                        w.window.request_redraw();
+                    }
+                }
+                Command::Quit => el.exit(),
+            }
+        }
+        if closing {
+            self.close(el, id);
+        }
+    }
+
+    fn close(&mut self, el: &ActiveEventLoop, id: WindowId) {
+        let Some(old) = self.windows.remove(&id) else { return };
+        match self.windows.values_mut().next() {
+            // Timers belong to the app, whichever window they were started from.
+            Some(w) => w.ui.core.timers.extend(old.ui.core.timers),
+            None => el.exit(),
+        }
+    }
+
+    /// Passes changed system settings on to all windows.
+    fn set_system(&mut self, s: SystemSettings) {
+        if self.system == s {
+            return;
+        }
+        self.system = s;
+        let now = self.now();
+        for w in self.windows.values_mut() {
+            w.ui.input(&mut self.state, now, Input::System(s));
+            w.window.request_redraw();
+        }
+    }
+    /// Runs updates sent from other threads.
+    fn run_jobs(&mut self, el: &ActiveEventLoop) {
+        // The main window if it is open, so that its title and the like can be changed.
+        let id = self.windows.iter().min_by_key(|(_, w)| w.name.is_some()).map(|(id, _)| *id);
+        let (Some(id), now) = (id, self.now()) else { return };
+        let mut any = false;
+        while let Some(w) = self.windows.get_mut(&id)
+            && let Ok(j) = self.jobs.try_recv()
+        {
+            let state = &mut self.state;
+            w.ui.with_cx(now, |cx| j(state, cx));
+            any = true;
+        }
+        if any {
+            self.refresh(|_| true);
+            self.run_commands(el, id);
+        }
+    }
+    /// All windows show the same state, so a change may concern any of them.
+    fn refresh(&mut self, which: impl Fn(WindowId) -> bool) {
+        for (_, w) in self.windows.iter_mut().filter(|(id, _)| which(**id)) {
+            w.ui.invalidate();
+            w.window.request_redraw();
+        }
+    }
+
+    fn input(&mut self, el: &ActiveEventLoop, id: WindowId, i: Input) {
+        let now = self.now();
+        let Some(w) = self.windows.get_mut(&id) else { return };
+        w.ui.input(&mut self.state, now, i);
+        let changed = std::mem::take(&mut w.ui.core.changed);
+        if w.ui.needs_frame() {
+            w.window.request_redraw();
+        }
+        if changed {
+            self.refresh(|w| w != id);
+        }
+        // Some requests, such as moving the window, only work right away.
+        self.run_commands(el, id);
+    }
+}
+
+impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
+    fn resumed(&mut self, el: &ActiveEventLoop) {
+        if !self.windows.is_empty() {
+            return;
+        }
+        if let Err(e) = self.open(el, None) {
+            self.fail(el, e);
+        }
+    }
+
+    fn new_events(&mut self, el: &ActiveEventLoop, cause: StartCause) {
+        if !matches!(cause, StartCause::ResumeTimeReached { .. }) {
+            return;
+        }
+        let now = self.now();
+        let due = |w: &Win<S>| w.next_wake().is_some_and(|t| t <= now + 0.001);
+        let ids: Vec<_> = self.windows.iter().filter(|(_, w)| due(w)).map(|(id, _)| *id).collect();
+        for id in ids {
+            let Some(w) = self.windows.get_mut(&id) else { continue };
+            w.window.request_redraw();
+            if w.asked.replace(now).is_some() {
+                // It cannot be seen, but its timers still count.
+                self.update(id, now);
+                self.run_commands(el, id);
+            }
+        }
+    }
+
+    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        if self.exit_after.is_some_and(|t| self.now() >= t) {
+            if self.frames == 0 {
+                self.error = Some(AppError::Window("nothing was shown".into()));
+            }
+            return el.exit();
+        }
+        let next = self.windows.values().filter_map(Win::next_wake).chain(self.exit_after).reduce(f64::min);
+        el.set_control_flow(match next {
+            Some(t) => wait_until(self.epoch, t),
+            None => ControlFlow::Wait,
+        });
+    }
+
+    fn user_event(&mut self, el: &ActiveEventLoop, e: UserEvent) {
+        match e {
+            UserEvent::Wake => {
+                if let Some(s) = self.system_news.try_iter().last() {
+                    self.set_system(s);
+                }
+                self.run_jobs(el);
+            }
+            UserEvent::Access(e) => {
+                use accesskit_winit::WindowEvent as W;
+                let Some(w) = self.windows.get_mut(&e.window_id) else { return };
+                match e.window_event {
+                    W::InitialTreeRequested => {
+                        w.access_active = true;
+                        let (ui, title) = (&w.ui, &w.title);
+                        w.access.update_if_active(|| ui.access_tree(title));
+                    }
+                    W::ActionRequested(r) => self.input(el, e.window_id, Input::Access(r)),
+                    W::AccessibilityDeactivated => w.access_active = false,
+                }
+            }
+        }
+    }
+
+    fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, e: WindowEvent) {
+        let Some(w) = self.windows.get_mut(&id) else { return };
+        w.access.process_event(&w.window, &e);
+        let scale = w.window.scale_factor();
+        let logical = |p: winit::dpi::PhysicalPosition<f64>| {
+            let p = p.to_logical::<f32>(scale);
+            pt(p.x, p.y)
+        };
+        let input = match e {
+            WindowEvent::RedrawRequested => return self.redraw(el, id),
+            WindowEvent::CloseRequested => return self.close(el, id),
+            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                let px = w.window.inner_size();
+                if px.width == 0 || px.height == 0 {
+                    return;
+                }
+                if let Some((surface, _)) = &mut w.graphics {
+                    surface.resize(px.width, px.height);
+                }
+                // The new size should show at once, or the edges lag behind the pointer.
+                w.waited = true;
+                let k = scale as f32;
+                w.window.request_redraw();
+                let maximized = w.window.is_maximized();
+                let size = Size::new(px.width as f32 / k, px.height as f32 / k);
+                self.input(el, id, Input::Maximized(maximized));
+                Input::Resized { size, scale: k }
+            }
+            WindowEvent::Occluded(hidden) => {
+                w.hidden = hidden;
+                match &mut w.graphics {
+                    Some((_, renderer)) if hidden => renderer.release(),
+                    _ => w.window.request_redraw(),
+                }
+                return;
+            }
+            WindowEvent::ThemeChanged(t) => {
+                return self.set_system(SystemSettings { appearance: appearance(Some(t)), ..self.system });
+            }
+            WindowEvent::Focused(a) => {
+                // The user may just have been to the system's settings.
+                #[cfg(any(windows, target_os = "macos"))]
+                if a {
+                    self.set_system(crate::system::read(self.system.appearance));
+                }
+                Input::WindowActive(a)
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                if w.touches > 0 {
+                    return;
+                }
+                Input::PointerMoved(logical(position))
+            }
+            WindowEvent::CursorLeft { .. } => Input::PointerLeft,
+            WindowEvent::MouseInput { state, button, .. } => {
+                let button = match button {
+                    MouseButton::Left => PointerButton::Primary,
+                    MouseButton::Right => PointerButton::Secondary,
+                    MouseButton::Middle => PointerButton::Middle,
+                    MouseButton::Back => PointerButton::Back,
+                    MouseButton::Forward => PointerButton::Forward,
+                    MouseButton::Other(_) => return,
+                };
+                Input::PointerButton { button, pressed: state == ElementState::Pressed }
+            }
+            WindowEvent::MouseWheel { delta, phase, .. } => {
+                use winit::event::TouchPhase as T;
+                let phase = match phase {
+                    T::Started => WheelPhase::Began,
+                    T::Moved => WheelPhase::Moved,
+                    T::Ended | T::Cancelled => WheelPhase::Ended,
+                };
+                match delta {
+                    MouseScrollDelta::LineDelta(x, y) => {
+                        Input::Wheel { delta: pt(x * 60.0, y * 60.0), precise: false, phase: WheelPhase::Moved }
+                    }
+                    MouseScrollDelta::PixelDelta(p) => Input::Wheel { delta: logical(p), precise: true, phase },
+                }
+            }
+            WindowEvent::PinchGesture { delta, .. } => Input::Pinch(delta as f32),
+            WindowEvent::Touch(t) => {
+                use winit::event::TouchPhase as T;
+                let phase = match t.phase {
+                    T::Started => TouchPhase::Down,
+                    T::Moved => TouchPhase::Move,
+                    T::Ended => TouchPhase::Up,
+                    T::Cancelled => TouchPhase::Cancel,
+                };
+                match t.phase {
+                    T::Started => w.touches += 1,
+                    T::Ended | T::Cancelled => w.touches = w.touches.saturating_sub(1),
+                    T::Moved => {}
+                }
+                Input::Touch { id: t.id, phase, pos: logical(t.location) }
+            }
+            WindowEvent::ModifiersChanged(m) => {
+                let s = m.state();
+                w.mods =
+                    Modifiers { shift: s.shift_key(), ctrl: s.control_key(), alt: s.alt_key(), meta: s.super_key() };
+                Input::Modifiers(w.mods)
+            }
+            WindowEvent::KeyboardInput { event, is_synthetic, .. } => {
+                if is_synthetic {
+                    return;
+                }
+                let plain = event.key_without_modifiers();
+                let (key, mods) = shortcut_key(event.logical_key, plain, event.physical_key, w.mods);
+                let e = KeyEvent { key, text: event.text.map(|t| t.to_string()), mods, repeat: event.repeat };
+                Input::Key { event: e, pressed: event.state == ElementState::Pressed }
+            }
+            WindowEvent::Ime(Ime::Preedit(t, c)) => Input::Ime(ImeEvent::Preedit(t, c)),
+            WindowEvent::Ime(Ime::Commit(t)) => Input::Ime(ImeEvent::Commit(t)),
+            // Whatever was being composed is not going to be finished.
+            WindowEvent::Ime(Ime::Disabled) => Input::Ime(ImeEvent::Preedit(String::new(), None)),
+            WindowEvent::HoveredFile(p) => Input::FilesHovered(vec![p]),
+            WindowEvent::HoveredFileCancelled => Input::FilesHovered(Vec::new()),
+            WindowEvent::DroppedFile(p) => Input::FilesDropped(vec![p]),
+            _ => return,
+        };
+        self.input(el, id, input);
+    }
+}
+
+/// Lets shortcuts work with every keyboard layout. `plain` is what the key gives without
+/// modifiers.
+fn shortcut_key(key: Key, plain: Key, physical: PhysicalKey, mods: Modifiers) -> (Key, Modifiers) {
+    if !(mods.meta || mods.ctrl && !mods.alt) {
+        return (key, mods);
+    }
+    // Where there are no Latin letters, the letter in the same place on a US keyboard counts.
+    let foreign = matches!(&key, Key::Character(c) if !c.is_ascii());
+    if let (true, PhysicalKey::Code(code)) = (foreign, physical)
+        && let Some(letter) = format!("{code:?}").strip_prefix("Key")
+    {
+        return (Key::Character(letter.to_lowercase().into()), mods);
+    }
+    let digit = |k: &Key| matches!(k, Key::Character(c) if c.len() == 1 && c.as_bytes()[0].is_ascii_digit());
+    match (digit(&key), digit(&plain)) {
+        // With Shift, most keyboards give a symbol here, and which one differs.
+        (false, true) if mods.shift => (plain, mods),
+        // French ones need Shift for the digit itself, so it says nothing more.
+        (true, false) => (key, Modifiers { shift: false, ..mods }),
+        _ => (key, mods),
+    }
+}
+
+/// `t` is in seconds after `epoch`. Timers may be set to a time that never comes, which
+/// here is anything beyond a century. How far clocks reach depends on the system.
+fn wait_until(epoch: Instant, t: f64) -> ControlFlow {
+    if t.is_nan() || t > 3.2e9 {
+        return ControlFlow::Wait;
+    }
+    let at = epoch.checked_add(Duration::from_secs_f64(t.max(0.0)));
+    at.map_or(ControlFlow::Wait, ControlFlow::WaitUntil)
+}
+
+fn log_err<E: std::fmt::Display>(r: Result<(), E>) {
+    if let Err(e) = r {
+        log::warn!("the window system refused a request: {e}");
+    }
+}
+fn appearance(t: Option<winit::window::Theme>) -> Appearance {
+    match t {
+        Some(winit::window::Theme::Dark) => Appearance::Dark,
+        _ => Appearance::Light,
+    }
+}
+fn direction(h: Option<Edge>, v: Option<Edge>) -> Option<ResizeDirection> {
+    use Edge::*;
+    Some(match (h, v) {
+        (Some(Left), Some(Top)) => ResizeDirection::NorthWest,
+        (Some(Right), Some(Top)) => ResizeDirection::NorthEast,
+        (Some(Left), Some(Bottom)) => ResizeDirection::SouthWest,
+        (Some(Right), Some(Bottom)) => ResizeDirection::SouthEast,
+        (Some(Left), _) => ResizeDirection::West,
+        (Some(Right), _) => ResizeDirection::East,
+        (_, Some(Top)) => ResizeDirection::North,
+        (_, Some(Bottom)) => ResizeDirection::South,
+        _ => return None,
+    })
+}
+/// Opens a window in the middle of the screen, and no larger than fits there.
+fn place(
+    a: winit::window::WindowAttributes,
+    el: &ActiveEventLoop,
+    o: &WindowOptions,
+) -> winit::window::WindowAttributes {
+    let Some(m) = el.primary_monitor().or_else(|| el.available_monitors().next()) else {
+        return a.with_inner_size(LogicalSize::new(o.size.w, o.size.h));
+    };
+    let (scale, at) = (m.scale_factor(), m.position());
+    let screen = m.size().to_logical::<f32>(scale);
+    let size = fitting(o.size, o.min_size, Size::new(screen.width, screen.height));
+    let a = a.with_inner_size(LogicalSize::new(size.w, size.h));
+    // macOS does this by itself, and Wayland does not let apps choose.
+    if cfg!(target_os = "macos") {
+        return a;
+    }
+    let middle = |start: i32, all: f32, own: f32| start + ((all - own).max(0.0) as f64 / 2.0 * scale) as i32;
+    a.with_position(PhysicalPosition::new(middle(at.x, screen.width, size.w), middle(at.y, screen.height, size.h)))
+}
+/// Leaves room for a title bar and a taskbar.
+fn fitting(want: Size, min: Size, screen: Size) -> Size {
+    if screen.w < 200.0 || screen.h < 200.0 {
+        return want;
+    }
+    Size::new(want.w.min(screen.w - 32.0).max(min.w), want.h.min(screen.h - 112.0).max(min.h))
+}
+#[cfg(target_os = "macos")]
+fn integrated(a: winit::window::WindowAttributes, _: Backdrop) -> winit::window::WindowAttributes {
+    use winit::platform::macos::WindowAttributesExtMacOS;
+    a.with_titlebar_transparent(true).with_title_hidden(true).with_fullsize_content_view(true)
+}
+/// Makes the title bar as tall as a toolbar, which moves the window buttons to where they
+/// belong in a window with a sidebar.
+#[cfg(target_os = "macos")]
+fn tall_title_bar(window: &Window) {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSTitlebarSeparatorStyle, NSToolbar, NSView, NSWindowToolbarStyle};
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let (Ok(handle), Some(main)) = (window.window_handle(), MainThreadMarker::new()) else { return };
+    let RawWindowHandle::AppKit(h) = handle.as_raw() else { return };
+    // SAFETY: winit promises a valid `NSView`, which lives as long as `handle`, and this is
+    // the main thread.
+    let view = unsafe { h.ns_view.cast::<NSView>().as_ref() };
+    if let Some(w) = view.window() {
+        w.setToolbar(Some(&NSToolbar::new(main)));
+        w.setToolbarStyle(NSWindowToolbarStyle::Unified);
+        w.setTitlebarSeparatorStyle(NSTitlebarSeparatorStyle::None);
+    }
+}
+#[cfg(windows)]
+fn integrated(a: winit::window::WindowAttributes, b: Backdrop) -> winit::window::WindowAttributes {
+    use winit::platform::windows::{CornerPreference, WindowAttributesExtWindows};
+    let corners = if b == Backdrop::Transparent { CornerPreference::DoNotRound } else { CornerPreference::Round };
+    a.with_decorations(false).with_undecorated_shadow(true).with_corner_preference(corners)
+}
+#[cfg(not(any(target_os = "macos", windows)))]
+fn integrated(a: winit::window::WindowAttributes, _: Backdrop) -> winit::window::WindowAttributes {
+    a.with_decorations(false)
+}
+
+/// Reports what the user has set for all apps, now and whenever it changes.
+#[cfg(not(any(windows, target_os = "macos")))]
+fn watch_system(news: Sender<SystemSettings>, wake: EventLoopProxy<UserEvent>) {
+    crate::system::portal::watch(move |s| news.send(s).is_ok() && wake.send_event(UserEvent::Wake).is_ok());
+}
+#[cfg(any(windows, target_os = "macos"))]
+fn watch_system(_: Sender<SystemSettings>, _: EventLoopProxy<UserEvent>) {}
+
+fn instance(el: &ActiveEventLoop, see_through: bool) -> wgpu::Instance {
+    let mut d = wgpu::InstanceDescriptor::new_with_display_handle(Box::new(el.owned_display_handle()));
+    if cfg!(windows) && see_through {
+        // The only combination that reliably shows what is behind a window.
+        d.backends = wgpu::Backends::DX12;
+        d.backend_options.dx12.presentation_system = wgpu::Dx12SwapchainKind::DxgiFromVisual;
+    }
+    wgpu::Instance::new(d.with_env())
+}
+#[cfg(windows)]
+fn material(a: winit::window::WindowAttributes, b: Backdrop) -> winit::window::WindowAttributes {
+    use winit::platform::windows::{BackdropType, WindowAttributesExtWindows};
+    match b {
+        Backdrop::Solid => a,
+        Backdrop::Blurred => a.with_no_redirection_bitmap(true).with_system_backdrop(BackdropType::TransientWindow),
+        Backdrop::Transparent => a.with_no_redirection_bitmap(true),
+    }
+}
+/// Elsewhere the options that winit has for all platforms are enough.
+#[cfg(not(windows))]
+fn material(a: winit::window::WindowAttributes, _: Backdrop) -> winit::window::WindowAttributes {
+    a
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use winit::keyboard::KeyCode;
+
+    #[test]
+    fn distant_timers_do_not_crash() {
+        let now = Instant::now();
+        assert_eq!(wait_until(now, 2.0), ControlFlow::WaitUntil(now + Duration::from_secs(2)));
+        for t in [1.0e10, 1.0e19, f64::MAX, f64::INFINITY, f64::NAN] {
+            assert_eq!(wait_until(now, t), ControlFlow::Wait);
+        }
+    }
+
+    #[test]
+    fn windows_open_no_larger_than_the_screen() {
+        let (want, min) = (Size::new(1120.0, 760.0), Size::new(360.0, 700.0));
+        assert_eq!(fitting(want, min, Size::new(1920.0, 1080.0)), want);
+        assert_eq!(fitting(want, min, Size::new(1024.0, 768.0)), Size::new(992.0, 700.0));
+        assert_eq!(fitting(want, min, Size::ZERO), want, "some systems do not say");
+    }
+
+    #[test]
+    fn shortcuts_work_on_every_keyboard_layout() {
+        let press = |c: &str, code, mods| {
+            let key = Key::Character(c.into());
+            shortcut_key(key.clone(), key, PhysicalKey::Code(code), mods).0
+        };
+        let ctrl = Modifiers { ctrl: true, ..Modifiers::NONE };
+        let latin = |c: &str| Key::Character(c.into());
+        assert_eq!(press("с", KeyCode::KeyC, ctrl), latin("c"), "Russian");
+        assert_eq!(press("ز", KeyCode::KeyC, ctrl), latin("c"), "Persian");
+        // Latin layouts go by what is printed on the key, wherever it is.
+        assert_eq!(press("a", KeyCode::KeyQ, ctrl), latin("a"), "French");
+        assert_eq!(press("с", KeyCode::KeyC, Modifiers::NONE), latin("с"), "typing");
+
+        let both = Modifiers { shift: true, ..ctrl };
+        let digit =
+            |c: &str, plain: &str, mods| shortcut_key(latin(c), latin(plain), PhysicalKey::Code(KeyCode::Digit1), mods);
+        assert_eq!(digit("!", "1", both), (latin("1"), both), "American");
+        assert_eq!(digit("1", "&", both), (latin("1"), ctrl), "French");
+        assert_eq!(digit("+", "=", both), (latin("+"), both));
+    }
+}

@@ -1,0 +1,50 @@
+use std::time::Duration;
+
+use liquid_rust::*;
+
+use crate::{Gallery, card, cards, setting};
+
+pub struct State {
+    day: Date,
+    trip: DateRange,
+    time: Time,
+    color: Color,
+    timer: Duration,
+    fruit: usize,
+}
+impl Default for State {
+    fn default() -> Self {
+        let day = |d| Date::new(2027, 3, d).unwrap_or_default();
+        State {
+            day: day(18),
+            trip: DateRange::new(day(9), day(20)),
+            time: Time::new(9, 41, 0).unwrap_or_default(),
+            color: Color::hex(0x5E5CE6),
+            timer: Duration::from_secs(25 * 60),
+            fruit: 2,
+        }
+    }
+}
+
+pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
+    let fruit = ["Apple", "Banana", "Cherry", "Fig", "Lemon", "Mango", "Pear"];
+    cards(vec![
+        card("Calendar", cx, calendar(bind!(app.pickers.trip))),
+        card(
+            "Fields",
+            cx,
+            column((
+                setting("Date", date_picker(bind!(app.pickers.day)).label("Date")),
+                setting("Time", time_picker(bind!(app.pickers.time)).label("Time")),
+                setting("Colour", color_well(bind!(app.pickers.color)).label("Colour").with_opacity()),
+                divider(),
+                text("Type digits, use the arrow keys, or open the calendar.").footnote().secondary(),
+            ))
+            .gap(10.0)
+            .items(Align::Stretch),
+        ),
+        card("Timer", cx, duration_wheel(bind!(app.pickers.timer))),
+        card("Wheel", cx, wheel_picker(fruit, bind!(app.pickers.fruit)).label("Fruit")),
+        card("Colour", cx, color_panel(bind!(app.pickers.color))),
+    ])
+}

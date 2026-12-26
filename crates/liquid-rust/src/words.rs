@@ -1,0 +1,86 @@
+//! The words that components bring themselves, and their translation.
+
+use std::cell::RefCell;
+
+/// Every word that components show, or say to a screen reader, by themselves. Everything
+/// else comes from the app. For dates, see [`DateLocale`](crate::DateLocale).
+pub const BUILT_IN_WORDS: &[&str] = &[
+    "Back",
+    "Choose…",
+    "Clear",
+    "Close",
+    "Close inspector",
+    "Close sidebar",
+    "Collapse",
+    "Copy",
+    "Cut",
+    "Dismiss",
+    "Expand",
+    "Hex code",
+    "Hide",
+    "Hue",
+    "Loading",
+    "Maximize",
+    "Menu",
+    "Minimize",
+    "More",
+    "Opacity",
+    "Page",
+    "Paste",
+    "Rating",
+    "Redo",
+    "Resize inspector",
+    "Resize sidebar",
+    "Restore",
+    "Saturation and brightness",
+    "Search",
+    "Select all",
+    "Show",
+    "Sidebar",
+    "Swatches",
+    "Undo",
+];
+
+type Translate = Box<dyn Fn(&str) -> Option<String>>;
+thread_local! {
+    static TRANSLATE: RefCell<Option<Translate>> = const { RefCell::new(None) };
+}
+
+/// Translates the [words that components bring themselves](BUILT_IN_WORDS). `f` gets the
+/// English word and returns `None` to keep it. Call this before the app runs, on the same
+/// thread, or whenever the user changes the language.
+///
+/// ```
+/// use liquid_rust::translate;
+///
+/// translate(|word| {
+///     let danish = match word {
+///         "Back" => "Tilbage",
+///         "Copy" => "Kopiér",
+///         _ => return None,
+///     };
+///     Some(danish.into())
+/// });
+/// ```
+pub fn translate(f: impl Fn(&str) -> Option<String> + 'static) {
+    TRANSLATE.set(Some(Box::new(f)));
+}
+
+/// The word in the language of the app.
+pub(crate) fn tr(word: &str) -> String {
+    debug_assert!(BUILT_IN_WORDS.contains(&word), "{word:?} is missing from the list of built-in words");
+    TRANSLATE.with_borrow(|t| t.as_ref().and_then(|f| f(word))).unwrap_or_else(|| word.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn words_can_be_translated_one_by_one() {
+        translate(|w| (w == "Back").then(|| "Zurück".into()));
+        assert_eq!((tr("Back").as_str(), tr("Copy").as_str()), ("Zurück", "Copy"));
+        TRANSLATE.set(None);
+        assert!(BUILT_IN_WORDS.is_sorted());
+    }
+}

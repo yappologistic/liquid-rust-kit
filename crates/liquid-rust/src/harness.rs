@@ -1,0 +1,504 @@
+//! Drives an interface without a window, for tests and screenshots.
+//!
+//! ```no_run
+//! # use liquid_rust::*;
+//! let mut h = Harness::new(0, |n: &i32, _| button(format!("{n}")).on_press(|n, _| *n += 1).el());
+//! h.click_label("0");
+//! assert_eq!(h.state, 1);
+//! h.screenshot("counter");
+//! ```
+
+use std::cell::RefCell;
+use std::mem::ManuallyDrop;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::mpsc::Receiver;
+
+use crate::core::{Clipboard, Command, Cx, Input, Proxy, TouchPhase};
+use crate::event::{ImeEvent, Key, KeyEvent, Modifiers, NamedKey, PointerButton, Shortcut, WheelPhase};
+use crate::ui::{Ui, ViewCx};
+use crate::{
+    Appearance, Color, El, FrameStats, Gpu, GpuError, Pixels, Point, Rect, Renderer, Scene, Settings, Size, TextSystem,
+    pt, rect,
+};
+
+type Jobs<S> = Receiver<Box<dyn FnOnce(&mut S, &mut Cx) + Send>>;
+
+/// A simulated window. Time only advances when told to, so tests are repeatable.
+pub struct Harness<S: 'static> {
+    pub state: S,
+    ui: Ui<S>,
+    jobs: Jobs<S>,
+    now: f64,
+    size: Size,
+    scale: f32,
+    /// Everything the app asked its host to do.
+    pub commands: Vec<Command>,
+}
+
+thread_local! {
+    static TEXT: Rc<RefCell<TextSystem>> = Rc::new(RefCell::new(TextSystem::new()));
+    // Never dropped: on macOS, graphics objects cannot be released while a thread ends.
+    static RENDERER: RefCell<Option<ManuallyDrop<Renderer>>> = const { RefCell::new(None) };
+}
+
+/// An element as assistive technology sees it.
+#[derive(Clone, Debug)]
+pub struct Found {
+    pub id: accesskit::NodeId,
+    pub label: String,
+    pub value: Option<String>,
+    pub role: accesskit::Role,
+    /// In logical window coordinates.
+    pub rect: Rect,
+    pub node: accesskit::Node,
+    pub focused: bool,
+}
+
+impl<S: 'static> Harness<S> {
+    /// Creates an 800 by 600 window.
+    pub fn new(state: S, view: impl Fn(&S, &ViewCx) -> El<S> + 'static) -> Self {
+        Self::with_size(state, 800.0, 600.0, view)
+    }
+    pub fn with_size(state: S, w: f32, h: f32, view: impl Fn(&S, &ViewCx) -> El<S> + 'static) -> Self {
+        let (proxy, jobs) = Proxy::new(Arc::new(|| {}));
+        let ui = Ui::new(Rc::new(view), TEXT.with(Rc::clone), proxy, Clipboard::local());
+        let mut h = Harness { state, ui, jobs, now: 0.0, size: Size::new(w, h), scale: 1.0, commands: Vec::new() };
+        h.resize(w, h.size.h);
+        h
+    }
+    /// Uses a high-density display.
+    pub fn scale(mut self, k: f32) -> Self {
+        self.scale = k;
+        self.resize(self.size.w, self.size.h);
+        self
+    }
+    pub fn dark(mut self) -> Self {
+        self.set_appearance(Appearance::Dark);
+        self
+    }
+    /// Changes to light or dark at once, without the transition users see.
+    pub fn set_appearance(&mut self, a: Appearance) {
+        self.input(Input::System(crate::SystemSettings { appearance: a, ..self.ui.core.system }));
+        self.finish_look();
+    }
+    pub fn settings(&mut self, s: Settings) {
+        self.ui.apply_settings(s);
+        self.frame();
+        self.finish_look();
+    }
+    fn finish_look(&mut self) {
+        self.ui.finish_look();
+        self.frame();
+    }
+    pub fn size(&self) -> Size {
+        self.size
+    }
+    pub fn resize(&mut self, w: f32, h: f32) {
+        self.size = Size::new(w, h);
+        self.input(Input::Resized { size: self.size, scale: self.scale });
+    }
+
+    /// Sends raw input and draws one frame.
+    pub fn input(&mut self, i: Input) {
+        self.ui.input(&mut self.state, self.now, i);
+        self.frame();
+    }
+    /// Draws one frame without advancing time.
+    pub fn frame(&mut self) {
+        while let Ok(j) = self.jobs.try_recv() {
+            let state = &mut self.state;
+            self.ui.with_cx(self.now, |cx| j(state, cx));
+            self.ui.invalidate();
+        }
+        self.ui.frame(&mut self.state, self.now);
+        self.commands.extend(self.ui.take_commands());
+    }
+    /// Lets `seconds` pass at 60 frames per second.
+    pub fn run(&mut self, seconds: f64) {
+        for _ in 0..(seconds * 60.0).ceil() as usize {
+            self.now += 1.0 / 60.0;
+            self.frame();
+        }
+    }
+    /// Lets `seconds` pass at once and draws one frame, for other frame rates than that of
+    /// [`Harness::run`].
+    pub fn step(&mut self, seconds: f64) {
+        self.now += seconds;
+        self.frame();
+    }
+    /// Runs until nothing moves any more. Returns the seconds it took.
+    ///
+    /// # Panics
+    ///
+    /// If the interface is still animating after 10 seconds.
+    pub fn settle(&mut self) -> f64 {
+        let start = self.now;
+        self.frame();
+        while self.ui.needs_frame() {
+            assert!(self.now - start < 10.0, "the interface never comes to rest");
+            self.run(1.0 / 60.0);
+        }
+        self.now - start
+    }
+    /// Whether the interface wants to draw again right away.
+    pub fn is_animating(&self) -> bool {
+        self.ui.needs_frame()
+    }
+    /// Waits for a background task to report back.
+    pub fn wait_for_job(&mut self) {
+        if let Ok(j) = self.jobs.recv_timeout(std::time::Duration::from_secs(10)) {
+            let state = &mut self.state;
+            self.ui.with_cx(self.now, |cx| j(state, cx));
+            self.ui.invalidate();
+            self.frame();
+        }
+    }
+    pub fn now(&self) -> f64 {
+        self.now
+    }
+
+    // ---- pointer -------------------------------------------------------------
+
+    pub fn move_to(&mut self, p: Point) {
+        self.input(Input::PointerMoved(p));
+    }
+    pub fn press(&mut self) {
+        self.input(Input::PointerButton { button: PointerButton::Primary, pressed: true });
+    }
+    pub fn release(&mut self) {
+        self.input(Input::PointerButton { button: PointerButton::Primary, pressed: false });
+    }
+    /// Clicks and lets things settle.
+    pub fn click(&mut self, p: Point) {
+        // Separate clicks must not count as a double click.
+        self.now += 1.0;
+        self.move_to(p);
+        self.press();
+        self.run(0.05);
+        self.release();
+        self.settle();
+    }
+    pub fn double_click(&mut self, p: Point) {
+        self.now += 1.0;
+        self.move_to(p);
+        for _ in 0..2 {
+            self.press();
+            self.release();
+            self.run(0.05);
+        }
+        self.settle();
+    }
+    pub fn right_click(&mut self, p: Point) {
+        self.now += 1.0;
+        self.move_to(p);
+        self.input(Input::PointerButton { button: PointerButton::Secondary, pressed: true });
+        self.input(Input::PointerButton { button: PointerButton::Secondary, pressed: false });
+        self.settle();
+    }
+    /// Clicks with the wheel, which pastes the primary selection on Linux.
+    pub fn middle_click(&mut self, p: Point) {
+        self.now += 1.0;
+        self.move_to(p);
+        self.input(Input::PointerButton { button: PointerButton::Middle, pressed: true });
+        self.input(Input::PointerButton { button: PointerButton::Middle, pressed: false });
+        self.settle();
+    }
+    /// Drags in ten steps and lets things settle.
+    pub fn drag(&mut self, from: Point, to: Point) {
+        self.now += 1.0;
+        self.move_to(from);
+        self.press();
+        for i in 1..=10 {
+            self.move_to(from.lerp(to, i as f32 / 10.0));
+            self.run(1.0 / 60.0);
+        }
+        self.release();
+        self.settle();
+    }
+    /// Turns the wheel over `p`. Negative values reveal content further down.
+    pub fn wheel(&mut self, p: Point, dy: f32) {
+        self.move_to(p);
+        self.input(Input::Wheel { delta: pt(0.0, dy), precise: false, phase: WheelPhase::Moved });
+        self.settle();
+    }
+    /// Drags a finger across a touch screen.
+    pub fn swipe(&mut self, from: Point, to: Point, seconds: f64) {
+        self.input(Input::Touch { id: 1, phase: TouchPhase::Down, pos: from });
+        let n = (seconds * 60.0).ceil().max(1.0);
+        for i in 1..=n as usize {
+            self.run(1.0 / 60.0);
+            self.input(Input::Touch { id: 1, phase: TouchPhase::Move, pos: from.lerp(to, i as f32 / n as f32) });
+        }
+        self.input(Input::Touch { id: 1, phase: TouchPhase::Up, pos: to });
+    }
+
+    // ---- keyboard ------------------------------------------------------------
+
+    pub fn key_with(&mut self, k: NamedKey, mods: Modifiers) {
+        let text = match k {
+            NamedKey::Space => Some(" ".to_owned()),
+            _ => None,
+        };
+        self.send_key(KeyEvent { key: Key::Named(k), text, mods, repeat: false });
+    }
+    pub fn key(&mut self, k: NamedKey) {
+        self.key_with(k, Modifiers::NONE);
+    }
+    fn send_key(&mut self, e: KeyEvent) {
+        self.input(Input::Modifiers(e.mods));
+        self.input(Input::Key { event: e.clone(), pressed: true });
+        self.input(Input::Key { event: e, pressed: false });
+        self.input(Input::Modifiers(Modifiers::NONE));
+    }
+    /// Presses a combination such as `"cmd+a"`.
+    pub fn shortcut(&mut self, s: &str) {
+        let s = Shortcut::parse(s).expect("valid shortcut");
+        self.send_key(KeyEvent { key: s.key, text: None, mods: s.mods, repeat: false });
+    }
+    /// Types text one character at a time.
+    pub fn type_text(&mut self, t: &str) {
+        for c in t.chars() {
+            let key = match c {
+                ' ' => Key::Named(NamedKey::Space),
+                '\n' => Key::Named(NamedKey::Enter),
+                _ => Key::Character(c.to_string().into()),
+            };
+            let e = KeyEvent { key, text: Some(c.to_string()), mods: Modifiers::NONE, repeat: false };
+            self.input(Input::Key { event: e.clone(), pressed: true });
+            self.input(Input::Key { event: e, pressed: false });
+        }
+    }
+    pub fn ime(&mut self, e: ImeEvent) {
+        self.input(Input::Ime(e));
+    }
+    /// Where text is being edited, as the system's input method is told.
+    pub fn ime_area(&self) -> Option<Rect> {
+        self.ui.core.ime_area
+    }
+    pub fn clipboard(&mut self) -> Option<String> {
+        self.ui.with_cx(self.now, |cx| cx.clipboard())
+    }
+    pub fn set_clipboard(&mut self, t: &str) {
+        self.ui.with_cx(self.now, |cx| cx.set_clipboard(t));
+    }
+    /// What a middle click would paste. Always `None` on Windows and macOS, which have no
+    /// primary selection.
+    pub fn primary_selection(&self) -> Option<String> {
+        self.ui.core.clipboard.primary()
+    }
+    /// Pretends that text was selected in another window.
+    pub fn set_primary_selection(&mut self, t: &str) {
+        self.ui.core.clipboard.set_primary(t);
+    }
+
+    // ---- queries -------------------------------------------------------------
+
+    /// Everything that assistive technology is told, including the runs of text inside
+    /// fields.
+    pub fn access_tree(&self) -> accesskit::TreeUpdate {
+        self.ui.access_tree("")
+    }
+    /// All elements visible to assistive technology, in reading order.
+    pub fn nodes(&self) -> Vec<Found> {
+        let tree = self.access_tree();
+        let k = self.scale as f64;
+        tree.nodes
+            .into_iter()
+            // Pieces of the text of an element, rather than elements.
+            .filter(|(_, n)| n.role() != accesskit::Role::TextRun)
+            .map(|(id, n)| {
+                let b = n.bounds().unwrap_or_default();
+                Found {
+                    id,
+                    label: n.label().map(|s| s.to_string()).unwrap_or_default(),
+                    value: n.value().map(|s| s.to_string()),
+                    role: n.role(),
+                    rect: rect(
+                        (b.x0 / k) as f32,
+                        (b.y0 / k) as f32,
+                        ((b.x1 - b.x0) / k) as f32,
+                        ((b.y1 - b.y0) / k) as f32,
+                    ),
+                    focused: id == tree.focus,
+                    node: n,
+                }
+            })
+            .collect()
+    }
+    /// The first element with this label or text.
+    pub fn find(&self, label: &str) -> Option<Found> {
+        self.nodes().into_iter().find(|n| n.label == label || n.value.as_deref() == Some(label))
+    }
+    /// Like [`Harness::find`], but fails the test with a list of what is there.
+    pub fn get(&self, label: &str) -> Found {
+        self.find(label).unwrap_or_else(|| {
+            let all: Vec<_> =
+                self.nodes().iter().map(|n| format!("{:?} {:?} {:?}", n.role, n.label, n.value)).collect();
+            panic!("nothing is labelled {label:?}; found:\n{}", all.join("\n"))
+        })
+    }
+    pub fn exists(&self, label: &str) -> bool {
+        self.find(label).is_some()
+    }
+    /// The focused element, if any.
+    pub fn focused(&self) -> Option<Found> {
+        self.nodes().into_iter().find(|n| n.focused && n.role != accesskit::Role::Window)
+    }
+    /// Clicks the middle of the element with this label.
+    pub fn click_label(&mut self, label: &str) {
+        let p = self.get(label).rect.center();
+        self.click(p);
+    }
+    /// Asks for an action the way a screen reader does, on the element with this label.
+    pub fn access(&mut self, label: &str, action: accesskit::Action, data: Option<accesskit::ActionData>) {
+        let target_node = self.get(label).id;
+        let target_tree = accesskit::TreeId::ROOT;
+        self.input(Input::Access(accesskit::ActionRequest { action, target_tree, target_node, data }));
+        self.settle();
+    }
+
+    // ---- pixels --------------------------------------------------------------
+
+    /// What the current frame consists of, back to front, for following motion without
+    /// having to render it.
+    #[doc(hidden)]
+    pub fn drawn(&self) -> Vec<crate::Drawn> {
+        self.ui.scene().drawn()
+    }
+
+    /// Renders the current frame. Needs a graphics adapter; software ones will do.
+    pub fn render(&mut self) -> Pixels {
+        self.with_renderer(|r, scene, (w, h), k, clear| r.render_to_image(scene, w, h, k, clear))
+    }
+    /// Draws the whole frame and returns what that cost.
+    pub fn draw(&mut self) -> FrameStats {
+        self.with_renderer(|r, _, _, _, _| {
+            r.forget_frame();
+            Ok(())
+        });
+        self.draw_changes()
+    }
+    /// Draws the way a window does, which is only what has changed since the last time, and
+    /// returns what that cost.
+    pub fn draw_changes(&mut self) -> FrameStats {
+        self.with_renderer(|r, scene, (w, h), k, clear| r.render_offscreen(scene, w, h, k, clear))
+    }
+    fn with_renderer<T>(
+        &self,
+        f: impl FnOnce(&mut Renderer, &Scene, (u32, u32), f32, Color) -> Result<T, GpuError>,
+    ) -> T {
+        let px = |v: f32| (v * self.scale).round() as u32;
+        RENDERER.with(|r| {
+            let mut r = r.borrow_mut();
+            let r = r
+                .get_or_insert_with(|| ManuallyDrop::new(Renderer::new(&Gpu::headless().expect("a graphics adapter"))));
+            let size = (px(self.size.w), px(self.size.h));
+            f(r, self.ui.scene(), size, self.scale, self.ui.background()).expect("rendering works")
+        })
+    }
+    /// What the last rendered frame cost.
+    pub fn stats(&self) -> FrameStats {
+        RENDERER.with(|r| r.borrow().as_ref().map(|r| r.stats()).unwrap_or_default())
+    }
+    /// Changes the app's state from outside and shows the result.
+    pub fn update<R>(&mut self, f: impl FnOnce(&mut S) -> R) -> R {
+        let r = f(&mut self.state);
+        self.ui.invalidate();
+        self.frame();
+        r
+    }
+    /// Renders to `out/<name>.png` next to your project's `Cargo.lock`, and returns the
+    /// pixels.
+    pub fn screenshot(&mut self, name: &str) -> Pixels {
+        let p = self.render();
+        let here = std::env::current_dir().unwrap_or_default();
+        let project = here.ancestors().find(|d| d.join("Cargo.lock").exists()).unwrap_or(&here);
+        let file = project.join("out").join(format!("{name}.png"));
+        if let Err(e) = p.save_png(&file) {
+            eprintln!("could not save {}: {e}", file.display());
+        }
+        p
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{View, button, column, lazy_list, text};
+
+    type Names = Vec<&'static str>;
+    type ViewOf<S> = crate::ui::ViewFn<S>;
+
+    #[test]
+    fn inputs_that_arrive_together_see_the_result_of_the_one_before() {
+        let delete = |names: &Names, i: usize| {
+            let remove = move |n: &mut Names, _: &mut Cx| {
+                n.remove(i);
+            };
+            button(names[i]).on_press(remove).el()
+        };
+        let rows = move |n: &Names, _: &ViewCx| column((0..n.len()).map(|i| delete(n, i)).collect::<Vec<_>>()).el();
+        let lazy = move |n: &Names, _: &ViewCx| lazy_list(n.len(), move |n: &Names, i| delete(n, i)).el();
+        let views: [ViewOf<Names>; 2] = [Rc::new(rows), Rc::new(lazy)];
+        let enter = KeyEvent { key: Key::Named(NamedKey::Enter), text: None, mods: Modifiers::NONE, repeat: false };
+        for view in views {
+            let mut h = Harness::with_size(vec!["a", "b", "c"], 200.0, 300.0, move |s, cx| view(s, cx));
+            // Handled one after the other, before the window gets to draw.
+            let send = |h: &mut Harness<Names>, inputs: &[Input]| {
+                for i in inputs {
+                    h.ui.input(&mut h.state, h.now, i.clone());
+                }
+                assert!(h.is_animating(), "the last result has yet to be shown");
+                h.settle();
+            };
+            let mouse = |pressed| Input::PointerButton { button: PointerButton::Primary, pressed };
+            let p = h.get("c").rect.center();
+            h.move_to(p);
+            send(&mut h, &[mouse(true), mouse(false), mouse(true), mouse(false)]);
+            assert_eq!(h.state, ["a", "b"], "nothing is left at the second click");
+            let pos = h.get("b").rect.center();
+            let touch = |phase| Input::Touch { id: 1, phase, pos };
+            use TouchPhase::{Down, Up};
+            send(&mut h, &[touch(Down), touch(Up), touch(Down), touch(Up)]);
+            assert_eq!(h.state, ["a"]);
+            let target_node = h.get("a").id;
+            let press = accesskit::ActionRequest {
+                action: accesskit::Action::Click,
+                target_tree: accesskit::TreeId::ROOT,
+                target_node,
+                data: None,
+            };
+            send(&mut h, &[Input::Access(press.clone()), Input::Access(press)]);
+            assert!(h.state.is_empty());
+        }
+        let last = move |n: &Names, _: &ViewCx| match n.len() {
+            0 => text("empty").el(),
+            i => delete(n, i - 1).key("last"),
+        };
+        let mut h = Harness::new(vec!["a", "b"], last);
+        h.key(NamedKey::Tab);
+        for _ in 0..3 {
+            h.ui.input(&mut h.state, h.now, Input::Key { event: enter.clone(), pressed: true });
+        }
+        assert!(h.state.is_empty());
+        h.settle();
+        assert!(h.exists("empty"));
+    }
+
+    #[test]
+    fn work_that_arrives_after_a_long_pause_starts_timers_from_now() {
+        let mut h = Harness::with_size(0, 300.0, 200.0, |_, _| text("x").el());
+        h.settle();
+        let p = h.ui.with_cx(0.0, |cx| cx.proxy::<i32>()).unwrap();
+        h.now += 3600.0;
+        p.update(|_, cx| cx.after(5.0, |n: &mut i32, _| *n = 1));
+        h.frame();
+        h.run(4.0);
+        assert_eq!(h.state, 0);
+        h.ui.core.changed = false;
+        h.run(1.1);
+        assert_eq!(h.state, 1);
+        assert!(h.ui.core.changed, "other windows hear about it");
+    }
+}

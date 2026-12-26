@@ -1,0 +1,84 @@
+# Platforms
+
+|  | macOS | Windows | Linux |
+| --- | --- | --- | --- |
+| Graphics | Metal | DirectX 12, Vulkan | Vulkan, OpenGL |
+| Window system | | | Wayland and X11 |
+| `Backdrop::Blurred` | Blurs the desktop | Acrylic on Windows 11, tinted elsewhere | Blurs on KDE, tinted elsewhere |
+| Follows light and dark | Yes | Yes | Yes, on desktops with a settings portal, such as GNOME and KDE |
+| Follows reduced motion and contrast | Yes | Yes | Yes, as above |
+| Follows reduced transparency | Yes | Yes | There is no such setting |
+| Rounded window corners | By the system | By the system on Windows 11 | By `window_frame` |
+| Screen readers | VoiceOver | Narrator, NVDA | Orca |
+| `cmd` in shortcuts | Command | Ctrl | Ctrl |
+| Middle click in text | | | Pastes what was selected last, in any window |
+
+Every change is built and tested on all three by the project's CI, which also opens the
+gallery in a real window there. That uses software rendering, so judge smoothness and
+battery use on real hardware.
+
+## A window that is all yours
+
+With `.integrated_title_bar()` the interface reaches the top of the window. `window_frame`
+adds rounded corners and edges for resizing, and `.window_bar()` on a toolbar makes it move
+the window and hold the window buttons:
+
+```rust,no_run
+use liquid_rust::*;
+
+fn main() -> Result<(), AppError> {
+    App::new((), |_: &(), _| {
+        window_frame(scroll_page(toolbar("Notes").window_bar(), text("Hello"))).el()
+    })
+    .integrated_title_bar()
+    .run()
+}
+```
+
+On macOS the real window buttons stay where they are, and all of this leaves room for them.
+
+## Building
+
+Rust is all you need, on every system. To build for Linux on a server without a desktop,
+nothing changes: display and font libraries are loaded when the app starts, not when it is
+built.
+
+`cargo build --release` gives you one file to ship, of about 20 MB on Linux with `strip = true` in
+`[profile.release]`. For Windows, start `main.rs` with
+`#![windows_subsystem = "windows"]` so that no console opens. `App::icon` sets the icon of
+windows, and `App::id` connects them to your `.desktop` file on Linux. An installer, a macOS
+app bundle and code signing are up to you; `cargo-bundle` and `cargo-packager` can help.
+
+Liquid-Rust is under the GPL, version 3, and so is an app built with it once you distribute it:
+offer its source code along with it, and include the licence and the
+[notices of the typeface and the icons](../README.md#third-party-material).
+
+## Requirements
+
+- A graphics driver from roughly the last ten years. Without one, Windows and most Linux
+  systems fall back to software rendering, which works but is slow.
+- With two graphics cards, the one that saves power is used. Start the app with
+  `WGPU_POWER_PREF=high` to use the other.
+- On Linux: a Vulkan or OpenGL driver, `libxkbcommon`, and `fontconfig` for text in scripts
+  the built-in font does not cover. Desktop systems have these already.
+
+## Known differences
+
+- GNOME has no blur behind windows, so `Backdrop::Blurred` shows a tinted background there.
+- On X11 without a compositor, rounded window corners are black.
+- Windows without system decorations have no shadow on Linux.
+- On Wayland, pasting with a middle click needs a desktop with the data-control protocol.
+  Elsewhere it goes through XWayland, which may only know about X11 apps.
+- Screen readers get long texts in part: at least 128 lines before and after the caret, or
+  fewer if they are very long. The part moves along with the caret.
+
+## Not included
+
+File dialogs, tray icons, notifications and global shortcuts belong to the system rather than
+to your window. Crates such as `rfd`, `tray-icon` and `notify-rust` provide them; call blocking
+ones from `cx.spawn`.
+
+## Smoke tests
+
+Set `LIQUID_EXIT_AFTER=5` and an app quits by itself after five seconds, with an error if it
+could not show anything. This is useful for checking release builds.

@@ -1,0 +1,558 @@
+//! The [`View`] trait: everything that can be turned into an element, and the
+//! modifiers that work on all of them.
+
+use std::hash::Hash;
+use std::rc::Rc;
+
+use crate::el::{Action, Align, El, OnChange};
+use crate::overlay::key_of;
+use crate::widgets::dialog::{Modal, Presenter, Tooltip};
+use crate::widgets::menu::ContextMenu;
+use crate::widgets::modifiers::*;
+use crate::{
+    Color, ControlSize, Corners, Cx, Dialog, Edge, GlassStyle, Insets, Menu, Paint, Point, Popover, Sheet, Shortcut,
+    TextStyle,
+};
+
+/// Anything that can appear in an interface.
+///
+/// Implemented by [`El`], all built-in components, strings (as body text), `Option`
+/// (nothing if `None`) and `()`. Modifiers wrap the view, so their order matters:
+/// `.padding(8.0).background(c, 6.0)` pads inside the background.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` cannot be shown in an interface with the state `{S}`",
+    label = "not a view of `{S}`",
+    note = "numbers become text with `text(n.to_string())`",
+    note = "branches of different types become one with `.el()`"
+)]
+pub trait View<S: 'static>: Sized {
+    fn el(self) -> El<S>;
+
+    /// Gives the element an identity that does not depend on its position, so that it
+    /// keeps its state when siblings are added, removed or reordered. Also makes it a
+    /// target for [`Cx::focus`].
+    fn key(self, k: impl Hash) -> El<S> {
+        let mut e = self.el();
+        e.key = Some(key_of(k));
+        e
+    }
+    /// Takes a share of the free space in a row or column.
+    fn flex(self, share: f32) -> El<S> {
+        let mut e = self.el();
+        e.flex = share;
+        e
+    }
+    /// Overrides the cross-axis alignment of the surrounding row or column.
+    fn align(self, a: Align) -> El<S> {
+        let mut e = self.el();
+        e.align = Some(a);
+        e
+    }
+
+    /// Accepts one number, `(horizontal, vertical)` or `(top, right, bottom, left)`.
+    fn padding(self, i: impl Into<Insets>) -> El<S> {
+        wrap(self, Padding(i.into()))
+    }
+    fn width(self, w: f32) -> El<S> {
+        wrap(self, Frame { min_w: Some(w), max_w: Some(w), ..Default::default() })
+    }
+    fn height(self, h: f32) -> El<S> {
+        wrap(self, Frame { min_h: Some(h), max_h: Some(h), ..Default::default() })
+    }
+    fn size(self, w: f32, h: f32) -> El<S> {
+        wrap(self, Frame { min_w: Some(w), max_w: Some(w), min_h: Some(h), max_h: Some(h), ..Default::default() })
+    }
+    fn min_width(self, w: f32) -> El<S> {
+        wrap(self, Frame { min_w: Some(w), ..Default::default() })
+    }
+    fn max_width(self, w: f32) -> El<S> {
+        wrap(self, Frame { max_w: Some(w), ..Default::default() })
+    }
+    fn min_height(self, h: f32) -> El<S> {
+        wrap(self, Frame { min_h: Some(h), ..Default::default() })
+    }
+    fn max_height(self, h: f32) -> El<S> {
+        wrap(self, Frame { max_h: Some(h), ..Default::default() })
+    }
+    /// Takes all the width it is offered.
+    fn fill_width(self) -> El<S> {
+        wrap(self, Frame { fill_w: true, ..Default::default() })
+    }
+    /// Takes all the height it is offered.
+    fn fill_height(self) -> El<S> {
+        wrap(self, Frame { fill_h: true, ..Default::default() })
+    }
+    /// Takes all the space it is offered.
+    fn fill(self) -> El<S> {
+        wrap(self, Frame { fill_w: true, fill_h: true, ..Default::default() })
+    }
+    /// Takes all the space it is offered and centres the view in it.
+    fn center(self) -> El<S> {
+        self.position_in(Align::Center, Align::Center)
+    }
+    /// Takes all the space it is offered and places the view in it.
+    fn position_in(self, horizontal: Align, vertical: Align) -> El<S> {
+        wrap(self, Position { h: horizontal, v: vertical })
+    }
+
+    fn background(self, p: impl Into<Paint>, radius: impl Into<Corners>) -> El<S> {
+        self.decor(Decor::new(radius).fill(p))
+    }
+    fn border(self, width: f32, c: Color, radius: impl Into<Corners>) -> El<S> {
+        self.decor(Decor::new(radius).border(width, c))
+    }
+    /// Draws a fill, border, shadow or glass behind the view, and can clip to it.
+    fn decor(self, d: Decor) -> El<S> {
+        wrap(self, d)
+    }
+    /// Puts the view on everyday glass.
+    fn glass(self, radius: impl Into<Corners>) -> El<S> {
+        self.decor(Decor::new(radius).glass(GlassKind::Regular))
+    }
+    /// Puts the view on a custom glass.
+    fn glass_style(self, radius: impl Into<Corners>, s: GlassStyle) -> El<S> {
+        self.decor(Decor::new(radius).glass(GlassKind::Custom(s)))
+    }
+    /// Cuts off everything outside a rounded rectangle.
+    fn clip(self, radius: f32) -> El<S> {
+        self.decor(Decor::new(radius).clip())
+    }
+    fn opacity(self, o: f32) -> El<S> {
+        wrap(self, Opacity(o))
+    }
+    /// Moves the view without affecting layout.
+    fn offset(self, x: f32, y: f32) -> El<S> {
+        wrap(self, Offset(Point::new(x, y)))
+    }
+
+    /// Runs `f` when the view is clicked or tapped. Prefer a
+    /// [`button`](crate::button()) for anything that is one.
+    fn on_tap(self, f: impl Fn(&mut S, &mut Cx) + 'static) -> El<S> {
+        wrap(self, Tap { action: Rc::new(f), clicks: 1 })
+    }
+    fn on_double_tap(self, f: impl Fn(&mut S, &mut Cx) + 'static) -> El<S> {
+        wrap(self, Tap { action: Rc::new(f), clicks: 2 })
+    }
+    /// Runs `f` when the pointer enters (`true`) or leaves (`false`).
+    fn on_hover(self, f: impl Fn(&mut S, bool, &mut Cx) + 'static) -> El<S> {
+        wrap(self, Hover(Rc::new(f)))
+    }
+    /// Runs `f` when the shortcut, such as `"cmd+s"`, is pressed while the view exists.
+    ///
+    /// # Panics
+    ///
+    /// If the shortcut cannot be parsed. See [`Shortcut::parse`].
+    fn shortcut(self, s: &str, f: impl Fn(&mut S, &mut Cx) + 'static) -> El<S> {
+        let s = Shortcut::parse(s).unwrap_or_else(|| panic!("invalid shortcut {s:?}"));
+        wrap(self, OnShortcut(s, Rc::new(f)))
+    }
+    /// For decoration: the pointer reaches what is beneath, and screen readers skip the view.
+    /// An [`avatar`](crate::avatar) next to the name it stands for is an example.
+    fn ignore_pointer(self) -> El<S> {
+        wrap(self, Inert)
+    }
+    /// Blurs and tints what is behind the view towards one edge, so that content can
+    /// scroll beneath a bar without a hard line.
+    fn edge_blur(self, e: Edge) -> El<S> {
+        wrap(self, EdgeFade(e))
+    }
+
+    fn disabled(self, d: bool) -> El<S> {
+        wrap(self, EnvMod(Rc::new(move |e| e.disabled |= d)))
+    }
+    /// Makes everything inside the view light or dark, whatever the rest of the window is.
+    /// Useful for controls over a photo or video.
+    fn appearance(self, a: crate::Appearance) -> El<S> {
+        wrap(self, EnvMod(Rc::new(move |e| e.set_appearance(a))))
+    }
+    /// Which way everything inside the view runs. Set it for the whole app with
+    /// [`App::direction`](crate::App::direction) or [`Cx::set_direction`], and for single
+    /// views where they differ, such as playback controls, which look the same everywhere.
+    ///
+    /// Right to left means that rows start at the right, and that whatever is said to be at
+    /// the left is at the right and the other way round: insets, offsets, edges, corners and
+    /// also the arrow keys. Icons that point somewhere are turned round. Text in any language
+    /// reads as it always does.
+    ///
+    /// ```
+    /// # use liquid_rust::*;
+    /// # struct App;
+    /// # impl App { fn seek(&mut self, _: f32) {} fn play(&mut self) {} }
+    /// # fn view(app: &App) -> impl View<App> {
+    /// row((
+    ///     icon_button(icons::REWIND, "Back").on_press(|app: &mut App, _| app.seek(-10.0)),
+    ///     icon_button(icons::PLAY, "Play").on_press(|app: &mut App, _| app.play()),
+    ///     icon_button(icons::FAST_FORWARD, "Forward").on_press(|app: &mut App, _| app.seek(10.0)),
+    /// ))
+    /// .direction(LayoutDirection::LeftToRight)
+    /// # }
+    /// ```
+    fn direction(self, d: crate::LayoutDirection) -> El<S> {
+        wrap(self, EnvMod(Rc::new(move |e| e.direction = d)))
+    }
+    /// Colour of prominent controls inside the view.
+    fn tint(self, c: Color) -> El<S> {
+        wrap(self, EnvMod(Rc::new(move |e| e.tint = c)))
+    }
+    /// Colour of text and icons inside the view.
+    fn foreground(self, c: Color) -> El<S> {
+        wrap(self, EnvMod(Rc::new(move |e| e.foreground = Some(c))))
+    }
+    /// Default text style inside the view.
+    fn font(self, s: TextStyle) -> El<S> {
+        wrap(self, EnvMod(Rc::new(move |e| e.font = Some(s.clone()))))
+    }
+    fn control_size(self, s: ControlSize) -> El<S> {
+        wrap(self, EnvMod(Rc::new(move |e| e.size = s)))
+    }
+    /// Describes the view to screen readers as one unit with this label.
+    fn access_label(self, l: impl Into<String>) -> El<S> {
+        wrap(self, AccessLabel(l.into()))
+    }
+
+    /// Opens a menu on a right click, a long press, or the menu key (or Shift-F10)
+    /// while keyboard focus is inside the view. The innermost view with a menu wins.
+    fn context_menu(self, m: Menu<S>) -> El<S> {
+        wrap(self, ContextMenu { menu: m, touch: true })
+    }
+    /// Explains the view when the pointer rests on it.
+    fn tooltip(self, t: impl Into<String>) -> El<S> {
+        wrap(self, Tooltip(t.into()))
+    }
+    /// Shows a sheet while `open` is true: a card in the middle of wide windows, and a
+    /// panel at the bottom of narrow ones that can be dragged away.
+    ///
+    /// `dismissed` runs when the user wants to close it and has to change the app's
+    /// state accordingly. `content` is only called while the sheet is open and returns
+    /// an [`El`], or a [`sheet`](crate::sheet()) with more settings.
+    ///
+    /// ```
+    /// # use liquid_rust::*;
+    /// # struct App { editing: bool }
+    /// # fn editor(_: &App) -> El<App> { spacer() }
+    /// # fn view(app: &App) -> impl View<App> {
+    /// # let page = text("Profile");
+    /// page.sheet(app.editing, |app: &mut App, _| app.editing = false, || editor(app))
+    /// # }
+    /// ```
+    fn sheet<C: Into<Sheet<S>>>(
+        self,
+        open: bool,
+        dismissed: impl Fn(&mut S, &mut Cx) + 'static,
+        content: impl FnOnce() -> C,
+    ) -> El<S> {
+        present(self, open.then(|| Modal::Sheet(content().into())), dismissed)
+    }
+    /// Like [`sheet`](View::sheet), open while there is an item to show in it.
+    ///
+    /// ```
+    /// # use liquid_rust::*;
+    /// # struct App { selected: Option<Photo> }
+    /// # struct Photo;
+    /// # fn details(_: &Photo) -> El<App> { spacer() }
+    /// # fn view(app: &App) -> impl View<App> {
+    /// # let list = text("Photos");
+    /// list.sheet_for(app.selected.as_ref(), |app: &mut App, _| app.selected = None, |photo| details(photo))
+    /// # }
+    /// ```
+    fn sheet_for<T, C: Into<Sheet<S>>>(
+        self,
+        item: Option<T>,
+        dismissed: impl Fn(&mut S, &mut Cx) + 'static,
+        content: impl FnOnce(T) -> C,
+    ) -> El<S> {
+        present(self, item.map(|i| Modal::Sheet(content(i).into())), dismissed)
+    }
+    /// Shows a small panel that points at this view while `open` is true. `content`
+    /// returns an [`El`], or a [`popover`](crate::popover()) with more settings.
+    fn popover<C: Into<Popover<S>>>(
+        self,
+        open: bool,
+        dismissed: impl Fn(&mut S, &mut Cx) + 'static,
+        content: impl FnOnce() -> C,
+    ) -> El<S> {
+        present(self, open.then(|| Modal::Popover(content().into())), dismissed)
+    }
+    /// Interrupts the user with a question or message while `open` is true.
+    /// `dismissed` runs for every way of closing it, after the button's own action.
+    ///
+    /// ```
+    /// # use liquid_rust::*;
+    /// # struct App { asking: bool }
+    /// # impl App { fn delete(&mut self) {} }
+    /// # fn view(app: &App) -> impl View<App> {
+    /// # let page = text("Photo");
+    /// page.alert(app.asking, |app: &mut App, _| app.asking = false, || {
+    ///     dialog("Delete?").destructive_action("Delete", |app: &mut App, _| app.delete()).cancel("Cancel")
+    /// })
+    /// # }
+    /// ```
+    fn alert(
+        self,
+        open: bool,
+        dismissed: impl Fn(&mut S, &mut Cx) + 'static,
+        dialog: impl FnOnce() -> Dialog<S>,
+    ) -> El<S> {
+        present(self, open.then(|| Modal::Alert(dialog())), dismissed)
+    }
+    /// Like [`alert`](View::alert), open while there is an item to ask about.
+    fn alert_for<T>(
+        self,
+        item: Option<T>,
+        dismissed: impl Fn(&mut S, &mut Cx) + 'static,
+        dialog: impl FnOnce(T) -> Dialog<S>,
+    ) -> El<S> {
+        present(self, item.map(|i| Modal::Alert(dialog(i))), dismissed)
+    }
+    /// Offers choices about something the user just did: next to this view in wide
+    /// windows, at the bottom of narrow ones. Unlike an alert it goes away when the
+    /// user clicks elsewhere.
+    fn action_sheet(
+        self,
+        open: bool,
+        dismissed: impl Fn(&mut S, &mut Cx) + 'static,
+        dialog: impl FnOnce() -> Dialog<S>,
+    ) -> El<S> {
+        present(self, open.then(|| Modal::ActionSheet(dialog())), dismissed)
+    }
+}
+
+fn present<S: 'static>(
+    v: impl View<S>,
+    modal: Option<Modal<S>>,
+    dismissed: impl Fn(&mut S, &mut Cx) + 'static,
+) -> El<S> {
+    wrap(v, Presenter { modal, dismissed: Rc::new(dismissed) })
+}
+
+pub(crate) fn wrap<S: 'static>(v: impl View<S>, w: impl crate::Widget<S>) -> El<S> {
+    let inner = v.el();
+    // Wrapping must not hide how the view wants to be laid out or found.
+    let (key, flex, align) = (inner.key, inner.flex, inner.align);
+    let mut e = El::with_children(w, vec![inner]);
+    (e.key, e.flex, e.align) = (key, flex, align);
+    e
+}
+
+impl<S: 'static> View<S> for El<S> {
+    fn el(self) -> El<S> {
+        self
+    }
+}
+impl<S: 'static> View<S> for &str {
+    fn el(self) -> El<S> {
+        crate::text(self).el()
+    }
+}
+impl<S: 'static> View<S> for String {
+    fn el(self) -> El<S> {
+        crate::text(self).el()
+    }
+}
+impl<S: 'static> View<S> for &String {
+    fn el(self) -> El<S> {
+        crate::text(self).el()
+    }
+}
+impl<S: 'static> View<S> for () {
+    fn el(self) -> El<S> {
+        let mut e = El::new(Empty);
+        e.absent = true;
+        e
+    }
+}
+impl<S: 'static, V: View<S>> View<S> for Option<V> {
+    fn el(self) -> El<S> {
+        match self {
+            Some(v) => v.el(),
+            None => ().el(),
+        }
+    }
+}
+
+/// Implements [`View`] for widgets, so that modifiers can be called on them directly.
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct MyApp;
+/// # struct MyWidget;
+/// # struct MyControl<S: 'static> { action: Action<S> }
+/// # struct MyPanel;
+/// # impl<S: 'static> Widget<S> for MyWidget { type State = (); }
+/// # impl<S: 'static> Widget<S> for MyControl<S> { type State = (); }
+/// # impl Widget<MyApp> for MyPanel { type State = (); }
+/// impl_view!(MyWidget);          // for a widget without callbacks
+/// impl_view!(MyControl<S>);      // for a widget with callbacks into the app
+/// impl_view!(MyPanel for MyApp); // for a widget that only works with one app
+/// ```
+#[macro_export]
+macro_rules! impl_view {
+    ($t:ident < S >) => {
+        impl<S: 'static> $crate::View<S> for $t<S> {
+            fn el(self) -> $crate::El<S> {
+                $crate::El::new(self)
+            }
+        }
+    };
+    ($t:ident for $s:ty) => {
+        impl $crate::View<$s> for $t {
+            fn el(self) -> $crate::El<$s> {
+                $crate::El::new(self)
+            }
+        }
+    };
+    ($t:ident) => {
+        impl<S: 'static> $crate::View<S> for $t {
+            fn el(self) -> $crate::El<S> {
+                $crate::El::new(self)
+            }
+        }
+    };
+}
+
+/// A list of views: a tuple of up to sixteen, a `Vec`, an array, what `map` and
+/// `filter_map` of an iterator return, or a single view in a one-element tuple.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a list of views",
+    label = "expected several views",
+    note = "a single child needs a comma to become a list: `(child,)`",
+    note = "more than sixteen children go into nested tuples or a `Vec`: `vec![a.el(), b.el()]`"
+)]
+pub trait Children<S: 'static> {
+    fn into_children(self) -> Vec<El<S>>;
+}
+impl<S: 'static, V: View<S>> Children<S> for Vec<V> {
+    fn into_children(self) -> Vec<El<S>> {
+        self.into_iter().map(View::el).collect()
+    }
+}
+impl<S: 'static, V: View<S>, const N: usize> Children<S> for [V; N] {
+    fn into_children(self) -> Vec<El<S>> {
+        self.into_iter().map(View::el).collect()
+    }
+}
+impl<S: 'static, V: View<S>, I: Iterator, F: FnMut(I::Item) -> V> Children<S> for std::iter::Map<I, F> {
+    fn into_children(self) -> Vec<El<S>> {
+        self.map(View::el).collect()
+    }
+}
+impl<S: 'static, V: View<S>, I: Iterator, F: FnMut(I::Item) -> Option<V>> Children<S> for std::iter::FilterMap<I, F> {
+    fn into_children(self) -> Vec<El<S>> {
+        self.map(View::el).collect()
+    }
+}
+macro_rules! tuples {
+    ($($n:ident)+) => {
+        impl<S: 'static, $($n: View<S>),+> Children<S> for ($($n,)+) {
+            #[allow(non_snake_case)]
+            fn into_children(self) -> Vec<El<S>> {
+                let ($($n,)+) = self;
+                vec![$($n.el()),+]
+            }
+        }
+    };
+}
+tuples!(A);
+tuples!(A B);
+tuples!(A B C);
+tuples!(A B C D);
+tuples!(A B C D E);
+tuples!(A B C D E F);
+tuples!(A B C D E F G);
+tuples!(A B C D E F G H);
+tuples!(A B C D E F G H I);
+tuples!(A B C D E F G H I J);
+tuples!(A B C D E F G H I J K);
+tuples!(A B C D E F G H I J K L);
+tuples!(A B C D E F G H I J K L M);
+tuples!(A B C D E F G H I J K L M N);
+tuples!(A B C D E F G H I J K L M N O);
+tuples!(A B C D E F G H I J K L M N O P);
+
+/// A value together with the way to change it. Create one with [`bind!`](crate::bind).
+pub struct Binding<S: 'static, T> {
+    pub value: T,
+    pub set: Option<OnChange<S, T>>,
+}
+impl<S: 'static, T: Clone> Clone for Binding<S, T> {
+    fn clone(&self) -> Self {
+        Binding { value: self.value.clone(), set: self.set.clone() }
+    }
+}
+impl<S: 'static, T> Binding<S, T> {
+    pub fn new(value: T, set: impl Fn(&mut S, T, &mut Cx) + 'static) -> Self {
+        Binding { value, set: Some(Rc::new(set)) }
+    }
+    /// Like [`Binding::new`]. The unused reference tells the compiler what `S` is.
+    #[doc(hidden)]
+    pub fn of(_: &S, value: T, set: impl Fn(&mut S, T, &mut Cx) + 'static) -> Self {
+        Self::new(value, set)
+    }
+}
+impl<S: 'static, T: 'static> Binding<S, T> {
+    /// Also runs `f` after the value has been set.
+    pub fn and_then(mut self, f: impl Fn(&mut S, &mut Cx) + 'static) -> Self {
+        let set = self.set.take();
+        self.set = Some(Rc::new(move |s, v, cx| {
+            if let Some(set) = &set {
+                set(s, v, cx);
+            }
+            f(s, cx);
+        }));
+        self
+    }
+}
+impl<S: 'static, T> From<T> for Binding<S, T> {
+    /// A fixed value. Controls that are given one cannot be changed by the user
+    /// unless they are also given an `on_change` callback.
+    fn from(value: T) -> Self {
+        Binding { value, set: None }
+    }
+}
+
+/// Connects a control to a field of the app's state, given a reference to it.
+///
+/// `bind!(app.draft?.title)` reaches into an `Option`. While that is `None`, the control
+/// shows the default value and changes nothing.
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { settings: Settings }
+/// # struct Settings { dark_mode: bool }
+/// # fn view(app: &App) -> impl View<App> {
+/// toggle("Dark mode", bind!(app.settings.dark_mode))
+/// # }
+/// ```
+///
+/// is short for
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { settings: Settings }
+/// # struct Settings { dark_mode: bool }
+/// # fn view(app: &App) -> impl View<App> {
+/// toggle("Dark mode", app.settings.dark_mode).on_change(|app: &mut App, v, _| app.settings.dark_mode = v)
+/// # }
+/// ```
+#[macro_export]
+macro_rules! bind {
+    ($s:ident . $($f:tt).+) => {
+        $crate::Binding::of(&*$s, $s.$($f).+.clone(), |__s, __v, _| __s.$($f).+ = __v)
+    };
+    ($s:ident . $f:ident ? . $($g:tt).+) => {
+        $crate::Binding::of(
+            &*$s,
+            $s.$f.as_ref().map(|__f| __f.$($g).+.clone()).unwrap_or_default(),
+            |__s, __v, _| {
+                if let Some(__f) = &mut __s.$f {
+                    __f.$($g).+ = __v
+                }
+            },
+        )
+    };
+}
+
+/// Turns a closure into an [`Action`], for widgets that store callbacks.
+pub fn action<S: 'static>(f: impl Fn(&mut S, &mut Cx) + 'static) -> Action<S> {
+    Rc::new(f)
+}

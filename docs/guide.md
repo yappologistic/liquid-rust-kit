@@ -1,0 +1,389 @@
+# Guide
+
+All code on this page is compiled by the test suite.
+
+## State and views
+
+An app is a value and a function. The function gets the state and returns the interface:
+
+```rust,no_run
+use liquid_rust::*;
+
+#[derive(Default)]
+struct Todo {
+    draft: String,
+    items: Vec<Item>,
+}
+struct Item {
+    title: String,
+    done: bool,
+}
+
+fn view(app: &Todo, _: &ViewCx) -> El<Todo> {
+    let rows = app.items.iter().enumerate().map(|(i, item)| {
+        checkbox(&item.title, item.done).on_change(move |app: &mut Todo, done, _| app.items[i].done = done)
+    });
+    column((
+        text("To do").title(),
+        text_field(bind!(app.draft)).placeholder("What next?").on_submit(add),
+        column(rows),
+    ))
+    .items(Align::Stretch)
+    .padding(20.0)
+}
+
+fn add(app: &mut Todo, _: &mut Cx) {
+    let title = std::mem::take(&mut app.draft);
+    app.items.push(Item { title, done: false });
+}
+
+fn main() -> Result<(), AppError> {
+    App::new(Todo::default(), view).title("To do").run()
+}
+```
+
+- **Callbacks** get `&mut` state, and a `Cx` for everything outside of it, such as the
+  clipboard, focus, windows and timers. The view function runs again after each callback.
+- **`bind!(app.field)`** connects a control to a field, for reading and writing.
+  `.and_then(|app, cx| ..)` runs something after each change. For a field inside an
+  `Option`, such as a draft that is only there while its sheet is open, write
+  `bind!(app.draft?.to)`.
+- **Write the type of the state** in callbacks that use it: `|app: &mut Todo, _| ..`. The
+  compiler can rarely work it out by itself.
+- **Order of methods:** those of a component come first, such as `.placeholder(..)`, and
+  those of every view last, such as `.padding(..)`, `.width(..)` and `.key(..)`.
+- **Components** are ordinary functions that return `El<S>`.
+- **`with_state`** keeps something that only one view cares about, such as whether a section
+  is open, out of the app's state.
+- Give items of lists that change a **`.key(id)`**, so that animations and text cursors stay
+  with the right item.
+
+## Layout
+
+`row`, `column` and `layers` take a tuple, an array, a `Vec` or a mapped iterator. Each child
+can be an `Option`, which takes no space when it is `None`.
+
+```rust
+use liquid_rust::*;
+struct App { online: bool }
+fn header(app: &App) -> El<App> {
+    row((
+        icon(icons::USER),
+        column((text("Ada").headline(), (!app.online).then(|| text("Offline").secondary()))).gap(2.0),
+        spacer(),
+        button("Message"),
+    ))
+    .gap(12.0)
+    .padding(16.0)
+}
+```
+
+| To | Use |
+| --- | --- |
+| Share the remaining space | `.flex(1.0)` or `spacer()` |
+| Align across, and along | `.items(Align::Stretch)`, `.justify(Justify::End)` |
+| Set a size | `.width(200.0)`, `.max_width(600.0)`, `.fill()` |
+| Flow onto new lines | `wrap_row(gap, items)` |
+| Fit as many columns as possible | `grid(min_width, gap, items)` |
+| Scroll | `scroll(content)`, and `lazy_list` for more than a few hundred rows |
+
+Everything is measured in logical pixels, so it has the same size on every screen.
+
+## Glass
+
+Buttons, bars, menus and sheets already are glass. Put your own content on it with `.glass(radius)`:
+
+```rust
+use liquid_rust::*;
+struct App;
+fn badge_on_photo(photo: Image) -> El<App> {
+    layers((
+        image(photo).fill(),
+        text("Kyoto").headline().padding((18.0, 10.0)).glass(Corners::CAPSULE).position_in(Align::Center, Align::End),
+    ))
+}
+```
+
+`.glass_style(radius, style)` takes a `GlassStyle`, where you can set blur, thickness, rim,
+colour fringes and tint. The first page of the gallery has a slider for each.
+
+Glass looks best over content that is worth seeing through it, and is easiest to read when
+there is little of it. Use it for things that float: bars, menus, players. Put the content
+itself on plain surfaces with `.background(cx.theme.colors.surface, 16.0)`. Over a photo or
+video, `.appearance(Appearance::Dark)` makes the controls inside light on dark.
+
+## Light, dark and accent colour
+
+Apps follow the system. To let the user choose:
+
+```rust
+use liquid_rust::*;
+struct App;
+fn theme_buttons() -> El<App> {
+    row((
+        button("Dark").on_press(|_: &mut App, cx| cx.set_appearance(Some(Appearance::Dark))),
+        button("Like the system").on_press(|_: &mut App, cx| cx.set_appearance(None)),
+        button("Pink").on_press(|_: &mut App, cx| cx.set_accent(Some(Color::hex(0xFF2D55)))),
+    ))
+    .el()
+}
+```
+
+In views, take colours from `cx.theme.colors` rather than writing them out, and both
+appearances will work. Reduced motion, reduced transparency and increased contrast are
+followed as well. With `cx.update_settings(..)` an app can also turn them on by itself.
+
+## Navigation
+
+A sidebar on wide windows, tabs on narrow ones:
+
+```rust
+use liquid_rust::*;
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Section {
+    Inbox,
+    Archive,
+}
+struct Mail {
+    section: Section,
+    sidebar: bool,
+}
+
+fn view(app: &Mail, cx: &ViewCx) -> El<Mail> {
+    let page = |s: Section| match s {
+        Section::Inbox => scroll_page("Inbox", text("Nothing new")).el(),
+        Section::Archive => scroll_page("Archive", text("Empty")).el(),
+    };
+    if cx.is_compact() {
+        let tabs = [
+            tab(Section::Inbox, "Inbox", icons::INBOX).badge(3),
+            tab(Section::Archive, "Archive", icons::ARCHIVE),
+        ];
+        return tab_view(tabs, bind!(app.section), page(app.section)).el();
+    }
+    let items = [
+        sidebar_item(Section::Inbox, "Inbox").icon(icons::INBOX).badge(3),
+        sidebar_item(Section::Archive, "Archive").icon(icons::ARCHIVE),
+    ];
+    split_view(sidebar([sidebar_section("Mail", items)], bind!(app.section)), page(app.section))
+        .shown(bind!(app.sidebar))
+        .el()
+}
+```
+
+`cx.is_compact()` is true below 640 pixels.
+
+| For | Use |
+| --- | --- |
+| A page that scrolls, with a large title | `scroll_page(title, content)` |
+| A page that is one long list | `list_page(title, lazy_list(..))` |
+| A page that scrolls by itself or not at all | `fixed_page(title, content)` |
+| A search field that stays below the title | `.pinned(search_field(..))` on any of these |
+| Buttons in the bar | `toolbar(title).trailing(toolbar_group((..)))` in place of the title |
+| Pages on top of each other, with a way back | `navigation_stack(path, root, page)` |
+| A list beside what is selected in it | `list_detail(list, detail, back)` |
+
+Content passes beneath the bars of a page and comes to rest clear of them. `list_detail`
+shows one page at a time where there is no room for two. Inside a `split_view` it makes the
+three columns of a mail app:
+
+```rust
+use liquid_rust::*;
+struct Mail {
+    messages: Vec<String>,
+    selected: Option<usize>,
+    query: String,
+    mailbox: usize,
+}
+
+fn view(app: &Mail, _: &ViewCx) -> El<Mail> {
+    let list = lazy_list(app.messages.len(), |app: &Mail, i| list_row(&app.messages[i]))
+        .separators()
+        .selection(bind!(app.selected));
+    let messages = list_page("Inbox", list).pinned(search_field(bind!(app.query)));
+    let message = app.selected.map(|i| scroll_page(&*app.messages[i], text("Hello")));
+    let mailboxes = [sidebar_item(0, "Inbox").icon(icons::INBOX), sidebar_item(1, "Sent").icon(icons::SEND)];
+    split_view(
+        sidebar([sidebar_section("Mailboxes", mailboxes)], bind!(app.mailbox)),
+        list_detail(messages, message, |app: &mut Mail, _| app.selected = None)
+            .empty(text("No message selected").secondary()),
+    )
+    .el()
+}
+```
+
+For a window without the system's title bar, see [Platforms](platforms.md).
+
+## Menus, sheets and messages
+
+Whether something is open is part of your state:
+
+```rust
+use liquid_rust::*;
+#[derive(Default)]
+struct App {
+    asking: bool,
+    toasts: Toasts<App>,
+}
+
+fn view(app: &App, _: &ViewCx) -> El<App> {
+    let content = button("Delete").destructive().on_press(|app: &mut App, _| app.asking = true).alert(
+        app.asking,
+        |app: &mut App, _| app.asking = false,
+        || {
+            dialog("Delete this photo?")
+                .message("This cannot be undone.")
+                .destructive_action("Delete", |app: &mut App, _| {
+                    app.toasts.push(toast("Deleted").kind(ToastKind::Success));
+                })
+                .cancel("Keep")
+        },
+    );
+    layers((content.center(), toasts(&app.toasts, |app: &mut App| &mut app.toasts)))
+}
+```
+
+`.sheet`, `.popover` and `.action_sheet` work the same way. `menu_button`, `.context_menu`
+and `.tooltip` need no state.
+
+## Long lists
+
+`lazy_list` and `table` only build the rows that are on screen, so a million rows scroll as
+smoothly as ten:
+
+```rust
+use liquid_rust::*;
+struct Library {
+    songs: Vec<String>,
+    selected: Selection,
+}
+
+fn songs(app: &Library) -> El<Library> {
+    lazy_list(app.songs.len(), |app: &Library, i| list_row(&app.songs[i]).icon(icons::DISC_3))
+        .selection(bind!(app.selected))
+        .label("Songs")
+        .el()
+}
+```
+
+## Other languages
+
+Components bring few words of their own, such as "Back" and "Copy". `BUILT_IN_WORDS` lists
+them, and `translate` replaces them. `DateLocale` does the same for dates and times:
+
+```rust
+use liquid_rust::*;
+
+translate(|word| match word {
+    "Back" => Some("Zurück".into()),
+    "Copy" => Some("Kopieren".into()),
+    _ => None,
+});
+DateLocale { week_start: Weekday::Monday, hour12: false, ..DateLocale::default() }.set_default();
+```
+
+### Right to left
+
+Interfaces in Arabic, Hebrew, Persian and so on are mirrored. The app decides, because only
+it knows which language it is in: with `App::direction` at the start, and `cx.set_direction`
+at any time.
+
+```rust
+use liquid_rust::*;
+struct App {
+    volume: f32,
+}
+
+fn view(app: &App, _: &ViewCx) -> El<App> {
+    let playback = row((
+        icon_button(icons::REWIND, "رجوع").on_press(|_: &mut App, _| {}),
+        icon_button(icons::FAST_FORWARD, "تقديم").on_press(|_: &mut App, _| {}),
+    ));
+    column((
+        slider(0.0..=1.0, bind!(app.volume)).label("الصوت"),
+        playback.direction(LayoutDirection::LeftToRight),
+        button("English").on_press(|_: &mut App, cx| cx.set_direction(LayoutDirection::LeftToRight)),
+    ))
+    .el()
+}
+
+fn app() -> liquid_rust::App<App> {
+    liquid_rust::App::new(App { volume: 0.5 }, view).direction(LayoutDirection::RightToLeft)
+}
+```
+
+Go on writing views as if they ran from left to right. Rows start at the right, and what you
+say about left and right means the other side: `Insets { left: .. }`, offsets, corners,
+`Edge::Left` and the arrow keys. Sliders, progress bars, charts, calendars and menus run from
+right to left, pages slide in from the left, and arrows and chevrons are turned round.
+
+Some things stay as they are:
+
+- Text reads as its language does. Its default alignment follows the interface, except that
+  the lines of a `text_editor` start where their own language does.
+- The buttons of the window are where the system has them, and toolbars make room for them.
+- Clocks, times, progress rings, spinners, key caps and shortcuts such as `alt+left`.
+- Pictures, and icons that do not point anywhere. `Icon::is_directional` tells which do.
+
+Media controls should not be mirrored either, but only you know which ones they are. Put
+`.direction(LayoutDirection::LeftToRight)` on them, as above. It works on any view, also the
+other way round.
+
+## Slow work
+
+Callbacks run on the interface thread, so anything slow belongs on another one:
+
+```rust
+use liquid_rust::*;
+#[derive(Default)]
+struct App {
+    loading: bool,
+    text: String,
+}
+
+fn load(app: &mut App, cx: &mut Cx) {
+    app.loading = true;
+    cx.spawn(
+        || std::fs::read_to_string("notes.txt"),
+        |app: &mut App, result, _| {
+            app.loading = false;
+            app.text = result.unwrap_or_else(|e| format!("Could not load: {e}"));
+        },
+    );
+}
+```
+
+`cx.after(seconds, ..)` runs something later. `cx.proxy()` gives you a handle that can
+update the app from any thread, for example from a network connection or an async runtime.
+
+## Tests
+
+`Harness` runs an interface without a window. It clicks, types and finds things by the same
+names a screen reader uses, so tests also catch controls that have none:
+
+```rust
+use liquid_rust::*;
+
+let mut h = Harness::new(0, |n: &i32, _| {
+    column((text(format!("Count: {n}")), button("Add").on_press(|n: &mut i32, _| *n += 1))).el()
+});
+h.click_label("Add");
+assert_eq!(h.state, 1);
+assert!(h.exists("Count: 1"));
+```
+
+`h.screenshot("name")` saves what it looks like to `out/name.png`, next to your `Cargo.lock`.
+`h.update(|app| ..)` changes the state from outside, and `h.settle()` waits for animations.
+
+## Build settings
+
+Text is slow to draw without optimisation. Put this into your `Cargo.toml` to keep debug
+builds smooth:
+
+```toml
+[profile.dev.package."*"]
+opt-level = 2
+```
+
+The first build compiles about 300 crates and takes a few minutes. After that only your own
+code is compiled.

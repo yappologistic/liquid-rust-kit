@@ -1,0 +1,290 @@
+//! A small file browser with generated files: a tree of folders, a sortable table, a
+//! list with swipe actions and reordering, and a page of options.
+//!
+//! `cargo run -p liquid-rust --example files`
+
+use std::collections::HashSet;
+
+use liquid_rust::*;
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Page {
+    Table,
+    List,
+    Options,
+}
+
+/// Names are made from the number when they are needed, because there can be a million.
+pub struct File {
+    pub id: u32,
+    pub kind: usize,
+    pub bytes: u64,
+    pub days_ago: u32,
+}
+const KINDS: [(&str, &str, Icon); 4] = [
+    ("Document", "txt", icons::FILE_TEXT),
+    ("Picture", "png", icons::IMAGE),
+    ("Music", "mp3", icons::HEADPHONES),
+    ("Movie", "mp4", icons::FILM),
+];
+impl File {
+    pub fn name(&self) -> String {
+        let (kind, extension, _) = KINDS[self.kind];
+        format!("{kind} {}.{extension}", self.id)
+    }
+    fn size(&self) -> String {
+        match self.bytes {
+            b if b < 1_000_000 => format!("{} KB", b / 1000),
+            b => format!("{:.1} MB", b as f64 / 1.0e6),
+        }
+    }
+    fn modified(&self) -> String {
+        match self.days_ago {
+            0 => "Today".into(),
+            1 => "Yesterday".into(),
+            d => format!("{d} days ago"),
+        }
+    }
+}
+
+/// A folder's name, the folders inside it and how many files it has.
+struct Folder(&'static str, &'static [usize], u32);
+const FOLDERS: [Folder; 9] = [
+    Folder("Home", &[1, 2, 3], 12),
+    Folder("Documents", &[4, 5], 60),
+    Folder("Pictures", &[6, 7], 1200),
+    Folder("Archive", &[], 1_000_000),
+    Folder("Work", &[8], 340),
+    Folder("Letters", &[], 25),
+    Folder("Holidays", &[], 5000),
+    Folder("Screenshots", &[], 0),
+    Folder("Invoices", &[], 48),
+];
+
+pub struct Files {
+    pub page: Page,
+    pub folder: Option<usize>,
+    pub open: HashSet<usize>,
+    pub files: Vec<File>,
+    pub selected: Selection,
+    pub sort: Option<TableSort>,
+    pub list: ListHandle,
+    pub zebra: bool,
+    pub details: bool,
+    pub more_options: bool,
+}
+impl Default for Files {
+    fn default() -> Self {
+        let mut app = Files {
+            page: Page::Table,
+            folder: None,
+            open: HashSet::from([0, 1]),
+            files: Vec::new(),
+            selected: Selection::new(),
+            sort: None,
+            list: ListHandle::default(),
+            zebra: false,
+            details: true,
+            more_options: false,
+        };
+        app.show(1);
+        app
+    }
+}
+impl Files {
+    pub fn show(&mut self, folder: usize) {
+        self.folder = Some(folder);
+        self.files = (1..=FOLDERS[folder].2)
+            .map(|id| {
+                // Any numbers that look random will do.
+                let n = id.wrapping_mul(2_654_435_761) >> 8;
+                File { id, kind: n as usize % 4, bytes: 4000 + (n as u64 % 5000).pow(2), days_ago: n % 90 }
+            })
+            .collect();
+        self.selected.clear();
+        self.sort_files();
+        self.list.jump_to(0);
+    }
+    pub fn sort_files(&mut self) {
+        let Some(TableSort { column, descending }) = self.sort else { return };
+        self.files.sort_by(|a, b| {
+            let order = match column {
+                0 => (a.kind, a.id).cmp(&(b.kind, b.id)),
+                1 => a.bytes.cmp(&b.bytes),
+                _ => a.days_ago.cmp(&b.days_ago),
+            };
+            if descending { order.reverse() } else { order }
+        });
+        // Rows are at other places now, so the old selection means nothing.
+        self.selected.clear();
+    }
+    pub fn delete_selected(&mut self) {
+        let mut i = 0;
+        self.files.retain(|_| {
+            i += 1;
+            !self.selected.contains(i - 1)
+        });
+        self.selected.clear();
+    }
+    fn reorder(&mut self, r: Reorder) {
+        r.apply(&mut self.files);
+        self.selected = self.selected.map(|i| Some(r.map(i)));
+        self.sort = None;
+    }
+}
+
+fn sidebar(app: &Files) -> El<Files> {
+    // Rows are built later, from the state at that time, so they receive it instead of
+    // borrowing it from here. That is why the closures start with `|app: &Files, ..|`.
+    outline(
+        [0],
+        |_: &Files, folder| FOLDERS[*folder].1.to_vec(),
+        |app: &Files, folder| {
+            let open = app.open.contains(folder) && !FOLDERS[*folder].1.is_empty();
+            let folder_icon = icon(if open { icons::FOLDER_OPEN } else { icons::FOLDER });
+            row((folder_icon, text(FOLDERS[*folder].0).callout().single_line())).gap(7.0)
+        },
+    )
+    .expanded(bind!(app.open))
+    // A plain `bind!(app.folder)` would do if nothing else had to happen.
+    .selection(Binding::new(app.folder, |app: &mut Files, folder, _| app.show(folder.unwrap_or(0))))
+    .rows(|l| l.content_inset((0.0, 8.0)).label("Folders"))
+    .el()
+}
+
+fn file_table(app: &Files) -> El<Files> {
+    let quiet = |t: String| text(t).secondary().tabular().single_line();
+    let t = table(
+        [
+            table_column("Name", |app: &Files, i| {
+                let f = &app.files[i];
+                row((icon(KINDS[f.kind].2).size(15.0).secondary(), text(f.name()).single_line()))
+            })
+            .flex(2.0)
+            .min_width(150.0)
+            .sortable(),
+            table_column("Size", move |app: &Files, i| quiet(app.files[i].size()))
+                .width(90.0)
+                .align(Align::End)
+                .sortable(),
+            table_column("Modified", move |app: &Files, i| quiet(app.files[i].modified())).min_width(110.0).sortable(),
+        ],
+        app.files.len(),
+    )
+    .label("Files")
+    .sort(bind!(app.sort).and_then(|app, _| app.sort_files()))
+    .selection(bind!(app.selected))
+    .row_key(|app: &Files, i| app.files[i].id)
+    .handle(&app.list)
+    .rows(|l| l.on_delete(|app: &mut Files, _| app.delete_selected()));
+    if app.zebra { t.zebra().el() } else { t.el() }
+}
+
+fn file_list(app: &Files) -> El<Files> {
+    let details = app.details;
+    lazy_list(app.files.len(), move |app: &Files, i| {
+        let f = &app.files[i];
+        let r = list_row(f.name()).icon(KINDS[f.kind].2).single_line();
+        if details { r.subtitle(f.modified()).detail(f.size()) } else { r }
+    })
+    .label("Files")
+    .separators()
+    .row_key(|app: &Files, i| app.files[i].id)
+    .selection(bind!(app.selected))
+    .handle(&app.list)
+    .on_reorder(|app, r, _| app.reorder(r))
+    .on_delete(|app, _| app.delete_selected())
+    .swipe_actions(|_, i| {
+        vec![swipe_action(icons::TRASH, "Delete").color(Color::hex(0xFF3B30)).on_press(move |app: &mut Files, _| {
+            app.selected = Selection::from(i..i + 1);
+            app.delete_selected();
+        })]
+    })
+    .el()
+}
+
+fn options(app: &Files, theme: &Theme) -> El<Files> {
+    let choice = |title: &str, on: bool| list_row(title).checked(on);
+    let c = &theme.colors;
+    form((
+        section(
+            "Table",
+            (
+                choice("Plain rows", !app.zebra).on_press(|app: &mut Files, _| app.zebra = false),
+                choice("Alternating rows", app.zebra).on_press(|app: &mut Files, _| app.zebra = true),
+            ),
+            "Alternating rows are easier to follow when the window is wide.",
+        ),
+        section(
+            "List",
+            (list_row("Size and date")
+                .icon_tile(icons::INFO, c.blue)
+                .subtitle("Shown next to the name of each file")
+                .checked(app.details)
+                .on_press(|app: &mut Files, _| app.details ^= true),),
+            (),
+        ),
+        section(
+            (),
+            (
+                list_row("Files in this folder").icon_tile(icons::FILES, c.orange).detail(app.files.len().to_string()),
+                disclosure(
+                    "More",
+                    bind!(app.more_options),
+                    column((
+                        text("Restoring brings back deleted files and their original order.").footnote().secondary(),
+                        button("Restore").bordered().on_press(|app: &mut Files, _| {
+                            app.sort = None;
+                            app.show(app.folder.unwrap_or(0));
+                        }),
+                    ))
+                    .padding((2.0, 0.0, 6.0, 22.0)),
+                ),
+            ),
+            (),
+        ),
+    ))
+    .el()
+}
+
+fn toolbar(app: &Files) -> El<Files> {
+    let page = |label: &str, i: Icon, page: Page| {
+        let b = icon_button(i, label).on_press(move |app: &mut Files, _| app.page = page);
+        if app.page == page { b.prominent() } else { b.bordered() }
+    };
+    let count = match (app.selected.len(), app.files.len()) {
+        (0, n) => format!("{n} files"),
+        (s, n) => format!("{s} of {n} files selected"),
+    };
+    row((
+        column((
+            text(app.folder.map_or("", |f| FOLDERS[f].0)).title3().single_line(),
+            text(count).footnote().secondary().tabular().single_line(),
+        ))
+        .gap(1.0),
+        spacer(),
+        page("Table", icons::TABLE_2, Page::Table),
+        page("List", icons::LIST, Page::List),
+        page("Options", icons::SLIDERS_HORIZONTAL, Page::Options),
+    ))
+    .padding((10.0, 14.0, 10.0, 16.0))
+}
+
+pub fn view(app: &Files, cx: &ViewCx) -> El<Files> {
+    let content = match app.page {
+        Page::Options => options(app, &cx.theme),
+        _ if app.files.is_empty() => text("This folder is empty").secondary().center(),
+        Page::Table => file_table(app),
+        Page::List => file_list(app),
+    };
+    let main = column((toolbar(app), divider(), content.flex(1.0))).gap(0.0).items(Align::Stretch);
+    if cx.is_compact() {
+        return main.el();
+    }
+    row((sidebar(app).width(210.0), divider().vertical(), main.flex(1.0))).gap(0.0).items(Align::Stretch).el()
+}
+
+#[allow(dead_code)]
+fn main() -> Result<(), AppError> {
+    App::new(Files::default(), view).title("Files").size(860.0, 560.0).run()
+}

@@ -1,0 +1,32 @@
+[package]
+name = "liquid-rust"
+description = "A native, GPU-rendered UI toolkit with liquid glass for macOS, Windows and Linux."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+liquid-render.workspace = true
+winit.workspace = true
+accesskit.workspace = true
+accesskit_winit.workspace = true
+arboard.workspace = true
+log.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2.workspace = true
+objc2-app-kit.workspace = true
+
+[target.'cfg(not(any(windows, target_os = "macos")))'.dependencies]
+zbus.workspace = true
+
+[dev-dependencies]
+accesskit_consumer.workspace = true

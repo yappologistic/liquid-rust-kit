@@ -1,0 +1,1713 @@
+//! Lists: long ones that only create the rows on screen, and grouped cards for
+//! settings and forms.
+
+use std::any::Any;
+use std::cell::Cell;
+use std::hash::Hash;
+use std::ops::Range;
+use std::rc::Rc;
+
+use super::menu::{ContextMenu, menu, menu_item};
+use super::navigation::Lead;
+use super::scroll::{Trace, catch_up, rubber, unrubber};
+use crate::{
+    AccessCx, Action, Animated, BuildCx, Color, Constraints, Corners, Cx, El, Env, Event, EventCx, Icon, Id, Insets,
+    KeyEvent, LayoutCx, Modifiers, NamedKey, OnChange, PaintCx, Point, PointerButton, PointerEvent, Rect, ScrollState,
+    Size, Spring, TextOptions, View, WheelEvent, WheelPhase, Widget, key_of, pt, rect, size,
+};
+
+mod heights;
+mod rows;
+mod selection;
+
+use heights::Heights;
+pub use rows::*;
+pub use selection::*;
+
+/// More rows than this are never created at once, however small they are.
+const MAX_ROWS: usize = 2000;
+/// Height of the part of very long content that [`ScrollState`] describes at a time.
+const PART: f64 = 100_000.0;
+/// Space between a row's highlight and the edge of the row.
+const MARGIN: f32 = 6.0;
+const RADIUS: f32 = 8.0;
+
+/// A scrolling list that only creates the rows on screen, so that it works just as well
+/// with a million rows as with ten. Create one with [`lazy_list`].
+pub struct LazyList<S: 'static> {
+    pub(crate) count: usize,
+    /// Runs before the first layout after a rebuild, for lists whose rows depend on
+    /// more than a count.
+    pub(crate) prepare: Option<Prepare<S>>,
+    pub(crate) row: PerRow<S, RowSpec<S>>,
+    pub(crate) key: Option<PerRow<S, u64>>,
+    pub(crate) picker: Option<Picker<S>>,
+    pub(crate) on_activate: Option<OnChange<S, usize>>,
+    pub(crate) on_key: Option<KeyHook<S>>,
+    pub(crate) wide: Option<Wide>,
+    /// Height at the top that a header covers. On glass, where the header cannot be
+    /// another layer of glass, rows end below it.
+    pub(crate) header: f32,
+    pub(crate) role: accesskit::Role,
+    pub(crate) label: String,
+    pub(crate) zebra: bool,
+    pub(crate) inset: Insets,
+    separators: bool,
+    fades: (f32, f32),
+    indicators: bool,
+    estimate: Option<f32>,
+    on_reorder: Option<OnChange<S, Reorder>>,
+    on_delete: Option<Action<S>>,
+    on_end: Option<Action<S>>,
+    swipe: Option<PerRow<S, Vec<SwipeAction<S>>>>,
+    handle: Option<ListHandle>,
+    /// What a page shows above the rows.
+    pub(crate) lead: Option<Lead>,
+}
+pub(crate) type Prepare<S> = Box<dyn Fn(&S) -> (usize, Selection)>;
+/// Computes something for the row at an index.
+pub(crate) type PerRow<S, T> = Box<dyn Fn(&S, usize) -> T>;
+
+pub(crate) struct Picker<S: 'static> {
+    pub current: Selection,
+    pub multiple: bool,
+    pub set: Option<OnChange<S, Selection>>,
+}
+/// Content that can be wider than the list.
+pub(crate) struct Wide {
+    /// Width of the rows for a given visible width.
+    pub fit: Rc<dyn Fn(f32) -> f32>,
+    /// Receives the scroll position for whatever moves along.
+    pub offset: Rc<Cell<Point>>,
+}
+/// Sees key presses before the list, together with the current row.
+pub(crate) type KeyHook<S> = Rc<dyn Fn(&mut S, usize, &KeyEvent, &mut Cx) -> KeyReply>;
+pub(crate) enum KeyReply {
+    Ignored,
+    Handled,
+    Select(usize),
+}
+
+/// A row and what assistive technology should know about it.
+pub(crate) struct RowSpec<S: 'static> {
+    pub el: El<S>,
+    pub role: accesskit::Role,
+    /// Depth in a tree, from 1.
+    pub level: usize,
+    pub expanded: Option<bool>,
+    /// Position among siblings and their number, in a tree.
+    pub place: Option<(usize, usize)>,
+}
+
+/// Creates a list of `count` rows. `row` builds the row at an index from the app's state
+/// when it is about to become visible.
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { files: Vec<File>, selected: Selection }
+/// # struct File { id: u64, name: String }
+/// # impl App { fn open(&mut self, _: usize) {} }
+/// # fn view(app: &App) -> impl View<App> {
+/// lazy_list(app.files.len(), |app: &App, i| list_row(&app.files[i].name))
+///     .row_key(|app: &App, i| app.files[i].id)
+///     .selection(bind!(app.selected))
+///     .on_activate(|app, i, _| app.open(i))
+/// # }
+/// ```
+///
+/// # What rows can use
+///
+/// Rows are built while the interface is laid out, after the view function has
+/// returned. Therefore the closure cannot borrow from the view function's arguments, and
+/// receives the app's state instead, which is always current. It may capture copies of
+/// other things. Every change to the app's state creates the visible rows anew.
+///
+/// # Size
+///
+/// The list fills the height it is given, or is as tall as its rows if there are few.
+/// In a column, let it take the remaining space with [`flex`](View::flex). Rows may
+/// have different heights, which need not be known in advance.
+///
+/// # State of rows
+///
+/// What rows keep for themselves, such as with [`with_state`](crate::with_state), lasts
+/// while they are on screen or close to it. Set a [`row_key`](LazyList::row_key) if rows
+/// can be inserted, removed or moved, so that this state follows them, the rows on
+/// screen stay where they are, and changes are animated.
+pub fn lazy_list<S: 'static, V: View<S>>(count: usize, row: impl Fn(&S, usize) -> V + 'static) -> LazyList<S> {
+    LazyList::from_spec(count, move |app, i| RowSpec::item(row(app, i).el()))
+}
+
+impl<S: 'static> RowSpec<S> {
+    fn item(el: El<S>) -> Self {
+        RowSpec { el, role: accesskit::Role::ListItem, level: 0, expanded: None, place: None }
+    }
+}
+
+impl<S: 'static> LazyList<S> {
+    pub(crate) fn from_spec(count: usize, row: impl Fn(&S, usize) -> RowSpec<S> + 'static) -> Self {
+        LazyList {
+            count,
+            prepare: None,
+            row: Box::new(row),
+            key: None,
+            picker: None,
+            on_activate: None,
+            on_key: None,
+            wide: None,
+            header: 0.0,
+            role: accesskit::Role::List,
+            label: String::new(),
+            zebra: false,
+            inset: Insets::ZERO,
+            separators: false,
+            fades: (0.0, 0.0),
+            indicators: true,
+            estimate: None,
+            on_reorder: None,
+            on_delete: None,
+            on_end: None,
+            swipe: None,
+            handle: None,
+            lead: None,
+        }
+    }
+    /// Identifies rows by something that stays the same when the data changes, such as
+    /// a database id.
+    pub fn row_key<K: Hash>(mut self, key: impl Fn(&S, usize) -> K + 'static) -> Self {
+        self.key = Some(Box::new(move |app, i| key_of(key(app, i))));
+        self
+    }
+    /// A guess for the height of rows that have not been visible yet. Without it the
+    /// average of the known ones is used, which is fine unless rows vary a lot.
+    pub fn row_height(mut self, estimate: f32) -> Self {
+        self.estimate = Some(estimate);
+        self
+    }
+    /// Lets the user select rows. The binding holds an `Option<usize>` for one row or a
+    /// [`Selection`] for several.
+    pub fn selection<T: ListSelection>(mut self, b: crate::Binding<S, T>) -> Self {
+        let set =
+            b.set.map(|set| -> OnChange<S, Selection> { Rc::new(move |s, v, cx| set(s, T::from_selection(&v), cx)) });
+        self.picker = Some(Picker { current: b.value.to_selection(), multiple: T::MULTIPLE, set });
+        self
+    }
+    /// Runs `f` with the index of a row that is double clicked, tapped or confirmed with
+    /// Enter. In lists without selection a single click is enough.
+    pub fn on_activate(mut self, f: impl Fn(&mut S, usize, &mut Cx) + 'static) -> Self {
+        self.on_activate = Some(Rc::new(f));
+        self
+    }
+    /// Lets the user drag rows to another place, on touch screens after holding them for
+    /// a moment, or move the current one with Alt and the arrow keys. The app carries out
+    /// the change, for example with [`Reorder::apply`].
+    pub fn on_reorder(mut self, f: impl Fn(&mut S, Reorder, &mut Cx) + 'static) -> Self {
+        self.on_reorder = Some(Rc::new(f));
+        self
+    }
+    /// Runs `f` when Delete or Backspace is pressed in the list.
+    pub fn on_delete(mut self, f: impl Fn(&mut S, &mut Cx) + 'static) -> Self {
+        self.on_delete = Some(Rc::new(f));
+        self
+    }
+    /// Runs `f` once when the last rows come close, and again after the number of rows
+    /// has changed, to load more of them.
+    pub fn on_end_reached(mut self, f: impl Fn(&mut S, &mut Cx) + 'static) -> Self {
+        self.on_end = Some(Rc::new(f));
+        self
+    }
+    /// Actions that appear when a row is swiped to the left on a touch screen or
+    /// trackpad. Swiping all the way runs the first one. For everyone who cannot swipe, a
+    /// right click and the menu key offer them in a menu, unless the row has a
+    /// [context menu](crate::View::context_menu) of its own, which should then include them.
+    pub fn swipe_actions(mut self, f: impl Fn(&S, usize) -> Vec<SwipeAction<S>> + 'static) -> Self {
+        self.swipe = Some(Box::new(f));
+        self
+    }
+    /// Lets the app scroll the list.
+    pub fn handle(mut self, h: &ListHandle) -> Self {
+        self.handle = Some(h.clone());
+        self
+    }
+    /// Draws lines between rows, aligned with the text of rows made with [`list_row`].
+    pub fn separators(mut self) -> Self {
+        self.separators = true;
+        self
+    }
+    /// Empty space around the rows that scrolls with them, like
+    /// [`Scroll::content_inset`](crate::Scroll::content_inset).
+    pub fn content_inset(mut self, i: impl Into<Insets>) -> Self {
+        self.inset = i.into();
+        self
+    }
+    /// Blurs rows close to the top and bottom, like
+    /// [`Scroll::edge_fade`](crate::Scroll::edge_fade).
+    pub fn edge_fade(mut self, top: f32, bottom: f32) -> Self {
+        self.fades = (top, bottom);
+        self
+    }
+    pub fn hide_indicators(mut self) -> Self {
+        self.indicators = false;
+        self
+    }
+    /// What screen readers call the list.
+    pub fn label(mut self, l: impl Into<String>) -> Self {
+        self.label = l.into();
+        self
+    }
+}
+impl<S: 'static> View<S> for LazyList<S> {
+    fn el(self) -> El<S> {
+        let mut e = El::new(ListBox { list: self, ready: false, actions: Vec::new() });
+        // Rows that are removed stay for a moment to fade.
+        e.keep = true;
+        e
+    }
+}
+
+/// Scrolls a [`lazy_list`] from the app. Keep it in the app's state, pass it to
+/// [`LazyList::handle`], and call its methods in callbacks.
+#[derive(Clone, Default)]
+pub struct ListHandle(Rc<HandleState>);
+#[derive(Default)]
+struct HandleState {
+    request: Cell<Option<(usize, Goal)>>,
+    visible: Cell<(usize, usize)>,
+}
+impl ListHandle {
+    /// Scrolls just far enough to show row `i`.
+    pub fn reveal(&self, i: usize) {
+        self.0.request.set(Some((i, Goal::Nearest)));
+    }
+    /// Scrolls until row `i` is at the top.
+    pub fn scroll_to(&self, i: usize) {
+        self.0.request.set(Some((i, Goal::Top)));
+    }
+    /// Shows row `i` at the top right away.
+    pub fn jump_to(&self, i: usize) {
+        self.0.request.set(Some((i, Goal::Jump)));
+    }
+    /// The rows that were on screen in the last frame.
+    pub fn visible(&self) -> Range<usize> {
+        let (a, b) = self.0.visible.get();
+        a..b
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Goal {
+    Nearest,
+    Top,
+    Bottom,
+    Jump,
+}
+
+/// Something to do with a row, revealed by swiping. See [`LazyList::swipe_actions`].
+pub struct SwipeAction<S: 'static> {
+    label: String,
+    icon: Icon,
+    color: Option<Color>,
+    action: Option<Action<S>>,
+}
+/// An action for [`LazyList::swipe_actions`]. The label is below the icon in rows that are
+/// high enough.
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { mail: Vec<String> }
+/// # fn view(app: &App) -> impl View<App> {
+/// lazy_list(app.mail.len(), |app: &App, i| list_row(&app.mail[i])).swipe_actions(|_, i| {
+///     vec![swipe_action(icons::TRASH, "Delete").on_press(move |app: &mut App, _| { app.mail.remove(i); })]
+/// })
+/// # }
+/// ```
+pub fn swipe_action<S: 'static>(icon: Icon, label: impl Into<String>) -> SwipeAction<S> {
+    SwipeAction { label: label.into(), icon, color: None, action: None }
+}
+impl<S: 'static> SwipeAction<S> {
+    /// The default is the tint colour.
+    pub fn color(mut self, c: Color) -> Self {
+        self.color = Some(c);
+        self
+    }
+    pub fn on_press(mut self, f: impl Fn(&mut S, &mut Cx) + 'static) -> Self {
+        self.action = Some(Rc::new(f));
+        self
+    }
+}
+
+/// Offers in a menu what swiping the row does.
+fn swipe_menu<S: 'static>(row: El<S>, actions: Vec<SwipeAction<S>>) -> El<S> {
+    let items = actions.into_iter().filter_map(|a| {
+        let run = a.action?;
+        let item = menu_item(a.label).icon(a.icon).on_select(move |s: &mut S, cx: &mut Cx| run(s, cx));
+        // Red stands for deleting here as it does in menus.
+        let red = a.color.is_some_and(|c| c.r > 0.75 && c.g.max(c.b) < 0.45);
+        Some(if red { item.destructive() } else { item })
+    });
+    // A resting finger may be about to move the row.
+    crate::view::wrap(row, ContextMenu { menu: menu(items), touch: false })
+}
+
+// ---- the widget --------------------------------------------------------------
+
+struct ListBox<S: 'static> {
+    list: LazyList<S>,
+    /// Whether rows have been created since the last rebuild.
+    ready: bool,
+    /// Actions of the row that is being swiped.
+    actions: Vec<SwipeAction<S>>,
+}
+
+#[derive(Default)]
+struct ListState {
+    scroll: ScrollState,
+    heights: Heights,
+    /// Index of the first row that exists. Rows are the first children, in order.
+    start: usize,
+    rows: Vec<Row>,
+    /// Position of the first existing row in the content.
+    first_top: f64,
+    /// Where the last part that [`ScrollState`] can describe starts.
+    last_part: f64,
+    /// The topmost visible row and the one after it, to find them in changed data.
+    anchor: Option<(usize, u64, Option<u64>)>,
+    last_position: f64,
+    /// Distance scrolled in the last frame.
+    step: f32,
+    goal: Option<(usize, Goal)>,
+    /// The goal has been turned into motion.
+    gliding: bool,
+    /// The row that the keyboard acts on, and the other end of a range selection.
+    cursor: Option<usize>,
+    pivot: Option<usize>,
+    cursor_key: Option<u64>,
+    active: Option<Id>,
+    press: Option<Press>,
+    /// The row that shows press feedback.
+    glow: Option<u64>,
+    glow_alpha: Animated<f32>,
+    /// Keeps the feedback on the row while it fades out.
+    last_glow: Option<u64>,
+    drag: Option<Drag>,
+    /// Where the pointer that drags a row has been.
+    trace: Trace,
+    /// The elements from before a rebuild, and the ones among them that fade out because
+    /// their rows were removed. They are `El<S>`.
+    before: Option<Box<dyn Any>>,
+    gone: Vec<Gone>,
+    /// The row that floats above the others, during a drag and just after.
+    lifted: Option<u64>,
+    lift: Animated<f32>,
+    /// Rows have been given new keys because the user moved one.
+    moved: bool,
+    swipe: Option<Swipe>,
+    /// Row under a gesture that has not chosen a direction yet.
+    maybe_swipe: Option<usize>,
+    /// Number of rows for which the end has been reported.
+    end_seen: Option<usize>,
+    last_frame: f64,
+}
+
+struct Row {
+    key: u64,
+    /// Relative to the first existing row.
+    top: f32,
+    h: f32,
+    text_inset: Option<f32>,
+    /// Where it was last drawn, from the top of the list. `NaN` if it was not.
+    drawn: f32,
+    /// Distance from its place while it moves there.
+    dy: Animated<f32>,
+    fade: Animated<f32>,
+}
+/// A row that was removed and has not faded yet.
+struct Gone {
+    el: Box<dyn Any>,
+    /// Position in the content.
+    top: f64,
+    h: f32,
+    fade: Animated<f32>,
+    /// It had been swiped away, so that only its action was left to see.
+    swiped: Option<Option<Color>>,
+}
+/// How far a mouse has to move to pick a row up.
+const LIFT: f32 = 4.0;
+struct Press {
+    index: usize,
+    at: PointerEvent,
+    /// Where it began, from the top of the list.
+    start: f32,
+    /// Where the pointer is now, from the top of the list.
+    y: f32,
+    since: f64,
+    /// Select only this row on release, because pressing might have started a drag.
+    collapse: bool,
+}
+struct Drag {
+    from: usize,
+    to: usize,
+    /// Where the pointer took hold of the row, from the top of the row and of the list.
+    grab: f32,
+    start: f32,
+    /// How far it went before the row came along.
+    slack: f32,
+    /// Where the pointer is, from the top of the list.
+    y: f32,
+}
+struct Swipe {
+    key: u64,
+    x: Animated<f32>,
+    held: bool,
+    /// Finger movement, before resistance.
+    raw: f32,
+    velocity: f32,
+    last: f64,
+    pressed: Option<usize>,
+    full: Animated<f32>,
+    /// Colour of the first action.
+    color: Option<Color>,
+}
+impl Swipe {
+    /// How far a row can be pulled to the side without actions.
+    const SLACK: f32 = 36.0;
+    const BUTTON: f32 = 74.0;
+    /// Where the action buttons are, given the row's own rectangle.
+    fn buttons(&self, row: Rect, n: usize) -> impl Iterator<Item = Rect> + use<> {
+        let open = -self.x.value();
+        let full = self.full.value().clamp(0.0, 1.0);
+        let each = open / n.max(1) as f32;
+        let mut right = row.right() - 4.0;
+        // The first action is at the edge, and covers the others when fully swiped.
+        (0..n).map(move |i| {
+            let w = if i == 0 { each + (open - each) * full } else { each * (1.0 - full) };
+            right -= w;
+            rect(right + 4.0, row.y + 4.0, (w - 6.0).max(0.0), (row.h - 8.0).max(0.0))
+        })
+    }
+}
+
+impl ListState {
+    /// Turns a press into dragging the row.
+    fn lift(&mut self) {
+        let Some(p) = self.press.take() else { return };
+        self.lifted = self.row(p.index).map(|r| r.key);
+        self.lift.snap(0.0);
+        self.glow = None;
+        let grab = p.start - self.row(p.index).map_or(0.0, |r| r.drawn);
+        let slack = (p.y - p.start).clamp(-LIFT, LIFT);
+        self.drag = Some(Drag { from: p.index, to: p.index, grab, start: p.start, slack, y: p.y });
+    }
+    fn range(&self) -> Range<usize> {
+        self.start..self.start + self.rows.len()
+    }
+    fn row(&self, i: usize) -> Option<&Row> {
+        i.checked_sub(self.start).and_then(|k| self.rows.get(k))
+    }
+    fn row_at(&self, y: f32) -> Option<usize> {
+        self.rows.iter().position(|r| y >= r.drawn && y < r.drawn + r.h).map(|k| self.start + k)
+    }
+    /// How far ahead rows must exist so that the next frame can show them.
+    fn margin(&self, view: f32) -> f32 {
+        (self.step.abs() * 3.0).min(view)
+    }
+    /// Whether layout must run before scrolling can go on `ahead` pixels, normally
+    /// because this would show rows that do not exist yet.
+    fn needs_layout(&self, count: usize, inset: Insets, ahead: f32) -> bool {
+        let top = self.scroll.position() - (inset.top + ahead) as f64;
+        let bottom = top + (self.scroll.viewport.h + 2.0 * ahead) as f64;
+        let end = self.first_top + self.rows.last().map_or(0.0, |r| r.top + r.h) as f64;
+        let have = self.range();
+        let missing = (have.start > 0 && top < self.first_top) || (have.end < count && bottom > end);
+        (missing && have.len() < MAX_ROWS) || self.is_off_center()
+    }
+    /// Whether the position is close to an end of the described part, but not of the
+    /// content.
+    fn is_off_center(&self) -> bool {
+        let above = self.scroll.position() - self.scroll.offset.y as f64;
+        let y = self.scroll.offset.y as f64;
+        (y < PART * 0.2 && above > 0.0) || (y > PART * 0.8 && above < self.last_part)
+    }
+    /// Puts the scroll position at `at`, moving the described part of the content
+    /// along if it has come close to its end.
+    fn place(&mut self, at: f64, total: f64, viewport: Size, width: f32) {
+        self.last_part = (total - PART).max(0.0).floor();
+        let above = self.scroll.position() - self.scroll.offset.y as f64;
+        self.scroll.shift((at - above) as f32 - self.scroll.offset.y);
+        let new = if self.is_off_center() { (at - PART / 2.0).round() } else { above }.clamp(0.0, self.last_part);
+        self.scroll.set_beyond(new, (total - PART - new).max(0.0));
+        self.scroll.shift((at - new) as f32 - self.scroll.offset.y);
+        self.scroll.viewport = viewport;
+        self.scroll.content = size(width, (total - new).min(PART) as f32);
+    }
+}
+
+impl<S: 'static> ListBox<S> {
+    /// The scroll indicators also go along a title that scrolls.
+    fn bar_inset(&self) -> Insets {
+        Insets { top: self.list.lead.as_ref().map_or(self.list.inset.top, Lead::base), ..self.list.inset }
+    }
+    fn interactive(&self) -> bool {
+        self.list.picker.is_some() || self.list.on_activate.is_some()
+    }
+    fn key(&self, app: &S, i: usize) -> u64 {
+        self.list.key.as_ref().map_or(i as u64, |k| k(app, i))
+    }
+    fn is_selected(&self, i: usize) -> bool {
+        self.list.picker.as_ref().is_some_and(|p| p.current.contains(i))
+    }
+
+    /// Adapts to new data after a rebuild and returns the rows that used to exist.
+    fn refresh(&mut self, st: &mut ListState, app: &S) -> Vec<Row> {
+        self.ready = true;
+        if let Some(p) = &self.list.prepare {
+            let (count, current) = p(app);
+            self.list.count = count;
+            if let Some(p) = &mut self.list.picker {
+                p.current = current;
+            }
+        }
+        let n = self.list.count;
+        st.heights.set_estimate(self.list.estimate);
+        let at = st.scroll.position();
+        // Looks for a row close to where it used to be. Rows that went somewhere else
+        // entirely, as when sorting, are not followed.
+        let find = |old: usize, is: &dyn Fn(usize) -> bool| {
+            (0..10_000).flat_map(|d| [old + d, old.wrapping_sub(d)]).find(|i| *i < n && is(*i))
+        };
+        if let Some((old, key, next)) = st.anchor.take() {
+            let next_is = |i: usize| next.is_none_or(|k| i < n && self.key(app, i) == k);
+            // The view stays at the top if it was there, and otherwise with its rows.
+            let found = (at > 0.5).then(|| find(old, &|i| self.key(app, i) == key && (i == old || next_is(i + 1))));
+            if let Some(new) = found.flatten().filter(|new| *new != old) {
+                let within = at - st.heights.top(old);
+                st.heights.reset(n);
+                let to = st.heights.top(new) + within;
+                st.place(to, st.heights.total().max(to), st.scroll.viewport, st.scroll.content.w);
+            }
+        }
+        if let Some((i, key)) = st.cursor.zip(st.cursor_key) {
+            let new = find(i, &|i| self.key(app, i) == key);
+            if new != st.cursor {
+                (st.cursor, st.pivot) = (new, new);
+            }
+        }
+        if st.heights.len() != n {
+            st.heights.resize(n);
+        }
+        if let Some(p) = &self.list.picker
+            && p.current.len() == 1
+            && st.cursor != p.current.first()
+        {
+            st.cursor = p.current.first();
+            st.pivot = st.cursor;
+        }
+        st.cursor = st.cursor.filter(|i| *i < n);
+        st.pivot = st.pivot.filter(|i| *i < n);
+        if st.drag.as_ref().is_some_and(|d| d.from.max(d.to) >= n) {
+            st.drag = None;
+        }
+        std::mem::take(&mut st.rows)
+    }
+
+    fn make(&self, app: &S, i: usize, focused: bool) -> (El<S>, Row) {
+        let RowSpec { el, role, level, expanded, place } = (self.list.row)(app, i);
+        let el = match &self.list.swipe {
+            Some(actions) => swipe_menu(el, actions(app, i)),
+            None => el,
+        };
+        let key = self.key(app, i);
+        let picker = self.list.picker.as_ref();
+        let shell = Shell {
+            index: i,
+            role,
+            level,
+            expanded,
+            place,
+            selected: picker.map(|p| p.current.contains(i)),
+            focused,
+            select: picker.and_then(|p| p.set.clone()),
+            activate: self.list.on_activate.clone(),
+        };
+        let mut el = El::with_children(shell, vec![el]);
+        el.key = Some(key);
+        let row = Row {
+            key,
+            top: 0.0,
+            h: 0.0,
+            text_inset: None,
+            drawn: f32::NAN,
+            dy: Animated::default(),
+            fade: Animated::default(),
+        };
+        (el, row)
+    }
+
+    fn measure(&self, st: &mut ListState, cx: &mut LayoutCx<S>, rows: Range<usize>, c: Constraints) {
+        for k in rows {
+            let h = cx.layout_child(k, c).h;
+            st.heights.set(st.start + k, h);
+            st.rows[k].h = st.heights.get(st.start + k);
+            st.rows[k].text_inset = cx.child_text_inset(k);
+        }
+    }
+
+    /// Changes which rows exist, keeping those that stay.
+    fn set_rows(&self, st: &mut ListState, cx: &mut LayoutCx<S>, want: Range<usize>, c: Constraints) {
+        let (app, focused) = (cx.app(), cx.is_focused());
+        let make = |r: Range<usize>| -> (Vec<El<S>>, Vec<Row>) { r.map(|i| self.make(app, i, focused)).unzip() };
+        let have = st.range();
+        if want.start >= have.end || want.end <= have.start {
+            let (els, rows) = make(want.clone());
+            cx.splice_children(0..have.len(), els);
+            (st.rows, st.start) = (rows, want.start);
+            self.measure(st, cx, 0..want.len(), c);
+            return;
+        }
+        if want.end < have.end {
+            let k = want.end - have.start;
+            cx.splice_children(k..have.len(), Vec::new());
+            st.rows.truncate(k);
+        } else if want.end > have.end {
+            let (els, rows) = make(have.end..want.end);
+            cx.splice_children(have.len()..have.len(), els);
+            st.rows.extend(rows);
+            self.measure(st, cx, have.len()..st.rows.len(), c);
+        }
+        if want.start > have.start {
+            let k = want.start - have.start;
+            cx.splice_children(0..k, Vec::new());
+            st.rows.drain(..k);
+            st.start = want.start;
+        } else if want.start < have.start {
+            let (els, rows) = make(want.start..have.start);
+            let k = els.len();
+            cx.splice_children(0..0, els);
+            st.rows.splice(0..0, rows);
+            st.start = want.start;
+            self.measure(st, cx, 0..k, c);
+        }
+    }
+
+    /// Creates rows until the view is covered when scrolled to `at`. Returns the new
+    /// position, which differs if rows above the anchor turned out to have another
+    /// height than expected; the anchor row itself does not move on screen.
+    fn cover(
+        &self,
+        st: &mut ListState,
+        cx: &mut LayoutCx<S>,
+        c: Constraints,
+        view: f32,
+        at: f64,
+        (anchor, anchor_top): (usize, f64),
+    ) -> f64 {
+        // Rows are created a little ahead, in fewer but larger steps.
+        let over = ((view * 0.5).clamp(100.0, 600.0) + st.margin(view)) as f64;
+        // Estimates improve with every pass, so few are ever needed.
+        for _ in 0..12 {
+            let at = at + st.heights.top(anchor) - anchor_top;
+            let (lo, hi) = (at - self.list.inset.top as f64, at - self.list.inset.top as f64 + view as f64);
+            let rows = |extra: f64| st.heights.index_at(lo - extra)..st.heights.index_at(hi + extra) + 1;
+            let (have, need) = (st.range(), rows(st.margin(view) as f64));
+            if have.start <= need.start && need.end <= have.end {
+                break;
+            }
+            let mut want = rows(over);
+            want.end = want.end.min(want.start + MAX_ROWS);
+            if have.start < want.end && want.start < have.end {
+                let keep = rows(over * 2.0);
+                want.start = want.start.min(have.start.max(keep.start));
+                want.end = want.end.max(have.end.min(keep.end));
+            }
+            if let Some(d) = &st.drag {
+                want = want.start.min(d.from)..want.end.max(d.from + 1);
+            }
+            if want == have {
+                break;
+            }
+            self.set_rows(st, cx, want, c);
+            st.heights.update_estimate();
+        }
+        at + st.heights.top(anchor) - anchor_top
+    }
+
+    /// The scroll position that shows row `i` as asked.
+    fn goal_position(&self, st: &ListState, (i, goal): (usize, Goal), view: f32) -> f64 {
+        let (top, room) = (st.heights.top(i), view - self.list.inset.vertical());
+        let to = match goal {
+            Goal::Bottom => (top + (st.heights.get(i) - room) as f64).min(top),
+            _ => top,
+        };
+        to.clamp(0.0, self.max_position(st, view))
+    }
+    fn max_position(&self, st: &ListState, view: f32) -> f64 {
+        (st.heights.total() + (self.list.inset.vertical() - view) as f64).max(0.0)
+    }
+
+    /// Lets rows that are no longer in the data fade instead of vanishing.
+    fn see_off(
+        &self,
+        st: &mut ListState,
+        cx: &mut LayoutCx<S>,
+        old: &[Row],
+        old_start: usize,
+        matches: &[Option<usize>],
+    ) {
+        let before = st.before.take().and_then(|b| b.downcast::<Vec<El<S>>>().ok());
+        let (app, n) = (cx.app(), self.list.count);
+        let still_there = |j: usize, key: u64| {
+            let near = (old_start + j).saturating_sub(1000)..(old_start + j + 1000).min(n);
+            near.into_iter().any(|i| self.key(app, i) == key)
+        };
+        for mut el in before.into_iter().flat_map(|b| *b) {
+            let Some(j) = old.iter().position(|o| Some(o.key) == el.key) else { continue };
+            let o = &old[j];
+            let seen = o.drawn + o.h > 0.0 && o.drawn < st.scroll.viewport.h;
+            if !seen || matches.contains(&Some(j)) || still_there(j, o.key) {
+                continue;
+            }
+            el.restore_states(&mut cx.shared.states);
+            let swipe = st.swipe.as_ref().filter(|s| s.key == o.key && -s.raw >= cx.bounds().w);
+            st.gone.push(Gone {
+                el: Box::new(el),
+                top: (o.drawn - self.list.inset.top) as f64 + st.scroll.position(),
+                h: o.h,
+                fade: Animated::new(1.0),
+                swiped: swipe.map(|s| s.color),
+            });
+        }
+    }
+    fn paint_gone(&self, st: &mut ListState, cx: &mut PaintCx<S>, at: f64, x: f32) {
+        let r = cx.bounds();
+        for g in &mut st.gone {
+            let t = cx.fade(&mut g.fade, 0.0, Spring::new(0.22, 1.0));
+            let Some(el) = g.el.downcast_mut::<El<S>>().filter(|_| t > 0.0) else { continue };
+            let y = cx.to_pixels((g.top - at) as f32 + self.list.inset.top);
+            cx.scene.push_opacity(t);
+            if let Some(color) = g.swiped {
+                let b = rect(r.x + 4.0, r.y + y + 4.0, r.w - 8.0, ((g.h - 8.0) * t).max(0.0));
+                cx.scene.fill(b, (b.h / 2.0).min(16.0), color.unwrap_or(cx.env().tint));
+            } else {
+                el.node.pos = pt(x, y);
+                el.do_paint(cx.node.origin, cx.core, cx.scene);
+            }
+            cx.scene.pop_opacity();
+        }
+        st.gone.retain(|g| g.fade.value() > 0.0);
+    }
+
+    /// Lets rows that are at another place than before move there, and new ones appear.
+    fn animate_changes(
+        &self,
+        st: &mut ListState,
+        cx: &mut LayoutCx<S>,
+        mut old: Vec<Row>,
+        old_start: usize,
+        old_count: usize,
+        animate: bool,
+    ) {
+        let base = (st.first_top + self.list.inset.top as f64 - st.scroll.position()) as f32;
+        let view = st.scroll.viewport.h;
+        let start = st.start;
+        let matches: Vec<_> = st.rows.iter().map(|r| old.iter().position(|o| o.key == r.key)).collect();
+        for (k, (row, m)) in st.rows.iter_mut().zip(&matches).enumerate() {
+            if let Some(o) = m.map(|j| &mut old[j]) {
+                std::mem::swap(&mut row.dy, &mut o.dy);
+                std::mem::swap(&mut row.fade, &mut o.fade);
+                row.drawn = o.drawn;
+                if animate && old_start + m.unwrap_or(0) != start + k && !row.drawn.is_nan() {
+                    let v = row.dy.velocity();
+                    row.dy.snap((row.drawn - base - row.top).clamp(-view, view));
+                    row.dy.set_velocity(v);
+                }
+            }
+        }
+        if !animate || old.iter().all(|o| o.drawn.is_nan()) {
+            return;
+        }
+        self.see_off(st, cx, &old, old_start, &matches);
+        let last = matches.iter().rposition(Option::is_some);
+        // Inserted rows unfold from below the row before them. Rows that come into view
+        // because others were removed move together with their neighbours.
+        let mut delta = matches.iter().position(Option::is_some).map_or(0.0, |k| st.rows[k].dy.value());
+        let mut seam = None;
+        for (k, row) in st.rows.iter_mut().enumerate() {
+            if matches[k].is_some() {
+                delta = row.dy.value();
+                seam = Some(row.top + delta + row.h);
+                continue;
+            }
+            let inserted = last.is_some_and(|l| k < l) || self.list.count > old_count;
+            let from = seam.filter(|_| inserted).map_or(delta, |s: f32| (s - row.top).clamp(-view, 0.0));
+            row.dy.snap(from);
+            row.fade.snap(0.0);
+        }
+    }
+
+    // ---- input -------------------------------------------------------------------
+
+    fn select(&self, cx: &mut EventCx<S>, s: Selection) {
+        if let Some(p) = &self.list.picker
+            && let Some(set) = &p.set
+            && s != p.current
+        {
+            cx.change(set, s);
+        }
+    }
+    /// Makes `i` the current row. `extend` selects everything from the last row that
+    /// was chosen without it.
+    fn go_to(&self, st: &mut ListState, cx: &mut EventCx<S>, i: usize, extend: bool) {
+        (st.cursor, st.cursor_key) = (Some(i), None);
+        let multiple = self.list.picker.as_ref().is_some_and(|p| p.multiple);
+        if extend && multiple {
+            let p = *st.pivot.get_or_insert(i);
+            self.select(cx, (p.min(i)..p.max(i) + 1).into());
+        } else {
+            st.pivot = Some(i);
+            self.select(cx, (i..i + 1).into());
+        }
+        cx.request_layout();
+    }
+    fn activate(&self, cx: &mut EventCx<S>, i: usize) {
+        if let Some(f) = &self.list.on_activate {
+            cx.change(f, i);
+        }
+    }
+
+    fn pointer_down(&mut self, st: &mut ListState, cx: &mut EventCx<S>, p: &PointerEvent) {
+        let r = cx.bounds();
+        if let Some(s) = &mut st.swipe {
+            let row = st.rows.iter().find(|r| r.key == s.key).map(|w| rect(r.x, r.y + w.drawn, r.w, w.h));
+            s.pressed = row.and_then(|row| s.buttons(row, self.actions.len()).position(|b| b.contains(p.pos)));
+            if s.pressed.is_none() {
+                s.raw = 0.0;
+            }
+            cx.capture_pointer();
+            cx.request_frame();
+            return cx.stop();
+        }
+        if !self.interactive() && self.list.on_reorder.is_none() {
+            return;
+        }
+        if self.interactive() {
+            cx.focus();
+        }
+        cx.stop();
+        let multiple = self.list.picker.as_ref().is_some_and(|k| k.multiple);
+        let Some(i) = st.row_at(p.pos.y - r.y) else {
+            if multiple && !p.touch {
+                self.select(cx, Selection::new());
+            }
+            return;
+        };
+        cx.capture_pointer();
+        cx.request_frame();
+        let mut collapse = false;
+        // A touch may still turn into scrolling, so it selects when it ends.
+        if self.list.picker.is_some() && !p.touch {
+            if multiple && p.mods.command() {
+                (st.cursor, st.pivot, st.cursor_key) = (Some(i), Some(i), None);
+                if let Some(k) = &self.list.picker {
+                    let mut s = k.current.clone();
+                    s.toggle(i);
+                    self.select(cx, s);
+                }
+            } else if multiple && p.mods.shift {
+                self.go_to(st, cx, i, true);
+            } else if self.is_selected(i) {
+                collapse = true;
+            } else {
+                self.go_to(st, cx, i, false);
+            }
+        }
+        st.glow = st.row(i).filter(|_| p.touch || self.list.picker.is_none()).map(|r| r.key);
+        let y = p.pos.y - r.y;
+        st.trace = Trace::new(p.pos, cx.now());
+        st.press = Some(Press { index: i, at: *p, start: y, y, since: cx.now(), collapse });
+    }
+
+    fn pointer_move(&mut self, st: &mut ListState, cx: &mut EventCx<S>, p: &PointerEvent) {
+        let y = p.pos.y - cx.bounds().y;
+        st.trace.add(p.pos, cx.now());
+        if let Some(d) = &mut st.drag {
+            d.y = y;
+            cx.request_frame();
+        } else if let Some(press) = &mut st.press {
+            press.y = y;
+            if self.list.on_reorder.is_some() && !p.touch && press.at.pos.distance(p.pos) > LIFT {
+                st.lift();
+                cx.lock_pointer();
+                cx.request_frame();
+            }
+        }
+    }
+
+    fn pointer_up(&mut self, st: &mut ListState, cx: &mut EventCx<S>, p: &PointerEvent) {
+        cx.request_frame();
+        st.glow = None;
+        if let Some(s) = &mut st.swipe {
+            // Any click puts the row back, whether or not it hit a button.
+            s.raw = 0.0;
+            if let Some(a) = s.pressed.take().and_then(|i| self.actions.get(i)?.action.clone()) {
+                cx.emit(&a);
+            }
+        } else if let Some(d) = st.drag.take() {
+            self.drop_row(st, cx, d);
+        } else if let Some(press) = st.press.take() {
+            let i = press.index;
+            if st.row_at(p.pos.y - cx.bounds().y) != Some(i) || !cx.bounds().contains(p.pos) {
+                return;
+            }
+            let single = self.list.picker.is_none();
+            if (press.at.touch && !single) || (press.collapse && press.at.clicks < 2) {
+                self.go_to(st, cx, i, false);
+            }
+            if single {
+                (st.cursor, st.cursor_key) = (Some(i), None);
+            }
+            if press.at.touch || single || press.at.clicks == 2 {
+                self.activate(cx, i);
+            }
+        }
+    }
+
+    fn drop_row(&mut self, st: &mut ListState, cx: &mut EventCx<S>, d: Drag) {
+        let Drag { from, to, .. } = d;
+        let base = (st.first_top + self.list.inset.top as f64 - st.scroll.position()) as f32;
+        if let Some(row) = from.checked_sub(st.start).and_then(|k| st.rows.get_mut(k)) {
+            row.dy.snap(row.drawn - base - row.top);
+            row.dy.set_velocity(st.trace.velocity(cx.now()).y);
+        }
+        if from == to {
+            return;
+        }
+        self.reorder(st, cx, Reorder { from, to });
+    }
+    fn reorder(&mut self, st: &mut ListState, cx: &mut EventCx<S>, r: Reorder) {
+        let Some(f) = &self.list.on_reorder else { return };
+        if self.list.key.is_none() {
+            // Without keys, rows are known by their index.
+            for (k, row) in st.rows.iter_mut().enumerate() {
+                let key = r.map(st.start + k) as u64;
+                if st.lifted == Some(row.key) && st.start + k == r.from {
+                    st.lifted = Some(key);
+                }
+                row.key = key;
+            }
+            st.moved = true;
+        }
+        (st.cursor, st.pivot, st.cursor_key) = (Some(r.to), Some(r.to), None);
+        cx.change(f, r);
+    }
+
+    fn key_down(&mut self, st: &mut ListState, cx: &mut EventCx<S>, k: &KeyEvent) {
+        let n = self.list.count;
+        if n == 0 {
+            return;
+        }
+        if st.drag.is_some() && k.is(NamedKey::Escape) {
+            if let Some(d) = st.drag.take() {
+                let from = d.from;
+                self.drop_row(st, cx, Drag { to: from, ..d });
+            }
+            cx.request_frame();
+            return cx.stop();
+        }
+        let page = |st: &ListState, i: usize, dir: f64| {
+            let y = st.heights.top(i) + dir * (st.scroll.viewport.h - self.list.inset.vertical()).max(1.0) as f64;
+            let j = st.heights.index_at(y);
+            if j == i { i.saturating_add_signed(dir as isize).min(n - 1) } else { j }
+        };
+        if !cx.is_focused() || !self.interactive() {
+            // A control inside a row has the focus, or nothing at all: only scroll.
+            if k.mods != Default::default() {
+                return;
+            }
+            let now = st.heights.index_at(st.scroll.position());
+            st.goal = Some(match &k.key {
+                crate::Key::Named(NamedKey::PageUp) => (page(st, now, -1.0), Goal::Top),
+                crate::Key::Named(NamedKey::PageDown) => (page(st, now, 1.0), Goal::Top),
+                crate::Key::Named(NamedKey::Home) => (0, Goal::Top),
+                crate::Key::Named(NamedKey::End) => (n - 1, Goal::Bottom),
+                _ => return,
+            });
+            st.gliding = false;
+            cx.request_layout();
+            return cx.stop();
+        }
+        if let (Some(hook), Some(i)) = (&self.list.on_key, st.cursor) {
+            match hook(cx.app, i, k, &mut Cx { core: cx.core }) {
+                KeyReply::Ignored => {}
+                KeyReply::Handled => {
+                    cx.core.changed = true;
+                    cx.request_rebuild();
+                    return cx.stop();
+                }
+                KeyReply::Select(i) => {
+                    self.move_to(st, cx, i.min(n - 1), false);
+                    return cx.stop();
+                }
+            }
+        }
+        if let Some(row) = st.cursor.and_then(|i| i.checked_sub(st.start))
+            && (k.is(NamedKey::ContextMenu) || (k.is(NamedKey::F10) && k.mods == Modifiers::SHIFT))
+        {
+            // The row may have a menu of its own.
+            return cx.offer_key(row, k);
+        }
+        let multiple = self.list.picker.as_ref().is_some_and(|p| p.multiple);
+        let plain = !(k.mods.ctrl || k.mods.alt || k.mods.meta);
+        let crate::Key::Named(named) = &k.key else {
+            if multiple && matches!(&k.key, crate::Key::Character(c) if c.eq_ignore_ascii_case("a")) && k.mods.command()
+            {
+                self.select(cx, Selection::all(n));
+                cx.stop();
+            }
+            return;
+        };
+        let cursor = st.cursor;
+        // Without a current row, the first press chooses the first one on screen.
+        let first = st.heights.index_at(st.scroll.position());
+        let next = match named {
+            NamedKey::ArrowUp | NamedKey::ArrowDown if k.mods.alt && self.list.on_reorder.is_some() => {
+                let down = *named == NamedKey::ArrowDown;
+                if let Some(from) = cursor
+                    && let Some(to) = from.checked_add_signed(if down { 1 } else { -1 }).filter(|i| *i < n)
+                {
+                    self.reorder(st, cx, Reorder { from, to });
+                    self.show(st, cx, to);
+                }
+                return cx.stop();
+            }
+            _ if !plain => return,
+            NamedKey::ArrowUp => cursor.map_or(first, |i| i.saturating_sub(1)),
+            NamedKey::ArrowDown => cursor.map_or(first, |i| (i + 1).min(n - 1)),
+            NamedKey::Home => 0,
+            NamedKey::End => n - 1,
+            NamedKey::PageUp => page(st, cursor.unwrap_or(first), -1.0),
+            NamedKey::PageDown => page(st, cursor.unwrap_or(first), 1.0),
+            NamedKey::Enter | NamedKey::Space => {
+                let Some(i) = cursor else { return };
+                if *named == NamedKey::Space && self.list.picker.is_some() && !self.is_selected(i) {
+                    self.go_to(st, cx, i, false);
+                } else if self.list.on_activate.is_some() && !k.repeat {
+                    self.activate(cx, i);
+                } else {
+                    return;
+                }
+                return cx.stop();
+            }
+            NamedKey::Delete | NamedKey::Backspace => {
+                if let Some(f) = &self.list.on_delete {
+                    cx.emit(f);
+                    cx.stop();
+                }
+                return;
+            }
+            _ => return,
+        };
+        self.move_to(st, cx, next, k.mods.shift);
+        cx.stop();
+    }
+    fn move_to(&self, st: &mut ListState, cx: &mut EventCx<S>, i: usize, extend: bool) {
+        self.go_to(st, cx, i, extend);
+        self.show(st, cx, i);
+    }
+    fn show(&self, st: &mut ListState, cx: &mut EventCx<S>, i: usize) {
+        (st.goal, st.gliding) = (Some((i, Goal::Nearest)), false);
+        cx.request_layout();
+    }
+
+    /// Returns whether a horizontal gesture on a row used the event.
+    fn swipe(&mut self, st: &mut ListState, cx: &mut EventCx<S>, w: &WheelEvent) -> bool {
+        let Some(actions) = &self.list.swipe else { return false };
+        let (now, width) = (cx.now(), cx.bounds().w);
+        if w.phase == WheelPhase::Began {
+            st.maybe_swipe = st.row_at(w.pos.y - cx.bounds().y);
+            // A swipe that continues on the same row picks it up where it is.
+            if let Some(s) = &mut st.swipe
+                && st.maybe_swipe.and_then(|i| i.checked_sub(st.start)).is_none_or(|k| st.rows[k].key != s.key)
+            {
+                s.raw = 0.0;
+                st.maybe_swipe = None;
+                cx.request_frame();
+            }
+            return false;
+        }
+        if w.phase == WheelPhase::Moved
+            && w.delta != Point::ZERO
+            && let Some(i) = st.maybe_swipe.take()
+            && w.delta.x.abs() > w.delta.y.abs()
+        {
+            let key = self.key(cx.app, i);
+            if st.swipe.as_ref().is_none_or(|s| s.key != key) {
+                self.actions = actions(cx.app, i);
+                if self.actions.is_empty() {
+                    return false;
+                }
+                st.swipe = Some(Swipe {
+                    key,
+                    x: Animated::new(0.0),
+                    held: false,
+                    raw: 0.0,
+                    velocity: 0.0,
+                    last: now,
+                    pressed: None,
+                    full: Animated::new(0.0),
+                    color: self.actions[0].color,
+                });
+            }
+            if let Some(s) = &mut st.swipe {
+                let x = s.x.value();
+                s.raw = if x > 0.0 { unrubber(x, Swipe::SLACK) } else { x };
+                (s.held, s.velocity, s.last) = (true, 0.0, now);
+            }
+            // The list had already been told that a gesture started.
+            let end = WheelEvent { delta: Point::ZERO, phase: WheelPhase::Ended, ..*w };
+            st.scroll.wheel(&end, true, true, now);
+        }
+        let Some(s) = st.swipe.as_mut().filter(|s| s.held) else { return false };
+        cx.request_frame();
+        match w.phase {
+            WheelPhase::Ended => {
+                s.held = false;
+                let v = if w.delta.x != 0.0 { w.delta.x } else { s.velocity };
+                if s.raw < 0.0 {
+                    s.x.set_velocity(v);
+                }
+                let open = Swipe::BUTTON * self.actions.len() as f32;
+                if -s.raw > width * 0.6 {
+                    s.raw = -width;
+                    if let Some(a) = self.actions.first().and_then(|a| a.action.clone()) {
+                        cx.emit(&a);
+                    }
+                } else if v < -300.0 || (-s.raw > open * 0.5 && v < 300.0) {
+                    s.raw = -open;
+                } else {
+                    s.raw = 0.0;
+                }
+            }
+            _ => {
+                let dt = (now - s.last).clamp(0.002, 0.1) as f32;
+                s.last = now;
+                s.velocity += (w.delta.x / dt - s.velocity) * (1.0 - (-dt / 0.03).exp());
+                s.raw = (s.raw + w.delta.x).max(-width);
+            }
+        }
+        true
+    }
+
+    // ---- drawing -----------------------------------------------------------------
+
+    /// Scrolls while a row is dragged near an edge.
+    fn auto_scroll(&self, st: &mut ListState, cx: &mut PaintCx<S>, dt: f32) {
+        let Some(d) = &st.drag else { return };
+        const ZONE: f32 = 40.0;
+        let (top, bottom) = (self.list.inset.top + ZONE, st.scroll.viewport.h - self.list.inset.bottom - ZONE);
+        let over = if d.y < top { d.y - top } else { (d.y - bottom).max(0.0) };
+        // All rows from the dragged one to here exist, so do not go too far.
+        let range = st.range();
+        if over == 0.0 || (over < 0.0 && d.from > range.start + 400) || (over > 0.0 && d.from + 400 < range.end) {
+            return;
+        }
+        let y = st.scroll.offset.y + over.clamp(-ZONE, ZONE) * 14.0 * dt;
+        let to = st.scroll.clamp(pt(st.scroll.offset.x, y));
+        if to != st.scroll.offset {
+            st.scroll.offset = to;
+            cx.request_frame();
+        }
+    }
+
+    /// Finds where the dragged row would go and returns its position.
+    fn drag_target(&self, st: &mut ListState, base: f32) -> Option<f32> {
+        let start = st.start;
+        let view = st.scroll.viewport.h;
+        let d = st.drag.as_mut()?;
+        let h = st.rows.get(d.from.checked_sub(start)?)?.h;
+        let y = (d.start + catch_up(d.y - d.start, d.slack) - d.grab).clamp(-h * 0.5, view - h * 0.5);
+        d.to = d.from;
+        for (k, r) in st.rows.iter().enumerate() {
+            let (i, middle) = (start + k, base + r.top + r.h / 2.0);
+            if i > d.from && y + h > middle {
+                d.to = i;
+            } else if i < d.from && y < middle {
+                d.to = d.to.min(i);
+            }
+        }
+        Some(y)
+    }
+
+    fn paint_row(&self, st: &mut ListState, cx: &mut PaintCx<S>, k: usize, x: f32, lift: f32) {
+        let list = &self.list;
+        let r = cx.bounds();
+        let (i, row) = (st.start + k, &st.rows[k]);
+        let (y, h, key) = (row.drawn, row.h, row.key);
+        let area = rect(r.x + x, r.y + y, cx.child_bounds(k).w, h);
+        let mark = area.expand_xy(-MARGIN, 0.0);
+        let c = cx.theme().colors.clone();
+        let fade = row.fade.value();
+        cx.scene.push_opacity(fade);
+
+        let slide = self.paint_swipe(st, cx, key, area);
+        let mark = mark.translate(pt(slide, 0.0));
+        let selected = self.is_selected(i);
+        // It has to cover other rows as soon as it can touch them.
+        let solid = (lift * 4.0).min(1.0);
+        if lift > 0.0 {
+            let dark = cx.theme().is_dark();
+            cx.scene.push_transform(1.0 + 0.015 * lift, area.center(), Point::ZERO);
+            cx.scene.shadow(
+                mark,
+                RADIUS,
+                14.0,
+                pt(0.0, 5.0),
+                Color::black((if dark { 0.45 } else { 0.16 }) * lift),
+                true,
+            );
+            cx.scene.fill(mark, RADIUS, if dark { c.raised } else { c.surface }.fade(solid));
+        }
+        if selected {
+            // Neighbouring selected rows form one shape.
+            let (above, below) = (i > 0 && self.is_selected(i - 1), self.is_selected(i + 1));
+            let corner = |joined: bool| if joined { RADIUS * solid } else { RADIUS };
+            let (t, b) = (corner(above), corner(below));
+            let color = if cx.is_focused() { cx.env().tint } else { c.fill };
+            cx.scene.fill(mark, Corners::new(t, t, b, b), color);
+        } else if list.zebra && i % 2 == 1 && solid < 1.0 {
+            cx.scene.fill(mark, RADIUS, c.tertiary_fill.fade(0.6 * (1.0 - solid)));
+        }
+        if st.glow == Some(key) || st.glow_alpha.value() > 0.0 && st.last_glow == Some(key) {
+            cx.scene.fill(mark, RADIUS, c.fill.fade(0.7 * st.glow_alpha.value()));
+        }
+        if st.cursor == Some(i) && !selected && cx.is_focus_visible() {
+            cx.scene.stroke(mark.expand_xy(0.0, -1.0), RADIUS, 2.0, cx.env().tint.fade(0.65));
+        }
+        if list.separators && i + 1 < list.count && !selected && !self.is_selected(i + 1) && solid < 1.0 {
+            let px = 1.0 / cx.scale_factor();
+            let inset = st.rows[k].text_inset.unwrap_or(14.0);
+            let line = rect(area.x + inset + slide, area.bottom() - px, area.w - inset - 14.0, px);
+            cx.scene.fill(line, 0.0, c.separator.fade(1.0 - solid));
+        }
+        cx.place_child(k, pt(x + slide, y));
+        cx.paint_child(k);
+        if lift > 0.0 {
+            cx.scene.pop_transform();
+        }
+        cx.scene.pop_opacity();
+    }
+
+    /// Draws the actions next to a row that has been swiped, and returns how far the row
+    /// has moved.
+    fn paint_swipe(&self, st: &mut ListState, cx: &mut PaintCx<S>, key: u64, area: Rect) -> f32 {
+        let Some(s) = st.swipe.as_mut().filter(|s| s.key == key) else { return 0.0 };
+        let target = if s.raw > 0.0 { rubber(s.raw, Swipe::SLACK) } else { s.raw };
+        if s.held {
+            s.x.snap(target);
+        } else {
+            cx.animate(&mut s.x, target, Spring::SNAPPY);
+        }
+        cx.animate(&mut s.full, (-s.raw > area.w * 0.6) as u8 as f32, Spring::SNAPPY);
+        let x = cx.to_pixels(s.x.value());
+        let row = rect(area.x, area.y, cx.bounds().w, area.h);
+        for (i, (b, a)) in s.buttons(row, self.actions.len()).zip(&self.actions).enumerate() {
+            let shown = (b.w / 44.0).clamp(0.0, 1.0);
+            if shown <= 0.05 {
+                continue;
+            }
+            let color = a.color.unwrap_or(cx.env().tint);
+            let color = if s.pressed == Some(i) { color.darken(0.12) } else { color };
+            cx.scene.push_opacity(shown);
+            cx.scene.fill(b, (b.h / 2.0).min(16.0), color);
+            let tall = b.h >= 40.0 && b.w >= Swipe::BUTTON * 0.7;
+            let ink = color.on_color();
+            let icon_y = b.center().y - if tall { 7.0 } else { 0.0 };
+            cx.scene.icon(a.icon, Rect::from_center_size(pt(b.center().x, icon_y), Size::square(17.0)), 2.1, ink);
+            if tall {
+                let style = cx.theme().type_.caption.clone().size(10.0);
+                let t = cx.text(&a.label, &style, TextOptions::single_line(b.w - 8.0));
+                cx.scene.text(&t, pt(b.center().x - t.size().w / 2.0, icon_y + 10.0), ink);
+            }
+            cx.scene.pop_opacity();
+        }
+        x
+    }
+}
+
+impl<S: 'static> Widget<S> for ListBox<S> {
+    type State = ListState;
+
+    fn build(&mut self, st: &mut ListState, cx: &mut BuildCx<S>) {
+        st.before = Some(Box::new(cx.take_previous()));
+    }
+    fn layout(&mut self, st: &mut ListState, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
+        st.scroll.tick(cx.now());
+        if let Some(l) = &self.list.lead {
+            self.list.inset.top = l.top();
+        }
+        let old_count = st.heights.len();
+        let old_start = st.start;
+        let old = (!self.ready).then(|| self.refresh(st, cx.app()));
+
+        let (n, inset) = (self.list.count, self.list.inset);
+        let window = cx.window_size();
+        let room = c.biggest_or(window);
+        let visible_w = (room.w - inset.horizontal()).max(0.0);
+        let row_w = self.list.wide.as_ref().map_or(visible_w, |w| (w.fit)(visible_w).max(visible_w));
+        let rc = Constraints::new(size(row_w, 0.0), size(row_w, f32::INFINITY));
+
+        let mut at = st.scroll.position();
+        if !st.scroll.is_moving() {
+            at = at.clamp(0.0, self.max_position(st, st.scroll.viewport.h.min(room.h)));
+        }
+        let anchor = |st: &ListState, at: f64| {
+            let i = st.heights.index_at(at);
+            (i, st.heights.top(i))
+        };
+        let mut fixed = anchor(st, at);
+        self.measure(st, cx, 0..st.rows.len(), rc);
+        st.heights.update_estimate();
+
+        let height = |st: &ListState| {
+            let content = (st.heights.total() + inset.vertical() as f64).min(room.h as f64) as f32;
+            c.clamp(size(room.w, content))
+        };
+        if n > 0 {
+            if let Some(h) = &self.list.handle
+                && let Some(r) = h.0.request.take()
+            {
+                (st.goal, st.gliding) = (Some(r), false);
+            }
+            let view = height(st).h;
+            if let Some((i, goal)) = st.goal.as_mut().filter(|_| !st.gliding) {
+                *i = (*i).min(n - 1);
+                if *goal == Goal::Nearest {
+                    // Relative to where an earlier request is still heading.
+                    let dest = st.scroll.destination();
+                    let top = st.heights.top(*i);
+                    let end = dest + (view - inset.vertical()) as f64;
+                    *goal = if top < dest { Goal::Top } else { Goal::Bottom };
+                    if top >= dest && top + st.heights.get(*i) as f64 <= end {
+                        st.goal = None;
+                    }
+                }
+            }
+            if let Some((i, goal)) = st.goal.filter(|_| !st.gliding) {
+                let to = self.goal_position(st, (i, goal), view);
+                let far = (to - at).abs() > view as f64 * 2.5;
+                if goal == Goal::Jump || far {
+                    // Glide over the last bit only; nobody can follow more than that.
+                    let short = if goal == Goal::Jump { 0.0 } else { view as f64 * (to - at).signum() };
+                    st.scroll.scroll_to(st.scroll.offset, true);
+                    at = to - short;
+                    fixed = if goal == Goal::Jump { (i, st.heights.top(i)) } else { anchor(st, at) };
+                    st.step = 0.0;
+                }
+            }
+            at = self.cover(st, cx, rc, view, at, fixed);
+            if let Some((i, Goal::Jump)) = st.goal {
+                st.goal = None;
+                let to = self.goal_position(st, (i, Goal::Jump), view);
+                let fixed = anchor(st, to);
+                at = self.cover(st, cx, rc, view, to, fixed);
+            }
+        } else {
+            cx.set_children(Vec::new());
+            (st.start, st.goal) = (0, None);
+            st.rows.clear();
+        }
+
+        let own = height(st);
+        let total = st.heights.total() + inset.vertical() as f64;
+        st.place(at, total, own, row_w + inset.horizontal());
+        st.first_top = st.heights.top(st.start);
+        let mut top = 0.0;
+        for r in &mut st.rows {
+            r.top = top;
+            top += r.h;
+        }
+        if let Some(g) = st.goal {
+            // Rows on the way may have changed where the goal is.
+            if st.gliding && !st.scroll.is_moving() {
+                st.goal = None;
+            } else {
+                let to = self.goal_position(st, g, own.h) - (st.scroll.position() - st.scroll.offset.y as f64);
+                let to = pt(st.scroll.offset.x, to as f32);
+                st.scroll.scroll_to(to, cx.theme().reduce_motion);
+                st.gliding = true;
+            }
+        }
+        if let Some(old) = old {
+            let moved = std::mem::take(&mut st.moved) || self.list.key.is_some();
+            self.animate_changes(st, cx, old, old_start, old_count, moved);
+            st.before = None;
+            if let Some(s) = &st.swipe {
+                match st.rows.iter().position(|r| r.key == s.key) {
+                    Some(k) => {
+                        self.actions = self.list.swipe.as_ref().map_or(Vec::new(), |f| f(cx.app(), st.start + k));
+                    }
+                    None => st.swipe = None,
+                }
+            }
+        }
+        st.cursor_key = st.cursor.map(|i| self.key(cx.app(), i));
+        st.active = st.cursor.filter(|i| st.range().contains(i)).map(|i| cx.children[i - st.start].node.id);
+
+        own
+    }
+
+    fn paint(&mut self, st: &mut ListState, cx: &mut PaintCx<S>) {
+        let now = cx.now();
+        let dt = (now - st.last_frame).clamp(0.0, 0.05) as f32;
+        st.last_frame = now;
+        if st.scroll.tick(now) {
+            cx.request_frame();
+        } else if !st.scroll.is_moving() {
+            st.scroll.offset = st.scroll.clamp(st.scroll.offset);
+        }
+        // Holding a finger still picks up a row.
+        if let Some(p) = st.press.as_ref().filter(|p| p.at.touch && self.list.on_reorder.is_some()) {
+            let left = p.since + 0.4 - now;
+            if left <= 0.0 {
+                st.lift();
+                cx.core.capture_locked = true;
+            } else {
+                cx.wake_after(left);
+            }
+        }
+        self.auto_scroll(st, cx, dt);
+
+        let (r, inset, k) = (cx.bounds(), self.list.inset, cx.scale_factor());
+        let at = st.scroll.position();
+        st.step = (at - st.last_position).clamp(-3000.0, 3000.0) as f32;
+        st.last_position = at;
+        let fast = st.scroll.is_moving() && st.step.abs() > r.h * 0.4;
+        if fast || st.needs_layout(self.list.count, inset, st.margin(r.h)) {
+            cx.request_layout();
+        }
+        // Whole device pixels keep text sharp while it rests.
+        let snap = |v: f32| (v * k).round() / k;
+        let base = (st.first_top + inset.top as f64 - at) as f32;
+        let x = snap(inset.left - st.scroll.offset.x);
+        if let Some(w) = &self.list.wide {
+            w.offset.set(st.scroll.offset);
+        }
+
+        let held = self.drag_target(st, base);
+        let drag = st.drag.as_ref().map(|d| (d.from, d.to, st.row(d.from).map_or(0.0, |r| r.h)));
+        let lift = cx.animate(&mut st.lift, held.is_some() as u8 as f32, Spring::SNAPPY).max(0.0);
+        if held.is_none() && lift <= 0.0 {
+            st.lifted = None;
+        }
+        let glow = cx.animate(&mut st.glow_alpha, st.glow.is_some() as u8 as f32, Spring::QUICK);
+        if st.glow.is_some() || glow <= 0.0 {
+            st.last_glow = st.glow;
+        }
+
+        let header = if cx.env().on_glass { self.list.header.min(r.h) } else { 0.0 };
+        cx.scene.push_clip(rect(r.x, r.y + header, r.w, r.h - header), 0.0);
+        if let Some(l) = &self.list.lead {
+            l.paint(cx, at);
+        }
+        self.paint_gone(st, cx, at, x);
+        let mut on_top = None;
+        let (mut first, mut last) = (None, 0);
+        for k in 0..st.rows.len() {
+            let i = st.start + k;
+            let row = &mut st.rows[k];
+            let aside = match drag {
+                Some((from, to, h)) if i > from && i <= to => -h,
+                Some((from, to, h)) if i < from && i >= to => h,
+                _ => 0.0,
+            };
+            cx.animate(&mut row.dy, aside, Spring::SNAPPY);
+            cx.fade(&mut row.fade, 1.0, Spring::SMOOTH);
+            row.drawn = snap(base + row.top + row.dy.value());
+            if let (Some(y), true) = (held, drag.is_some_and(|d| d.0 == i)) {
+                row.drawn = snap(y);
+            }
+            let on_screen = row.drawn + row.h > 0.0 && row.drawn < r.h;
+            if on_screen && row.drawn + row.h > inset.top {
+                first.get_or_insert(i);
+                last = i + 1;
+            }
+            if st.lifted == Some(row.key) {
+                on_top = Some(k);
+            } else if on_screen {
+                self.paint_row(st, cx, k, x, 0.0);
+            } else {
+                // Not drawn, but the pointer must not find it where it was before.
+                let at = pt(x, row.drawn);
+                cx.place_child(k, at);
+                cx.children[k].position(r.origin());
+            }
+        }
+        if let Some(k) = on_top {
+            self.paint_row(st, cx, k, x, lift);
+        }
+        cx.scene.pop_clip();
+
+        if let Some(f) = &self.list.on_end
+            && st.end_seen != Some(self.list.count)
+            && at + r.h as f64 >= self.max_position(st, r.h)
+        {
+            st.end_seen = Some(self.list.count);
+            let f = f.clone();
+            cx.cx().after(0.0, move |s: &mut S, cx| f(s, cx));
+        }
+        let first = first.unwrap_or(last);
+        let key = |i: usize| st.row(i).map(|r| r.key);
+        st.anchor = key(first).map(|k| (first, k, key(first + 1)));
+        if let Some(h) = &self.list.handle {
+            h.0.visible.set((first, last));
+        }
+        if st.swipe.as_ref().is_some_and(|s| !s.held && s.raw == 0.0 && s.x.is_settled()) {
+            st.swipe = None;
+        }
+        st.scroll.paint_fades(cx, r, self.list.fades);
+        if self.list.indicators {
+            st.scroll.paint_bars(cx, r, self.bar_inset());
+        }
+        if self.interactive() && st.cursor.is_none() && cx.is_focus_visible() {
+            cx.scene.stroke(r.expand(-1.0), RADIUS, 2.0, cx.env().tint.fade(0.65));
+        }
+    }
+
+    fn event(&mut self, st: &mut ListState, cx: &mut EventCx<S>, e: &Event) {
+        let r = cx.bounds();
+        let inset = self.list.inset;
+        match e {
+            Event::Wheel(w) => {
+                st.goal = None;
+                if self.swipe(st, cx, w) {
+                    // The end is of interest to others that saw the beginning.
+                    if w.phase != WheelPhase::Ended {
+                        cx.stop();
+                    }
+                } else if st.scroll.wheel(w, self.list.wide.is_some(), true, cx.now()) {
+                    cx.request_frame();
+                    cx.stop();
+                }
+            }
+            Event::ScrollIntoView(t) if !t.is_empty() && !cx.is_own_place(*t) => {
+                let y = (t.y - r.y) as f64;
+                let shown = t.y >= r.y + inset.top && t.bottom() <= r.bottom() - inset.bottom;
+                if !shown {
+                    let row = st.heights.index_at(st.scroll.position() + y - inset.top as f64 + 1.0);
+                    self.show(st, cx, row);
+                }
+            }
+            _ if cx.is_disabled() => {}
+            _ if self.list.indicators && st.scroll.bar_event(cx, e, r, self.bar_inset()) => {
+                st.goal = None;
+            }
+            Event::PointerDown(p) if p.button == PointerButton::Primary => self.pointer_down(st, cx, p),
+            Event::PointerDown(p) if p.button == PointerButton::Secondary => {
+                // A context menu acts on the selection, so it should include this row.
+                if self.list.picker.is_some()
+                    && let Some(i) = st.row_at(p.pos.y - r.y).filter(|i| !self.is_selected(*i))
+                {
+                    self.go_to(st, cx, i, false);
+                }
+            }
+            Event::PointerMove(p) if cx.has_pointer() => self.pointer_move(st, cx, p),
+            Event::PointerUp(p) if cx.has_pointer() => self.pointer_up(st, cx, p),
+            Event::PointerCancel => {
+                (st.press, st.glow) = (None, None);
+                if let Some(d) = st.drag.take() {
+                    let from = d.from;
+                    self.drop_row(st, cx, Drag { to: from, ..d });
+                }
+                if let Some(s) = &mut st.swipe {
+                    s.pressed = None;
+                }
+                cx.request_frame();
+            }
+            Event::KeyDown(k) => self.key_down(st, cx, k),
+            // Rows look different while the list has the focus.
+            Event::FocusIn | Event::FocusOut => cx.request_rebuild(),
+            _ => {}
+        }
+        if st.needs_layout(self.list.count, inset, 0.0) {
+            cx.request_layout();
+        }
+    }
+
+    fn access(&self, st: &ListState, cx: &AccessCx) -> Option<accesskit::Node> {
+        let mut n = cx.node(self.list.role, self.list.label.clone());
+        n.set_size_of_set(self.list.count);
+        if self.list.picker.as_ref().is_some_and(|p| p.multiple) {
+            n.set_multiselectable();
+        }
+        if let Some(id) = st.active {
+            n.set_active_descendant(accesskit::NodeId(id.0 as _));
+        }
+        n.set_scroll_y(st.scroll.position());
+        n.set_scroll_y_min(0.0);
+        n.set_scroll_y_max(self.max_position(st, st.scroll.viewport.h));
+        Some(n)
+    }
+    fn hit_test(&self) -> bool {
+        true
+    }
+    fn focusable(&self) -> bool {
+        self.interactive()
+    }
+    fn clips(&self) -> bool {
+        true
+    }
+}
+
+/// Surrounds each row. Adapts colours to the selection and speaks for the row.
+struct Shell<S: 'static> {
+    index: usize,
+    role: accesskit::Role,
+    level: usize,
+    expanded: Option<bool>,
+    place: Option<(usize, usize)>,
+    /// `None` if rows cannot be selected.
+    selected: Option<bool>,
+    focused: bool,
+    select: Option<OnChange<S, Selection>>,
+    activate: Option<OnChange<S, usize>>,
+}
+impl<S: 'static> Widget<S> for Shell<S> {
+    type State = ();
+    fn env(&self, env: &mut Env) {
+        env.row = true;
+        if self.focused && self.selected == Some(true) {
+            env.foreground = Some(env.tint.on_color());
+        }
+    }
+    fn event(&mut self, _: &mut (), cx: &mut EventCx<S>, e: &Event) {
+        if *e != Event::Activate || cx.is_disabled() {
+            return;
+        }
+        // The first activation selects, as a click does, and the next one opens.
+        match (&self.select, &self.activate) {
+            (Some(f), _) if self.selected == Some(false) => cx.change(f, (self.index..self.index + 1).into()),
+            (_, Some(f)) => cx.change(f, self.index),
+            _ => {}
+        }
+    }
+    fn access(&self, _: &(), cx: &AccessCx) -> Option<accesskit::Node> {
+        let mut n = cx.node(self.role, "");
+        if let Some(s) = self.selected {
+            n.set_selected(s);
+        }
+        if self.role == accesskit::Role::Row {
+            n.set_row_index(self.index);
+        } else {
+            n.set_position_in_set(self.place.map_or(self.index, |p| p.0));
+        }
+        if let Some((_, siblings)) = self.place {
+            n.set_size_of_set(siblings);
+            n.set_level(self.level);
+        }
+        if let Some(e) = self.expanded {
+            n.set_expanded(e);
+        }
+        if self.select.is_some() || self.activate.is_some() {
+            n.add_action(accesskit::Action::Click);
+        }
+        Some(n)
+    }
+}

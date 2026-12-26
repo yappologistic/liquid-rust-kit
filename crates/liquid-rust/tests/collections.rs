@@ -1,0 +1,995 @@
+//! Lists, tables, trees and forms.
+
+use std::collections::HashSet;
+
+use liquid_rust::accesskit::Role;
+use liquid_rust::*;
+
+#[allow(dead_code)]
+#[path = "../examples/files.rs"]
+mod example;
+use example::Files;
+
+/// Rows with different heights that nobody knows in advance.
+fn tall(i: usize) -> f32 {
+    20.0 + (i * 37 % 50) as f32
+}
+
+#[derive(Default)]
+struct S {
+    items: Vec<u32>,
+    many: Selection,
+    one: Option<usize>,
+    list: ListHandle,
+    opened: Vec<usize>,
+    loads: usize,
+    sort: Option<TableSort>,
+    open: HashSet<u32>,
+    picked: Option<u32>,
+    flag: bool,
+    log: Vec<String>,
+}
+fn items(n: u32) -> S {
+    S { items: (0..n).collect(), ..S::default() }
+}
+fn label(app: &S, i: usize) -> String {
+    format!("item {}", app.items[i])
+}
+fn list(app: &S) -> LazyList<S> {
+    lazy_list(app.items.len(), |app: &S, i| text(label(app, i)).height(30.0))
+        .row_key(|app: &S, i| app.items[i])
+        .handle(&app.list)
+}
+fn harness(s: S, view: impl Fn(&S, &ViewCx) -> El<S> + 'static) -> Harness<S> {
+    Harness::with_size(s, 300.0, 300.0, view)
+}
+/// Top of the row with this text.
+fn top(h: &Harness<S>, label: &str) -> f32 {
+    row_of(h, label).rect.y
+}
+fn row_of(h: &Harness<S>, label: &str) -> Found {
+    let found =
+        h.nodes().into_iter().find(|n| matches!(n.role, Role::ListItem | Role::Row) && n.label.starts_with(label));
+    found.unwrap_or_else(|| panic!("no row {label:?} in {:?}", h.nodes().iter().map(|n| &n.label).collect::<Vec<_>>()))
+}
+fn rows(h: &Harness<S>) -> Vec<Found> {
+    h.nodes().into_iter().filter(|n| matches!(n.role, Role::ListItem | Role::Row | Role::TreeItem)).collect()
+}
+
+// ---- virtualisation ----------------------------------------------------------
+
+#[test]
+fn only_rows_near_the_screen_exist() {
+    let h = harness(items(1_000_000), |s, _| list(s).el());
+    let n = rows(&h).len();
+    assert!((10..40).contains(&n), "{n} rows");
+    let l = h.nodes().into_iter().find(|n| n.role == Role::List).unwrap();
+    assert_eq!(l.node.size_of_set(), Some(1_000_000));
+    assert_eq!(row_of(&h, "item 3").node.position_in_set(), Some(3));
+}
+
+/// Checks that visible rows touch each other, have their real height, and cover the view.
+fn check_rows(h: &Harness<S>, view: f32) {
+    let mut rows: Vec<_> = rows(h).into_iter().map(|r| (r.node.position_in_set().unwrap(), r.rect)).collect();
+    rows.sort_by_key(|r| r.0);
+    for w in rows.windows(2) {
+        assert_eq!(w[0].0 + 1, w[1].0);
+        assert!((w[0].1.bottom() - w[1].1.y).abs() < 1.01, "{w:?}");
+    }
+    assert!(rows.iter().all(|(i, r)| r.h == tall(*i)));
+    let (first, last) = (rows[0], rows[rows.len() - 1]);
+    assert!(first.1.y <= 0.0 && last.1.bottom() >= view - 1.0, "{first:?} {last:?}");
+}
+
+#[test]
+fn unknown_heights_never_make_visible_rows_jump() {
+    let mut h = harness(items(1_000_000), |s, _| {
+        lazy_list(s.items.len(), |_: &S, i| text(format!("item {i}")).height(tall(i))).handle(&s.list).el()
+    });
+    h.move_to(pt(100.0, 100.0));
+    for start in [500_000, 3000, 999_990, 0] {
+        h.state.list.jump_to(start);
+        h.input(Input::WindowActive(true));
+        h.settle();
+        check_rows(&h, 300.0);
+        for dy in [-7.0, 23.0, 23.0, -11.0, 140.0, 140.0, -333.0, -40.0] {
+            let before: Vec<_> = rows(&h).into_iter().map(|r| (r.node.position_in_set(), r.rect.y)).collect();
+            h.input(Input::Wheel { delta: pt(0.0, dy), precise: true, phase: WheelPhase::Moved });
+            check_rows(&h, 300.0);
+            let moved: Vec<_> = rows(&h)
+                .iter()
+                .filter_map(|r| before.iter().find(|b| b.0 == r.node.position_in_set()).map(|b| r.rect.y - b.1))
+                .collect();
+            // Every row moves by the same amount, which is what was asked for unless an
+            // end of the list is reached.
+            assert!(moved.iter().all(|d| (d - moved[0]).abs() < 1.01), "{moved:?}");
+            let at_end = matches!(start, 0 | 999_990);
+            assert!(at_end || (moved[0] - dy).abs() < 1.01, "moved {} instead of {dy}", moved[0]);
+        }
+    }
+}
+
+#[test]
+fn flings_and_far_jumps_never_show_gaps() {
+    let mut h = harness(items(1_000_000), |s, _| {
+        lazy_list(s.items.len(), |_: &S, i| text(format!("item {i}")).height(tall(i))).handle(&s.list).el()
+    });
+    h.move_to(pt(100.0, 100.0));
+    h.input(Input::Wheel { delta: Point::ZERO, precise: true, phase: WheelPhase::Began });
+    h.input(Input::Wheel { delta: pt(0.0, -9000.0), precise: true, phase: WheelPhase::Ended });
+    while h.is_animating() && h.now() < 9.0 {
+        h.run(1.0 / 60.0);
+        check_rows(&h, 300.0);
+    }
+    assert!(h.state.list.visible().start > 50, "it went somewhere: {:?}", h.state.list.visible());
+    for i in [700_000, 700_004, 12] {
+        h.state.list.scroll_to(i);
+        h.input(Input::WindowActive(true));
+        let t = h.now();
+        while h.is_animating() {
+            check_rows(&h, 300.0);
+            h.run(1.0 / 60.0);
+            assert!(h.now() - t < 3.0);
+        }
+        assert_eq!(h.state.list.visible().start, i);
+        assert!(top(&h, &format!("item {i}")).abs() < 1.01);
+    }
+}
+
+#[test]
+fn the_end_can_be_reached_by_key_and_by_indicator() {
+    let mut h = harness(items(1_000_000), |s, _| list(s).selection(bind!(s.one)).el());
+    h.key(NamedKey::Tab);
+    h.key(NamedKey::End);
+    h.settle();
+    assert_eq!(h.state.one, Some(999_999));
+    assert_eq!(row_of(&h, "item 999999").rect.bottom(), 300.0);
+    // The indicator is visible after scrolling. Drag it to the middle, then to the top.
+    h.move_to(pt(296.0, 290.0));
+    h.press();
+    h.move_to(pt(296.0, 150.0));
+    h.run(0.1);
+    let v = h.state.list.visible();
+    assert!((400_000..600_000).contains(&v.start), "{v:?}");
+    assert!(rows(&h).len() < 60);
+    h.move_to(pt(296.0, -500.0));
+    h.release();
+    h.settle();
+    assert_eq!(h.state.list.visible().start, 0);
+    assert_eq!(top(&h, "item 0"), 0.0);
+}
+
+#[test]
+fn it_scrolls_like_a_plain_scroll_view() {
+    let plain = |_: &S, _: &ViewCx| {
+        scroll(column((0..60).map(|i| text(format!("item {i}")).height(30.0)).collect::<Vec<_>>()).gap(0.0))
+            .content_inset((0.0, 20.0))
+            .el()
+    };
+    let mut a = harness(items(60), plain);
+    let mut b = harness(items(60), |s, _| list(s).content_inset((0.0, 20.0)).el());
+    for h in [&mut a, &mut b] {
+        h.move_to(pt(50.0, 50.0));
+    }
+    let wheel = |dy: f32, precise, phase| Input::Wheel { delta: pt(0.0, dy), precise, phase };
+    let compare = |a: &Harness<S>, b: &Harness<S>| {
+        for r in rows(b) {
+            let y = a.get(&r.label).rect.y;
+            // The views place content on whole pixels in different steps.
+            assert!((r.rect.y - y).abs() <= 1.0, "{} is at {}, not {y}", r.label, r.rect.y);
+        }
+    };
+    let steps = [
+        wheel(-120.0, false, WheelPhase::Moved),
+        wheel(0.0, true, WheelPhase::Began),
+        wheel(300.0, true, WheelPhase::Moved),
+        wheel(0.0, true, WheelPhase::Ended),
+        wheel(-240.0, false, WheelPhase::Moved),
+        wheel(0.0, true, WheelPhase::Began),
+        wheel(-900.0, true, WheelPhase::Ended),
+    ];
+    for s in steps {
+        a.input(s.clone());
+        b.input(s);
+        for _ in 0..12 {
+            a.run(1.0 / 60.0);
+            b.run(1.0 / 60.0);
+            compare(&a, &b);
+        }
+    }
+    a.settle();
+    b.settle();
+    compare(&a, &b);
+    assert!(top(&b, "item 8") < 0.0, "it got far");
+}
+
+#[test]
+fn scrolling_on_and_on_crosses_the_whole_list() {
+    let mut h = harness(items(8000), |s, _| list(s).el());
+    h.move_to(pt(50.0, 50.0));
+    let wheel = |dy| Input::Wheel { delta: pt(0.0, dy), precise: true, phase: WheelPhase::Moved };
+    for dy in [-333.0, 333.0] {
+        for _ in 0..800 {
+            h.input(wheel(dy));
+        }
+        h.settle();
+        assert_eq!(h.state.list.visible(), if dy < 0.0 { 7990..8000 } else { 0..10 });
+    }
+}
+
+#[test]
+fn short_empty_and_odd_lists_work() {
+    let mut h = harness(items(3), |s, _| {
+        column((list(s).selection(bind!(s.many)).separators(), text("below").access_label("below"))).gap(0.0).el()
+    });
+    assert_eq!(top(&h, "item 2"), 60.0);
+    assert_eq!(h.get("below").rect.y, 90.0, "a short list is as tall as its rows");
+    h.click(pt(20.0, 40.0));
+    assert!(h.state.many.contains(1));
+    h.state.items.clear();
+    h.resize(300.0, 301.0);
+    assert_eq!(rows(&h).len(), 0);
+    for k in [NamedKey::ArrowDown, NamedKey::End, NamedKey::PageDown, NamedKey::Enter] {
+        h.key(k);
+    }
+    h.settle();
+
+    // Rows without height and rows taller than the view.
+    let mut h = harness(items(5000), |s, _| {
+        lazy_list(s.items.len(), |_: &S, i| text(format!("item {i}")).height(if i % 2 == 0 { 0.0 } else { 700.0 })).el()
+    });
+    h.wheel(pt(50.0, 50.0), -900.0);
+    assert_eq!(row_of(&h, "item 3").rect.y, 700.0 - 900.0);
+    let mut h = harness(items(1_000_000), |s, _| lazy_list(s.items.len(), |_: &S, _| ()).el());
+    assert!(rows(&h).len() <= 2000);
+    h.resize(0.0, 0.0);
+    h.resize(5000.0, 1.0);
+    h.settle();
+}
+
+#[test]
+fn a_long_list_in_a_column_without_a_size_stays_scrollable() {
+    let mut h = harness(items(5000), |s, _| column((text("title").height(40.0), list(s))).gap(0.0).el());
+    h.wheel(pt(50.0, 100.0), -300.0);
+    assert_eq!(top(&h, "item 10"), 40.0);
+    h.state.list.scroll_to(4999);
+    h.input(Input::WindowActive(true));
+    h.settle();
+    assert_eq!(row_of(&h, "item 4999").rect.bottom(), 300.0);
+    h.input(Input::WindowActive(true));
+    assert_eq!(row_of(&h, "item 4999").rect.bottom(), 300.0, "a rebuild keeps the position");
+}
+
+#[test]
+fn rows_keep_their_place_and_state_when_data_changes() {
+    let mut h = harness(items(1000), |s, _| {
+        lazy_list(s.items.len(), |app: &S, i| {
+            let name = label(app, i);
+            with_state(
+                || 0,
+                move |n: &Local<i32>| {
+                    let m = n.clone();
+                    button(format!("{name}: {}", n.get())).on_press(move |_: &mut S, _| *m.borrow_mut() += 1)
+                },
+            )
+        })
+        .row_key(|app: &S, i| app.items[i])
+        .el()
+    });
+    h.wheel(pt(50.0, 50.0), -1000.0);
+    let first = rows(&h).into_iter().find(|r| r.rect.y >= 0.0).unwrap();
+    let name = first.label.split(':').next().unwrap().to_owned();
+    h.click_label(&first.label);
+    let y = h.get(&format!("{name}: 1")).rect.y;
+    h.state.items.splice(0..0, 5000..5007);
+    h.resize(301.0, 300.0);
+    h.settle();
+    assert_eq!(h.get(&format!("{name}: 1")).rect.y, y, "insertions above do not move what is visible");
+    h.state.items.drain(0..20);
+    h.resize(300.0, 300.0);
+    h.settle();
+    assert_eq!(h.get(&format!("{name}: 1")).rect.y, y);
+    // At the very top, new rows push the others down instead.
+    h.wheel(pt(50.0, 50.0), 1.0e6);
+    h.state.items.insert(0, 77);
+    h.resize(301.0, 300.0);
+    h.settle();
+    assert!(h.get("item 77: 0").rect.y.abs() < 1.0);
+}
+
+#[test]
+fn changes_are_animated_from_where_rows_were() {
+    let mut h = harness(items(8), |s, _| list(s).el());
+    h.settle();
+    h.state.items.remove(2);
+    h.resize(301.0, 300.0);
+    assert_eq!(top(&h, "item 3"), 90.0, "it starts where it was");
+    h.run(0.08);
+    let y = top(&h, "item 3");
+    assert!(y > 60.0 && y < 90.0, "{y}");
+    h.settle();
+    assert_eq!(top(&h, "item 3"), 60.0);
+    h.state.items.insert(1, 50);
+    h.resize(300.0, 300.0);
+    assert_eq!((top(&h, "item 50"), top(&h, "item 1")), (30.0, 30.0), "a new row unfolds below the one before");
+    h.settle();
+    assert_eq!((top(&h, "item 50"), top(&h, "item 1")), (30.0, 60.0));
+}
+
+#[test]
+fn more_rows_are_requested_once_per_length() {
+    let mut h = harness(items(40), |s, _| {
+        list(s)
+            .on_end_reached(|s, _| {
+                s.loads += 1;
+                if s.items.len() < 100 {
+                    let n = s.items.len() as u32;
+                    s.items.extend(n..n + 40);
+                }
+            })
+            .el()
+    });
+    h.settle();
+    assert_eq!(h.state.loads, 0);
+    h.wheel(pt(50.0, 50.0), -700.0);
+    assert_eq!((h.state.loads, h.state.items.len()), (1, 80));
+    h.wheel(pt(50.0, 50.0), -5000.0);
+    h.wheel(pt(50.0, 50.0), -5000.0);
+    h.wheel(pt(50.0, 50.0), -5000.0);
+    assert_eq!((h.state.loads, h.state.items.len()), (3, 120));
+}
+
+// ---- selection ---------------------------------------------------------------
+
+fn click_with(h: &mut Harness<S>, label: &str, mods: Modifiers) {
+    h.input(Input::Modifiers(mods));
+    h.click(row_of(h, label).rect.center());
+    h.input(Input::Modifiers(Modifiers::NONE));
+}
+fn selected(h: &Harness<S>) -> Vec<usize> {
+    h.state.many.iter().collect()
+}
+
+#[test]
+fn several_rows_are_selected_with_the_pointer() {
+    let mut h =
+        harness(items(1000), |s, _| list(s).selection(bind!(s.many)).on_activate(|s, i, _| s.opened.push(i)).el());
+    click_with(&mut h, "item 2", Modifiers::NONE);
+    click_with(&mut h, "item 5", Modifiers::SHIFT);
+    assert_eq!(selected(&h), [2, 3, 4, 5]);
+    click_with(&mut h, "item 3", Modifiers::COMMAND);
+    click_with(&mut h, "item 8", Modifiers::COMMAND);
+    assert_eq!(selected(&h), [2, 4, 5, 8]);
+    assert!(row_of(&h, "item 8").node.is_selected().unwrap());
+    // The range starts from the last row that was clicked without Shift.
+    click_with(&mut h, "item 6", Modifiers::SHIFT);
+    assert_eq!(selected(&h), [6, 7, 8]);
+    click_with(&mut h, "item 7", Modifiers::NONE);
+    assert_eq!(selected(&h), [7], "a plain click on a selected row selects only that one");
+    assert!(h.state.opened.is_empty());
+    h.double_click(row_of(&h, "item 1").rect.center());
+    assert_eq!(h.state.opened, [1]);
+    h.right_click(row_of(&h, "item 4").rect.center());
+    assert_eq!(selected(&h), [4]);
+}
+
+#[test]
+fn several_rows_are_selected_with_the_keyboard() {
+    let mut h = harness(items(1_000_000), |s, _| {
+        list(s)
+            .selection(bind!(s.many))
+            .on_activate(|s, i, _| s.opened.push(i))
+            .on_delete(|s, _| s.log.push(format!("delete {}", s.many.len())))
+            .el()
+    });
+    h.key(NamedKey::Tab);
+    h.key(NamedKey::ArrowDown);
+    assert_eq!(selected(&h), [0]);
+    h.key(NamedKey::ArrowDown);
+    h.key_with(NamedKey::ArrowDown, Modifiers::SHIFT);
+    h.key_with(NamedKey::ArrowDown, Modifiers::SHIFT);
+    assert_eq!(selected(&h), [1, 2, 3]);
+    h.key_with(NamedKey::ArrowUp, Modifiers::SHIFT);
+    assert_eq!(selected(&h), [1, 2]);
+    h.key(NamedKey::Enter);
+    assert_eq!(h.state.opened, [2]);
+    h.key(NamedKey::PageDown);
+    assert_eq!(selected(&h), [12], "a page is as many rows as fit");
+    h.settle();
+    let r = row_of(&h, "item 12").rect;
+    assert!(r.y >= 0.0 && r.bottom() <= 300.0, "{r:?}");
+    // The focused list tells assistive technology which row is current.
+    let id = h.focused().unwrap().node.active_descendant().unwrap();
+    assert!(h.nodes().iter().any(|n| n.node.children().contains(&id)));
+    h.shortcut("cmd+a");
+    assert_eq!(h.state.many.len(), 1_000_000);
+    assert!(h.settle() < 1.0);
+    h.key(NamedKey::Delete);
+    assert_eq!(h.state.log, ["delete 1000000"]);
+    h.key(NamedKey::Home);
+    assert_eq!(selected(&h), [0]);
+}
+
+#[test]
+fn the_current_row_moves_with_its_key() {
+    let mut h = harness(items(100), |s, _| list(s).selection(bind!(s.many)).el());
+    click_with(&mut h, "item 5", Modifiers::NONE);
+    h.state.items.insert(0, 500);
+    h.state.many = h.state.many.map(|i| Some(i + 1));
+    h.resize(301.0, 300.0);
+    h.key(NamedKey::ArrowDown);
+    assert_eq!(h.state.items[h.state.many.first().unwrap()], 6);
+}
+
+#[test]
+fn lists_without_selection_run_rows_like_buttons() {
+    let mut h = harness(items(50), |s, _| list(s).on_activate(|s, i, _| s.opened.push(i)).el());
+    h.click(row_of(&h, "item 4").rect.center());
+    assert_eq!(h.state.opened, [4]);
+    h.key(NamedKey::ArrowDown);
+    h.key(NamedKey::Enter);
+    assert_eq!(h.state.opened, [4, 5]);
+    // A press that is released elsewhere does nothing.
+    let p = row_of(&h, "item 2").rect.center();
+    h.drag(p, p + pt(0.0, 90.0));
+    assert_eq!(h.state.opened.len(), 2);
+    // Nor does one that turns into scrolling.
+    h.swipe(p, p - pt(0.0, 60.0), 0.1);
+    h.settle();
+    assert_eq!(h.state.opened.len(), 2);
+    let p = row_of(&h, "item 15").rect.center();
+    h.swipe(p, p, 0.05);
+    assert_eq!(h.state.opened, [4, 5, 15]);
+}
+
+#[test]
+fn assistive_technology_selects_and_opens_rows() {
+    let mut h = harness(items(50), |s, _| list(s).selection(bind!(s.one)).on_activate(|s, i, _| s.opened.push(i)).el());
+    let click = |h: &mut Harness<S>| {
+        let parent = h.nodes().into_iter().find(|n| n.role == Role::List).unwrap();
+        h.input(Input::Access(accesskit::ActionRequest {
+            action: accesskit::Action::Click,
+            target_tree: accesskit::TreeId::ROOT,
+            target_node: parent.node.children()[3],
+            data: None,
+        }));
+    };
+    click(&mut h);
+    assert_eq!((h.state.one, h.state.opened.len()), (Some(3), 0));
+    click(&mut h);
+    assert_eq!(h.state.opened, [3]);
+}
+
+#[test]
+fn a_disabled_list_only_scrolls() {
+    let mut h = harness(items(50), |s, _| list(s).selection(bind!(s.one)).disabled(true));
+    h.click(pt(50.0, 50.0));
+    h.key(NamedKey::Tab);
+    h.key(NamedKey::ArrowDown);
+    assert_eq!(h.state.one, None);
+    h.wheel(pt(50.0, 50.0), -90.0);
+    assert_eq!(top(&h, "item 3"), 0.0);
+}
+
+// ---- moving and swiping ------------------------------------------------------
+
+fn reorderable(s: &S) -> LazyList<S> {
+    list(s).selection(bind!(s.many)).on_reorder(|s, r, _| {
+        s.log.push(format!("{} to {}", r.from, r.to));
+        r.apply(&mut s.items);
+    })
+}
+
+#[test]
+fn rows_are_dragged_to_a_new_place_while_neighbours_make_room() {
+    let mut h = harness(items(9), |s, _| reorderable(s).el());
+    let p = row_of(&h, "item 1").rect.center();
+    h.move_to(p);
+    h.press();
+    h.move_to(p + pt(0.0, 6.0));
+    h.move_to(p + pt(0.0, 65.0));
+    h.settle();
+    assert_eq!(top(&h, "item 1"), 95.0, "the row follows the pointer");
+    assert_eq!((top(&h, "item 2"), top(&h, "item 3"), top(&h, "item 4")), (30.0, 60.0, 120.0));
+    h.release();
+    assert_eq!(h.state.items[..5], [0, 2, 3, 1, 4]);
+    assert_eq!(top(&h, "item 1"), 95.0, "it does not jump when dropped");
+    h.settle();
+    assert_eq!(top(&h, "item 1"), 90.0);
+    // Escape puts it back.
+    let p = row_of(&h, "item 0").rect.center();
+    h.move_to(p);
+    h.press();
+    h.move_to(p + pt(0.0, 100.0));
+    h.key(NamedKey::Escape);
+    h.release();
+    h.settle();
+    assert_eq!((h.state.log.len(), top(&h, "item 0")), (1, 0.0));
+    // With the keyboard.
+    h.key_with(NamedKey::ArrowDown, Modifiers { alt: true, ..Modifiers::NONE });
+    h.settle();
+    assert_eq!(h.state.items[..3], [2, 0, 3]);
+}
+
+#[test]
+fn reordering_works_without_keys_and_when_the_app_refuses() {
+    let plain = |s: &S| lazy_list(s.items.len(), |app: &S, i| text(label(app, i)).height(30.0));
+    let mut h = harness(items(5), move |s, _| plain(s).on_reorder(|s, r, _| r.apply(&mut s.items)).el());
+    let p = row_of(&h, "item 3").rect.center();
+    h.drag(p, p - pt(0.0, 65.0));
+    assert_eq!(h.state.items, [0, 3, 1, 2, 4]);
+    let tops: Vec<_> = rows(&h).iter().map(|r| r.rect.y).collect();
+    assert_eq!(tops, [0.0, 30.0, 60.0, 90.0, 120.0]);
+    let mut h = harness(items(5), |s, _| list(s).on_reorder(|_, _, _| {}).el());
+    let p = row_of(&h, "item 3").rect.center();
+    h.drag(p, p - pt(0.0, 85.0));
+    assert_eq!(top(&h, "item 3"), 90.0);
+}
+
+#[test]
+fn dragging_near_an_edge_scrolls() {
+    let mut h = harness(items(500), |s, _| reorderable(s).el());
+    h.move_to(pt(50.0, 15.0));
+    h.press();
+    h.move_to(pt(50.0, 100.0));
+    h.move_to(pt(50.0, 295.0));
+    h.run(1.5);
+    h.move_to(pt(50.0, 150.0));
+    h.release();
+    h.settle();
+    let to = h.state.items.iter().position(|i| *i == 0).unwrap();
+    assert!(to > 12, "moved to {to}");
+    let y = top(&h, "item 0");
+    assert!((100.0..180.0).contains(&y), "{y}");
+}
+
+#[test]
+fn a_long_touch_picks_a_row_up() {
+    let mut h = harness(items(100), |s, _| reorderable(s).el());
+    let touch = |phase, y| Input::Touch { id: 1, phase, pos: pt(50.0, y) };
+    h.input(touch(TouchPhase::Down, 45.0));
+    h.run(0.5);
+    h.input(touch(TouchPhase::Move, 80.0));
+    h.input(touch(TouchPhase::Move, 110.0));
+    h.run(0.1);
+    h.input(touch(TouchPhase::Up, 110.0));
+    h.settle();
+    assert_eq!(h.state.items[..4], [0, 2, 3, 1]);
+}
+
+fn swipeable(s: &S) -> LazyList<S> {
+    list(s).selection(bind!(s.many)).swipe_actions(|app: &S, i| {
+        let id = app.items[i];
+        vec![
+            swipe_action(icons::TRASH, "Delete")
+                .color(Color::hex(0xFF3B30))
+                .on_press(move |s: &mut S, _| s.items.retain(|x| *x != id)),
+            swipe_action(icons::FLAG, "Flag").on_press(move |s: &mut S, _| s.log.push(format!("flag {id}"))),
+        ]
+    })
+}
+
+#[test]
+fn swipe_actions_need_no_swipe() {
+    let mut h = harness(items(100), |s, _| swipeable(s).el());
+    let p = h.get("item 2").rect.center();
+    h.right_click(p);
+    h.settle();
+    h.click_label("Flag");
+    assert_eq!(h.state.log, ["flag 2"]);
+    // The keyboard reaches them as well.
+    h.click(h.get("item 3").rect.center());
+    h.key(NamedKey::ContextMenu);
+    h.settle();
+    h.click_label("Delete");
+    assert!(!h.state.items.contains(&3) && h.state.items.contains(&2));
+    // A row's own menu comes first.
+    let own = |s: &S, _: &ViewCx| {
+        lazy_list(s.items.len(), |_: &S, i| list_row(format!("Item {i}")).context_menu(menu([menu_item("Rename")])))
+            .swipe_actions(|_, _| vec![swipe_action(icons::TRASH, "Delete").on_press(|_: &mut S, _| {})])
+            .el()
+    };
+    let mut h = harness(items(9), own);
+    h.right_click(h.get("Item 2").rect.center());
+    h.settle();
+    assert!(h.exists("Rename") && !h.exists("Delete"));
+}
+
+#[test]
+fn swiping_reveals_actions() {
+    let mut h = harness(items(100), |s, _| swipeable(s).el());
+    let p = row_of(&h, "item 2").rect.center();
+    h.swipe(p, p - pt(100.0, 4.0), 0.4);
+    h.settle();
+    let r = row_of(&h, "item 2").rect;
+    assert_eq!((r.x, r.y), (-148.0, 60.0), "it stays open");
+    h.click(pt(300.0 - 110.0, r.center().y));
+    assert_eq!(h.state.log, ["flag 2"]);
+    assert_eq!(row_of(&h, "item 2").rect.x, 0.0, "it closes afterwards");
+    // A click elsewhere only closes it.
+    h.swipe(p, p - pt(100.0, 4.0), 0.4);
+    h.settle();
+    h.click(pt(20.0, 200.0));
+    assert_eq!((h.state.log.len(), h.state.many.len()), (1, 0));
+    assert_eq!(row_of(&h, "item 2").rect.x, 0.0);
+    // All the way runs the first action.
+    h.swipe(pt(290.0, p.y), pt(40.0, p.y), 0.3);
+    h.settle();
+    assert!(!h.state.items.contains(&2) && h.state.items.len() == 99);
+    // Vertical gestures scroll as usual.
+    h.swipe(pt(100.0, 200.0), pt(90.0, 100.0), 0.2);
+    h.settle();
+    assert!(h.state.list.visible().start > 0);
+    assert!(rows(&h).iter().all(|r| r.rect.x == 0.0));
+}
+
+// ---- sections ----------------------------------------------------------------
+
+#[test]
+fn sections_group_rows_that_act_as_buttons() {
+    let mut h = harness(S::default(), |s, _| {
+        form((
+            section(
+                "Header",
+                (
+                    list_row("Name").detail("Value").chevron().on_press(|s: &mut S, _| s.loads += 1),
+                    form_row("Control", button("Go").on_press(|s: &mut S, _| s.loads += 10)),
+                    list_row("Choice").checked(s.flag).on_press(|s: &mut S, _| s.flag ^= true),
+                ),
+                "Footer",
+            ),
+            section((), Vec::<El<S>>::new(), ()),
+        ))
+        .el()
+    });
+    h.click_label("Name");
+    h.click_label("Go");
+    h.click_label("Choice");
+    assert_eq!((h.state.loads, h.state.flag), (11, true));
+    let name = h.get("Name");
+    assert_eq!((name.role, name.value.as_deref()), (Role::Button, Some("Value")));
+    assert_eq!(h.get("Control").role, Role::Group);
+    assert_eq!(h.get("Choice").node.toggled(), Some(accesskit::Toggled::True));
+    for name in ["Name", "Go", "Choice"] {
+        h.key(NamedKey::Tab);
+        assert_eq!(h.focused().unwrap().label, name);
+    }
+    let (header, footer) = (h.get("Header").rect, h.get("Footer").rect);
+    assert!(header.bottom() < name.rect.y && footer.y > h.get("Choice").rect.bottom());
+}
+
+#[test]
+fn rows_cope_with_little_space() {
+    let long = "word ".repeat(40);
+    let mut h = harness(S::default(), move |_, _| {
+        let r = list_row(&long).subtitle(&long).detail(&long).icon_tile(icons::BELL, Color::BLACK).chevron();
+        section(&*long, (r.trailing(button("Button")), list_row("").single_line()), ())
+    });
+    for w in [300.0, 120.0, 30.0, 0.0] {
+        h.resize(w, 300.0);
+        h.settle();
+    }
+}
+
+// ---- tables ------------------------------------------------------------------
+
+fn sample_table(app: &S) -> Table<S> {
+    table(
+        [
+            table_column("Name", |app: &S, i| text(label(app, i)).single_line()).flex(2.0).min_width(100.0).sortable(),
+            table_column("Twice", |app: &S, i| (app.items[i] * 2).to_string()).width(80.0).align(Align::End).sortable(),
+            table_column("Half", |app: &S, i| (app.items[i] / 2).to_string()).fixed(),
+        ],
+        app.items.len(),
+    )
+    .label("Numbers")
+    .sort(bind!(app.sort).and_then(|s, _| {
+        s.items.sort();
+        if s.sort.is_some_and(|s| s.descending) {
+            s.items.reverse()
+        }
+    }))
+    .selection(bind!(app.many))
+    .row_key(|app: &S, i| app.items[i])
+    .on_resize(|s, (i, w), _| s.log.push(format!("{i}: {w}")))
+}
+
+#[test]
+fn tables_sort_from_their_header() {
+    let mut h = harness(items(500), |s, _| sample_table(s).el());
+    assert_eq!(h.get("Name").node.sort_direction(), None);
+    h.click_label("Name");
+    assert_eq!(h.state.sort, Some(TableSort { column: 0, descending: false }));
+    h.click_label("Name");
+    assert_eq!(h.get("Name").node.sort_direction(), Some(accesskit::SortDirection::Descending));
+    assert_eq!(top(&h, "item 499"), 30.0, "the first row is right below the header");
+    h.click_label("Twice");
+    assert_eq!(h.state.sort, Some(TableSort { column: 1, descending: false }));
+    h.click_label("Half");
+    assert_eq!(h.state.sort.unwrap().column, 1, "not sortable");
+    // Titles are reachable by keyboard.
+    h.key_with(NamedKey::Tab, Modifiers::NONE);
+    h.key(NamedKey::Tab);
+    while h.focused().unwrap().label != "Name" {
+        h.key(NamedKey::Tab);
+    }
+    h.key(NamedKey::Space);
+    assert_eq!(h.state.sort, Some(TableSort { column: 0, descending: false }));
+}
+
+#[test]
+fn tables_describe_their_cells() {
+    let mut h = harness(items(500), |s, _| sample_table(s).el());
+    let t = h.get("Numbers");
+    let t = if t.role == Role::Table { t } else { h.nodes().into_iter().find(|n| n.role == Role::Table).unwrap() };
+    assert_eq!((t.node.row_count(), t.node.column_count()), (Some(500), Some(3)));
+    let r = row_of(&h, "item 4");
+    assert_eq!((r.label.as_str(), r.node.row_index()), ("item 4, 8, 2", Some(4)));
+    assert_eq!(h.get("Twice").node.column_index(), Some(1));
+    h.click(row_of(&h, "item 4").rect.center());
+    h.key_with(NamedKey::ArrowDown, Modifiers::SHIFT);
+    assert_eq!(selected(&h), [4, 5]);
+    // Clicks on the header do not reach the rows below it.
+    h.wheel(pt(100.0, 100.0), -100.0);
+    h.click(pt(290.0, 15.0));
+    assert_eq!(selected(&h), [4, 5]);
+}
+
+#[test]
+fn columns_are_resized_and_scroll_sideways_when_they_do_not_fit() {
+    let mut h = harness(items(500), |s, _| sample_table(s).el());
+    let edge = |h: &Harness<S>, l: &str| h.get(l).rect.right();
+    let w = h.get("Name").rect.w;
+    let e = edge(&h, "Name");
+    h.drag(pt(e, 15.0), pt(e - 30.0, 15.0));
+    assert_eq!(h.get("Name").rect.w, w - 30.0);
+    assert_eq!(h.state.log, [format!("0: {}", w - 30.0)]);
+    h.drag(pt(e - 30.0, 15.0), pt(-500.0, 15.0));
+    assert_eq!(h.get("Name").rect.w, 100.0, "never below the minimum");
+    let e = edge(&h, "Name");
+    h.double_click(pt(e, 15.0));
+    assert_eq!(h.get("Name").rect.w, w, "a double click goes back");
+    // The width that the user chose survives changes elsewhere.
+    let e = edge(&h, "Twice");
+    h.drag(pt(e, 15.0), pt(e + 200.0, 15.0));
+    assert_eq!(h.get("Twice").rect.w, 280.0);
+    h.click(row_of(&h, "item 1").rect.center());
+    let cell = |h: &Harness<S>| h.get("item 3").rect.x;
+    assert_eq!((h.get("Twice").rect.w, cell(&h)), (280.0, 14.0));
+    // Now it is too wide: header and rows scroll sideways together.
+    let x = h.get("Name").rect.x;
+    h.move_to(pt(100.0, 100.0));
+    h.input(Input::Wheel { delta: pt(-50.0, 0.0), precise: true, phase: WheelPhase::Moved });
+    h.settle();
+    assert_eq!((h.get("Name").rect.x, cell(&h)), (x - 50.0, 14.0 - 50.0));
+    // The keyboard and assistive technology can resize as well.
+    while h.focused().is_none_or(|f| f.label != "Twice") {
+        h.key(NamedKey::Tab);
+    }
+    h.key_with(NamedKey::ArrowLeft, Modifiers::SHIFT);
+    assert_eq!(h.get("Twice").rect.w, 264.0);
+}
+
+#[test]
+fn odd_tables_do_not_panic() {
+    let mut h = harness(items(5), |s, _| table(Vec::<TableColumn<S>>::new(), s.items.len()).el());
+    h.resize(0.0, 0.0);
+    let mut h = harness(items(0), |s, _| sample_table(s).zebra().el());
+    h.resize(10.0, 10.0);
+    h.settle();
+}
+
+#[test]
+fn a_table_on_glass_does_not_add_glass() {
+    let glasses = |on_glass: bool| {
+        let mut h = harness(items(500), move |s, _| {
+            let t = sample_table(s).el();
+            if on_glass { t.decor(Decor::new(20.0).glass(GlassKind::Panel)) } else { t }
+        });
+        h.wheel(pt(50.0, 100.0), -100.0);
+        h.settle();
+        h.render();
+        h.stats().glasses
+    };
+    assert_eq!((glasses(false), glasses(true)), (1, 1), "the header is glass, or the panel around it is");
+}
+
+// ---- trees -------------------------------------------------------------------
+
+/// Numbers whose children have one more digit: 1 contains 11, 12, 13.
+fn tree(_: &S) -> Outline<S, u32> {
+    outline(
+        [1, 2],
+        |_: &S, n| if *n < 1000 { (1..4).map(|d| n * 10 + d).collect() } else { vec![] },
+        |_: &S, n| text(format!("n{n}")),
+    )
+}
+fn names(h: &Harness<S>) -> Vec<String> {
+    rows(h).into_iter().map(|r| r.label).collect()
+}
+
+#[test]
+fn trees_open_and_close_with_pointer_and_keys() {
+    let mut h = harness(S::default(), |s, _| tree(s).expanded(bind!(s.open)).selection(bind!(s.picked)).el());
+    assert_eq!(names(&h), ["n1", "n2"]);
+    h.click_label("Expand");
+    assert_eq!(names(&h), ["n1", "n11", "n12", "n13", "n2"]);
+    assert_eq!(h.state.picked, None, "the chevron does not select");
+    h.click_label("n12");
+    assert_eq!(h.state.picked, Some(12));
+    h.key(NamedKey::ArrowRight);
+    assert!(h.state.open.contains(&12));
+    h.key(NamedKey::ArrowRight);
+    assert_eq!(h.state.picked, Some(121), "to the first child");
+    let n = rows(&h).into_iter().find(|r| r.label == "n122").unwrap().node;
+    assert_eq!((n.level(), n.position_in_set(), n.size_of_set()), (Some(3), Some(1), Some(3)));
+    assert_eq!(n.is_expanded(), Some(false));
+    h.key(NamedKey::ArrowLeft);
+    assert_eq!(h.state.picked, Some(12), "to the parent");
+    h.key(NamedKey::ArrowLeft);
+    assert!(!h.state.open.contains(&12));
+    h.key(NamedKey::ArrowUp);
+    h.key(NamedKey::ArrowUp);
+    h.key(NamedKey::ArrowLeft);
+    assert_eq!(names(&h), ["n1", "n2"]);
+    h.settle();
+    // Enter and a double click open branches too.
+    h.key(NamedKey::Enter);
+    assert_eq!(names(&h).len(), 5);
+    h.settle();
+    h.double_click(h.get("n2").rect.center());
+    assert_eq!(names(&h).len(), 8);
+}
+
+#[test]
+fn trees_remember_by_themselves_and_end_loops() {
+    let mut h = harness(S::default(), |s, _| tree(s).el());
+    h.click_label("Expand");
+    assert_eq!(names(&h).len(), 5);
+    h.input(Input::WindowActive(true));
+    assert_eq!(names(&h).len(), 5);
+    // An item that contains itself.
+    let mut h = harness(S { open: HashSet::from([7]), ..S::default() }, |s, _| {
+        outline([7u32], |_: &S, n| vec![*n], |_: &S, n| n.to_string()).expanded(bind!(s.open)).el()
+    });
+    h.settle();
+    h.wheel(pt(50.0, 50.0), -1.0e6);
+}
+
+#[test]
+fn disclosures_reveal_content_smoothly() {
+    let mut h = harness(S::default(), |s, _| {
+        column((disclosure("More", bind!(s.flag), button("Inside").height(100.0)), text("below").access_label("below")))
+            .gap(0.0)
+            .el()
+    });
+    let y = |h: &Harness<S>| h.get("below").rect.y;
+    let closed = y(&h);
+    assert!(!h.exists("Inside"));
+    assert_eq!(h.get("More").node.is_expanded(), Some(false));
+    let p = h.get("More").rect.center();
+    h.move_to(p);
+    h.press();
+    h.release();
+    h.run(0.1);
+    assert!(y(&h) > closed && y(&h) < closed + 100.0);
+    h.settle();
+    assert_eq!(y(&h), closed + 100.0);
+    h.key(NamedKey::ArrowLeft);
+    assert!(h.state.flag, "it is not focused by a click");
+    h.key(NamedKey::Tab);
+    h.key(NamedKey::ArrowLeft);
+    assert!(h.exists("Inside"), "still visible while it closes");
+    h.settle();
+    assert!(!h.exists("Inside") && y(&h) == closed);
+}
+
+// ---- cost and looks ----------------------------------------------------------
+
+/// Run with `--nocapture` to see the numbers.
+#[test]
+fn frames_stay_cheap_with_a_million_rows() {
+    let measure = |name: &str, h: &mut Harness<S>, n: usize, f: &mut dyn FnMut(&mut Harness<S>, usize)| {
+        let t = std::time::Instant::now();
+        (0..n).for_each(|i| f(h, i));
+        let us = t.elapsed().as_micros() as f64 / n as f64;
+        println!("{name}: {us:.0} us per frame");
+        // Generous, for debug builds on busy machines.
+        assert!(us < 50_000.0, "{name} takes {us} us");
+    };
+    for (name, table) in [("list", false), ("table", true)] {
+        let mut h = Harness::with_size(items(1_000_000), 800.0, 600.0, move |s, _| {
+            if table {
+                return sample_table(s).handle(&s.list).el();
+            }
+            lazy_list(s.items.len(), |app: &S, i| list_row(label(app, i)).subtitle("Subtitle").icon(icons::FILE))
+                .selection(bind!(s.many))
+                .handle(&s.list)
+                .el()
+        });
+        h.state.list.jump_to(500_000);
+        h.input(Input::WindowActive(true));
+        h.move_to(pt(100.0, 100.0));
+        h.settle();
+        measure(&format!("{name}, at rest"), &mut h, 200, &mut |h, _| h.frame());
+        let wheel = |dy| Input::Wheel { delta: pt(0.0, dy), precise: true, phase: WheelPhase::Moved };
+        measure(&format!("{name}, scrolling 20 px"), &mut h, 200, &mut |h, _| h.input(wheel(-20.0)));
+        measure(&format!("{name}, scrolling 500 px"), &mut h, 200, &mut |h, _| h.input(wheel(-500.0)));
+        measure(&format!("{name}, jumping"), &mut h, 100, &mut |h, i| {
+            h.state.list.jump_to(i * 7919);
+            h.input(Input::WindowActive(true));
+        });
+        measure(&format!("{name}, selecting"), &mut h, 100, &mut |h, _| h.key(NamedKey::ArrowDown));
+    }
+}
+
+#[test]
+fn the_example_works() {
+    let mut h = Harness::with_size(Files::default(), 860.0, 560.0, example::view);
+    h.click_label("Pictures");
+    assert_eq!(h.state.files.len(), 1200);
+    h.click_label("Size");
+    h.shortcut("cmd+a");
+    assert!(h.exists("1200 files"), "focus is still in the sidebar");
+    h.click(pt(500.0, 200.0));
+    h.key(NamedKey::Delete);
+    assert!(h.exists("1199 files"));
+    for page in ["List", "Options", "Table"] {
+        h.click_label(page);
+    }
+    h.click_label("Archive");
+    assert_eq!(h.state.files.len(), 1_000_000);
+    h.resize(300.0, 200.0);
+    h.settle();
+}
+
+/// Pictures for people to look at.
+#[test]
+fn looks() {
+    let mods = |m| Input::Modifiers(m);
+    for dark in [false, true] {
+        let n = if dark { "dark" } else { "light" };
+        let mut h = Harness::with_size(Files::default(), 860.0, 560.0, example::view).scale(2.0);
+        if dark {
+            h = h.dark();
+        }
+        h.state.show(2);
+        h.click_label("Size");
+        h.click(pt(400.0, 200.0));
+        h.key_with(NamedKey::ArrowDown, Modifiers::SHIFT);
+        h.input(mods(Modifiers::COMMAND));
+        h.click(pt(400.0, 320.0));
+        h.input(mods(Modifiers::NONE));
+        h.wheel(pt(400.0, 300.0), -49.0);
+        h.move_to(pt(300.0, 80.0));
+        h.settle();
+        h.screenshot(&format!("table-{n}"));
+
+        h.state.zebra = true;
+        h.click_label("Expand");
+        h.click(h.get("Letters").rect.center());
+        h.run(0.1);
+        h.screenshot(&format!("zebra-{n}"));
+
+        h.click_label("List");
+        h.swipe(pt(700.0, 320.0), pt(560.0, 320.0), 0.3);
+        h.settle();
+        h.screenshot(&format!("swipe-{n}"));
+        h.click(pt(500.0, 200.0));
+        h.click(pt(500.0, 200.0));
+        h.move_to(pt(500.0, 250.0));
+        h.press();
+        h.move_to(pt(500.0, 260.0));
+        h.move_to(pt(500.0, 330.0));
+        h.run(0.12);
+        h.screenshot(&format!("drag-{n}"));
+        h.release();
+        h.settle();
+        h.click_label("Options");
+        h.click_label("More");
+        h.move_to(h.get("Alternating rows").rect.center());
+        h.press();
+        h.run(0.2);
+        h.screenshot(&format!("options-{n}"));
+    }
+}

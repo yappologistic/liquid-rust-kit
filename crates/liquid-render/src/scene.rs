@@ -1,0 +1,897 @@
+//! A [`Scene`] is the flat, ordered list of things to draw in one frame.
+//!
+//! Glass elements refract whatever was added to the scene before them, so drawing
+//! order is the only thing that decides what a piece of glass sees.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use crate::text::TextLayout;
+use crate::{Color, Corners, Point, Rect, Size, Vec2, pt, rect};
+
+/// How a shape is coloured.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Paint {
+    Solid(Color),
+    Gradient(Gradient),
+}
+impl From<Color> for Paint {
+    fn from(c: Color) -> Self {
+        Paint::Solid(c)
+    }
+}
+impl From<Gradient> for Paint {
+    fn from(g: Gradient) -> Self {
+        Paint::Gradient(g)
+    }
+}
+
+/// The geometry of a [`Gradient`], in unit coordinates of the painted rectangle.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum GradientKind {
+    Linear {
+        start: Point,
+        end: Point,
+    },
+    /// `radius` is relative to the shorter side.
+    Radial {
+        center: Point,
+        radius: f32,
+    },
+    /// Clockwise from `start` radians, where 0 points right.
+    Conic {
+        center: Point,
+        start: f32,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Gradient {
+    pub kind: GradientKind,
+    /// Up to eight `(offset, colour)` stops in increasing order.
+    pub stops: Vec<(f32, Color)>,
+}
+
+impl Gradient {
+    pub const MAX_STOPS: usize = 8;
+    /// Spreads the colours evenly.
+    pub fn new(kind: GradientKind, colors: &[Color]) -> Self {
+        let n = colors.len().saturating_sub(1).max(1) as f32;
+        let stops = colors.iter().enumerate().map(|(i, c)| (i as f32 / n, *c)).collect();
+        Gradient { kind, stops }
+    }
+    pub fn vertical(colors: &[Color]) -> Self {
+        Self::new(GradientKind::Linear { start: pt(0.0, 0.0), end: pt(0.0, 1.0) }, colors)
+    }
+    pub fn horizontal(colors: &[Color]) -> Self {
+        Self::new(GradientKind::Linear { start: pt(0.0, 0.0), end: pt(1.0, 0.0) }, colors)
+    }
+    pub fn diagonal(colors: &[Color]) -> Self {
+        Self::new(GradientKind::Linear { start: pt(0.0, 0.0), end: pt(1.0, 1.0) }, colors)
+    }
+    pub fn radial(colors: &[Color]) -> Self {
+        Self::new(GradientKind::Radial { center: pt(0.5, 0.5), radius: 0.5 }, colors)
+    }
+    pub fn conic(colors: &[Color]) -> Self {
+        Self::new(GradientKind::Conic { center: pt(0.5, 0.5), start: -std::f32::consts::FRAC_PI_2 }, colors)
+    }
+    /// With left and right swapped.
+    pub fn mirrored(mut self) -> Self {
+        self.kind = match self.kind {
+            GradientKind::Linear { start, end } => {
+                GradientKind::Linear { start: start.mirrored(1.0), end: end.mirrored(1.0) }
+            }
+            GradientKind::Radial { center, radius } => GradientKind::Radial { center: center.mirrored(1.0), radius },
+            GradientKind::Conic { center, start } => {
+                // It would have to run anticlockwise, so the colours change places instead.
+                self.stops = self.stops.iter().rev().map(|(o, c)| (1.0 - o, *c)).collect();
+                GradientKind::Conic { center: center.mirrored(1.0), start: std::f32::consts::PI - start }
+            }
+        };
+        self
+    }
+}
+
+/// The optical recipe for a piece of glass. Lengths are logical pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GlassStyle {
+    /// Standard deviation of the backdrop blur.
+    pub blur: f32,
+    /// Width of the curved rim that bends light.
+    pub bezel: f32,
+    /// Optical thickness. Larger values displace the backdrop further at the rim.
+    pub thickness: f32,
+    /// Colour fringing at the rim, `0..=1`.
+    pub dispersion: f32,
+    pub saturation: f32,
+    /// Colour mixed over the backdrop, using its alpha as the amount.
+    pub tint: Color,
+    /// How strongly the tint grows when the backdrop fights against it, which keeps
+    /// labels readable over any content. `0..=1`.
+    pub adapt: f32,
+    /// Brightness of the light catching the rim.
+    pub rim: f32,
+    /// Darkness of the hairline that separates light glass from light content.
+    pub edge: f32,
+    pub shadow: Color,
+    pub shadow_blur: f32,
+    pub shadow_y: f32,
+}
+
+impl GlassStyle {
+    /// Everyday glass for light interfaces.
+    pub const LIGHT: GlassStyle = GlassStyle {
+        blur: 5.0,
+        bezel: 14.0,
+        thickness: 26.0,
+        dispersion: 0.25,
+        saturation: 1.5,
+        tint: Color::white(0.56),
+        adapt: 0.55,
+        rim: 0.95,
+        edge: 0.10,
+        shadow: Color::black(0.13),
+        shadow_blur: 8.0,
+        shadow_y: 2.5,
+    };
+    /// Everyday glass for dark interfaces.
+    pub const DARK: GlassStyle = GlassStyle {
+        tint: Color::rgba(0.21, 0.21, 0.23, 0.55),
+        adapt: 0.6,
+        rim: 0.5,
+        edge: 0.0,
+        shadow: Color::black(0.32),
+        ..GlassStyle::LIGHT
+    };
+    /// Highly transparent glass for media. Needs bold content on top.
+    pub const CLEAR: GlassStyle = GlassStyle {
+        blur: 0.8,
+        dispersion: 0.4,
+        saturation: 1.15,
+        tint: Color::white(0.07),
+        adapt: 0.0,
+        rim: 0.8,
+        ..GlassStyle::LIGHT
+    };
+    /// Colours the glass, as prominent buttons do.
+    pub fn tinted(mut self, c: Color, amount: f32) -> Self {
+        self.tint = c.alpha(amount);
+        self.adapt = 0.0;
+        self
+    }
+    pub fn no_shadow(mut self) -> Self {
+        self.shadow = Color::TRANSPARENT;
+        self
+    }
+    /// Scales every length, for glass that is itself being scaled.
+    pub fn scaled(mut self, k: f32) -> Self {
+        self.bezel *= k;
+        self.thickness *= k;
+        self.shadow_blur *= k;
+        self.shadow_y *= k;
+        self
+    }
+    /// The look of glass with the opacity `o`, and how much of what is behind it that
+    /// replaces. Glass does not fade in like a picture, which would leave the sharp backdrop
+    /// shining through. It takes shape: its blur, bending and colour grow.
+    pub(crate) fn emerging(mut self, o: f32) -> (Self, f32) {
+        let o = o.clamp(0.0, 1.0);
+        let cover = (o * 3.0).min(1.0);
+        let k = if cover > 0.0 { o / cover } else { 0.0 };
+        let less = |c: Color| c.alpha(c.a * k);
+        self.blur *= k;
+        self.thickness *= k;
+        self.saturation = 1.0 + (self.saturation - 1.0) * k;
+        self.tint = less(self.tint);
+        self.adapt *= k;
+        self.rim *= k;
+        self.edge *= k;
+        self.shadow = less(self.shadow);
+        (self, cover)
+    }
+}
+
+/// One rounded rectangle that belongs to a [`Glass`] body.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GlassShape {
+    pub rect: Rect,
+    pub radii: Corners,
+}
+
+/// A body of glass made of one or more shapes that flow together when close.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Glass {
+    pub shapes: Vec<GlassShape>,
+    pub style: GlassStyle,
+    /// Distance at which neighbouring shapes start to merge.
+    pub merge: f32,
+    /// A soft light inside the glass, used for touch feedback: position, radius, intensity.
+    pub glow: Option<(Point, f32, f32)>,
+    pub opacity: f32,
+}
+
+impl Glass {
+    pub fn new(rect: Rect, radii: impl Into<Corners>, style: GlassStyle) -> Self {
+        Glass { shapes: vec![GlassShape { rect, radii: radii.into() }], style, merge: 0.0, glow: None, opacity: 1.0 }
+    }
+    pub fn merged(shapes: Vec<GlassShape>, merge: f32, style: GlassStyle) -> Self {
+        Glass { shapes, style, merge, glow: None, opacity: 1.0 }
+    }
+    pub fn glow(mut self, at: Point, radius: f32, intensity: f32) -> Self {
+        self.glow = Some((at, radius, intensity));
+        self
+    }
+    pub fn opacity(mut self, o: f32) -> Self {
+        self.opacity = o;
+        self
+    }
+    pub fn bounds(&self) -> Rect {
+        self.shapes.iter().fold(Rect::ZERO, |a, s| a.union(&s.rect))
+    }
+}
+
+/// The side of a rectangle. Left and right are swapped in a right-to-left interface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Edge {
+    Top,
+    Bottom,
+    Left,
+    Right,
+}
+impl Edge {
+    /// With left and right swapped.
+    pub fn mirrored(self) -> Self {
+        match self {
+            Edge::Left => Edge::Right,
+            Edge::Right => Edge::Left,
+            other => other,
+        }
+    }
+}
+
+/// Decoded pixels ready for drawing. Cloning is cheap.
+#[derive(Clone, Debug)]
+pub struct Image(pub(crate) Arc<ImageData>);
+
+#[derive(Debug)]
+pub(crate) struct ImageData {
+    pub id: u64,
+    pub width: u32,
+    pub height: u32,
+    /// Non-premultiplied RGBA.
+    pub rgba: Vec<u8>,
+}
+
+impl Image {
+    /// Returns `None` if `rgba` is not exactly `width * height * 4` bytes or is empty.
+    pub fn from_rgba(width: u32, height: u32, rgba: Vec<u8>) -> Option<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        if width == 0 || height == 0 || rgba.len() != width as usize * height as usize * 4 {
+            return None;
+        }
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        Some(Image(Arc::new(ImageData { id, width, height, rgba })))
+    }
+    /// Decodes a PNG or JPEG file held in memory.
+    pub fn decode(bytes: &[u8]) -> Result<Self, image::ImageError> {
+        let i = image::load_from_memory(bytes)?.to_rgba8();
+        let (w, h) = i.dimensions();
+        Image::from_rgba(w, h, i.into_raw()).ok_or_else(|| {
+            image::ImageError::Limits(image::error::LimitError::from_kind(image::error::LimitErrorKind::DimensionError))
+        })
+    }
+    pub fn size(&self) -> Size {
+        Size::new(self.0.width as f32, self.0.height as f32)
+    }
+    /// The pixels, row by row, in red, green, blue and alpha.
+    pub fn rgba(&self) -> &[u8] {
+        &self.0.rgba
+    }
+}
+impl PartialEq for Image {
+    fn eq(&self, o: &Self) -> bool {
+        self.0.id == o.0.id
+    }
+}
+
+/// How an image fills its rectangle.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ContentMode {
+    /// Fills the rectangle and crops the overflow.
+    #[default]
+    Fill,
+    /// Shows the whole image.
+    Fit,
+    Stretch,
+}
+
+/// A vector shape given as SVG path data in a square view box.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Icon {
+    pub name: &'static str,
+    pub path: &'static str,
+    /// Side length of the view box.
+    pub view_box: u16,
+}
+impl Icon {
+    /// Whether the icon points along the reading direction, such as an arrow back or a
+    /// list, and so has to be turned round in a right-to-left interface. Goes by the
+    /// [`name`](Icon::name). Signs for media playback, clocks, ticks and pictures of things
+    /// look the same everywhere.
+    pub fn is_directional(&self) -> bool {
+        DIRECTIONAL.binary_search(&self.name).is_ok()
+    }
+}
+/// In alphabetical order. Leaves out what holds a tick, a digit, a clock or a magnifying
+/// glass, which must not be turned round.
+#[rustfmt::skip]
+const DIRECTIONAL: &[&str] = &[
+    "arrow-big-left", "arrow-big-left-dash", "arrow-big-right", "arrow-big-right-dash", "arrow-left",
+    "arrow-left-from-line", "arrow-left-to-line", "arrow-right", "arrow-right-from-line", "arrow-right-to-line",
+    "calendar-arrow-left", "calendar-arrow-right", "calendar-chevrons-left", "calendar-chevrons-right",
+    "chevron-first", "chevron-last", "chevron-left", "chevron-right", "chevrons-left", "chevrons-right",
+    "circle-arrow-left", "circle-arrow-right", "circle-chevron-left", "circle-chevron-right",
+    "circle-chevrons-left", "circle-chevrons-right", "circle-list", "columns-2-plus-left", "columns-2-plus-right",
+    "corner-down-left", "corner-down-right", "corner-left-down", "corner-left-up", "corner-right-down",
+    "corner-right-up", "corner-up-left", "corner-up-right", "external-link", "forward", "house-arrow-left",
+    "house-arrow-right", "layout-arrow-right", "layout-list", "layout-panel-left", "list", "list-chevrons-down-up",
+    "list-chevrons-up-down", "list-collapse", "list-end", "list-indent-decrease", "list-indent-increase",
+    "list-minus", "list-plus", "list-sort-ascending", "list-sort-descending", "list-start", "list-tree", "list-x",
+    "list-x-corner", "log-in", "log-out", "mail-send", "message-circle-reply", "message-square-reply",
+    "message-square-share", "move-left", "move-right", "package-arrow-bend-up-left", "panel-left",
+    "panel-left-close", "panel-left-dashed", "panel-left-open", "panel-right", "panel-right-close",
+    "panel-right-dashed", "panel-right-open", "panels-left-bottom", "panels-right-bottom", "panels-top-left",
+    "pilcrow-left", "pilcrow-right", "redo", "redo-2", "redo-dot", "reply", "reply-all", "route-arrow-right",
+    "send", "send-horizontal", "shield-arrow-right-enter", "square-arrow-left", "square-arrow-left-enter",
+    "square-arrow-left-exit", "square-arrow-right", "square-arrow-right-enter", "square-arrow-right-exit",
+    "square-chevron-left", "square-chevron-right", "square-chevrons-left", "square-chevrons-right", "square-list",
+    "text-align-end", "text-align-justify-end", "text-align-justify-start", "text-align-start", "text-quote",
+    "text-wrap", "toggle-left", "toggle-right", "trending-down", "trending-up", "undo", "undo-2", "undo-dot",
+    "user-round-arrow-left", "volume", "volume-1", "volume-2", "volume-off", "volume-x",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Clip {
+    pub rect: Rect,
+    pub radius: f32,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum PrimKind {
+    Fill {
+        rect: Rect,
+        radii: Corners,
+        paint: Paint,
+    },
+    Stroke {
+        rect: Rect,
+        radii: Corners,
+        width: f32,
+        paint: Paint,
+    },
+    Shadow {
+        rect: Rect,
+        radii: Corners,
+        sigma: f32,
+        offset: Vec2,
+        color: Color,
+        knockout: bool,
+    },
+    Arc {
+        center: Point,
+        radius: f32,
+        width: f32,
+        start: f32,
+        sweep: f32,
+        paint: Paint,
+    },
+    Line {
+        a: Point,
+        b: Point,
+        width: f32,
+        color: Color,
+    },
+    Mesh {
+        rect: Rect,
+        radii: Corners,
+        paint: Paint,
+        time: f32,
+    },
+    /// `rest` is where text or an icon would be without any transform.
+    Text {
+        layout: Arc<TextLayout>,
+        origin: Point,
+        rest: Point,
+        scale: f32,
+        color: Color,
+    },
+    Icon {
+        data: IconData,
+        rect: Rect,
+        rest: Rect,
+        color: Color,
+    },
+    Image {
+        image: Image,
+        rect: Rect,
+        radii: Corners,
+        uv: Rect,
+    },
+    Glass(Glass),
+    EdgeBlur {
+        rect: Rect,
+        edge: Edge,
+        sigma: f32,
+        tint: Color,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct IconData {
+    pub path: PathData,
+    pub view_box: f32,
+    /// Stroke width in view-box units; zero fills the path instead.
+    pub stroke: f32,
+    /// Drawn with left and right swapped.
+    pub mirrored: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum PathData {
+    Static(&'static str),
+    Shared(Arc<str>),
+}
+impl From<Icon> for PathData {
+    fn from(i: Icon) -> Self {
+        PathData::Static(i.path)
+    }
+}
+impl PathData {
+    pub fn as_str(&self) -> &str {
+        match self {
+            PathData::Static(s) => s,
+            PathData::Shared(s) => s,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Prim {
+    pub kind: PrimKind,
+    pub clip: Option<Clip>,
+    pub opacity: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Transform {
+    scale: f32,
+    offset: Vec2,
+}
+impl Transform {
+    const IDENTITY: Transform = Transform { scale: 1.0, offset: Point::ZERO };
+    fn p(&self, p: Point) -> Point {
+        p * self.scale + self.offset
+    }
+    fn r(&self, r: Rect) -> Rect {
+        rect(r.x * self.scale + self.offset.x, r.y * self.scale + self.offset.y, r.w * self.scale, r.h * self.scale)
+    }
+    fn c(&self, c: Corners) -> Corners {
+        c.map(|r| r * self.scale)
+    }
+}
+
+/// Everything to draw in one frame, back to front.
+#[derive(Default)]
+pub struct Scene {
+    pub(crate) prims: Vec<Prim>,
+    clips: Vec<Clip>,
+    opacities: Vec<f32>,
+    transforms: Vec<Transform>,
+    /// See [`Scene::set_mirror`].
+    mirror: Option<f32>,
+    pub(crate) before: Option<Before>,
+}
+/// What a scene takes the place of bit by bit. See [`Scene::dissolve`].
+pub(crate) struct Before {
+    pub scene: Arc<Scene>,
+    pub clear: Color,
+    /// How much of it can still be seen.
+    pub left: f32,
+}
+
+impl Scene {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn clear(&mut self) {
+        self.prims.clear();
+        self.clips.clear();
+        self.opacities.clear();
+        self.transforms.clear();
+        self.mirror = None;
+        self.before = None;
+    }
+    pub fn len(&self) -> usize {
+        self.prims.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.prims.is_empty()
+    }
+
+    /// Lets this scene appear softly in place of `other`, of which the share `left` can
+    /// still be seen, drawn on the colour `clear`. Pass the same `other` until it is gone.
+    ///
+    /// Both are blended as finished pictures, so what looks the same in both does not
+    /// change in between, unlike with [`Scene::push_opacity`].
+    pub fn dissolve(&mut self, other: &Arc<Scene>, clear: Color, left: f32) {
+        self.before = Some(Before { scene: other.clone(), clear, left: left.clamp(0.0, 1.0) });
+    }
+    /// Swaps left and right in everything that follows, as in an area that is this wide:
+    /// what is said to be at the left edge appears at the right one. Text, images and SVG
+    /// paths move but are not turned round themselves, and neither are icons, except for
+    /// [directional](Icon::is_directional) ones. Returns what was set before.
+    ///
+    /// Widgets need not call this. It is done for them in right-to-left interfaces.
+    pub fn set_mirror(&mut self, width: Option<f32>) -> Option<f32> {
+        std::mem::replace(&mut self.mirror, width)
+    }
+
+    fn t(&self) -> Transform {
+        self.transforms.last().copied().unwrap_or(Transform::IDENTITY)
+    }
+    // Mirroring comes before the transform, which is already in terms of the window.
+    fn mp(&self, p: Point) -> Point {
+        self.mirror.map_or(p, |w| p.mirrored(w))
+    }
+    fn mr(&self, r: Rect) -> Rect {
+        self.mirror.map_or(r, |w| r.mirrored(w))
+    }
+    fn mc(&self, c: Corners) -> Corners {
+        if self.mirror.is_some() { c.mirrored() } else { c }
+    }
+    fn paint(&self, p: Paint) -> Paint {
+        match p {
+            Paint::Gradient(g) if self.mirror.is_some() => Paint::Gradient(g.mirrored()),
+            p => p,
+        }
+    }
+    /// The current opacity from [`Scene::push_opacity`].
+    pub fn opacity(&self) -> f32 {
+        self.opacities.last().copied().unwrap_or(1.0)
+    }
+    fn push(&mut self, bounds: Rect, kind: PrimKind) {
+        let opacity = self.opacity();
+        if opacity <= 0.001 {
+            return;
+        }
+        let clip = self.clips.last().copied();
+        if clip.is_some_and(|c| !c.rect.intersects(&bounds)) {
+            return;
+        }
+        self.prims.push(Prim { kind, clip, opacity });
+    }
+
+    /// Limits drawing to a rounded rectangle until the matching [`Scene::pop_clip`].
+    /// Nested clips intersect; only the innermost keeps its rounding.
+    pub fn push_clip(&mut self, r: Rect, radius: f32) {
+        let t = self.t();
+        let r = t.r(self.mr(r));
+        let c = match self.clips.last() {
+            // An area that fills its rounded container keeps the container's corners.
+            Some(p) if p.rect.contains_rect(&r) && r.contains_rect(&p.rect) => {
+                Clip { rect: r, radius: p.radius.max(radius * t.scale) }
+            }
+            Some(p) if p.rect.contains_rect(&r) => Clip { rect: r, radius: radius * t.scale },
+            Some(p) if r.contains_rect(&p.rect) => *p,
+            Some(p) => {
+                Clip { rect: p.rect.intersect(&r), radius: if radius > 0.0 { radius * t.scale } else { p.radius } }
+            }
+            None => Clip { rect: r, radius: radius * t.scale },
+        };
+        self.clips.push(c);
+    }
+    pub fn pop_clip(&mut self) {
+        self.clips.pop();
+    }
+    /// The visible area in window coordinates, if clipped.
+    pub fn clip_bounds(&self) -> Option<Rect> {
+        self.clips.last().map(|c| self.mr(c.rect))
+    }
+    /// Multiplies the opacity of everything drawn until [`Scene::pop_opacity`].
+    pub fn push_opacity(&mut self, o: f32) {
+        self.opacities.push(self.opacity() * o.clamp(0.0, 1.0));
+    }
+    pub fn pop_opacity(&mut self) {
+        self.opacities.pop();
+    }
+    /// Scales around `anchor`, then moves by `offset`, until [`Scene::pop_transform`].
+    pub fn push_transform(&mut self, scale: f32, anchor: Point, offset: Vec2) {
+        let t = self.t();
+        let (anchor, offset) = match self.mirror {
+            Some(w) => (anchor.mirrored(w), offset.mirrored(0.0)),
+            None => (anchor, offset),
+        };
+        let local = anchor * (1.0 - scale) + offset;
+        self.transforms.push(Transform { scale: t.scale * scale, offset: t.p(local) });
+    }
+    pub fn pop_transform(&mut self) {
+        self.transforms.pop();
+    }
+
+    pub fn fill(&mut self, r: Rect, radii: impl Into<Corners>, paint: impl Into<Paint>) {
+        let t = self.t();
+        let (r, paint) = (t.r(self.mr(r)), self.paint(paint.into()));
+        if r.is_empty() || matches!(&paint, Paint::Solid(c) if c.a <= 0.0) {
+            return;
+        }
+        self.push(r, PrimKind::Fill { rect: r, radii: t.c(self.mc(radii.into())), paint });
+    }
+    /// Draws a border of `width` just inside the edge of `r`.
+    pub fn stroke(&mut self, r: Rect, radii: impl Into<Corners>, width: f32, paint: impl Into<Paint>) {
+        let t = self.t();
+        let (r, paint) = (t.r(self.mr(r)), self.paint(paint.into()));
+        if r.is_empty() || width <= 0.0 || matches!(&paint, Paint::Solid(c) if c.a <= 0.0) {
+            return;
+        }
+        self.push(r, PrimKind::Stroke { rect: r, radii: t.c(self.mc(radii.into())), width: width * t.scale, paint });
+    }
+    /// Draws a soft shadow. With `knockout` nothing is drawn beneath the shape itself,
+    /// which is what translucent surfaces need.
+    pub fn shadow(
+        &mut self,
+        r: Rect,
+        radii: impl Into<Corners>,
+        blur: f32,
+        offset: Vec2,
+        color: Color,
+        knockout: bool,
+    ) {
+        let t = self.t();
+        let r = t.r(self.mr(r));
+        if color.a <= 0.0 || r.is_empty() {
+            return;
+        }
+        let (sigma, offset) = ((blur * t.scale).max(0.3), offset * t.scale);
+        let b = r.translate(offset).expand(sigma * 3.0);
+        self.push(b, PrimKind::Shadow { rect: r, radii: t.c(self.mc(radii.into())), sigma, offset, color, knockout });
+    }
+    /// Draws a round-capped arc. Angles are radians, clockwise, with 0 pointing right.
+    pub fn arc(&mut self, center: Point, radius: f32, width: f32, start: f32, sweep: f32, paint: impl Into<Paint>) {
+        let t = self.t();
+        let start = if self.mirror.is_some() { std::f32::consts::PI - start - sweep } else { start };
+        let (center, radius, width) = (t.p(self.mp(center)), radius * t.scale, width * t.scale);
+        let b = Rect::from_center_size(center, Size::square((radius + width) * 2.0));
+        self.push(b, PrimKind::Arc { center, radius, width, start, sweep, paint: self.paint(paint.into()) });
+    }
+    /// Draws a round-capped line.
+    pub fn line(&mut self, a: Point, b: Point, width: f32, color: Color) {
+        let t = self.t();
+        let (a, b, width) = (t.p(self.mp(a)), t.p(self.mp(b)), width * t.scale);
+        self.push(Rect::from_points(a, b).expand(width), PrimKind::Line { a, b, width, color });
+    }
+    /// Draws a soft, slowly flowing blend of up to eight colours. `time` is in seconds.
+    pub fn mesh_gradient(&mut self, r: Rect, radii: impl Into<Corners>, colors: &[Color], time: f32) {
+        let t = self.t();
+        let r = t.r(self.mr(r));
+        let paint = Gradient::horizontal(colors).into();
+        self.push(r, PrimKind::Mesh { rect: r, radii: t.c(self.mc(radii.into())), paint, time });
+    }
+    /// Draws a laid-out text with its top left corner at `origin`. `color` applies to
+    /// all spans that do not have a colour of their own.
+    pub fn text(&mut self, layout: &Arc<TextLayout>, origin: Point, color: Color) {
+        let t = self.t();
+        let s = layout.size();
+        let rest = self.mr(Rect::from_origin_size(origin, s)).origin();
+        let origin = t.p(rest);
+        let b = rect(origin.x, origin.y, s.w * t.scale, s.h * t.scale).expand(8.0 * t.scale);
+        self.push(b, PrimKind::Text { layout: layout.clone(), origin, rest, scale: t.scale, color });
+    }
+    /// Draws an icon centred in `r`. `weight` is the stroke width on the icon's
+    /// 24-unit grid, where 2.0 is regular.
+    pub fn icon(&mut self, icon: Icon, r: Rect, weight: f32, color: Color) {
+        self.path(icon.into(), icon.view_box as f32, r, weight, color, icon.is_directional());
+    }
+    /// Draws an icon with its outline filled in.
+    pub fn icon_filled(&mut self, icon: Icon, r: Rect, weight: f32, color: Color) {
+        self.path(icon.into(), icon.view_box as f32, r, 0.0, color, icon.is_directional());
+        self.path(icon.into(), icon.view_box as f32, r, weight, color, icon.is_directional());
+    }
+    /// Draws SVG path data scaled from a square `view_box` into `r`. A `stroke` of zero
+    /// fills the path. The result is cached, so avoid changing the data every frame.
+    pub fn svg_path(&mut self, data: &Arc<str>, view_box: f32, r: Rect, stroke: f32, color: Color) {
+        self.path(PathData::Shared(data.clone()), view_box, r, stroke, color, false);
+    }
+    fn path(&mut self, path: PathData, view_box: f32, r: Rect, stroke: f32, color: Color, directional: bool) {
+        let side = r.w.min(r.h);
+        let rest = self.mr(Rect::from_center_size(r.center(), Size::square(side)));
+        let r = self.t().r(rest);
+        if color.a > 0.0 && !r.is_empty() && view_box > 0.0 && stroke.is_finite() {
+            let mirrored = directional && self.mirror.is_some();
+            let data = IconData { path, view_box, stroke, mirrored };
+            self.push(r.expand(2.0), PrimKind::Icon { data, rect: r, rest, color });
+        }
+    }
+    pub fn image(&mut self, image: &Image, r: Rect, radii: impl Into<Corners>, mode: ContentMode) {
+        let t = self.t();
+        let mut r = t.r(self.mr(r));
+        if r.is_empty() {
+            return;
+        }
+        let s = image.size();
+        let (kx, ky) = (r.w / s.w, r.h / s.h);
+        let mut uv = rect(0.0, 0.0, 1.0, 1.0);
+        match mode {
+            ContentMode::Stretch => {}
+            ContentMode::Fill => {
+                let k = kx.max(ky);
+                uv = Rect::from_center_size(pt(0.5, 0.5), Size::new(kx / k, ky / k));
+            }
+            ContentMode::Fit => {
+                let k = kx.min(ky);
+                r = Rect::from_center_size(r.center(), Size::new(s.w * k, s.h * k));
+            }
+        }
+        self.push(r, PrimKind::Image { image: image.clone(), rect: r, radii: t.c(self.mc(radii.into())), uv });
+    }
+    /// Draws glass over everything added so far.
+    pub fn glass(&mut self, mut g: Glass) {
+        let t = self.t();
+        if self.mirror.is_some() {
+            for s in &mut g.shapes {
+                (s.rect, s.radii) = (self.mr(s.rect), s.radii.mirrored());
+            }
+            g.glow = g.glow.map(|(p, r, i)| (self.mp(p), r, i));
+        }
+        if t != Transform::IDENTITY {
+            for s in &mut g.shapes {
+                s.rect = t.r(s.rect);
+                s.radii = t.c(s.radii);
+            }
+            g.style = g.style.scaled(t.scale);
+            g.merge *= t.scale;
+            g.glow = g.glow.map(|(p, r, i)| (t.p(p), r * t.scale, i));
+        }
+        g.shapes.retain(|s| !s.rect.is_empty());
+        if g.shapes.is_empty() || g.opacity <= 0.001 {
+            return;
+        }
+        let b = g.bounds().expand(g.style.shadow_blur * 3.0 + g.style.shadow_y.abs());
+        self.push(b, PrimKind::Glass(g));
+    }
+    /// Blurs what is behind `r`, strongest at `edge` and fading to nothing on the
+    /// opposite side. `tint` fades in the same way.
+    pub fn edge_blur(&mut self, r: Rect, edge: Edge, blur: f32, tint: Color) {
+        let t = self.t();
+        let r = t.r(self.mr(r));
+        let edge = if self.mirror.is_some() { edge.mirrored() } else { edge };
+        if !r.is_empty() {
+            self.push(r, PrimKind::EdgeBlur { rect: r, edge, sigma: blur * t.scale, tint });
+        }
+    }
+}
+
+/// One item of a [`Scene`] as it appears on screen, for tests that follow motion from
+/// frame to frame.
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct Drawn {
+    pub kind: &'static str,
+    /// The same for the same icon, or text of the same size, in another frame.
+    pub id: u64,
+    pub rect: Rect,
+    pub radius: f32,
+    /// How visible it is, from its colour and the opacity around it.
+    pub alpha: f32,
+    pub color: Color,
+    pub clip: Option<Rect>,
+}
+impl Scene {
+    /// Everything that will be drawn, back to front.
+    #[doc(hidden)]
+    pub fn drawn(&self) -> Vec<Drawn> {
+        let solid = |p: &Paint| match p {
+            Paint::Solid(c) => *c,
+            Paint::Gradient(g) => g.stops.first().map_or(Color::TRANSPARENT, |s| s.1),
+        };
+        let one = |p: &Prim| {
+            let (kind, id, rect, radius, color) = match &p.kind {
+                PrimKind::Fill { rect, radii, paint } => ("fill", 0, *rect, radii.tl, solid(paint)),
+                PrimKind::Stroke { rect, radii, paint, .. } => ("stroke", 0, *rect, radii.tl, solid(paint)),
+                PrimKind::Shadow { rect, radii, color, .. } => ("shadow", 0, *rect, radii.tl, *color),
+                PrimKind::Arc { center, radius, sweep, paint, .. } => {
+                    ("arc", 0, Rect::from_center_size(*center, Size::square(radius * 2.0)), *sweep, solid(paint))
+                }
+                PrimKind::Line { a, b, color, .. } => ("line", 0, Rect::from_points(*a, *b), 0.0, *color),
+                PrimKind::Mesh { rect, radii, paint, .. } => ("mesh", 0, *rect, radii.tl, solid(paint)),
+                PrimKind::Text { layout, origin, scale, color, .. } => {
+                    let s = layout.size();
+                    let r = rect(origin.x, origin.y, s.w * scale, s.h * scale);
+                    ("text", (s.w.to_bits() as u64) << 32 | s.h.to_bits() as u64, r, 0.0, *color)
+                }
+                PrimKind::Icon { data, rect, color, .. } => {
+                    ("icon", data.path.as_str().as_ptr() as usize as u64, *rect, 0.0, *color)
+                }
+                PrimKind::Image { image, rect, radii, .. } => ("image", image.0.id, *rect, radii.tl, Color::BLACK),
+                PrimKind::Glass(g) => {
+                    let first = &g.shapes[0];
+                    ("glass", g.shapes.len() as u64, g.bounds(), first.radii.tl, Color::BLACK.fade(g.opacity))
+                }
+                PrimKind::EdgeBlur { rect, tint, .. } => ("blur", 0, *rect, 0.0, *tint),
+            };
+            Drawn { kind, id, rect, radius, alpha: color.a * p.opacity, color, clip: p.clip.map(|c| c.rect) }
+        };
+        self.prims.iter().map(one).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_area_that_fills_a_rounded_clip_keeps_its_corners() {
+        let mut s = Scene::new();
+        let r = rect(0.0, 0.0, 100.0, 80.0);
+        s.push_clip(r, 14.0);
+        s.push_clip(r, 0.0);
+        assert_eq!(s.clips.last().unwrap().radius, 14.0);
+        s.push_clip(rect(20.0, 20.0, 10.0, 10.0), 0.0);
+        assert_eq!(s.clips.last().unwrap().radius, 0.0);
+    }
+
+    #[test]
+    fn transforms_compose_from_the_outside_in() {
+        let mut s = Scene::new();
+        s.push_transform(2.0, pt(10.0, 10.0), Point::ZERO);
+        s.push_transform(0.5, pt(10.0, 10.0), pt(4.0, 0.0));
+        s.fill(rect(10.0, 10.0, 10.0, 10.0), 0.0, Color::BLACK);
+        let PrimKind::Fill { rect: r, .. } = &s.prims[0].kind else { panic!() };
+        assert_eq!(*r, rect(18.0, 10.0, 10.0, 10.0));
+    }
+
+    #[test]
+    fn a_mirrored_scene_swaps_left_and_right_but_not_text_and_pictures() {
+        let mut s = Scene::new();
+        assert_eq!(s.set_mirror(Some(100.0)), None);
+        let r = rect(10.0, 0.0, 20.0, 10.0);
+        s.fill(r, Corners::new(1.0, 2.0, 3.0, 4.0), Gradient::horizontal(&[Color::BLACK, Color::WHITE]));
+        let PrimKind::Fill { rect: at, radii, paint: Paint::Gradient(g) } = &s.prims[0].kind else { panic!() };
+        assert_eq!((*at, *radii), (rect(70.0, 0.0, 20.0, 10.0), Corners::new(2.0, 1.0, 4.0, 3.0)));
+        assert_eq!(g.kind, GradientKind::Linear { start: pt(1.0, 0.0), end: pt(0.0, 0.0) });
+
+        // Transforms and clips are given in the same mirrored terms.
+        s.push_transform(2.0, pt(10.0, 0.0), pt(5.0, 0.0));
+        s.fill(r, 0.0, Color::BLACK);
+        let PrimKind::Fill { rect: at, .. } = &s.prims[1].kind else { panic!() };
+        assert_eq!(*at, rect(45.0, 0.0, 40.0, 20.0));
+        s.pop_transform();
+        s.push_clip(r, 0.0);
+        assert_eq!(s.clip_bounds(), Some(r));
+
+        let square = Rect::from_center_size(r.center(), Size::square(10.0));
+        let icon = |name| Icon { name, path: "M0 0h9", view_box: 24 };
+        for (name, turned) in [("chevron-left", true), ("check", false)] {
+            s.icon(icon(name), r, 2.0, Color::BLACK);
+            let PrimKind::Icon { data, rect: at, .. } = &s.prims.last().unwrap().kind else { panic!() };
+            assert_eq!((data.mirrored, *at), (turned, square.mirrored(100.0)));
+        }
+        s.set_mirror(None);
+        s.icon(icon("chevron-left"), Rect::from_center_size(pt(80.0, 5.0), Size::square(10.0)), 2.0, Color::BLACK);
+        let PrimKind::Icon { data, .. } = &s.prims.last().unwrap().kind else { panic!() };
+        assert!(!data.mirrored);
+    }
+
+    #[test]
+    fn directional_icons_can_be_looked_up() {
+        assert!(DIRECTIONAL.is_sorted());
+    }
+
+    #[test]
+    fn clipped_and_invisible_items_are_dropped() {
+        let mut s = Scene::new();
+        s.push_clip(rect(0.0, 0.0, 10.0, 10.0), 0.0);
+        s.fill(rect(20.0, 0.0, 5.0, 5.0), 0.0, Color::BLACK);
+        s.push_opacity(0.0);
+        s.fill(rect(0.0, 0.0, 5.0, 5.0), 0.0, Color::BLACK);
+        assert!(s.is_empty());
+    }
+}

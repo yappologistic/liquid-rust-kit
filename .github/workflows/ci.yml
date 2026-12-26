@@ -1,0 +1,77 @@
+name: CI
+
+on:
+  push:
+    paths-ignore: ["**.md", "docs/**"]
+  pull_request:
+  workflow_dispatch:
+
+# Only the newest commit of a branch matters.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  # Much less to write and link.
+  CARGO_PROFILE_DEV_DEBUG: 0
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo doc --workspace --no-deps --locked
+        env:
+          RUSTDOCFLAGS: -D warnings
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install a software graphics driver
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -yq mesa-vulkan-drivers libxkbcommon-x11-0 fonts-noto-color-emoji xvfb imagemagick
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - run: cargo test --workspace --locked
+      - name: Open a real window and photograph the screen
+        shell: bash
+        run: |
+          cargo build --locked -p gallery
+          mkdir -p out
+          export LIQUID_EXIT_AFTER=12 RUST_BACKTRACE=1
+          app=./target/debug/gallery
+          case "$RUNNER_OS" in
+            Linux)
+              xvfb-run -a bash -c "$app & sleep 6; import -window root out/window.png; wait \$!" ;;
+            macOS)
+              # Apps follow this setting, which decides what the photo shows.
+              echo "reduce transparency: $(defaults read com.apple.universalaccess reduceTransparency 2>&1)"
+              $app & sleep 8; screencapture -x out/window.png || true; wait $! ;;
+            Windows)
+              $app & sleep 8; powershell -File .github/screenshot.ps1 out/window.png || true; wait $! ;;
+          esac
+      - name: Keep the screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshots-${{ matrix.os }}
+          path: out/*.png
+          if-no-files-found: ignore
+          retention-days: 7
