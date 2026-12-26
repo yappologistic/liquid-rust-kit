@@ -590,6 +590,15 @@ impl Document {
         let part = self.to_layout(i, part.start)..self.to_layout(i, part.end);
         range_rects(l.parley(), part, sel.end > own.end, (width, limit), |r| f(r.translate(pt(0.0, y))));
     }
+    /// Calls `f` with the rectangles of the part of a match in paragraph `i`.
+    pub fn match_rects(&mut self, sys: &mut TextSystem, i: usize, part: &Range<usize>, mut f: impl FnMut(Rect)) {
+        let own = self.para_range(i);
+        let l = self.layout(sys, i);
+        let y = self.paras[i].y;
+        let part = part.start.max(own.start)..part.end.min(own.end);
+        let part = self.to_layout(i, part.start)..self.to_layout(i, part.end);
+        word_rects(l.parley(), part, |r| f(r.translate(pt(0.0, y))));
+    }
     /// The rectangles of the part of the preedit that is being converted.
     pub fn preedit_rects(&mut self, sys: &mut TextSystem, mut f: impl FnMut(Rect)) {
         let Some(p) = self.preedit.clone().filter(|p| !p.active.is_empty()) else { return };
@@ -802,7 +811,8 @@ pub(crate) fn range_rects(
     let last = p.len().saturating_sub(1);
     for (n, line) in p.lines().enumerate() {
         let text = line.text_range();
-        let continues = if n == last { on } else { b > text.end };
+        // What starts with a line has nothing to fill on the one before.
+        let continues = if n == last { on } else { a < text.end && b > text.end };
         let mut mine: Vec<Rect> = found.iter().filter(|(_, k)| *k == n).map(|(r, _)| *r).collect();
         if continues && a <= text.end && b >= text.start {
             let m = line.metrics();
@@ -819,6 +829,25 @@ pub(crate) fn range_rects(
             touch
         });
         mine.into_iter().for_each(&mut f);
+    }
+}
+
+/// Calls `f` with the rectangles of a link or a match in a layout. Unlike in a selection, the
+/// space where a line wraps does not belong to it.
+pub(crate) fn word_rects(p: &Parley, range: Range<usize>, mut f: impl FnMut(Rect)) {
+    for (n, line) in p.lines().map(|l| l.text_range()).enumerate() {
+        let (start, mut end) = (range.start.max(line.start), range.end.min(line.end));
+        let wraps = end == line.end && n + 1 < p.len();
+        while wraps
+            && start < end
+            && let Some(c) = Cluster::from_byte_index(p, end - 1)
+            && (c.is_space_or_nbsp() || c.is_hard_line_break())
+        {
+            end = c.text_range().start;
+        }
+        if start < end {
+            range_rects(p, start..end, false, (0.0, f32::INFINITY), &mut f);
+        }
     }
 }
 
@@ -970,6 +999,32 @@ mod tests {
             [Caret::new(half), Caret { at: "abc שלום".len(), upstream: true }].map(|c| d.caret_rect(&mut sys, c).x);
         assert!((a.right() - word[0]).abs() < 1.5 && (a.x - word[1]).abs() < 1.5, "{a:?} {word:?}");
         assert!(b.x > a.right() + 5.0 && b.right() == 300.0, "{b:?}");
+    }
+
+    #[test]
+    fn a_match_ends_with_its_words_where_a_line_wraps() {
+        for text in ["of all the words", "שלום לכם ילדים טובים"] {
+            let (mut d, mut sys) = doc(text, Some(70.0));
+            let (mut all, mut words) = (Vec::new(), 0.0);
+            d.match_rects(&mut sys, 0, &(0..text.len()), |r| all.push(r));
+            for (at, w) in text.split(' ').map(|w| (w.as_ptr() as usize - text.as_ptr() as usize, w)) {
+                d.match_rects(&mut sys, 0, &(at..at + w.len()), |r| words += r.w);
+            }
+            // One box a line, which has the spaces between its words and none at its end.
+            assert!(all.len() > 1 && all.windows(2).all(|r| r[1].y > r[0].y), "{all:?}");
+            let space = sys.layout(" . .", &TextStyle::default(), TextOptions::default()).size().w
+                - sys.layout(" ..", &TextStyle::default(), TextOptions::default()).size().w;
+            let between = text.split(' ').count() - all.len();
+            let want = words + between as f32 * space;
+            let sum: f32 = all.iter().map(|r| r.w).sum();
+            assert!((sum - want).abs() < 1.5, "{sum} {want} {all:?}");
+            // What begins with a line leaves no trace on the one before, selected or not.
+            let second = d.hit(&mut sys, all[1].center()).at;
+            let start = text[..second].rfind(' ').map_or(0, |i| i + 1);
+            let mut first = Vec::new();
+            d.selection_rects(&mut sys, 0, &(start..text.len()), 70.0, |r| first.push(r.y));
+            assert!(first.iter().all(|y| *y >= all[1].y), "{first:?} {all:?}");
+        }
     }
 
     #[test]

@@ -468,6 +468,61 @@ Dragging needs a steady hand and a pointer. Always offer another way as well, su
 `.context_menu` with "Add to playlist": it opens with a right click, the keyboard and screen
 readers.
 
+## Searching in text
+
+`highlights` marks what a search has found, in a `text` as well as in a field. `selection`
+tells the app what is selected in a field and selects something else when the app changes it,
+which also scrolls there:
+
+```rust
+use liquid_rust::*;
+use std::ops::Range;
+#[derive(Default)]
+struct App {
+    note: String,
+    query: String,
+    selected: Range<usize>,
+}
+impl App {
+    fn matches(&self) -> Vec<Range<usize>> {
+        self.note.match_indices(&self.query).map(|(i, m)| i..i + m.len()).filter(|r| !r.is_empty()).collect()
+    }
+    fn find_next(&mut self, cx: &mut Cx) {
+        let all = self.matches();
+        let next = all.iter().position(|r| r.start >= self.selected.end).unwrap_or(0);
+        if let Some(r) = all.get(next) {
+            self.selected = r.clone();
+            cx.announce(format!("Match {} of {}", next + 1, all.len()));
+        }
+    }
+}
+
+fn view(app: &App, _: &ViewCx) -> El<App> {
+    column((
+        search_field(bind!(app.query)).on_submit(|app: &mut App, cx| app.find_next(cx)),
+        text_editor(bind!(app.note)).highlights(app.matches()).selection(bind!(app.selected)).flex(1.0),
+    ))
+    .el()
+}
+```
+
+The `notes` example does this. It also gives headings a style of their own with `.spans(..)`.
+
+## Keyboard and screen readers
+
+Controls bring their keys and their names along. What is left to you:
+
+- Name what has no words: `icon_button(icon, "Add")`, or `.access_label("Add")` on a view of
+  your own. Both `.on_tap(..).access_label("Add")` and the other way round make a button of
+  that name.
+- Move the focus with `cx.focus(key)` when an action needs it, such as to the field that is
+  wrong. After something is deleted, open or select what comes next, so that the keys go on.
+- Say with `cx.announce(..)` what others only see, such as how many results there are.
+- Give actions a `.shortcut(..)`. F6 goes from pane to pane, and Ctrl+Tab from tab to tab,
+  without your help.
+
+Small controls react to fingers in an area of 44 points, whatever their size.
+
 ## Other languages
 
 Components bring few words of their own, such as "Back" and "Copy". `BUILT_IN_WORDS` lists

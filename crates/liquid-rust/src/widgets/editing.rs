@@ -20,7 +20,7 @@ use crate::{
     icons, menu, menu_item, menu_separator, pt, rect, size,
 };
 use document::{Caret, Preedit, characters, diff};
-pub(crate) use document::{Document, Look, range_rects};
+pub(crate) use document::{Document, Look, range_rects, word_rects};
 use handles::{Handles, Pull, Side, Spot};
 use history::{Edit, History, Kind};
 use runs::Run;
@@ -1610,7 +1610,7 @@ impl EditState {
         }
 
         let width = (view.w - inset.horizontal()).max(0.0);
-        self.paint_highlights(cx, sys, visible.clone(), width, &o.highlights);
+        self.paint_highlights(cx, sys, visible.clone(), &o.highlights);
         self.paint_selection(cx, sys, visible.clone(), width, o.selection.is_some());
         self.doc.preedit_rects(sys, |r| cx.scene.fill(r.translate(origin), 3.0, env.tint.alpha(0.18)));
         for i in visible.clone() {
@@ -1645,7 +1645,7 @@ impl EditState {
         let mirror = cx.scene.set_mirror(None);
         (self.view, self.origin, self.follow) = (r, origin, false);
         self.follow_finger(cx, sys, o);
-        self.paint_highlights(cx, sys, 0..1, r.right() - origin.x, &o.highlights);
+        self.paint_highlights(cx, sys, 0..1, &o.highlights);
         self.paint_selection(cx, sys, 0..1, r.right() - origin.x, false);
         // Just as text that cannot be selected does it, to the last bit.
         cx.scene.set_mirror(mirror);
@@ -1660,7 +1660,6 @@ impl EditState {
         cx: &mut PaintCx<S>,
         sys: &mut TextSystem,
         visible: Range<usize>,
-        width: f32,
         all: &[Range<usize>],
     ) {
         let c = cx.theme().highlight();
@@ -1668,9 +1667,8 @@ impl EditState {
             let para = self.doc.para_range(i);
             let from = all.partition_point(|r| r.end <= para.start);
             for r in all[from..].iter().take_while(|r| r.start < para.end) {
-                let part = r.start.max(para.start)..r.end.min(para.end);
                 let origin = self.origin;
-                self.doc.selection_rects(sys, i, &part, width, |r| cx.scene.fill(r.translate(origin), 3.0, c));
+                self.doc.match_rects(sys, i, r, |r| cx.scene.fill(r.translate(origin), 3.0, c));
             }
         }
     }
