@@ -13,6 +13,7 @@ use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::PhysicalKey;
+use winit::monitor::MonitorHandle;
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 use winit::window::{Fullscreen, ResizeDirection, Window, WindowId};
 
@@ -279,7 +280,9 @@ impl<S: 'static> App<S> {
         self
     }
     /// Runs when the user wants to close the main window, and says whether it may. An app with
-    /// unsaved changes can return `false` and ask first. [`Cx::quit`] does not ask.
+    /// unsaved changes can return `false` and ask first. Other windows close without asking,
+    /// and so do [`Cx::quit`] and *Quit* in the menu of macOS: [`on_quit`](App::on_quit) runs
+    /// in every case.
     ///
     /// ```no_run
     /// # use liquid_rust::*;
@@ -548,9 +551,11 @@ impl<S: 'static> Shell<S> {
             .with_blur(options.backdrop == Backdrop::Blurred)
             // Shown after the first frame, so that it never flashes empty.
             .with_visible(false);
-        attrs = in_the_middle(attrs, el, &options, around);
+        let home = place.and_then(|p| home(el, &p));
+        let screen = home.clone().or_else(|| el.primary_monitor()).or_else(|| el.available_monitors().next());
+        attrs = in_the_middle(attrs, screen, &options, around);
         if let Some(p) = place {
-            attrs = back_in(attrs, el, &p, around);
+            attrs = back_in(attrs, home, &p, around);
         }
         if options.title_bar == TitleBar::Integrated {
             attrs = integrated(attrs, options.backdrop);
@@ -1316,14 +1321,14 @@ fn direction(h: Option<Edge>, v: Option<Edge>) -> Option<ResizeDirection> {
 fn with_margin(s: Size, margin: f32) -> LogicalSize<f32> {
     LogicalSize::new(s.w + 2.0 * margin, s.h + 2.0 * margin)
 }
-/// Opens a window in the middle of the screen, and no larger than fits there.
+/// Opens a window in the middle of a screen, and no larger than fits there.
 fn in_the_middle(
     a: winit::window::WindowAttributes,
-    el: &ActiveEventLoop,
+    screen: Option<MonitorHandle>,
     o: &WindowOptions,
     margin: f32,
 ) -> winit::window::WindowAttributes {
-    let Some(m) = el.primary_monitor().or_else(|| el.available_monitors().next()) else {
+    let Some(m) = screen else {
         return a.with_inner_size(with_margin(o.size, margin));
     };
     let (scale, at) = (m.scale_factor(), m.position());
@@ -1338,31 +1343,29 @@ fn in_the_middle(
         |start: i32, all: f32, own: f32| start + (((all - own).max(0.0) / 2.0 - margin) as f64 * scale).round() as i32;
     a.with_position(PhysicalPosition::new(middle(at.x, screen.width, size.w), middle(at.y, screen.height, size.h)))
 }
-/// Puts a window where it was, unless that screen is gone.
+/// The screen that a window was on, unless it is gone or the window could not be moved there.
+fn home(el: &ActiveEventLoop, p: &Place) -> Option<MonitorHandle> {
+    let area = |m: &MonitorHandle| {
+        let (at, s) = (m.position(), m.size());
+        Rect::new(at.x as f32, at.y as f32, s.width as f32, s.height as f32)
+    };
+    let (x, y) = p.at?;
+    let on = el.available_monitors().find(|m| area(m).contains(pt(x as f32, y as f32)));
+    let screen = on.or_else(|| el.available_monitors().next())?;
+    let reach = p.is_in_reach(screen.scale_factor() as f32, el.available_monitors().map(|m| area(&m)));
+    reach.then_some(screen)
+}
+/// Puts a window where it was, if its screen is still there.
 fn back_in(
     a: winit::window::WindowAttributes,
-    el: &ActiveEventLoop,
+    home: Option<MonitorHandle>,
     p: &Place,
     margin: f32,
 ) -> winit::window::WindowAttributes {
     let a = a.with_maximized(p.maximized);
-    let screens = || {
-        el.available_monitors().map(|m| {
-            let (at, s) = (m.position(), m.size());
-            (Rect::new(at.x as f32, at.y as f32, s.width as f32, s.height as f32), m.scale_factor())
-        })
-    };
-    let scale = |(x, y): (i32, i32)| {
-        let on = screens().find(|(r, _)| r.contains(pt(x as f32, y as f32)));
-        on.or_else(|| screens().next()).map_or(1.0, |s| s.1)
-    };
-    match p.at {
-        Some((x, y)) if p.is_in_reach(scale((x, y)) as f32, screens().map(|s| s.0)) => {
-            let m = (margin as f64 * scale((x, y))).round() as i32;
-            a.with_position(PhysicalPosition::new(x - m, y - m))
-        }
-        _ => a,
-    }
+    let Some((screen, (x, y))) = home.zip(p.at) else { return a };
+    let m = (margin as f64 * screen.scale_factor()).round() as i32;
+    a.with_position(PhysicalPosition::new(x - m, y - m))
 }
 /// Leaves room for a title bar and a taskbar.
 fn fitting(want: Size, min: Size, screen: Size) -> Size {
