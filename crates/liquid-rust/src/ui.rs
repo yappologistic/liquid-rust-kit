@@ -390,11 +390,14 @@ impl<S: 'static> Ui<S> {
             _ => turn(self.rect_of(owner).unwrap_or(rect(win.w / 2.0, win.h / 2.0, 0.0, 0.0))),
         };
         let o = &mut self.overlays[i];
+        // How far it is from the edge says how wide it may be, and bars do not change that.
+        let lifted = if o.spec.above_tabs { self.core.tabs } else { 0.0 };
         let placement = match o.spec.placement {
-            Placement::Edge(Edge::Bottom, d) if o.spec.above_tabs => Placement::Edge(Edge::Bottom, d + self.core.tabs),
+            Placement::Edge(Edge::Bottom, d) => Placement::Edge(Edge::Bottom, d + lifted),
             p => p,
         };
-        let max = overlay::available(placement, anchor, win);
+        let mut max = overlay::available(o.spec.placement, anchor, win);
+        max.h = (max.h - lifted).max(0.0);
         let min = match o.spec.placement {
             Placement::Fill => win,
             _ if o.spec.match_width => Size::new(anchor.w.min(max.w), 0.0),

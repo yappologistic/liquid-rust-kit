@@ -9,6 +9,7 @@ use crate::overlay::key_of;
 use crate::widgets::dialog::{Modal, Presenter, Tooltip};
 use crate::widgets::menu::ContextMenu;
 use crate::widgets::modifiers::*;
+use crate::widgets::navigation::BottomBar;
 use crate::{
     Color, ControlSize, Corners, Cx, Dialog, Edge, GlassStyle, Insets, Menu, Paint, Point, Popover, Sheet, Shortcut,
     TextStyle,
@@ -93,6 +94,28 @@ pub trait View<S: 'static>: Sized {
     /// Takes all the space it is offered and places the view in it.
     fn position_in(self, horizontal: Align, vertical: Align) -> El<S> {
         wrap(self, Position { h: horizontal, v: vertical })
+    }
+
+    /// Floats `bar` above the bottom of the view, such as a player, a field for writing
+    /// messages or a line of totals. Content passes beneath it, and pages such as
+    /// [`scroll_page`](crate::scroll_page) come to rest clear of it. For other content there
+    /// is [`safe_area`](crate::safe_area()).
+    ///
+    /// ```
+    /// # use liquid_rust::*;
+    /// # struct App { songs: Vec<String> }
+    /// # fn player(_: &App) -> El<App> { spacer() }
+    /// # fn view(app: &App) -> impl View<App> {
+    /// list_page("Songs", lazy_list(app.songs.len(), |app: &App, i| list_row(&app.songs[i])))
+    ///     .bottom_bar(player(app).glass(Corners::CAPSULE).padding(12.0))
+    /// # }
+    /// ```
+    fn bottom_bar(self, bar: impl View<S>) -> El<S> {
+        let inner = self.el();
+        let (key, flex, align) = (inner.key, inner.flex, inner.align);
+        let mut e = El::with_children(BottomBar, vec![inner, bar.el()]);
+        (e.key, e.flex, e.align) = (key, flex, align);
+        e
     }
 
     fn background(self, p: impl Into<Paint>, radius: impl Into<Corners>) -> El<S> {

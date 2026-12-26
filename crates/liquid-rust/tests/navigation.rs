@@ -725,3 +725,50 @@ fn the_example_works_at_every_size() {
     h.click_label("Walked");
     assert!(h.state.section == Section::Walked);
 }
+
+#[test]
+fn content_comes_to_rest_above_a_bottom_bar() {
+    #[derive(Default)]
+    struct App {
+        tall: bool,
+        tab: usize,
+        toasts: Toasts<App>,
+    }
+    let view = |app: &App, cx: &ViewCx| {
+        let list = lazy_list(60, |_: &App, i| list_row(format!("Song {i}")));
+        let player = row(("Playing", spacer(), button("Next"))).items(Align::Center);
+        let player = player.height(if app.tall { 80.0 } else { 48.0 }).padding((16.0, 0.0));
+        let player = player.glass(Corners::CAPSULE).padding(12.0);
+        let page = list_page("Songs", list);
+        let page = if cx.is_compact() {
+            tab_view([tab(0, "Songs", icons::MUSIC), tab(1, "More", icons::MENU)], bind!(app.tab), page.bottom_bar(player))
+                .el()
+        } else {
+            let items = [sidebar_item(0, "Songs").icon(icons::MUSIC)];
+            split_view(sidebar([sidebar_section("Music", items)], bind!(app.tab)), page).bottom_bar(player)
+        };
+        layers((page, toasts(&app.toasts, |app: &mut App| &mut app.toasts)))
+    };
+    for (w, name) in [(900.0, "wide"), (390.0, "narrow")] {
+        let mut h = Harness::with_size(App::default(), w, 600.0, view);
+        h.settle();
+        h.screenshot(&format!("bottom-bar-{name}"));
+        for tall in [false, true] {
+            h.update(|app| app.tall = tall);
+            h.settle();
+            h.wheel(pt(w - 100.0, 300.0), -1e6);
+            let bar = h.get("Playing").rect;
+            let top = bar.center().y - if tall { 40.0 } else { 24.0 };
+            let last = h.get("Song 59").rect;
+            assert!(last.bottom() <= top && last.bottom() > top - 60.0, "{name} {tall}: {last:?} {bar:?}");
+            assert!(top > 400.0);
+        }
+        h.set_appearance(Appearance::Dark);
+        h.update(|app| app.toasts.push(toast("Saved")));
+        h.settle();
+        h.screenshot(&format!("bottom-bar-{name}-dark"));
+        assert!(h.get("Saved").rect.bottom() < h.get("Playing").rect.y - 20.0);
+        assert!(h.get("Saved").rect.w > 30.0, "bars at the bottom do not make a toast narrower");
+        h.click_label("Next");
+    }
+}
