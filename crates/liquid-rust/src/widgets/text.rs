@@ -391,7 +391,7 @@ impl<S: 'static> Widget<S> for Text {
         }
         if let Some(r) = cx.env().area.as_ref().and_then(|a| a.selected(cx.id())) {
             let t = cx.theme();
-            let selected = cx.env().tint.alpha(if t.is_dark() { 0.42 } else { 0.24 });
+            let selected = cx.env().tint_bar().alpha(if t.is_dark() { 0.42 } else { 0.24 });
             let c = if cx.is_window_active() { selected } else { t.colors.fill };
             let (w, r) = (l.size().w, r.start..r.end.min(l.parley().text_len()));
             mark(cx, &l, |f| range_rects(l.parley(), r, false, (w, w), |r| f(r, 2.0, c)));
@@ -495,7 +495,7 @@ impl<S: 'static> Widget<S> for LinkedText<S> {
         s
     }
     fn paint(&mut self, st: &mut LinkedState, cx: &mut PaintCx<S>) {
-        let (o, c) = (cx.bounds().origin(), cx.env().tint.alpha(0.18));
+        let (o, c) = (cx.bounds().origin(), cx.env().tint_bar().alpha(0.18));
         for r in st.pressed.filter(|p| st.hover == Some(*p)).and_then(|i| st.places.get(i)).into_iter().flatten() {
             cx.scene.fill(r.translate(o).expand_xy(2.0, 0.0), 4.0, c);
         }

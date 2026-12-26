@@ -361,7 +361,7 @@ impl<S: 'static> Widget<S> for Button<S> {
         let label = match self.style {
             ButtonStyle::Glass if !env.on_glass => {
                 cx.scene.glass(glass(t.glass, press * 0.28 + hover * if t.is_dark() { 0.03 } else { 0.08 }));
-                ink
+                if self.destructive { ink } else { env.label_on(k.raised) }
             }
             ButtonStyle::Prominent if !env.on_glass => {
                 // Glass brightens its colour, and too much light would swallow a white label.
