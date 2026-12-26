@@ -211,7 +211,9 @@ fn text_on_glass_is_seen_only_while_the_glass_hides_what_is_behind_it() {
 
 #[test]
 fn increased_contrast_outlines_what_is_empty() {
-    let bars: [(f32, fn(&S) -> El<S>); 6] = [
+    type View = fn(&S) -> El<S>;
+    // How far down the empty part is, and the control.
+    let bars: [(f32, View); 6] = [
         (0.9, |_| progress_bar(0.0).label("It").width(200.0)),
         (0.5, |_| progress_ring(0.0).label("It").size(60.0).el()),
         (0.5, |_| gauge(0.0, 0.0..=1.0).label("It").size(80.0).el()),
