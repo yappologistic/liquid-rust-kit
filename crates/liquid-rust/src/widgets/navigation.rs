@@ -27,7 +27,7 @@ use crate::{
 /// # use liquid_rust::*;
 /// # struct App { map: Image, tab: u32 }
 /// # fn view(app: &App) -> impl View<App> {
-/// # let tabs = [tab(0, "Map", icons::MAP_PIN)];
+/// # let tabs = [tab(0, icons::MAP_PIN, "Map")];
 /// let map = layers((image(app.map.clone()).fill(), safe_area(text("Kyoto").title())));
 /// tab_view(tabs, bind!(app.tab), map)
 /// # }
@@ -1273,10 +1273,10 @@ struct TabFace {
 /// # #[derive(Clone, PartialEq)]
 /// # enum Part { Home, Saved }
 /// # fn view(app: &App) -> Tab<Part> {
-/// tab(Part::Home, "Home", icons::HOUSE).badge(app.unread)
+/// tab(Part::Home, icons::HOUSE, "Home").badge(app.unread)
 /// # }
 /// ```
-pub fn tab<T>(value: T, label: impl Into<String>, icon: Icon) -> Tab<T> {
+pub fn tab<T>(value: T, icon: Icon, label: impl Into<String>) -> Tab<T> {
     Tab { value, face: TabFace { label: label.into(), icon, badge: None } }
 }
 impl<T> Tab<T> {
@@ -1305,7 +1305,7 @@ pub struct TabBar<S: 'static, T> {
 /// # #[derive(Clone, PartialEq)]
 /// # enum Part { Home, Saved }
 /// # fn view(app: &App) -> impl View<App> {
-/// tab_bar([tab(Part::Home, "Home", icons::HOUSE), tab(Part::Saved, "Saved", icons::HEART)], bind!(app.part))
+/// tab_bar([tab(Part::Home, icons::HOUSE, "Home"), tab(Part::Saved, icons::HEART, "Saved")], bind!(app.part))
 /// # }
 /// ```
 pub fn tab_bar<S: 'static, T: Clone + PartialEq + 'static>(
@@ -1768,7 +1768,7 @@ pub struct TabView<S: 'static, T> {
 /// # fn home(_: &App) -> El<App> { spacer() }
 /// # fn saved(_: &App) -> El<App> { spacer() }
 /// # fn view(app: &App) -> impl View<App> {
-/// # let tabs = [tab(Part::Home, "Home", icons::HOUSE), tab(Part::Saved, "Saved", icons::HEART)];
+/// # let tabs = [tab(Part::Home, icons::HOUSE, "Home"), tab(Part::Saved, icons::HEART, "Saved")];
 /// tab_view(tabs, bind!(app.part), match app.part {
 ///     Part::Home => home(app),
 ///     Part::Saved => saved(app),

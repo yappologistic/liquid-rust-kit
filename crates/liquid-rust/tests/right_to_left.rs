@@ -224,7 +224,7 @@ fn arrow_keys_follow_what_is_seen() {
     let mut h = harness(600.0, 500.0, S { date: Date::new(2027, 3, 10).unwrap(), ..S::default() }, |s, _| {
         column((
             segmented([(0, "s0"), (1, "s1"), (2, "s2")], bind!(s.choice)).label("Segments"),
-            tab_bar([0, 1, 2].map(|i| tab(i, format!("t{i}"), icons::STAR)), bind!(s.tab)),
+            tab_bar([0, 1, 2].map(|i| tab(i, icons::STAR, format!("t{i}"))), bind!(s.tab)),
             calendar(bind!(s.date)),
         ))
         .el()

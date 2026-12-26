@@ -54,6 +54,8 @@ fn main() -> Result<(), AppError> {
   compiler can rarely work it out by itself.
 - **Order of methods:** those of a component come first, such as `.placeholder(..)`, and
   those of every view last, such as `.padding(..)`, `.width(..)` and `.key(..)`.
+- **Order of arguments:** what there is to choose from comes before the value, as in
+  `slider(0.0..=1.0, bind!(app.volume))`, and an icon before its label.
 - **Components** are ordinary functions that return `El<S>`.
 - **`with_state`** keeps something that only one view cares about, such as whether a section
   is open, out of the app's state.
@@ -170,8 +172,8 @@ fn view(app: &Mail, cx: &ViewCx) -> El<Mail> {
     };
     if cx.is_compact() {
         let tabs = [
-            tab(Section::Inbox, "Inbox", icons::INBOX).badge(3),
-            tab(Section::Archive, "Archive", icons::ARCHIVE),
+            tab(Section::Inbox, icons::INBOX, "Inbox").badge(3),
+            tab(Section::Archive, icons::ARCHIVE, "Archive"),
         ];
         return tab_view(tabs, bind!(app.section), page(app.section)).el();
     }

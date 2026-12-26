@@ -43,7 +43,7 @@ fn inbox(app: &App) -> El<App> {
 fn view(app: &App, _: &ViewCx) -> El<App> {
     layers((
         tab_view(
-            [tab(0, "Inbox", icons::INBOX).badge(app.n), tab(1, "Other", icons::FLAG).badge(0)],
+            [tab(0, icons::INBOX, "Inbox").badge(app.n), tab(1, icons::FLAG, "Other").badge(0)],
             bind!(app.tab),
             if app.tab == 0 { inbox(app) } else { "Other page".el() },
         ),
@@ -251,7 +251,7 @@ fn on_change_runs_in_addition_to_the_binding() {
     let mut a = app();
     a.n = 0;
     let mut h = Harness::with_size(a, 390.0, 700.0, |app: &App, _| {
-        let tabs = [tab(0, "One", icons::INBOX), tab(1, "Two", icons::FLAG)];
+        let tabs = [tab(0, icons::INBOX, "One"), tab(1, icons::FLAG, "Two")];
         tab_view(tabs, bind!(app.tab), "Page").on_change(|app: &mut App, tab, _| app.n += 10 + tab).el()
     });
     h.click_label("Two");

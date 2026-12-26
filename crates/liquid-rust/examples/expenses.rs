@@ -322,7 +322,7 @@ pub fn view(book: &Book, cx: &ViewCx) -> El<Book> {
         Page::Expenses => fixed_page(bar("Expenses"), wide_list(book)).pinned(search).el(),
     };
     let window = if cx.is_compact() {
-        let tabs = [tab(Page::Overview, "Overview", icons::CHART_PIE), tab(Page::Expenses, "Expenses", icons::RECEIPT)];
+        let tabs = [tab(Page::Overview, icons::CHART_PIE, "Overview"), tab(Page::Expenses, icons::RECEIPT, "Expenses")];
         tab_view(tabs, bind!(book.page), page).el()
     } else {
         let items = [

@@ -221,7 +221,7 @@ fn reduced_motion_skips_the_slide() {
 fn bars_and_sidebars_are_read_before_the_content_they_float_above() {
     let mut h = harness(1100.0, 500.0, S { side: true, info: true, width: 240.0, ..S::default() }, |app, _| {
         let page = scroll_page(toolbar("T").leading(button("In bar")), button("In page"));
-        split_view(button("In sidebar"), tab_view([tab(0, "Tab", icons::HOUSE)], bind!(app.tab), page))
+        split_view(button("In sidebar"), tab_view([tab(0, icons::HOUSE, "Tab")], bind!(app.tab), page))
             .shown(bind!(app.side))
             .width(bind!(app.width))
             .inspector(button("In inspector"), bind!(app.info))
@@ -255,7 +255,7 @@ fn the_page_scrolls_beneath_its_bar_and_the_wheel_works_there() {
 fn disabled_bars_ignore_everything() {
     let mut h = harness(600.0, 400.0, S { tab: 1, side: true, width: 240.0, ..S::default() }, |app, _| {
         let rows = || [sidebar_section("", [sidebar_item(0, "Row 0"), sidebar_item(1, "Row 1")])];
-        let tabs = [tab(0, "One", icons::HOUSE), tab(1, "Two", icons::HEART)];
+        let tabs = [tab(0, icons::HOUSE, "One"), tab(1, icons::HEART, "Two")];
         column((sidebar(rows(), bind!(app.tab)).height(150.0), tab_bar(tabs, bind!(app.tab)))).disabled(true).el()
     });
     h.click_label("Row 0");
@@ -273,7 +273,7 @@ fn screen_readers_can_do_everything() {
     let mut h = harness(900.0, 600.0, S { path: vec![1], width: 240.0, side: true, ..S::default() }, |app, _| {
         let rows = [sidebar_section("", [sidebar_item(0, "Row 0"), sidebar_item(1, "Row 1")])];
         let page = navigation_stack(bind!(app.path), scroll_page("Home", ()), |_| scroll_page("Page", ()));
-        let tabs = [tab(0, "One", icons::HOUSE), tab(2, "Two", icons::HEART)];
+        let tabs = [tab(0, icons::HOUSE, "One"), tab(2, icons::HEART, "Two")];
         split_view(sidebar(rows, bind!(app.tab)), tab_view(tabs, bind!(app.tab), page))
             .shown(bind!(app.side))
             .width(bind!(app.width))
@@ -318,7 +318,7 @@ fn toolbars_fit_any_width() {
 // ---- tabs --------------------------------------------------------------------
 
 fn tabs(app: &S, _: &ViewCx) -> El<S> {
-    let t = [tab(0, "One", icons::HOUSE), tab(1, "Two", icons::HEART).badge("3"), tab(2, "Three", icons::STAR)];
+    let t = [tab(0, icons::HOUSE, "One"), tab(1, icons::HEART, "Two").badge("3"), tab(2, icons::STAR, "Three")];
     let content = scroll_page(format!("Part {}", app.tab), lines(&format!("t{}", app.tab)));
     tab_view(t, bind!(app.tab), content)
         .action(icons::SEARCH, "Search", |s: &mut S, _| s.pressed.push("find".into()))
@@ -358,7 +358,7 @@ fn the_tab_bar_moves_with_the_size_of_the_window() {
 #[test]
 fn the_tab_bar_folds_while_reading_on() {
     let view = |app: &S, _: &ViewCx| {
-        let t = [tab(0, "One", icons::HOUSE), tab(1, "Two", icons::HEART).badge("3"), tab(2, "Three", icons::STAR)];
+        let t = [tab(0, icons::HOUSE, "One"), tab(1, icons::HEART, "Two").badge("3"), tab(2, icons::STAR, "Three")];
         tab_view(t, bind!(app.tab), scroll_page(format!("Part {}", app.tab), lines(&format!("t{}", app.tab))))
             .action(icons::SEARCH, "Search", |s: &mut S, _| s.pressed.push("find".into()))
             .folds_on_scroll()
@@ -429,7 +429,7 @@ fn the_selection_follows_a_finger_along_the_bar() {
 #[test]
 fn tabs_are_one_stop_for_the_keyboard() {
     let mut h = harness(390.0, 600.0, S { tab: 1, ..S::default() }, |app, _| {
-        let t = [tab(0, "One", icons::HOUSE), tab(1, "Two", icons::HEART), tab(2, "Three", icons::STAR)];
+        let t = [tab(0, icons::HOUSE, "One"), tab(1, icons::HEART, "Two"), tab(2, icons::STAR, "Three")];
         column((tab_bar(t, bind!(app.tab)), button("After"))).el()
     });
     h.key(NamedKey::Tab);
@@ -448,7 +448,7 @@ fn odd_tab_bars_are_harmless() {
     let many: Vec<usize> = (0..12).collect();
     for (values, selected) in [(vec![], 0), (vec![5], 9), (many, 3)] {
         let mut h = harness(300.0, 200.0, S { tab: selected, ..S::default() }, move |app, _| {
-            let t = values.iter().map(|i| tab(*i, format!("A long tab name {i}"), icons::HOUSE));
+            let t = values.iter().map(|i| tab(*i, icons::HOUSE, format!("A long tab name {i}")));
             tab_bar(t, bind!(app.tab)).position_in(Align::Center, Align::End)
         });
         h.key(NamedKey::Tab);
@@ -742,7 +742,7 @@ fn content_comes_to_rest_above_a_bottom_bar() {
         let page = list_page("Songs", list);
         let page = if cx.is_compact() {
             tab_view(
-                [tab(0, "Songs", icons::MUSIC), tab(1, "More", icons::MENU)],
+                [tab(0, icons::MUSIC, "Songs"), tab(1, icons::MENU, "More")],
                 bind!(app.tab),
                 page.bottom_bar(player),
             )

@@ -211,7 +211,7 @@ fn a_drum_that_was_disabled_while_held_lets_go() {
 #[test]
 fn a_tab_bar_that_was_disabled_while_held_lets_go() {
     let mut h = harness(|s, _| {
-        let tabs = ["A", "B", "C"].into_iter().enumerate().map(|(i, t)| tab(i, t, icons::HEART));
+        let tabs = ["A", "B", "C"].into_iter().enumerate().map(|(i, t)| tab(i, icons::HEART, t));
         tab_bar(tabs, bind!(s.n)).el().position_in(Align::Start, Align::Start).disabled(s.off)
     });
     h.settle();

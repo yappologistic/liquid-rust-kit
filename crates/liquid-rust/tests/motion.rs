@@ -63,7 +63,7 @@ fn controls() -> H {
             slider(0.0..=1.0, bind!(s.value)).label("Volume").width(200.0),
             segmented([(0, "One"), (1, "Two"), (2, "Three")], bind!(s.choice)),
             tab_bar(
-                [tab(0, "Home", icons::HOUSE), tab(1, "Saved", icons::HEART), tab(2, "Me", icons::USER)],
+                [tab(0, icons::HOUSE, "Home"), tab(1, icons::HEART, "Saved"), tab(2, icons::USER, "Me")],
                 bind!(s.choice),
             ),
             progress_bar(s.value),

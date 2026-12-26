@@ -80,7 +80,7 @@ removed, so that the same things stay selected. An `outline` always works like t
 | `split_view(sidebar, content)` | `.inspector(..)`, `.behind(..)`. Turns into a drawer in narrow windows |
 | `.bottom_bar(bar)` | For pages and any other view: a bar that floats above the content, such as a player |
 | `toolbar_group(buttons)`, `toolbar_button(icon, label)` | Buttons without room move into a menu |
-| `sidebar(sections, selection)` of `sidebar_section(title, items)` and `sidebar_item(value, label)`, `tab_view(tabs, selection, page)`, `tab_bar(..)` | `.badge(..)`, and for tab views `.folds_on_scroll()`, which makes room while reading on a phone-sized window |
+| `sidebar(sections, selection)` of `sidebar_section(title, items)` and `sidebar_item(value, label)`, `tab_view(tabs, selection, page)` and `tab_bar(..)` of `tab(value, icon, label)` | `.badge(..)`, and for tab views `.folds_on_scroll()`, which makes room while reading on a phone-sized window |
 | `navigation_stack(path, root, page)` | Goes back with a button, Alt+Left (Cmd+[ on macOS), a mouse or a swipe |
 | `list_page(toolbar, lazy_list)` | `.pinned(..)`, `.margin(..)` |
 | `list_detail(list, detail, back)` | `.empty(..)`, `.list_width(..)`, `.window_bar()` |
