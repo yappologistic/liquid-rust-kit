@@ -74,6 +74,10 @@ pub(crate) struct Ui<S: 'static> {
     /// The overlay and the element they belong to come first.
     shortcuts: Vec<(Option<Id>, Id, Shortcut, crate::Action<S>)>,
     rebuilt: bool,
+    /// The tab order before the last rebuild, and the first of what followed the focus in it
+    /// if the focused element is gone since then.
+    tab_order: Vec<Id>,
+    tab_from: Option<Id>,
     scene: Scene,
     pointer: Option<Point>,
     pointer_is_touch: bool,
@@ -104,6 +108,8 @@ impl<S: 'static> Ui<S> {
             shared: Shared::default(),
             shortcuts: Vec::new(),
             rebuilt: false,
+            tab_order: Vec::new(),
+            tab_from: None,
             scene: Scene::new(),
             pointer: None,
             pointer_is_touch: false,
@@ -233,6 +239,7 @@ impl<S: 'static> Ui<S> {
         self.core.tabs = 0.0;
         self.core.fold.enabled = false;
         self.rebuilt = true;
+        self.tab_order = if self.core.focus.is_some() { self.tab_order() } else { Vec::new() };
         let theme = self.core.settings.theme(&self.core.system);
         if *self.theme != theme {
             if self.theme.is_dark() != theme.is_dark() && self.root.is_some() {
@@ -445,6 +452,10 @@ impl<S: 'static> Ui<S> {
             self.core.focus = None;
             self.core.ime_area = None;
             self.core.frame = true;
+            // The Tab key goes on from where it was, as after deleting something with a button
+            // that is part of it.
+            let after = self.tab_order.iter().skip_while(|i| **i != f).skip(1);
+            self.tab_from = after.copied().find(|i| self.trees().any(|t| t.reaches(*i)));
         }
         self.flush(app);
         if self.pointer.is_some() {
@@ -1181,22 +1192,30 @@ impl<S: 'static> Ui<S> {
         hit.is_some()
     }
 
-    fn move_focus(&mut self, back: bool) {
+    fn tab_order(&self) -> Vec<Id> {
         let mut order = Vec::new();
         for l in self.reachable().into_iter().rev() {
             if let Some(t) = self.tree(l) {
                 t.focus_order(self.core.focus, &mut order);
             }
         }
+        order
+    }
+
+    fn move_focus(&mut self, back: bool) {
+        let order = self.tab_order();
         if order.is_empty() {
             return;
         }
         let n = order.len();
-        let next = match self.core.focus.and_then(|f| order.iter().position(|i| *i == f)) {
-            Some(i) if back => (i + n - 1) % n,
-            Some(i) => (i + 1) % n,
-            None if back => n - 1,
-            None => 0,
+        let at = |id: Option<Id>| id.and_then(|f| order.iter().position(|i| *i == f));
+        let from = self.tab_from.take().filter(|_| self.core.focus.is_none());
+        let next = match (at(self.core.focus), at(from)) {
+            (Some(i), _) | (None, Some(i)) if back => (i + n - 1) % n,
+            (Some(i), _) => (i + 1) % n,
+            (None, Some(i)) => i,
+            _ if back => n - 1,
+            _ => 0,
         };
         self.core.set_focus(Some(order[next]), true);
     }
