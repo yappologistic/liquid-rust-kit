@@ -1038,3 +1038,83 @@ fn paragraphs_by_keyboard() {
     h.key_with(NamedKey::ArrowDown, word_shift);
     assert_eq!(selected(&mut h), if cfg!(windows) { "one\ntwo\n" } else { "one\ntwo" });
 }
+
+fn compose(h: &mut Harness<S>, t: &str) {
+    h.ime(ImeEvent::Preedit(t.into(), Some((0, t.len()))));
+    h.frame();
+}
+
+#[test]
+fn composing_over_a_selection_is_one_step_to_undo() {
+    let mut h = field("one two");
+    h.double_click(h.get("field").rect.origin() + pt(20.0, 12.0));
+    assert_eq!(selected(&mut h), "one");
+    compose(&mut h, "に");
+    compose(&mut h, "日");
+    h.ime(ImeEvent::Preedit(String::new(), None));
+    h.ime(ImeEvent::Commit("日".into()));
+    assert_eq!(h.state.text, "日 two");
+    h.shortcut("cmd+z");
+    assert_eq!(h.state.text, "one two");
+    assert_eq!(selected(&mut h), "one");
+    h.shortcut("cmd+shift+z");
+    assert_eq!(h.state.text, "日 two");
+}
+
+#[test]
+fn a_click_keeps_what_was_composed_where_it_was() {
+    let mut h = field("one two");
+    focus(&mut h);
+    h.key(NamedKey::End);
+    compose(&mut h, "にほ");
+    h.click(h.get("field").rect.origin() + pt(12.0, 12.0));
+    assert_eq!(h.state.text, "one twoにほ");
+    h.type_text("x");
+    assert_eq!(h.state.text, "xone twoにほ");
+}
+
+#[test]
+fn what_was_composed_survives_switching_windows() {
+    let text = |h: &mut Harness<S>| std::mem::take(&mut h.state.text);
+    // Some input methods leave it at that, others send what they had once more.
+    for again in [false, true] {
+        let mut h = field("");
+        focus(&mut h);
+        compose(&mut h, "にほ");
+        h.input(Input::WindowActive(false));
+        h.ime(ImeEvent::Preedit(String::new(), None));
+        if again {
+            h.ime(ImeEvent::Commit("にほ".into()));
+        }
+        h.frame();
+        assert_eq!(h.state.text, "にほ");
+        h.input(Input::WindowActive(true));
+        h.ime(ImeEvent::Commit("にほ".into()));
+        assert_eq!(text(&mut h), "にほにほ");
+    }
+    // It belongs to the field where it was composed, and only once.
+    let mut h = field("");
+    focus(&mut h);
+    compose(&mut h, "に");
+    h.click_label("other");
+    h.input(Input::WindowActive(false));
+    h.frame();
+    assert_eq!((h.state.text.as_str(), h.state.other.as_str()), ("に", ""));
+}
+
+#[test]
+fn candidates_appear_below_what_they_are_for() {
+    let mut h = field("ab");
+    focus(&mut h);
+    h.key(NamedKey::End);
+    h.settle();
+    let caret = h.ime_area().unwrap();
+    h.ime(ImeEvent::Preedit("にほんご".into(), Some((6, 12))));
+    h.settle();
+    let area = h.ime_area().unwrap();
+    assert!(area.x > caret.x + 10.0 && area.w > 10.0, "{caret:?} {area:?}");
+    // Without a part that is being converted, they belong to the caret.
+    h.ime(ImeEvent::Preedit("にほんご".into(), Some((12, 12))));
+    h.settle();
+    assert!(h.ime_area().unwrap().x > area.x && h.ime_area().unwrap().w < 4.0);
+}

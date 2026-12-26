@@ -387,6 +387,8 @@ pub(crate) struct EditState {
     stay: bool,
     /// Nothing happened since something was killed, so that more can be added to it.
     killing: bool,
+    /// What is being composed replaced a selection, which one undo has to bring back.
+    composed_over: bool,
     /// Chosen from the menu, to be run once that has closed.
     chosen: Rc<Cell<Option<EditCommand>>>,
 }
@@ -960,14 +962,7 @@ impl EditState {
                 }
             }
             Event::FocusOut => {
-                // Text that was being composed is not lost.
-                if let Some(p) = self.doc.preedit().cloned() {
-                    self.doc.set_preedit(None);
-                    // The input method must not go on with it elsewhere.
-                    cx.core.ime_restart = true;
-                    let changed = self.insert(cx, o, &p.text, Kind::Single);
-                    self.finish(cx, o, changed);
-                }
+                self.end_composing(cx, o);
                 self.focused = false;
                 self.drag = None;
                 self.history.close();
@@ -982,15 +977,18 @@ impl EditState {
                 cx.request_frame();
             }
             Event::SetValue(v) if o.is_editable() => {
+                self.end_composing(cx, o);
                 self.place(0, Caret::new(self.doc.end()));
                 let changed = self.insert(cx, o, v, Kind::Single);
                 self.finish(cx, o, changed);
             }
             Event::ReplaceSelection(v) if o.is_editable() => {
+                self.end_composing(cx, o);
                 let changed = self.insert(cx, o, v, Kind::Single);
                 self.finish(cx, o, changed);
             }
             Event::SelectText(s) => {
+                self.end_composing(cx, o);
                 if let (Some(anchor), Some(caret)) = (self.place_of(cx, s.anchor), self.place_of(cx, s.focus)) {
                     self.history.close();
                     self.goal_x = None;
@@ -1015,6 +1013,7 @@ impl EditState {
         }
         let Some(t) = cx.core.clipboard.primary() else { return };
         cx.stop();
+        self.end_composing(cx, o);
         self.hide_handles(cx);
         let hit = self.doc.hit(&mut cx.text_system().borrow_mut(), p.pos - self.origin);
         self.move_to(hit, false, cx.now());
@@ -1133,6 +1132,7 @@ impl EditState {
 
     /// Selects what the menu will be about.
     fn secondary_press<S: 'static>(&mut self, cx: &mut EventCx<S>, p: &PointerEvent, o: &Editable<S>) {
+        self.end_composing(cx, o);
         let sys = cx.text_system();
         let sys = &mut *sys.borrow_mut();
         let at = p.pos - self.origin;
@@ -1161,6 +1161,7 @@ impl EditState {
         cx.request_frame();
     }
     fn press<S: 'static>(&mut self, cx: &mut EventCx<S>, p: &PointerEvent, o: &Editable<S>) {
+        self.end_composing(cx, o);
         let now = cx.now();
         let sys = cx.text_system();
         let sys = &mut *sys.borrow_mut();
@@ -1236,6 +1237,7 @@ impl EditState {
             // The input method uses the keys for itself.
             return cx.stop();
         }
+        self.composed_over = false;
         let KeyEvent { mods, .. } = *k;
         let bare = !mods.ctrl && !mods.alt && !mods.meta;
         let edit = o.is_editable();
@@ -1353,6 +1355,22 @@ impl EditState {
         }
     }
 
+    /// Keeps text that was being composed, before something else happens.
+    fn end_composing<S: 'static>(&mut self, cx: &mut EventCx<S>, o: &Editable<S>) {
+        let Some(p) = self.doc.preedit().cloned() else { return };
+        self.doc.set_preedit(None);
+        // The input method must not go on with it elsewhere.
+        cx.core.ime_restart = true;
+        let changed = self.insert_composed(cx, o, &p.text, Kind::Single);
+        self.finish(cx, o, changed);
+    }
+    fn insert_composed<S: 'static>(&mut self, cx: &EventCx<S>, o: &Editable<S>, new: &str, kind: Kind) -> bool {
+        let changed = self.insert(cx, o, new, kind);
+        if std::mem::take(&mut self.composed_over) && changed {
+            self.history.join();
+        }
+        changed
+    }
     fn ime<S: 'static>(&mut self, cx: &mut EventCx<S>, e: &ImeEvent, o: &Editable<S>) {
         let now = cx.now();
         let changed = match e {
@@ -1361,6 +1379,9 @@ impl EditState {
             ImeEvent::Preedit(t, active) if !t.is_empty() => {
                 let sel = self.selection();
                 let changed = !sel.is_empty() && self.replace(sel, "", Kind::Single, now);
+                if self.doc.preedit().is_none() {
+                    self.composed_over = changed;
+                }
                 let n = t.len();
                 let (a, b) = active.unwrap_or((n, n));
                 let valid = a <= b && t.is_char_boundary(a) && t.is_char_boundary(b);
@@ -1375,7 +1396,7 @@ impl EditState {
             }
             ImeEvent::Commit(t) => {
                 self.doc.set_preedit(None);
-                self.insert(cx, o, t, Kind::Typing)
+                self.insert_composed(cx, o, t, Kind::Typing)
             }
         };
         cx.request_layout();
@@ -1506,7 +1527,8 @@ impl EditState {
     fn paint_caret<S: 'static>(&mut self, cx: &mut PaintCx<S>, sys: &mut TextSystem, o: &Editable<S>, now: f64) {
         let r = self.caret_rect(sys);
         let input = o.is_editable() && !o.secure && cx.is_window_active();
-        let area = cx.node.to_window(rect(r.x, r.y, CARET_WIDTH, r.h).translate(self.origin));
+        let at = self.doc.active_rect(sys).unwrap_or(rect(r.x, r.y, CARET_WIDTH, r.h));
+        let area = cx.node.to_window(at.translate(self.origin));
         cx.set_ime_area(input.then_some(area));
         let to = r.origin();
         // The caret glides along a line, but jumps between lines and over long distances.

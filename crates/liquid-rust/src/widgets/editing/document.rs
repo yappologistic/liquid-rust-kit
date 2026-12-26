@@ -591,6 +591,14 @@ impl Document {
         });
     }
 
+    /// Where the part that is being converted begins, which is where input methods list the
+    /// alternatives.
+    pub fn active_rect(&mut self, sys: &mut TextSystem) -> Option<Rect> {
+        let mut first = None;
+        self.preedit_rects(sys, |r| first = first.or(Some(r)));
+        first
+    }
+
     // ---- movement ------------------------------------------------------------
 
     /// One character to the left or right on screen, whatever the writing direction.

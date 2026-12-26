@@ -81,6 +81,11 @@ pub(crate) struct Ui<S: 'static> {
     last_click: Option<(f64, Point, PointerButton, u32)>,
     touch: Option<TouchState>,
     gesture: Option<Gesture>,
+    /// What an input method is composing.
+    composing: String,
+    /// What was kept of it when the window became inactive. Some input methods send the same
+    /// once more.
+    kept: Option<String>,
     /// Alt is held and nothing else has been pressed since.
     alt_tap: bool,
     theme: Rc<Theme>,
@@ -106,6 +111,8 @@ impl<S: 'static> Ui<S> {
             last_click: None,
             touch: None,
             gesture: None,
+            composing: String::new(),
+            kept: None,
             alt_tap: false,
             theme: Rc::new(Theme::light()),
             old_look: None,
@@ -699,12 +706,14 @@ impl<S: 'static> Ui<S> {
             Input::Touch { id, phase, pos } => self.touch(app, id, phase, pos),
             Input::Modifiers(m) => self.mods = m,
             Input::Key { event, pressed } => self.key(app, event, pressed),
-            Input::Ime(e) => {
-                if let Some(f) = self.core.focus {
-                    self.send(app, f, &Event::Ime(e), true);
-                }
-            }
+            Input::Ime(e) => self.ime(app, e),
             Input::WindowActive(a) => {
+                self.kept = None;
+                if !a && !self.composing.is_empty() {
+                    let text = std::mem::take(&mut self.composing);
+                    self.ime(app, ImeEvent::Commit(text.clone()));
+                    self.kept = Some(text);
+                }
                 self.core.window_active = a;
                 self.core.rebuild = true;
                 if !a {
@@ -746,6 +755,21 @@ impl<S: 'static> Ui<S> {
             Input::Access(r) => self.access_action(app, r),
         }
         self.flush(app);
+        if self.core.ime_restart {
+            // Whoever was composing has kept it already.
+            self.composing.clear();
+        }
+    }
+
+    fn ime(&mut self, app: &mut S, e: ImeEvent) {
+        match &e {
+            ImeEvent::Preedit(t, _) => self.composing.clone_from(t),
+            ImeEvent::Commit(t) if self.kept.take().is_some_and(|k| k == *t) => return,
+            ImeEvent::Commit(_) => self.composing.clear(),
+        }
+        if let Some(f) = self.core.focus {
+            self.send(app, f, &Event::Ime(e), true);
+        }
     }
 
     fn pointer_event(&self, button: PointerButton, clicks: u32) -> PointerEvent {
