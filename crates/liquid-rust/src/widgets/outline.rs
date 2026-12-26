@@ -5,8 +5,6 @@ use std::collections::HashSet;
 use std::hash::Hash;
 use std::rc::Rc;
 
-#[doc(hidden)]
-pub use super::list::KeySelection as OutlineSelection;
 use super::list::{KeyReply, KeySelection, PerRow, Picker, RowSpec};
 use crate::widgets::badge::also;
 use crate::words::tr;

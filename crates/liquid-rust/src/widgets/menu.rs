@@ -934,6 +934,7 @@ pub fn menu_button<S: 'static>(label: impl Into<MenuLabel<S>>, menu: Menu<S>) ->
 impl_view!(MenuButton<S>);
 
 /// Press feedback of a control together with the menu it has open.
+#[doc(hidden)]
 #[derive(Default)]
 pub struct MenuButtonState {
     press: PressState,

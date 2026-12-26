@@ -50,7 +50,7 @@ mod view;
 #[cfg(not(any(windows, target_os = "macos")))]
 mod wayland;
 mod wheel;
-pub mod widgets;
+mod widgets;
 #[cfg(windows)]
 mod windows;
 mod words;
