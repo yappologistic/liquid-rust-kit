@@ -1,11 +1,11 @@
 //! Text layout on top of `parley`, with a cache so widgets can ask for the same
 //! layout every frame at no cost.
 
-use std::collections::HashMap;
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::hash::{BuildHasher, Hash, Hasher};
 use std::ops::Range;
 use std::sync::Arc;
 
+use foldhash::HashMap;
 use parley::{
     Alignment, AlignmentOptions, FontContext, FontFamily, FontFamilyName, FontStyle, FontWeight, GenericFamily, Layout,
     LayoutContext, LineHeight, OverflowWrap, StyleProperty,
@@ -198,6 +198,9 @@ pub struct TextSystem {
     language: Option<parley::Language>,
     #[cfg(not(any(windows, target_os = "macos")))]
     emoji: Option<Option<parley::fontique::FamilyId>>,
+    /// Different each time an app runs, so that nobody can write a text that is taken for
+    /// another one.
+    hasher: foldhash::quality::RandomState,
     cache: HashMap<u64, (Arc<TextLayout>, u64)>,
     generation: u64,
 }
@@ -217,7 +220,8 @@ impl TextSystem {
             language: None,
             #[cfg(not(any(windows, target_os = "macos")))]
             emoji: None,
-            cache: HashMap::new(),
+            hasher: Default::default(),
+            cache: HashMap::default(),
             generation: 0,
         }
     }
@@ -318,7 +322,7 @@ impl TextSystem {
         spans: &[TextSpan],
         opts: TextOptions,
     ) -> Arc<TextLayout> {
-        let mut h = DefaultHasher::new();
+        let mut h = self.hasher.build_hasher();
         text.hash(&mut h);
         self.language.hash(&mut h);
         style.hash_into(&mut h);

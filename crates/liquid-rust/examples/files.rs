@@ -35,7 +35,7 @@ impl File {
     fn size(&self) -> String {
         match self.bytes {
             b if b < 1_000_000 => format!("{} KB", b / 1000),
-            b => format!("{:.1} MB", b as f64 / 1.0e6),
+            b => format!("{} MB", Locale::shared().number(b as f64 / 1.0e6, 1)),
         }
     }
     fn modified(&self) -> String {
@@ -63,6 +63,7 @@ const FOLDERS: [Folder; 9] = [
 
 pub struct Files {
     pub page: Page,
+    pub show_sidebar: bool,
     pub folder: Option<usize>,
     pub open: HashSet<usize>,
     pub files: Vec<File>,
@@ -78,6 +79,7 @@ impl Default for Files {
     fn default() -> Self {
         let mut app = Files {
             page: Page::Table,
+            show_sidebar: true,
             folder: None,
             open: HashSet::from([0, 1]),
             files: Vec::new(),
@@ -127,7 +129,7 @@ impl Files {
     }
 }
 
-fn sidebar(app: &Files) -> El<Files> {
+fn sidebar(app: &Files, compact: bool) -> El<Files> {
     // Rows are built later, from the state at that time, so they receive it instead of
     // borrowing it from here. That is why the closures start with `|app: &Files, ..|`.
     outline(
@@ -141,7 +143,12 @@ fn sidebar(app: &Files) -> El<Files> {
     )
     .expanded(bind!(app.open))
     // A plain `bind!(app.folder)` would do if nothing else had to happen.
-    .selection(Binding::new(app.folder, |app: &mut Files, folder, _| app.show(folder.unwrap_or(0))))
+    .selection(Binding::new(app.folder, move |app: &mut Files, folder, _| {
+        app.show(folder.unwrap_or(0));
+        // In a narrow window it lies over the files and has done its job now.
+        app.show_sidebar &= !compact;
+    }))
+    .type_to_select(|_, folder| FOLDERS[*folder].0.to_owned())
     .rows(|l| l.content_inset((0.0, 8.0)).label("Folders"))
     .el()
 }
@@ -168,6 +175,7 @@ fn file_table(app: &Files) -> El<Files> {
     .label("Files")
     .sort(bind!(app.sort).and_then(|app, _| app.sort_files()))
     .selection_by_key(|app: &Files, i| app.files[i].id, bind!(app.selected))
+    .type_to_select(|app: &Files, i| app.files[i].name())
     .handle(&app.list)
     .rows(|l| l.on_delete(|app: &mut Files, _| app.delete_selected()));
     if app.zebra { t.zebra().el() } else { t.el() }
@@ -183,6 +191,7 @@ fn file_list(app: &Files) -> El<Files> {
     .label("Files")
     .separators()
     .selection_by_key(|app: &Files, i| app.files[i].id, bind!(app.selected))
+    .type_to_select(|app: &Files, i| app.files[i].name())
     .handle(&app.list)
     .on_reorder(|app, r, _| app.reorder(r))
     .on_delete(|app, _| app.delete_selected())
@@ -239,41 +248,43 @@ fn options(app: &Files, theme: &Theme) -> El<Files> {
     .el()
 }
 
-fn toolbar(app: &Files) -> El<Files> {
-    let page = |label: &str, i: Icon, page: Page| {
-        let b = icon_button(i, label).on_press(move |app: &mut Files, _| app.page = page);
-        if app.page == page { b.prominent() } else { b.bordered() }
-    };
+fn header(app: &Files, compact: bool) -> El<Files> {
+    let pages = [
+        (Page::Table, icons::TABLE_2, "Table"),
+        (Page::List, icons::LIST, "List"),
+        (Page::Options, icons::SLIDERS_HORIZONTAL, "Options"),
+    ];
+    let number = |n: usize| Locale::shared().number(n as f64, 0);
     let count = match (app.selected.len(), app.files.len()) {
-        (0, n) => format!("{n} files"),
-        (s, n) => format!("{s} of {n} files selected"),
+        (0, n) => format!("{} files", number(n)),
+        (s, n) => format!("{} of {} files selected", number(s), number(n)),
     };
+    let folders = icon_button(icons::PANEL_LEFT, "Show folders").on_press(|app: &mut Files, _| app.show_sidebar = true);
     row((
+        (compact || !app.show_sidebar).then(|| folders.padding((0.0, 0.0, 0.0, 4.0))),
         column((
             text(app.folder.map_or("", |f| FOLDERS[f].0)).title3().single_line(),
             text(count).footnote().secondary().tabular().single_line(),
         ))
-        .gap(1.0),
-        spacer(),
-        page("Table", icons::TABLE_2, Page::Table),
-        page("List", icons::LIST, Page::List),
-        page("Options", icons::SLIDERS_HORIZONTAL, Page::Options),
+        .gap(1.0)
+        .flex(1.0),
+        segmented(pages, bind!(app.page)).label("View").icons_only(),
     ))
     .padding((10.0, 14.0, 10.0, 16.0))
 }
 
 pub fn view(app: &Files, cx: &ViewCx) -> El<Files> {
+    let compact = cx.is_compact();
     let content = match app.page {
         Page::Options => options(app, &cx.theme),
-        _ if app.files.is_empty() => text("This folder is empty").secondary().center(),
+        _ if app.files.is_empty() => {
+            empty_state(icons::FOLDER_OPEN, "This folder is empty").message("Screenshots will show up here.").el()
+        }
         Page::Table => file_table(app),
         Page::List => file_list(app),
     };
-    let main = column((toolbar(app), divider(), content.flex(1.0))).gap(0.0).items(Align::Stretch);
-    if cx.is_compact() {
-        return main.el();
-    }
-    row((sidebar(app).width(210.0), divider().vertical(), main.flex(1.0))).gap(0.0).items(Align::Stretch).el()
+    let main = column((header(app, compact), divider(), content.flex(1.0))).gap(0.0).items(Align::Stretch);
+    split_view(sidebar(app, compact), main).shown(bind!(app.show_sidebar)).width(220.0).el()
 }
 
 #[allow(dead_code)]

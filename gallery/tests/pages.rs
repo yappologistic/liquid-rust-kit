@@ -35,7 +35,7 @@ fn pages_look_right() {
 
 /// The buttons of the window, which stay where the system has them, with what has to make
 /// room for them, and media controls.
-const NOT_MIRRORED: [&str; 10] = [
+const NOT_MIRRORED: [&str; 16] = [
     "Minimize",
     "Maximize",
     "Close",
@@ -46,6 +46,13 @@ const NOT_MIRRORED: [&str; 10] = [
     "Play",
     "Pause",
     "Next",
+    // The parts of a date are read from left to right in English, whatever the window does.
+    "Month",
+    "Day",
+    "Year",
+    "Hour",
+    "Minute",
+    "AM or PM",
 ];
 
 /// A page in both directions, on which the same can be done.
@@ -102,7 +109,7 @@ fn pages_are_mirrored_in_right_to_left() {
 #[test]
 fn what_opens_is_mirrored_in_right_to_left() {
     for (size, w, h) in [("wide", 1120.0, 760.0), ("narrow", 390.0, 800.0)] {
-        for kind in ["Long list", "Table", "Tree"] {
+        for kind in ["Long list", "Table", "Tree", "Board"] {
             let mut p = Pair::new(Page::Lists, w, h);
             p.both(|h| {
                 h.click_label(kind);
@@ -110,13 +117,15 @@ fn what_opens_is_mirrored_in_right_to_left() {
             });
             p.check(&format!("{kind} {size}"));
         }
-        for opens in ["Arrange", "Sheet", "Popover", "Alert", "Actions", "With action"] {
+        for opens in ["Arrange", "Commands", "New album", "Details", "Delete", "Move", "Delete photo"] {
             let mut p = Pair::new(Page::Overlays, w, h);
             p.both(|h| {
-                h.click_label(opens);
-                h.settle();
-                if opens == "Arrange" {
-                    h.click_label("Share");
+                for step in match opens {
+                    "Arrange" => vec!["Arrange", "Export"],
+                    "Delete photo" => vec!["Delete", "Delete photo"],
+                    _ => vec![opens],
+                } {
+                    h.click_label(step);
                     h.settle();
                 }
             });
@@ -179,4 +188,107 @@ fn the_direction_can_be_switched() {
     assert_eq!(h.get("Sidebar").rect.x, 1120.0 - left.right());
     turn(&mut h);
     assert_eq!(h.get("Sidebar").rect, left);
+}
+
+#[test]
+fn everything_has_a_name_and_the_tab_key_gets_to_all_of_it() {
+    for page in Page::ALL {
+        let mut h = open(page, 1120.0, 760.0);
+        let nameless: Vec<_> = h.nodes().into_iter().filter(|n| does_something(n) && n.label.is_empty()).collect();
+        assert!(nameless.is_empty(), "{page:?}: {nameless:?}");
+
+        let mut seen = Vec::new();
+        for _ in 0..80 {
+            h.key(NamedKey::Tab);
+            h.settle();
+            let f = h.focused().unwrap_or_else(|| panic!("{page:?}: lost after {seen:?}"));
+            seen.push(f.label);
+        }
+        for n in h.nodes().iter().filter(|n| n.node.supports_action(accesskit::Action::Focus)) {
+            // Of the choices in a group, only the chosen one is a stop.
+            assert!(seen.contains(&n.label), "{page:?}: {:?} {:?} is out of reach", n.role, n.label);
+        }
+    }
+}
+fn does_something(n: &Found) -> bool {
+    use accesskit::Action::*;
+    n.role != Role::ScrollView && [Click, Focus, Increment, SetValue].iter().any(|a| n.node.supports_action(*a))
+}
+
+#[test]
+fn the_palette_leads_to_every_page() {
+    let mut h = open(Page::Glass, 1120.0, 760.0).scale(2.0);
+    h.shortcut("cmd+k");
+    h.settle();
+    h.screenshot("gallery-palette");
+    h.type_text("lists");
+    h.key(NamedKey::Enter);
+    h.settle();
+    assert!(h.state.page == Page::Lists);
+    h.shortcut("cmd+k");
+    h.type_text("dark");
+    h.settle();
+    h.screenshot("gallery-palette-typed");
+    h.key(NamedKey::Enter);
+    h.shortcut("cmd+k");
+    h.settle();
+    h.screenshot("gallery-palette-dark");
+}
+
+#[test]
+fn a_card_is_dragged_across_the_board() {
+    for (size, w, h) in [("wide", 1120.0, 760.0), ("narrow", 390.0, 800.0)] {
+        for dark in [false, true] {
+            let mut h = open(Page::Lists, w, h).scale(2.0);
+            if dark {
+                h = h.dark();
+            }
+            h.click_label("Board");
+            h.settle();
+            let (from, to) = (h.get("Concert").rect.center(), h.get("Night train").rect.center());
+            h.move_to(from);
+            h.press();
+            for i in 1..=10 {
+                h.move_to(from.lerp(to + pt(-20.0, 230.0), i as f32 / 10.0));
+                h.run(1.0 / 60.0);
+            }
+            h.run(0.2);
+            h.screenshot(&format!("gallery-board-{size}-{}", if dark { "dark" } else { "light" }));
+            h.release();
+            h.settle();
+            assert!((h.get("Concert").rect.x - h.get("Night train").rect.x).abs() < 40.0);
+        }
+    }
+}
+
+/// With this setting glass is solid, which would hide the words and the hearts.
+#[test]
+fn pages_can_be_read_without_transparency() {
+    let solid = |page| {
+        let mut h = open(page, 1120.0, 760.0);
+        h.settings(Settings { reduce_transparency: true, reduce_motion: true, ..Default::default() });
+        h.settle();
+        h
+    };
+    let white = |h: &mut Harness<Gallery>, r: Rect| {
+        let p = h.render();
+        let all = (r.x as u32..r.right() as u32).flat_map(|x| (r.y as u32..r.bottom() as u32).map(move |y| (x, y)));
+        all.filter(|(x, y)| p.get(*x, *y)[..3].iter().all(|c| *c > 235)).count()
+    };
+
+    let mut h = solid(Page::Glass);
+    assert!(h.exists("Glass is solid because transparency is reduced."));
+    let words = rect(400.0, 130.0, 560.0, 270.0);
+    let before = white(&mut h, words);
+    assert!(before > 20_000, "{before}");
+    h.drag(pt(420.0, 210.0), pt(420.0, 640.0));
+    h.settle();
+    let after = white(&mut h, words);
+    assert!(before.abs_diff(after) * 50 < before, "the words had {before} white pixels and then {after}");
+
+    let mut h = solid(Page::Overlays);
+    // In the corner of the second photo.
+    let badge = rect(768.0, 160.0, 32.0, 32.0);
+    let heart = white(&mut h, badge);
+    assert!((40..300).contains(&heart), "{heart} white pixels");
 }

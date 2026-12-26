@@ -17,6 +17,9 @@ fn nothing_breaks_a_page() {
                     let mut app = Gallery::default();
                     app.page = page;
                     let mut h = Harness::with_size(app, 1120.0, 760.0, view);
+                    if page == Page::Lists && seed % 2 == 1 {
+                        h.click_label("Board");
+                    }
                     monkey::play(&format!("{page:?}"), seed, 300, &mut h);
                     // The window can still be used.
                     if h.exists("Show sidebar") {

@@ -157,7 +157,7 @@ fn read(text: &str) -> Vec<Expense> {
     text.lines().enumerate().filter_map(line).collect()
 }
 fn money(cents: u64) -> String {
-    format!("€{}.{:02}", cents / 100, cents % 100)
+    format!("€{}", Locale::shared().number(cents as f64 / 100.0, 2))
 }
 /// Understands "12", "12.5" and "12,50".
 fn cents(typed: &str) -> Option<u64> {
@@ -184,7 +184,7 @@ fn overview(book: &Book, cx: &ViewCx) -> El<Book> {
         (name, [0, 1, 2, 3].map(|c| sum(*m, m.last_of_month(), c)))
     });
     let parts = CATEGORIES.iter().enumerate().map(|(c, name)| (*name, sum(months[0], book.today.last_of_month(), c)));
-    let euros = |v: f32| format!("€{v:.0}");
+    let euros = |v: f32| format!("€{}", Locale::shared().number(v.into(), 0));
     let total = |from: Date| (0..4).map(|c| sum(from, from.last_of_month(), c)).sum::<f32>();
     let tile = |title: &str, value: String| {
         card(column((text(title).secondary().single_line(), text(value).title().tabular())).gap(4.0)).flex(1.0)

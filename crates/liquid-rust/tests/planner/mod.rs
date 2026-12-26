@@ -125,7 +125,10 @@ fn details(app: &Planner) -> El<Planner> {
         if *done { c.icon(icons::CHECK) } else { c }
     });
     let left = p.tasks.iter().filter(|t| !t.1).count();
-    let title = row((text(p.title).title(), (left > 0).then(|| badge(left as u64).color(p.color).label("open tasks"))));
+    let title = row((
+        text(p.title).title().as_heading(),
+        (left > 0).then(|| badge(left as u64).color(p.color).label("open tasks")),
+    ));
     column((
         column((title, label(icons::MAP_PIN, p.place).secondary().icon_color(p.color))).gap(6.0),
         card(when),
@@ -154,12 +157,15 @@ fn numbers(app: &Planner, cx: &ViewCx) -> El<Planner> {
     });
     let spending = bar_chart(app.plans.iter().map(|p| (p.title.split(' ').next().unwrap_or(p.title), p.spent)));
     column((
-        card(column((text("Budget").headline(), budget.position_in(Align::Center, Align::Start)))),
+        card(column((text("Budget").headline().as_heading(), budget.position_in(Align::Center, Align::Start)))),
         card(column((
-            text("Preparations").headline(),
+            text("Preparations").headline().as_heading(),
             row((rings, column(legend.collect::<Vec<_>>()).gap(8.0).items(Align::Stretch).flex(1.0))).gap(14.0),
         ))),
-        card(column((text("Spending").headline(), spending.label("Spending").format(money))).items(Align::Stretch)),
+        card(
+            column((text("Spending").headline().as_heading(), spending.label("Spending").format(money)))
+                .items(Align::Stretch),
+        ),
     ))
     .gap(16.0)
     .items(Align::Stretch)
@@ -167,6 +173,16 @@ fn numbers(app: &Planner, cx: &ViewCx) -> El<Planner> {
 }
 
 pub fn view(app: &Planner, cx: &ViewCx) -> El<Planner> {
-    let page = row((sidebar(app).width(300.0), details(app).flex(1.0), numbers(app, cx).width(290.0)));
-    scroll(page.gap(24.0).items(Align::Start).padding(24.0)).el()
+    // Three columns, two, or one with the plan above the calendar, as the window allows.
+    let page = match cx.size.w {
+        w if w >= 980.0 => row((sidebar(app).width(300.0), details(app).flex(1.0), numbers(app, cx).width(290.0))),
+        w if w >= 640.0 => {
+            let plan = column((details(app), numbers(app, cx))).gap(16.0).items(Align::Stretch);
+            row((sidebar(app).width(290.0), plan.flex(1.0)))
+        }
+        _ => column((details(app), sidebar(app), numbers(app, cx))),
+    };
+    let align = if cx.is_compact() { Align::Stretch } else { Align::Start };
+    let page = page.gap(24.0).items(align).padding(if cx.is_compact() { 16.0 } else { 24.0 }).max_width(1240.0);
+    scroll(page.position_in(Align::Center, Align::Start)).el()
 }

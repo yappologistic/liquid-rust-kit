@@ -30,7 +30,8 @@ pub fn title_bar<S: 'static>(title: impl Into<String>) -> Toolbar<S> {
 }
 
 /// Lets the user move the window by dragging the empty parts of `child`, and maximise it
-/// with a double click.
+/// with a double click, or do what they have chosen for that in the settings of macOS. A
+/// right click opens the system's menu for the window.
 ///
 /// ```
 /// # use liquid_rust::*;
@@ -51,12 +52,19 @@ impl<S: 'static> Widget<S> for DragArea {
             Event::PointerDown(p) if p.button == PointerButton::Primary => {
                 cx.stop();
                 if p.clicks == 2 {
-                    cx.cx().command(Command::ToggleMaximize);
+                    if let Some(c) = crate::system::on_double_click() {
+                        cx.cx().command(c);
+                    }
                 } else {
                     *st = Some(p.pos);
                     cx.capture_pointer();
                 }
             }
+            Event::PointerDown(p) if p.button == PointerButton::Secondary => {
+                cx.stop();
+                cx.capture_pointer();
+            }
+            Event::PointerUp(p) if p.button == PointerButton::Secondary => cx.cx().command(Command::ShowWindowMenu),
             Event::PointerMove(p) if st.is_some_and(|s| s.distance(p.pos) > 3.0) => {
                 *st = None;
                 // The window system takes over, and the release never arrives here.
@@ -160,6 +168,8 @@ impl<S: 'static> Widget<S> for WindowControls {
     }
     fn layout(&mut self, _: &mut (), cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         let (each, gap) = match self.style {
+            // They come with the menu bar when the window fills the screen.
+            WindowControlsStyle::Native if cx.core.fullscreen => return c.clamp(size(0.0, NATIVE.h)),
             WindowControlsStyle::Native => return c.clamp(NATIVE),
             WindowControlsStyle::Flush => (size(46.0, 32.0), 0.0),
             WindowControlsStyle::Round => (size(24.0, 24.0), 10.0),
@@ -238,6 +248,9 @@ impl<S: 'static> Widget<S> for WindowButton {
             color = color.mix(Color::WHITE, hover);
         } else {
             cx.scene.fill(r, 0.0, label.alpha(hover * 0.07 + press * 0.05));
+            if self.action == Command::ToggleMaximize {
+                cx.core.maximize_button = Some(r);
+            }
         }
         let half = if self.round { 4.5 } else { 5.0 };
         let w = if self.round { 1.4 } else { 1.0 };
@@ -368,7 +381,7 @@ impl<S: 'static> Widget<S> for FrameBox {
         let r = cx.bounds();
         let free = is_free(cx.core);
         let radius = if free && cx.core.round_corners { self.radius } else { 0.0 };
-        if free && cx.core.margin > 0.0 {
+        if free && (cx.core.shadowed || cx.core.margin > 0.0) {
             let strength = cx.fade(st, if cx.is_window_active() { 1.0 } else { IDLE_SHADOW }, Spring::SMOOTH);
             cx.core.shadow = (radius, strength);
         } else {

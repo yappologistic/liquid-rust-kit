@@ -5,7 +5,8 @@ use std::rc::Rc;
 
 use super::{Date, Time, Weekday};
 use crate::Locale;
-use crate::locale::{ascii_digits, local_digits};
+use crate::fold::fold;
+use crate::locale::local_digits;
 
 /// The order in which the parts of a date are written.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -84,6 +85,10 @@ pub struct DateLocale {
     pub am: String,
     /// Marks the hours after noon.
     pub pm: String,
+    /// What screen readers call the parts of a date.
+    pub day: String,
+    pub month: String,
+    pub year: String,
     /// What screen readers call the parts of a time.
     pub hour: String,
     pub minute: String,
@@ -119,6 +124,9 @@ impl Default for DateLocale {
             hour12: true,
             am: "AM".into(),
             pm: "PM".into(),
+            day: "Day".into(),
+            month: "Month".into(),
+            year: "Year".into(),
             hour: "Hour".into(),
             minute: "Minute".into(),
             second: "Second".into(),
@@ -250,24 +258,27 @@ impl DateLocale {
     /// Reads a date as people write it here, with numbers or with the name of the month, or
     /// as in `2026-01-31`.
     pub(crate) fn parse_date(&self, text: &str) -> Option<Date> {
-        let text = ascii_digits(text).to_lowercase();
+        let text = fold(text);
         if let Ok(d) = text.trim().parse() {
             return Some(d);
         }
         let mut numbers = text.split(|c: char| !c.is_ascii_digit()).filter(|n| !n.is_empty());
         let mut next = || numbers.next()?.parse::<i32>().ok();
-        // The longest name, because some contain others, such as červen in července.
+        // The longest name, because some contain others, such as červen in července, and the last
+        // of those, because mar is a day before it is a month in Spanish.
         let names =
             [&self.months, &self.months_after_day, &self.short_months].into_iter().flat_map(|l| l.iter().zip(1..));
-        let found = names.filter(|(name, _)| {
-            let name = name.to_lowercase();
-            !name.is_empty() && text.contains(name.trim_matches('.'))
+        let found = names.filter_map(|(name, month)| {
+            let name = fold(name);
+            let name = Some(name.trim_matches('.')).filter(|n| !n.is_empty())?;
+            Some(((name.len(), text.rfind(name)?), month))
         });
-        let month = found.max_by_key(|(name, _)| name.len()).map(|(_, month)| month);
+        let month = found.max().map(|(_, month)| month);
         let month = month.filter(|_| !self.months[0].contains(|c: char| c.is_ascii_digit()));
         let parts = (next()?, next()?);
         let (y, m, d) = match (month, self.order) {
             (Some(m), _) if parts.0 > 31 => (parts.0, m, parts.1),
+            (Some(m), DateOrder::YearMonthDay) if parts.1 <= 31 => (parts.0, m, parts.1),
             (Some(m), _) => (parts.1, m, parts.0),
             (None, _) if parts.0 > 31 => (parts.0, parts.1, next()?),
             (None, DateOrder::YearMonthDay) => (parts.0, parts.1, next()?),
@@ -279,19 +290,21 @@ impl DateLocale {
         }
         Date::new(if y < 100 { 2000 + y } else { y }, u8::try_from(m).ok()?, u8::try_from(d).ok()?)
     }
-    /// Reads a time as people write it here.
+    /// Reads a time as people write it here, such as `5:30 PM`, `17.30` or `5 pm`.
     pub(crate) fn parse_time(&self, text: &str) -> Option<Time> {
-        let text = ascii_digits(text).to_lowercase();
-        let mut numbers = text.split(|c: char| !c.is_ascii_digit()).filter(|n| !n.is_empty()).map(str::parse::<u8>);
-        let (h, m) = (numbers.next()?.ok()?, numbers.next()?.ok()?);
-        let s = numbers.next().unwrap_or(Ok(0)).ok()?;
-        let says = |own: &str, latin: &str| text.contains(&own.to_lowercase()) || text.contains(latin);
-        let h = match (says(&self.am, "am"), says(&self.pm, "pm")) {
-            (true, false) if h <= 12 => h % 12,
-            (false, true) if h <= 12 => h % 12 + 12,
-            _ => h,
+        let text = fold(text);
+        let says = |own: &str, latin: &str| !own.is_empty() && text.contains(&fold(own)) || text.contains(latin);
+        let (am, pm) = (says(&self.am, "am"), says(&self.pm, "pm"));
+        let numbers = text.split(|c: char| !c.is_ascii_digit()).filter(|n| !n.is_empty());
+        let numbers = numbers.map(|n| n.parse().ok()).collect::<Option<Vec<u8>>>()?;
+        let (h, m, s) = match numbers[..] {
+            [h] if am || pm => (h, 0, 0),
+            [h, m] => (h, m, 0),
+            [h, m, s] => (h, m, s),
+            _ => return None,
         };
-        numbers.next().is_none().then(|| Time::new(h, m, s))?
+        let h = if am != pm && h <= 12 { h % 12 + 12 * pm as u8 } else { h };
+        Time::new(h, m, s)
     }
 }
 
@@ -327,4 +340,43 @@ pub(super) fn pieces(pattern: &str) -> Vec<Piece> {
         }
     }
     all
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dates_and_times_are_read_as_they_are_written() {
+        let date = |y, m, d| Date::new(y, m, d);
+        let us = DateLocale::default();
+        let day_first = DateLocale::international();
+        let year_first = DateLocale { order: DateOrder::YearMonthDay, ..DateLocale::default() };
+        let d = date(2026, 1, 31).unwrap();
+        for l in [&us, &day_first, &year_first] {
+            assert_eq!(l.parse_date(&l.format_long(d)), Some(d));
+            assert_eq!(l.parse_date(&l.format_short(d)), Some(d));
+            assert_eq!(l.parse_date("2026/1/31"), Some(d));
+            for t in ["", "31", "January", "1/2", "13/13/2026", "2026-02-30", "99999999999/1/1"] {
+                assert_eq!(l.parse_date(t), None, "{t:?}");
+            }
+        }
+        assert_eq!(us.parse_date("2/3/26"), date(2026, 2, 3));
+        assert_eq!(day_first.parse_date("2.3.2026"), date(2026, 3, 2));
+        assert_eq!(day_first.parse_date("٣١/١/٢٠٢٦"), Some(d));
+        let spanish = Locale::new("es").dates().clone();
+        assert_eq!(spanish.parse_date("mar 5 ene 2027"), date(2027, 1, 5));
+        for (t, h, m, s) in [
+            ("5:30 PM", 17, 30, 0),
+            ("12:05 am", 0, 5, 0),
+            ("17.30", 17, 30, 0),
+            ("5 pm", 17, 0, 0),
+            ("9:08:07", 9, 8, 7),
+        ] {
+            assert_eq!(us.parse_time(t), Time::new(h, m, s), "{t:?}");
+        }
+        for t in ["", "5", "noon", "25:00", "1:2:3:4", "5:300"] {
+            assert_eq!(us.parse_time(t), None, "{t:?}");
+        }
+    }
 }

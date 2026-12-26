@@ -12,14 +12,19 @@
 | Follows the language and the region | Yes | Yes | Yes, from `LANG` and the like |
 | Follows changes to the clock and the week | Yes | Yes | The clock, on GNOME |
 | Rounded window corners | By the system | By the system on Windows 11 | By `window_frame` |
-| Shadow of such windows | By the system | By the system | By `window_frame` on X11, none on Wayland |
+| Shadow of such windows | By the system | By the system | By `window_frame` |
 | Screen readers | VoiceOver | Narrator, NVDA | Orca |
 | `cmd` in shortcuts | Command | Ctrl | Ctrl |
 | `.on_files_dropped(..)` | Yes | Yes | X11 only, as `winit` cannot do it on Wayland yet |
+| How far the wheel scrolls | Faster turns go further | As set for the mouse, by lines or pages | 60 px each notch |
+| Swipes on a trackpad, as on rows | Yes | Yes | Yes |
+| Pull to refresh on a trackpad | Yes | No, as the system does not say when fingers leave | Yes |
+| Pinching a trackpad | Yes | Yes | No, but the wheel with Ctrl does the same, as on Windows |
 | Middle click in text | | | Pastes what was selected last, in any window |
 
 Every change is built and tested on all three by the project's CI, which also opens the
-gallery in a real window there. That uses software rendering, so judge smoothness and
+gallery in a real window there and operates another one with the pointer and the keyboard, as
+a person would. That uses software rendering, so judge smoothness and
 battery use on real hardware.
 
 ## A window that is all yours
@@ -41,6 +46,12 @@ fn main() -> Result<(), AppError> {
 ```
 
 On macOS the real window buttons stay where they are, and all of this leaves room for them.
+
+The bar behaves as others do on the same system. A double click maximises the window, or does
+what the user has chosen in the settings of macOS. A right click opens the menu of the window
+on Windows and Linux, and Windows 11 offers its layouts at the button that maximises the
+window. On macOS, Command with W, M and Control-F close, minimise and fill the
+screen in every app; a shortcut of your own with the same keys goes first.
 
 ## Building
 
@@ -80,13 +91,13 @@ offer its source code along with it, and include the licence and the
 ## Known differences
 
 - GNOME has no blur behind windows, so `Backdrop::Blurred` shows a tinted background there.
-- Windows without system decorations have no shadow on Wayland. It would have to lie in a
-  margin that the desktop is told about, which `winit` does not allow yet.
-- On X11 such a window is 40 pixels larger on each side than your app knows, to hold its
-  shadow and edges to grab. Clicks there go to what is behind. The window manager has to
-  know `_GTK_FRAME_EXTENTS`, as those of GNOME, KDE, Xfce and MATE do. With others the shadow
-  is left out.
+- On X11 a window without system decorations is 40 pixels larger on each side than your app
+  knows, to hold its shadow and edges to grab. Clicks there go to what is behind. The window
+  manager has to know `_GTK_FRAME_EXTENTS`, as those of GNOME, KDE, Xfce and MATE do. With
+  others the shadow is left out.
 - On X11 without a compositor, windows have square corners and no shadow.
+- On Wayland such a window keeps its round corners and its shadow while it fills half of the
+  screen, because `winit` does not tell when it does.
 - On Wayland, pasting with a middle click needs a desktop with the data-control protocol.
   Elsewhere it goes through XWayland, which may only know about X11 apps.
 - Screen readers get long texts in part: at least 128 lines before and after the caret, or

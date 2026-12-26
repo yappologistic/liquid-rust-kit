@@ -1,5 +1,6 @@
 //! What the user has chosen for all apps in the settings of their system.
 
+use crate::core::Command;
 use crate::locale::region_of;
 use crate::{Appearance, Weekday};
 
@@ -64,6 +65,22 @@ pub(crate) fn read(appearance: Appearance) -> SystemSettings {
         // There is no such setting for all apps.
         text_scale: 1.0,
     }
+}
+
+/// What a double click on the title bar does.
+#[cfg(target_os = "macos")]
+pub(crate) fn on_double_click() -> Option<Command> {
+    let defaults = objc2_foundation::NSUserDefaults::standardUserDefaults();
+    let chosen = defaults.stringForKey(objc2_foundation::ns_string!("AppleActionOnDoubleClick"));
+    match chosen.map(|c| c.to_string()).as_deref() {
+        Some("Minimize") => Some(Command::Minimize),
+        Some("None") => None,
+        _ => Some(Command::ToggleMaximize),
+    }
+}
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn on_double_click() -> Option<Command> {
+    Some(Command::ToggleMaximize)
 }
 
 #[cfg(windows)]

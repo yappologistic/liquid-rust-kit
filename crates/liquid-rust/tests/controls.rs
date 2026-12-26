@@ -512,3 +512,22 @@ fn nothing_moves_with_reduced_motion() {
     assert!(h.state.on && !h.is_animating());
     h.render();
 }
+
+#[test]
+fn tab_goes_on_from_what_has_become_unavailable() {
+    let mut h = Harness::new(false, |busy: &bool, _| {
+        column((
+            button("One").on_press(|_, _| {}),
+            button("Send").on_press(|busy: &mut bool, _| *busy = true).disabled(*busy),
+            button("Three").on_press(|_, _| {}),
+        ))
+        .el()
+    });
+    h.key(NamedKey::Tab);
+    h.key(NamedKey::Tab);
+    h.key(NamedKey::Space);
+    h.settle();
+    assert!(h.state);
+    h.key(NamedKey::Tab);
+    assert_eq!(h.focused().unwrap().label, "Three");
+}

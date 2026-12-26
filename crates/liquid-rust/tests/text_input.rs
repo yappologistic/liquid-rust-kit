@@ -526,6 +526,10 @@ fn tab_moves_focus_unless_it_indents() {
     h.key(NamedKey::Escape);
     h.key(NamedKey::Tab);
     assert_eq!(h.focused().unwrap().label, "other");
+    shift(&mut h, NamedKey::Tab);
+    h.key(NamedKey::Escape);
+    shift(&mut h, NamedKey::Tab);
+    assert_ne!(h.focused().unwrap().label, "editor");
 }
 
 #[test]
@@ -966,4 +970,253 @@ fn text_may_change_while_it_is_being_selected() {
         h.type_text("!");
         assert!(h.state.text.contains('!'), "change {i}: {:?}", h.state.text);
     }
+}
+
+/// A file without line breaks must neither freeze the window nor behave differently.
+#[test]
+fn a_line_of_a_megabyte_can_be_edited() {
+    for word in ["The quick brown fox. ", "abcdefg", "長い文章"] {
+        let mut h = editor("");
+        focus(&mut h);
+        h.set_clipboard(&word.repeat((1 << 20) / word.len()));
+        h.shortcut("cmd+v");
+        let long = h.state.text.len();
+        assert!(long > 1_000_000 && !h.state.text.contains('\n'));
+        let t = std::time::Instant::now();
+        for _ in 0..10 {
+            h.type_text("x");
+            h.key(NamedKey::ArrowUp);
+            h.key(NamedKey::ArrowDown);
+            h.frame();
+        }
+        h.shortcut("cmd+a");
+        h.frame();
+        let taken = t.elapsed().as_secs_f64();
+        println!("{word:?}: {:.1} ms per key and frame", taken / 40.0 * 1e3);
+        assert!(taken < 3.0, "{taken}");
+        assert_eq!(h.state.text.len(), long + 10);
+        assert_eq!(selected(&mut h).len(), long + 10);
+        // The whole line is still one paragraph.
+        h.key(NamedKey::ArrowLeft);
+        h.key(NamedKey::Enter);
+        assert!(h.state.text.starts_with('\n') && h.state.text.matches('\n').count() == 1);
+    }
+}
+
+#[test]
+fn limits_count_characters_but_leave_none_in_parts() {
+    let mut h = custom("", |f| f.max_length(6));
+    focus(&mut h);
+    let family = "👨\u{200d}👩\u{200d}👧";
+    h.set_clipboard(&format!("ab{family}"));
+    h.shortcut("cmd+v");
+    assert_eq!(h.state.text, "ab", "the family has five parts");
+    h.set_clipboard(family);
+    h.shortcut("cmd+a");
+    h.shortcut("cmd+v");
+    assert_eq!(h.state.text, family);
+}
+
+#[test]
+fn a_field_does_not_take_a_whole_book() {
+    let mut h = field("");
+    focus(&mut h);
+    h.set_clipboard(&"all work and no play ".repeat(100_000));
+    let t = std::time::Instant::now();
+    h.shortcut("cmd+v");
+    h.type_text("x");
+    h.key(NamedKey::Backspace);
+    h.frame();
+    assert!(t.elapsed().as_secs_f64() < 3.0, "{:?}", t.elapsed());
+    assert!((30_000..40_000).contains(&h.state.text.len()));
+}
+
+/// The commands that work on whole paragraphs, where they have keys.
+#[test]
+fn paragraphs_by_keyboard() {
+    let mut h = editor("one\ntwo\nthree");
+    focus(&mut h);
+    let word_shift = Modifiers { shift: true, ..WORD };
+    h.key_with(NamedKey::ArrowUp, WORD);
+    h.key_with(NamedKey::ArrowDown, word_shift);
+    h.key_with(NamedKey::ArrowDown, word_shift);
+    assert_eq!(selected(&mut h), if cfg!(windows) { "one\ntwo\n" } else { "one\ntwo" });
+}
+
+fn compose(h: &mut Harness<S>, t: &str) {
+    h.ime(ImeEvent::Preedit(t.into(), Some((0, t.len()))));
+    h.frame();
+}
+
+#[test]
+fn composing_over_a_selection_is_one_step_to_undo() {
+    let mut h = field("one two");
+    h.double_click(h.get("field").rect.origin() + pt(20.0, 12.0));
+    assert_eq!(selected(&mut h), "one");
+    compose(&mut h, "に");
+    compose(&mut h, "日");
+    h.ime(ImeEvent::Preedit(String::new(), None));
+    h.ime(ImeEvent::Commit("日".into()));
+    assert_eq!(h.state.text, "日 two");
+    h.shortcut("cmd+z");
+    assert_eq!(h.state.text, "one two");
+    assert_eq!(selected(&mut h), "one");
+    h.shortcut("cmd+shift+z");
+    assert_eq!(h.state.text, "日 two");
+}
+
+#[test]
+fn a_click_keeps_what_was_composed_where_it_was() {
+    let mut h = field("one two");
+    focus(&mut h);
+    h.key(NamedKey::End);
+    compose(&mut h, "にほ");
+    h.click(h.get("field").rect.origin() + pt(12.0, 12.0));
+    assert_eq!(h.state.text, "one twoにほ");
+    h.type_text("x");
+    assert_eq!(h.state.text, "xone twoにほ");
+}
+
+#[test]
+fn what_was_composed_survives_switching_windows() {
+    let text = |h: &mut Harness<S>| std::mem::take(&mut h.state.text);
+    // Some input methods leave it at that, others send what they had once more.
+    for again in [false, true] {
+        let mut h = field("");
+        focus(&mut h);
+        compose(&mut h, "にほ");
+        h.input(Input::WindowActive(false));
+        h.ime(ImeEvent::Preedit(String::new(), None));
+        if again {
+            h.ime(ImeEvent::Commit("にほ".into()));
+        }
+        h.frame();
+        assert_eq!(h.state.text, "にほ");
+        h.input(Input::WindowActive(true));
+        h.ime(ImeEvent::Commit("にほ".into()));
+        assert_eq!(text(&mut h), "にほにほ");
+    }
+    // It belongs to the field where it was composed, and only once.
+    let mut h = field("");
+    focus(&mut h);
+    compose(&mut h, "に");
+    h.click_label("other");
+    h.input(Input::WindowActive(false));
+    h.frame();
+    assert_eq!((h.state.text.as_str(), h.state.other.as_str()), ("に", ""));
+}
+
+#[test]
+fn candidates_appear_below_what_they_are_for() {
+    let mut h = field("ab");
+    focus(&mut h);
+    h.key(NamedKey::End);
+    h.settle();
+    let caret = h.ime_area().unwrap();
+    h.ime(ImeEvent::Preedit("にほんご".into(), Some((6, 12))));
+    h.settle();
+    let area = h.ime_area().unwrap();
+    assert!(area.x > caret.x + 10.0 && area.w > 10.0, "{caret:?} {area:?}");
+    // Without a part that is being converted, they belong to the caret.
+    h.ime(ImeEvent::Preedit("にほんご".into(), Some((12, 12))));
+    h.settle();
+    assert!(h.ime_area().unwrap().x > area.x && h.ime_area().unwrap().w < 4.0);
+}
+
+#[test]
+fn a_field_that_becomes_disabled_stops_composing() {
+    let mut h = Harness::new(S::default(), |s: &S, _| {
+        text_field(bind!(s.text)).label("field").error(s.error.as_deref()).disabled(s.error.is_some())
+    });
+    h.click_label("field");
+    h.ime(ImeEvent::Preedit("に".into(), None));
+    h.settle();
+    assert!(h.ime_area().is_some());
+    h.state.error = Some("Too late".into());
+    h.input(Input::WindowActive(true));
+    h.settle();
+    assert!(h.ime_area().is_none());
+    h.ime(ImeEvent::Commit("に".into()));
+    h.state.error = None;
+    h.input(Input::WindowActive(true));
+    h.settle();
+    assert_eq!((h.state.text.as_str(), h.get("field").value.as_deref()), ("", Some("")));
+}
+
+// ---- dragging the selection ---------------------------------------------------
+
+/// Selects "two" and drags it to before the character at `to`, without letting go.
+fn carry(to: usize) -> Harness<S> {
+    carry_in(editor("one two three"), to)
+}
+fn carry_in(mut h: Harness<S>, to: usize) -> Harness<S> {
+    focus(&mut h);
+    let at = |h: &mut Harness<S>, i: usize| {
+        h.shortcut("cmd+a");
+        h.key(NamedKey::ArrowLeft);
+        (0..i).for_each(|_| h.key(NamedKey::ArrowRight));
+        h.settle();
+        h.ime_area().unwrap().center()
+    };
+    let (word, to) = (at(&mut h, 5), at(&mut h, to));
+    h.double_click(word);
+    h.run(1.0);
+    assert_eq!(selected(&mut h), "two");
+    h.move_to(word);
+    h.press();
+    h.move_to(word.lerp(to, 0.5));
+    h.move_to(to);
+    h
+}
+
+fn text_and_selection(h: &mut Harness<S>) -> (String, String) {
+    (h.state.text.clone(), selected(h))
+}
+
+#[test]
+fn the_selection_is_dragged_to_another_place() {
+    for (to, want) in [(0, "twoone  three"), (13, "one  threetwo"), (6, "one two three")] {
+        let mut h = carry(to);
+        assert_eq!(h.state.text, "one two three");
+        h.screenshot("text-carried");
+        h.release();
+        assert_eq!(text_and_selection(&mut h), (want.to_owned(), "two".to_owned()));
+        h.shortcut("cmd+z");
+        assert_eq!(text_and_selection(&mut h), ("one two three".to_owned(), "two".to_owned()));
+    }
+}
+
+#[test]
+fn a_selection_is_copied_or_put_back() {
+    let mut h = carry(13);
+    h.input(Input::Modifiers(WORD));
+    h.release();
+    h.input(Input::Modifiers(Modifiers::NONE));
+    assert_eq!(text_and_selection(&mut h), ("one two threetwo".to_owned(), "two".to_owned()));
+
+    let mut h = carry(13);
+    h.key(NamedKey::Escape);
+    h.release();
+    assert_eq!(text_and_selection(&mut h), ("one two three".to_owned(), "two".to_owned()));
+
+    // Only as much as there is room for.
+    let mut h = carry_in(custom_editor("one two three", |e| e.max_length(15)), 13);
+    h.input(Input::Modifiers(WORD));
+    h.release();
+    h.input(Input::Modifiers(Modifiers::NONE));
+    assert_eq!(text_and_selection(&mut h), ("one two threetw".to_owned(), "tw".to_owned()));
+
+    // Outside of the text nothing happens, and without moving it is a click.
+    let mut h = carry(13);
+    h.move_to(pt(150.0, 190.0));
+    h.release();
+    assert_eq!(h.state.text, "one two three");
+    h.press();
+    h.release();
+    let mut h = carry(6);
+    h.release();
+    h.run(1.0);
+    h.press();
+    h.release();
+    assert_eq!(selected(&mut h), "");
 }

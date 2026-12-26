@@ -30,6 +30,7 @@ mod app;
 mod core;
 mod el;
 mod event;
+mod fold;
 mod harness;
 mod history;
 pub mod icons;
@@ -40,7 +41,12 @@ mod system;
 mod theme;
 mod ui;
 mod view;
+#[cfg(not(any(windows, target_os = "macos")))]
+mod wayland;
+mod wheel;
 pub mod widgets;
+#[cfg(windows)]
+mod windows;
 mod words;
 #[cfg(not(any(windows, target_os = "macos")))]
 mod x11;
@@ -60,8 +66,8 @@ pub use crate::core::{Command, Cx, Input, Proxy, Settings, TouchPhase};
 pub use app::{App, AppError, Backdrop, TitleBar, WindowOptions};
 pub use el::{AccessCx, Action, Align, BuildCx, Constraints, El, EventCx, Id, LayoutCx, OnChange, PaintCx, Widget};
 pub use event::{
-    Cursor, Event, ImeEvent, Key, KeyEvent, Modifiers, NamedKey, PointerButton, PointerEvent, Shortcut, WheelEvent,
-    WheelPhase,
+    Cursor, Event, ImeEvent, Key, KeyEvent, Modifiers, NamedKey, PointerButton, PointerEvent, ScrollStep, Shortcut,
+    WheelEvent, WheelPhase,
 };
 pub use harness::{Found, Harness};
 pub use history::History;
@@ -83,6 +89,7 @@ pub use widgets::menu::*;
 pub use widgets::modifiers::*;
 pub use widgets::navigation::*;
 pub use widgets::outline::*;
+pub use widgets::palette::{CommandPalette, command_palette};
 pub use widgets::progress::*;
 pub use widgets::scroll::*;
 pub use widgets::segmented::*;

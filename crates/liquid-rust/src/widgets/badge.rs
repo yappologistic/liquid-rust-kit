@@ -406,7 +406,7 @@ impl<S: 'static> Widget<S> for ChipRemove<S> {
         let (press, hover) = st.animate(cx);
         let env = cx.env().clone();
         let r = cx.bounds();
-        let ink = if self.on { env.tint.on_color() } else { env.label() };
+        let ink = if self.on { env.on_tint() } else { env.label() };
         let c = Rect::from_center_size(r.center(), Size::square(r.h * 0.62));
         cx.scene.fill(c, Corners::CAPSULE, ink.alpha(0.1 * hover + 0.1 * press));
         let i = Rect::from_center_size(r.center(), Size::square(r.h * 0.43));
@@ -710,9 +710,8 @@ impl<S: 'static> View<S> for Card<S> {
     fn el(self) -> El<S> {
         let Card { content, padding, radius, color, label, action } = self;
         let (flex, align, key) = (content.flex, content.align, content.key);
-        let mut e = El::with_children(CardBox { radius, color, label, action }, vec![content.padding(padding)]);
-        (e.flex, e.align, e.key) = (flex, align, key);
-        e
+        let e = El::with_children(CardBox { radius, color, label, action }, vec![content.padding(padding)]);
+        El { flex, align, key, shape: Some(radius.into()), ..e }
     }
 }
 struct CardBox<S: 'static> {

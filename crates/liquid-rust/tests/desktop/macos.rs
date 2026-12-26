@@ -1,0 +1,242 @@
+//! The desktop on macOS: input through events of Quartz. The app itself tells about its
+//! windows, because other processes may not know much about them.
+
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use liquid_rust::PointerButton;
+use objc2::MainThreadMarker;
+use objc2_app_kit::{NSApplication, NSScreen, NSWindow, NSWindowStyleMask};
+use objc2_core_foundation::CGPoint;
+use objc2_core_graphics::{
+    CGDisplayBounds, CGEvent, CGEventField, CGEventFlags, CGEventTapLocation, CGEventType, CGMainDisplayID,
+    CGMouseButton, CGPreflightPostEventAccess, CGScrollEventUnit,
+};
+
+use crate::running::{Key, Running, Seen};
+
+pub struct Desktop {
+    held: Vec<Key>,
+    /// Whether the main button is down.
+    pressed: bool,
+    at: CGPoint,
+    /// When and where a button went down last, and how often in a row.
+    clicked: Option<(Instant, CGPoint, i64)>,
+}
+
+/// What is typed with Option and then a letter, and with Option alone.
+const DEAD: [(char, char, char); 2] = [('é', 'e', 'e'), ('ñ', 'n', 'n')];
+const OPTION: [(char, char, bool); 2] = [('ß', 's', false), ('€', '2', true)];
+/// The keys of an American keyboard, in the order of their numbers.
+const KEYS: &str = "asdfhgzxcv\0bqweryt123465=97-80]ou[ip\0lj'k;\\,/nm.\0 `";
+const SHIFTED: &str = "ASDFHGZXCV\0BQWERYT!@#$^%+(&_*)}OU{IP\0LJ\"K:|<?NM>\0\0~";
+
+impl Desktop {
+    pub fn open() -> Self {
+        if !CGPreflightPostEventAccess() {
+            println!("macOS does not let this program operate others, so little will work");
+        }
+        Desktop { held: Vec::new(), pressed: false, at: CGPoint::new(0.0, 0.0), clicked: None }
+    }
+
+    // ---- input ---------------------------------------------------------------
+
+    fn mouse(&self, kind: CGEventType, button: CGMouseButton) {
+        let e = CGEvent::new_mouse_event(None, kind, self.at, button);
+        let clicks = self.clicked.map_or(1, |c| c.2);
+        CGEvent::set_integer_value_field(e.as_deref(), CGEventField::MouseEventClickState, clicks);
+        CGEvent::post(CGEventTapLocation::HIDEventTap, e.as_deref());
+    }
+    pub fn point_at(&mut self, x: f64, y: f64) {
+        self.at = CGPoint::new(x, y);
+        self.mouse(
+            if self.pressed { CGEventType::LeftMouseDragged } else { CGEventType::MouseMoved },
+            CGMouseButton::Left,
+        );
+    }
+    pub fn button(&mut self, b: PointerButton, down: bool) {
+        let button = if b == PointerButton::Primary { CGMouseButton::Left } else { CGMouseButton::Right };
+        self.pressed = down && b == PointerButton::Primary;
+        if down {
+            let again = self.clicked.filter(|c| c.0.elapsed() < Duration::from_millis(400) && c.1 == self.at);
+            self.clicked = Some((Instant::now(), self.at, again.map_or(1, |c| c.2 + 1)));
+        }
+        self.mouse(
+            match (b, down) {
+                (PointerButton::Primary, true) => CGEventType::LeftMouseDown,
+                (PointerButton::Primary, false) => CGEventType::LeftMouseUp,
+                (_, true) => CGEventType::RightMouseDown,
+                (_, false) => CGEventType::RightMouseUp,
+            },
+            button,
+        );
+    }
+    pub fn click(&mut self, b: PointerButton) {
+        self.button(b, true);
+        self.button(b, false);
+    }
+    /// Longer than the pause within a double click.
+    pub fn pause_between_clicks(&self) {
+        std::thread::sleep(Duration::from_millis(600));
+    }
+    /// Turns the wheel. Positive notches show what is above or to the left.
+    pub fn wheel(&mut self, x: f64, y: f64) {
+        let e = CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Line, 2, y as i32, x as i32, 0);
+        // It would be where the pointer was before the events that are still on their way.
+        CGEvent::set_location(e.as_deref(), self.at);
+        CGEvent::post(CGEventTapLocation::HIDEventTap, e.as_deref());
+    }
+
+    fn code(&self, code: u16, down: bool) {
+        let e = CGEvent::new_keyboard_event(None, code, down);
+        let held = |k: Key, flag: CGEventFlags| if self.held.contains(&k) { flag } else { CGEventFlags::empty() };
+        let flags = held(Key::Shift, CGEventFlags::MaskShift)
+            | held(Key::Control, CGEventFlags::MaskControl)
+            | held(Key::Alt, CGEventFlags::MaskAlternate)
+            | held(Key::AltGr, CGEventFlags::MaskAlternate)
+            | held(Key::Meta, CGEventFlags::MaskCommand);
+        CGEvent::set_flags(e.as_deref(), flags);
+        CGEvent::post(CGEventTapLocation::HIDEventTap, e.as_deref());
+        // Events that come all at once are dropped now and then.
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    /// The number of the key for a character, and whether it needs Shift.
+    fn find_key(c: char) -> Option<(u16, bool)> {
+        let at = |keys: &str| keys.chars().position(|k| k == c && k != '\0').map(|i| i as u16);
+        at(KEYS).map(|i| (i, false)).or_else(|| Some((at(SHIFTED)?, true)))
+    }
+    pub fn key(&mut self, k: Key, down: bool) {
+        let code = match k {
+            Key::Char(c) => Self::find_key(c).unwrap_or_else(|| panic!("no key for {c}")).0,
+            Key::Shift => 56,
+            Key::Control => 59,
+            Key::Alt => 58,
+            // Option on the right does the same as the one on the left.
+            Key::AltGr => 61,
+            Key::Meta => 55,
+            Key::Escape => 53,
+        };
+        self.held.retain(|h| *h != k);
+        if down {
+            self.held.push(k);
+        }
+        self.code(code, down);
+    }
+    /// Presses keys together.
+    pub fn press(&mut self, keys: &[Key]) {
+        for k in keys {
+            self.key(*k, true);
+        }
+        for k in keys.iter().rev() {
+            self.key(*k, false);
+        }
+    }
+    pub fn type_text(&mut self, text: &str) {
+        for c in text.chars() {
+            if let Some((_, accent, letter)) = DEAD.iter().find(|d| d.0 == c) {
+                self.press(&[Key::AltGr, Key::Char(*accent)]);
+                self.press(&[Key::Char(*letter)]);
+            } else if let Some((_, key, shift)) = OPTION.iter().find(|d| d.0 == c) {
+                let all = [Key::Shift, Key::AltGr, Key::Char(*key)];
+                self.press(if *shift { &all } else { &all[1..] });
+            } else {
+                let (code, shift) = Self::find_key(c).unwrap_or_else(|| panic!("no key for {c}"));
+                if shift {
+                    self.key(Key::Shift, true);
+                }
+                self.code(code, true);
+                self.code(code, false);
+                if shift {
+                    self.key(Key::Shift, false);
+                }
+            }
+        }
+    }
+    pub fn release_all(&mut self) {
+        self.button(PointerButton::Primary, false);
+        for k in std::mem::take(&mut self.held) {
+            self.key(k, false);
+        }
+    }
+
+    /// Layouts to try, and what to type with them.
+    pub fn layouts(&self) -> Vec<(&'static str, &'static str)> {
+        vec![("us", "Olé, mañana ß 5€")]
+    }
+    pub fn set_layout(&mut self, _: &mut Running, _: &str) {}
+
+    // ---- windows -------------------------------------------------------------
+
+    pub fn look(&mut self, app: &mut Running, title: &str) -> Option<Seen> {
+        let mark = app.mark();
+        app.tell("look");
+        app.catch_up().ok()?;
+        app.since(mark, "window").iter().find_map(|l| {
+            let parts: Vec<&str> = l.splitn(9, ' ').collect();
+            let n: Vec<f64> = parts.iter().map_while(|p| p.parse().ok()).collect();
+            let [x, y, w, h, active, minimized, maximized, fullscreen] = n[..] else { return None };
+            let [active, minimized, maximized, fullscreen] =
+                [active, minimized, maximized, fullscreen].map(|n| n == 1.0);
+            (parts[8] == title).then_some(Seen { x, y, w, h, scale: 1.0, active, minimized, maximized, fullscreen })
+        })
+    }
+    pub fn restore(&mut self, app: &mut Running) {
+        app.tell("restore");
+    }
+    pub fn close_by_keyboard(&mut self) {
+        self.press(&[Key::Meta, Key::Char('w')]);
+    }
+    pub fn has_menus(&self) -> bool {
+        false
+    }
+    pub fn has_menu(&self, _app: u32) -> bool {
+        false
+    }
+    pub fn screen(&self) -> (f64, f64) {
+        let b = CGDisplayBounds(CGMainDisplayID());
+        (b.size.width, b.size.height)
+    }
+    /// Changes what all apps should look like. Returns whether that is possible.
+    pub fn set_dark(&mut self, on: bool) -> bool {
+        let script = format!("tell app \"System Events\" to tell appearance preferences to set dark mode to {on}");
+        Command::new("osascript").args(["-e", &script]).status().is_ok_and(|s| s.success())
+    }
+    /// Saves a picture of the screen.
+    pub fn photo(&self, name: &str) {
+        let file = crate::steps::picture(name);
+        if !Command::new("screencapture").arg("-x").arg(file).status().is_ok_and(|s| s.success()) {
+            println!("        no picture");
+        }
+    }
+}
+
+// ---- in the process of the app -----------------------------------------------
+
+fn windows() -> Vec<objc2::rc::Retained<NSWindow>> {
+    let main = MainThreadMarker::new().expect("the app does this on its main thread");
+    NSApplication::sharedApplication(main).windows().to_vec()
+}
+
+/// Says where the windows are, counted from the top left of the screen, and how they are.
+pub fn tell_windows() {
+    let main = MainThreadMarker::new().expect("the app does this on its main thread");
+    let height = NSScreen::screens(main).to_vec().first().map_or(0.0, |s| s.frame().size.height);
+    for w in windows() {
+        let Some(view) = w.contentView().filter(|_| w.isVisible() || w.isMiniaturized()) else { continue };
+        let r = w.convertRectToScreen(view.convertRect_toView(view.bounds(), None));
+        let is = [
+            w.isKeyWindow(),
+            w.isMiniaturized(),
+            w.isZoomed() && !w.styleMask().contains(NSWindowStyleMask::FullScreen),
+            w.styleMask().contains(NSWindowStyleMask::FullScreen),
+        ];
+        let [a, b, c, d] = is.map(|b| b as u8);
+        let top = height - r.origin.y - r.size.height;
+        println!("window {} {top} {} {} {a} {b} {c} {d} {}", r.origin.x, r.size.width, r.size.height, w.title());
+    }
+}
+pub fn restore_window() {
+    for w in windows().iter().filter(|w| w.isMiniaturized()) {
+        w.deminiaturize(None);
+    }
+}

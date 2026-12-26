@@ -165,3 +165,101 @@ fn a_finger_scrolls_suggestions_and_chooses_one() {
     h.settle();
     assert_eq!((h.state.city.as_str(), h.focused().unwrap().label.as_str()), (name.as_str(), "City"));
 }
+
+#[test]
+fn a_new_list_does_not_change_what_is_highlighted() {
+    struct Search {
+        query: String,
+        answers: Vec<&'static str>,
+    }
+    let app = Search { query: String::new(), answers: vec!["Bergen", "Aalborg"] };
+    let mut h = Harness::new(app, |app: &Search, _| {
+        search_field(bind!(app.query)).label("City").suggestions_as_given(app.answers.clone()).el()
+    });
+    h.click_label("City");
+    h.type_text("x");
+    h.key(NamedKey::ArrowDown);
+    h.update(|app| app.answers = vec!["Oslo", "Turku", "Bergen"]);
+    h.key(NamedKey::Enter);
+    assert_eq!(h.state.query, "Bergen", "the answers of a server may come at any moment");
+
+    h.type_text("x");
+    h.key(NamedKey::ArrowDown);
+    h.update(|app| app.answers = vec!["Lagos", "Turku"]);
+    h.settle();
+    h.key(NamedKey::Enter);
+    assert_eq!(h.state.query, "Bergenx", "what was highlighted is gone, and nothing else takes its place");
+}
+
+#[test]
+fn suggestions_close_when_the_field_cannot_be_used() {
+    let mut h = Harness::with_size((String::new(), false), 300.0, 300.0, |app: &(String, bool), _| {
+        let city = Binding::new(app.0.clone(), |app: &mut (String, bool), v, _| app.0 = v);
+        text_field(city).label("City").suggestions(CITIES).disabled(app.1).el()
+    });
+    h.click_label("City");
+    h.type_text("os");
+    assert!(h.exists("Oslo"));
+    h.update(|app| app.1 = true);
+    h.settle();
+    assert!(!h.exists("Oslo"));
+    h.update(|app| app.1 = false);
+    h.settle();
+    assert!(!h.exists("Oslo"), "nobody asked for them again");
+}
+
+#[test]
+fn suggestions_stay_with_a_field_that_scrolls() {
+    let mut h = Harness::with_size(App::default(), 340.0, 400.0, |app: &App, _| {
+        let city = text_field(bind!(app.city)).label("City").suggestions(CITIES);
+        scroll(column((gap(150.0), city, gap(900.0))).items(Align::Stretch).padding(20.0)).el()
+    });
+    h.click_label("City");
+    h.type_text("os");
+    h.settle();
+    let gap = |h: &Harness<App>| h.get("Oslo").rect.y - h.get("City").rect.bottom();
+    let before = gap(&h);
+    h.wheel(pt(170.0, 60.0), -60.0);
+    h.settle();
+    assert!(!h.exists("Oslo") || (gap(&h) - before).abs() < 1.0, "{} {before}", gap(&h));
+}
+
+#[test]
+fn escape_closes_suggestions_before_the_sheet_around_them() {
+    let mut h = Harness::with_size((App::default(), true), 700.0, 500.0, |app: &(App, bool), _| {
+        let city = Binding::new(app.0.city.clone(), |app: &mut (App, bool), v, _| app.0.city = v);
+        text("Page").center().sheet(
+            app.1,
+            |app: &mut (App, bool), _| app.1 = false,
+            move || text_field(city).label("City").suggestions(CITIES).padding(30.0),
+        )
+    });
+    h.settle();
+    h.click_label("City");
+    h.type_text("os");
+    h.settle();
+    h.screenshot("suggestions-sheet");
+    h.click_label("Osaka");
+    assert_eq!((h.state.0.city.as_str(), h.state.1), ("Osaka", true), "a click on them is not one outside the sheet");
+    h.key(NamedKey::Backspace);
+    h.settle();
+    assert!(h.exists("Osaka"));
+    h.key(NamedKey::Escape);
+    h.settle();
+    assert!(!h.exists("Osaka") && h.state.1);
+    h.key(NamedKey::Escape);
+    assert!(!h.state.1);
+}
+
+#[test]
+fn suggestions_find_room_near_the_edge_of_the_window() {
+    let mut h = Harness::with_size(App::default(), 300.0, 260.0, |app: &App, _| {
+        column((spacer(), text_field(bind!(app.city)).label("City").suggestions(CITIES))).padding(12.0)
+    });
+    h.click_label("City");
+    h.key(NamedKey::ArrowDown);
+    h.settle();
+    h.screenshot("suggestions-above");
+    let (list, field) = (h.get("Lagos").rect, h.get("City").rect);
+    assert!(list.bottom() <= field.y, "{list:?} {field:?}");
+}

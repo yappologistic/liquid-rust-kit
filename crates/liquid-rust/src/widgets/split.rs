@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use crate::view::wrap;
 use crate::widgets::badge::also;
+use crate::widgets::drag::{Target, drop_zone};
 use crate::widgets::modifiers::{Cover, EnvMod};
 use crate::widgets::navigation::{BAR_HEIGHT, EDGE, Swipe, SwipeStep};
 use crate::widgets::window::{controls_lead, sidebar_strip};
@@ -703,7 +704,10 @@ pub fn sidebar_section<T>(
 pub struct Sidebar<S: 'static, T> {
     sections: Vec<SidebarSection<T>>,
     selection: Binding<S, T>,
+    targets: Vec<RowTarget<S, T>>,
 }
+/// What the row that stands for a value does with things that are dropped on it.
+type RowTarget<S, T> = Box<dyn Fn(&T) -> Target<S>>;
 /// A scrolling list for choosing what the rest of the window shows. The arrow keys move
 /// the selection.
 ///
@@ -729,12 +733,45 @@ pub fn sidebar<S: 'static, T: Clone + PartialEq + 'static>(
     sections: impl IntoIterator<Item = SidebarSection<T>>,
     selection: impl Into<Binding<S, T>>,
 ) -> Sidebar<S, T> {
-    Sidebar { sections: sections.into_iter().collect(), selection: selection.into() }
+    Sidebar { sections: sections.into_iter().collect(), selection: selection.into(), targets: Vec::new() }
 }
 impl<S: 'static, T: Clone + PartialEq + 'static> Sidebar<S, T> {
     /// Runs after the user chose something else, in addition to what a binding does.
     pub fn on_change(mut self, f: impl Fn(&mut S, T, &mut Cx) + 'static) -> Self {
         also(&mut self.selection, f);
+        self
+    }
+    /// Runs `f` with the value of a row and with what was dropped on it, from a view that is
+    /// [`draggable`](View::draggable). `accepts` says which rows take what, and those light up.
+    /// Call it once for each type of thing that can be dropped.
+    ///
+    /// ```
+    /// # use liquid_rust::*;
+    /// # #[derive(Clone, PartialEq)] enum Place { Inbox, List(u32) }
+    /// # #[derive(Clone)] struct Tasks(Vec<u32>);
+    /// # struct App { place: Place }
+    /// # impl App { fn move_to(&mut self, _: Tasks, _: u32) {} }
+    /// # fn view(app: &App, sections: Vec<SidebarSection<Place>>) -> impl View<App> {
+    /// sidebar(sections, bind!(app.place)).on_drop_if(
+    ///     |_: &App, place, _: &Tasks| matches!(place, Place::List(_)),
+    ///     |app, place, tasks, _| {
+    ///         if let Place::List(id) = place {
+    ///             app.move_to(tasks, id);
+    ///         }
+    ///     },
+    /// )
+    /// # }
+    /// ```
+    pub fn on_drop_if<V: Clone + 'static>(
+        mut self,
+        accepts: impl Fn(&S, &T, &V) -> bool + 'static,
+        f: impl Fn(&mut S, T, V, &mut Cx) + 'static,
+    ) -> Self {
+        let (accepts, f) = (Rc::new(accepts), Rc::new(f));
+        self.targets.push(Box::new(move |t| {
+            let (accepts, f, here, to) = (accepts.clone(), f.clone(), t.clone(), t.clone());
+            Target::new(move |s, v| accepts(s, &here, v), Rc::new(move |s, v, cx| f(s, to.clone(), v, cx)))
+        }));
         self
     }
 }
@@ -743,19 +780,21 @@ impl<S: 'static, T: Clone + PartialEq + 'static> View<S> for Sidebar<S, T> {
         let Binding { value: current, set } = self.selection;
         let mut selected = None;
         let mut actions = Vec::new();
+        let mut targets = Vec::new();
         let sections = self.sections.into_iter().map(|s| {
             let rows = s.items.into_iter().map(|i| {
                 if i.value == current {
                     selected = Some(actions.len());
                 }
                 let set = set.clone();
+                targets.push(self.targets.iter().map(|t| t(&i.value)).collect());
                 actions.push(set.map(|set| -> Action<S> { Rc::new(move |s, cx| set(s, i.value.clone(), cx)) }));
                 i.face
             });
             (s.title, rows.collect())
         });
         let sections = sections.collect();
-        El::new(SidebarBox { sections, selected, actions })
+        El::new(SidebarBox { sections, selected, actions, targets })
     }
 }
 
@@ -764,7 +803,10 @@ struct SidebarBox<S: 'static> {
     selected: Option<usize>,
     /// How to select each row, in order.
     actions: Vec<Option<Action<S>>>,
+    /// What can be dropped on each row.
+    targets: Vec<Vec<Target<S>>>,
 }
+const ROW_RADIUS: f32 = 9.0;
 fn row_key(id: Id, i: usize) -> u64 {
     key_of((id, "row", i))
 }
@@ -773,6 +815,7 @@ impl<S: 'static> Widget<S> for SidebarBox<S> {
     fn build(&mut self, _: &mut (), cx: &mut BuildCx<S>) {
         let mut rows: Vec<El<S>> = Vec::new();
         let mut i = 0;
+        let mut targets = std::mem::take(&mut self.targets).into_iter();
         for (title, items) in std::mem::take(&mut self.sections) {
             if !title.is_empty() {
                 let top = if rows.is_empty() { 6.0 } else { 18.0 };
@@ -782,7 +825,9 @@ impl<S: 'static> Widget<S> for SidebarBox<S> {
             for face in items {
                 let selected = self.selected == Some(i);
                 let row = Row { face, selected, active: self.selected.unwrap_or(0) == i, go: self.actions[i].clone() };
-                rows.push(El::new(row).key(row_key(cx.node.id, i)));
+                let row = El { shape: Some(ROW_RADIUS.into()), ..El::new(row) };
+                let targets = targets.next().into_iter().flatten();
+                rows.push(targets.fold(row, drop_zone).key(row_key(cx.node.id, i)));
                 i += 1;
             }
         }
@@ -830,7 +875,7 @@ impl<S: 'static> Widget<S> for Row<S> {
         let (press, hover) = st.animate(cx);
         let (r, env) = (cx.bounds(), cx.env().clone());
         let colors = &env.theme.colors;
-        let radius = 9.0;
+        let radius = ROW_RADIUS;
         let fill = if self.selected { colors.secondary_fill } else { env.label().alpha(hover * 0.04 + press * 0.05) };
         cx.scene.fill(r, radius, fill);
 
@@ -842,7 +887,7 @@ impl<S: 'static> Widget<S> for Row<S> {
         let mut right = r.right() - 10.0;
         if let Some(i) = self.face.icon {
             let s = env.size.icon_size() + 1.0;
-            cx.scene.icon(i, rect(left, middle - s / 2.0, s, s), 2.0, env.tint.fade(fade));
+            cx.scene.icon(i, rect(left, middle - s / 2.0, s, s), 2.0, env.tint_ink().fade(fade));
             left += s + 9.0;
         }
         if let Some(b) = &self.face.badge {

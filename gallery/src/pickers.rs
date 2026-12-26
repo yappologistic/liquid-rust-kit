@@ -33,9 +33,9 @@ impl Default for State {
 pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
     let fruit = ["Apple", "Banana", "Cherry", "Fig", "Lemon", "Mango", "Pear"];
     cards(vec![
-        card("Calendar", cx, calendar(bind!(app.pickers.trip))),
+        card("Trip", cx, calendar(bind!(app.pickers.trip))),
         card(
-            "Fields",
+            "Appointment",
             cx,
             column((
                 setting("Date", date_picker(bind!(app.pickers.day)).label("Date")),
@@ -51,6 +51,6 @@ pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
         ),
         card("Colour", cx, color_panel(bind!(app.pickers.color)).fill_width()),
         card("Timer", cx, duration_wheel(bind!(app.pickers.timer))),
-        card("Wheel", cx, wheel_picker(fruit, bind!(app.pickers.fruit)).label("Fruit")),
+        card("Fruit of the day", cx, wheel_picker(fruit, bind!(app.pickers.fruit)).label("Fruit")),
     ])
 }

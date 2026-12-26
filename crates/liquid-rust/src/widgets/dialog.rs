@@ -385,6 +385,10 @@ impl<S: 'static> Widget<S> for SheetPanel {
         n.set_modal();
         Some(n)
     }
+    fn focusable_alone(&self, _: &SheetState, _: &Env) -> bool {
+        // Otherwise screen readers would not notice a sheet with nothing but text.
+        true
+    }
     fn hit_test(&self) -> bool {
         true
     }
@@ -506,6 +510,9 @@ impl<S: 'static> Widget<S> for PopoverPanel {
         let mut n = cx.node(Role::Dialog, "");
         n.set_modal();
         Some(n)
+    }
+    fn focusable_alone(&self, _: &(), _: &Env) -> bool {
+        true
     }
     fn hit_test(&self) -> bool {
         true

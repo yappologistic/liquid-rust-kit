@@ -3,6 +3,9 @@
 //!
 //! Heights of paragraphs that were never on screen are estimates. They become exact as
 //! soon as something needs to know.
+//!
+//! A paragraph that is very long, such as a file without line breaks, is laid out in pieces.
+//! Each starts on a line of its own, which hardly shows among a hundred others.
 
 use std::borrow::Cow;
 use std::cell::OnceCell;
@@ -22,6 +25,11 @@ pub(crate) type Parley = crate::parley::Layout<TextBrush>;
 
 /// Layouts to keep around. Scrolling through a huge text must not hold on to all of it.
 const KEEP: usize = 512;
+/// Bytes in a piece of a very long paragraph. Laying out more takes longer than a key press
+/// may.
+const PIECE: usize = 10_000;
+/// A piece that has become shorter than this joins the next one.
+const SHORT: usize = 1_000;
 const BULLET: char = '•';
 /// Bytes of the character that stands for text that was cut off.
 const ELLIPSIS: usize = '…'.len_utf8();
@@ -77,7 +85,8 @@ struct Para {
     start: usize,
     /// Without the line break.
     len: usize,
-    /// Length of the line break: 0, 1 or 2.
+    /// Length of the line break: 0, 1 or 2. Only the last paragraph has none, and pieces that
+    /// the next one goes on with.
     brk: usize,
     y: f32,
     h: f32,
@@ -132,17 +141,39 @@ impl Document {
     pub fn para_count(&self) -> usize {
         self.paras.len()
     }
-    /// Index of the paragraph that contains the offset.
+    /// Index of the paragraph that contains the offset, or of a piece of one, as with all of
+    /// these functions.
     pub fn para_at(&self, at: usize) -> usize {
         self.paras.partition_point(|p| p.start <= at).saturating_sub(1)
     }
+    /// Where the caret is drawn, which is at the end of a piece if it belongs there.
+    pub fn para_of(&self, c: Caret) -> usize {
+        let i = self.para_at(c.at);
+        let composing = self.preedit.as_ref().is_some_and(|p| p.at == c.at);
+        i - (c.upstream && !composing && self.goes_on(i, c.at)) as usize
+    }
     /// The paragraph's text range, without its line break.
-    pub fn para_range(&self, i: usize) -> Range<usize> {
+    fn para_range(&self, i: usize) -> Range<usize> {
         self.paras[i].start..self.paras[i].end()
     }
-    /// The paragraph's text range together with its line break.
-    pub fn full_para_range(&self, i: usize) -> Range<usize> {
-        self.paras[i].start..self.paras[i].end() + self.paras[i].brk
+    /// Whether the piece `i` begins at `at`, in the middle of a paragraph.
+    fn goes_on(&self, i: usize, at: usize) -> bool {
+        i > 0 && self.paras[i].start == at && self.paras[i - 1].brk == 0
+    }
+    /// Whether the paragraph goes on with the next piece.
+    fn is_piece(&self, i: usize) -> bool {
+        self.paras[i].brk == 0 && i + 1 < self.paras.len()
+    }
+    /// The range between two line breaks around an offset.
+    pub fn whole_para(&self, at: usize) -> Range<usize> {
+        let (mut a, mut b) = (self.para_at(at), self.para_at(at));
+        while a > 0 && self.is_piece(a - 1) {
+            a -= 1;
+        }
+        while self.is_piece(b) {
+            b += 1;
+        }
+        self.paras[a].start..self.paras[b].end()
     }
     pub fn para_y(&self, i: usize) -> f32 {
         self.paras[i].y
@@ -177,14 +208,22 @@ impl Document {
 
     /// Replaces a range, which must lie on character boundaries.
     pub fn replace(&mut self, r: Range<usize>, new: &str) {
-        let (a, b) = (self.para_at(r.start), self.para_at(r.end));
-        let (from, to) = (self.paras[a].start, self.paras[b].end() + self.paras[b].brk);
+        let (mut a, mut b) = (self.para_at(r.start), self.para_at(r.end));
         self.text.replace_range(r.clone(), new);
-        let to = to - r.len() + new.len();
+        let end = |me: &Self, b: usize| me.paras[b].end() + me.paras[b].brk - r.len() + new.len();
+        // What is left of a piece may be too little for one.
+        if self.is_piece(b) && end(self, b) - self.paras[a].start < SHORT {
+            b += 1;
+        }
+        if end(self, b) - self.paras[a].start < SHORT && self.goes_on(a, self.paras[a].start) {
+            a -= 1;
+        }
+        let from = self.paras[a].start;
+        let text = &self.text[from..end(self, b)];
         let mut fresh = Vec::new();
-        split(&self.text[from..to], from, self.look.single_line, &mut fresh);
+        split(text, from, self.look.single_line, &mut fresh);
         // What `split` adds after a final line break is the paragraph that follows.
-        if b + 1 < self.paras.len() {
+        if b + 1 < self.paras.len() && text.ends_with('\n') {
             fresh.pop();
         }
         // Keep the old height until layout, which stops what follows from jumping.
@@ -304,7 +343,7 @@ impl Document {
         }
         let mut shown = self.shown(i);
         let mut spans = Vec::new();
-        if let Some(p) = self.preedit.as_ref().filter(|p| r.start <= p.at && p.at <= r.end) {
+        if let Some(p) = self.preedit.as_ref().filter(|p| self.para_at(p.at) == i) {
             let at = p.at - r.start;
             let style = TextStyle { underline: true, ..style.clone() };
             spans.push(TextSpan { range: at..at + p.text.len(), style, color: None });
@@ -325,7 +364,7 @@ impl Document {
     fn shown(&self, i: usize) -> Cow<'_, str> {
         let r = self.para_range(i);
         let mut shown = Cow::Borrowed(&self.text[r.clone()]);
-        if let Some(p) = self.preedit.as_ref().filter(|p| r.start <= p.at && p.at <= r.end) {
+        if let Some(p) = self.preedit.as_ref().filter(|p| self.para_at(p.at) == i) {
             shown.to_mut().insert_str(p.at - r.start, &p.text);
         }
         shown
@@ -348,7 +387,7 @@ impl Document {
             return cut + ELLIPSIS;
         }
         match &self.preedit {
-            Some(p) if p.at == at => k + p.active.end,
+            Some(p) if p.at == at && self.para_at(at) == i => k + p.active.end,
             Some(p) if p.at < at && self.para_at(p.at) == i => k + p.text.len(),
             _ => k,
         }
@@ -375,7 +414,10 @@ impl Document {
         Cursor::from_byte_index(l, self.to_layout(i, c.at), a)
     }
     fn caret(&self, i: usize, c: Cursor) -> Caret {
-        Caret { at: self.position_in_text(i, c.index()), upstream: c.affinity() == Affinity::Upstream }
+        let at = self.position_in_text(i, c.index());
+        // The end of a piece is also the start of the next one.
+        let end = self.is_piece(i) && at == self.paras[i].end();
+        Caret { at, upstream: end || c.affinity() == Affinity::Upstream }
     }
 
     // ---- accessibility ---------------------------------------------------------
@@ -413,7 +455,7 @@ impl Document {
 
     /// The line box at the caret, without a width.
     pub fn caret_rect(&mut self, sys: &mut TextSystem, c: Caret) -> Rect {
-        let i = self.para_at(c.at);
+        let i = self.para_of(c);
         let l = self.layout(sys, i);
         let b = self.cursor(i, l.parley(), c).geometry(l.parley(), 0.0);
         let mut x = b.x0 as f32;
@@ -478,7 +520,8 @@ impl Document {
     /// The paragraph at a point, with its line break.
     pub fn paragraph_at(&mut self, sys: &mut TextSystem, p: Point) -> Range<usize> {
         if !self.look.verbatim {
-            return self.full_para_range(self.para_at_y(p.y));
+            let r = self.whole_para(self.paras[self.para_at_y(p.y)].start);
+            return r.start..r.end + self.paras[self.para_at(r.end)].brk;
         }
         let at = self.hit(sys, p).at;
         let start = self.text[..at].rfind('\n').map_or(0, |i| i + 1);
@@ -496,7 +539,8 @@ impl Document {
         mut f: impl FnMut(Rect),
     ) {
         let own = self.para_range(i);
-        if sel.is_empty() || sel.start > own.end || sel.end < own.start {
+        let last = own.end - (self.is_piece(i) as usize);
+        if sel.is_empty() || sel.start > last || sel.end < own.start {
             return;
         }
         let l = self.layout(sys, i);
@@ -516,23 +560,23 @@ impl Document {
         for (n, line) in p.lines().enumerate() {
             let text = line.text_range();
             let continues = if n == last { sel.end > own.end } else { b > text.end };
+            let mut mine: Vec<Rect> = found.iter().filter(|(_, k)| *k == n).map(|(r, _)| *r).collect();
             if continues && a <= text.end && b >= text.start {
                 let m = line.metrics();
+                let (x0, x1) = if p.is_rtl() { (0.0, m.offset) } else { (m.offset + m.advance, width) };
                 let (top, h) = (y + m.block_min_coord, m.block_max_coord - m.block_min_coord);
-                // Reaches from the outermost selected character to the edge.
-                let mine = found.iter().filter(|(_, k)| *k == n).map(|(r, _)| *r);
-                let r = if p.is_rtl() {
-                    let end = mine.map(|r| r.right()).reduce(f32::max).unwrap_or(m.offset);
-                    rect(0.0, top, end, h)
-                } else {
-                    let end = m.offset + m.advance;
-                    let start = mine.map(|r| r.x).reduce(f32::min).unwrap_or(end);
-                    rect(start, top, (width - start).max(0.0), h)
-                };
-                f(r);
-            } else {
-                found.iter().filter(|(_, k)| *k == n).for_each(|(r, _)| f(*r));
+                mine.push(rect(x0, top, (x1 - x0).max(0.0), h));
             }
+            // Text in both directions can be selected in several places on a line.
+            mine.sort_by(|a, b| a.x.total_cmp(&b.x));
+            mine.dedup_by(|next, r| {
+                let touch = next.x <= r.right() + 0.5;
+                if touch {
+                    r.w = next.right().max(r.right()) - r.x;
+                }
+                touch
+            });
+            mine.into_iter().for_each(&mut f);
         }
     }
     /// The rectangles of the part of the preedit that is being converted.
@@ -547,11 +591,19 @@ impl Document {
         });
     }
 
+    /// Where the part that is being converted begins, which is where input methods list the
+    /// alternatives.
+    pub fn active_rect(&mut self, sys: &mut TextSystem) -> Option<Rect> {
+        let mut first = None;
+        self.preedit_rects(sys, |r| first = first.or(Some(r)));
+        first
+    }
+
     // ---- movement ------------------------------------------------------------
 
     /// One character to the left or right on screen, whatever the writing direction.
     pub fn step(&mut self, sys: &mut TextSystem, c: Caret, right: bool) -> Caret {
-        let i = self.para_at(c.at);
+        let i = self.para_of(c);
         let l = self.layout(sys, i);
         let p = l.parley();
         let from = self.cursor(i, p, c);
@@ -565,10 +617,15 @@ impl Document {
             // Crossing a line wrap to the right continues on the next line.
             let below = Cursor::from_byte_index(p, to.index(), Affinity::Downstream);
             let wraps = below.geometry(p, 0.0).y0 > to.geometry(p, 0.0).y0;
-            return self.caret(i, if right && !p.is_rtl() && wraps { below } else { to });
+            let to = self.caret(i, if right && !p.is_rtl() && wraps { below } else { to });
+            let ends = right && !p.is_rtl() && self.is_piece(i) && to.at == self.paras[i].end();
+            return if ends { Caret::new(to.at) } else { to };
         }
         if right != p.is_rtl() {
-            Caret::new(self.paras.get(i + 1).map_or(c.at, |p| p.start))
+            let to = Caret::new(self.paras.get(i + 1).map_or(c.at, |p| p.start));
+            if self.is_piece(i) { self.step(sys, to, right) } else { to }
+        } else if self.goes_on(i, self.paras[i].start) {
+            self.step(sys, Caret { at: self.paras[i].start, upstream: true }, right)
         } else {
             Caret::new(i.checked_sub(1).map_or(c.at, |i| self.paras[i].end()))
         }
@@ -606,6 +663,10 @@ impl Document {
             skip_word(&mut c);
         }
         skip_space(&mut c);
+        if c.is_none() && self.is_piece(i) {
+            let next = self.paras[i + 1].start;
+            return if to_start { next } else { self.next_word(sys, next) };
+        }
         if !to_start {
             skip_word(&mut c);
         }
@@ -618,7 +679,7 @@ impl Document {
         if at == self.paras[i].start && i > 0 {
             i -= 1;
             at = self.paras[i].end();
-            if cfg!(windows) {
+            if cfg!(windows) && !self.is_piece(i) {
                 return at;
             }
         }
@@ -639,7 +700,7 @@ impl Document {
 
     /// The start or end of the line on screen.
     pub fn line_edge(&mut self, sys: &mut TextSystem, c: Caret, end: bool) -> Caret {
-        let i = self.para_at(c.at);
+        let i = self.para_of(c);
         let l = self.layout(sys, i);
         let s = Selection::from(self.cursor(i, l.parley(), c));
         let s = if end { s.line_end(l.parley(), false) } else { s.line_start(l.parley(), false) };
@@ -649,7 +710,7 @@ impl Document {
     /// One line up or down at the horizontal position `x`, if there is such a line.
     pub fn next_line(&mut self, sys: &mut TextSystem, c: Caret, down: bool, x: f32) -> Option<Caret> {
         let r = self.caret_rect(sys, c);
-        let i = self.para_at(c.at);
+        let i = self.para_of(c);
         let top = self.paras[i].y;
         let mid = r.center().y - top;
         let l = self.layout(sys, i);
@@ -674,18 +735,24 @@ impl Document {
         Some(self.hit(sys, pt(x, y)))
     }
 
+    /// The whole character before `at`, which must not be the start of a paragraph.
+    pub fn character_before(&mut self, sys: &mut TextSystem, at: usize) -> Range<usize> {
+        let i = self.para_of(Caret { at, upstream: true });
+        let l = self.layout(sys, i);
+        let c = Cluster::from_byte_index(l.parley(), self.to_layout(i, at).saturating_sub(1));
+        c.map_or(at, |c| self.position_in_text(i, c.text_range().start))..at
+    }
     /// What the backspace key deletes at `at`.
     pub fn before(&mut self, sys: &mut TextSystem, at: usize) -> Range<usize> {
-        let i = self.para_at(at);
-        let own = self.para_range(i);
-        if at == own.start {
+        let i = self.para_of(Caret { at, upstream: true });
+        if at == self.paras[i].start {
             return i.checked_sub(1).map_or(at..at, |i| self.paras[i].end()..at);
         }
         let l = self.layout(sys, i);
-        let k = self.to_layout(i, at);
-        let Some(c) = Cluster::from_byte_index(l.parley(), k - 1) else { return at..at };
+        let Some(c) = Cluster::from_byte_index(l.parley(), self.to_layout(i, at) - 1) else { return at..at };
         let start = self.position_in_text(i, c.text_range().start);
-        if c.is_emoji() || self.look.masked {
+        let flag_or_key = |c| matches!(c, '\u{1f1e6}'..='\u{1f1ff}' | '\u{20e3}');
+        if c.is_emoji() || self.look.masked || self.text[start..at].contains(flag_or_key) {
             return start..at;
         }
         // Accents and vowel signs typed separately are also deleted separately.
@@ -706,7 +773,12 @@ impl Document {
 
 /// Splits into paragraphs. There is always one after a final line break.
 fn split(text: &str, base: usize, single: bool, out: &mut Vec<Para>) {
-    let mut push = |start: usize, len, brk| {
+    let mut push = |mut start: usize, mut len: usize, brk| {
+        while !single && len > PIECE + SHORT {
+            let n = piece(&text[start..]);
+            out.push(Para::new(base + start, n, 0));
+            (start, len) = (start + n, len - n);
+        }
         out.push(Para::new(base + start, len, brk));
     };
     let mut start = 0;
@@ -718,6 +790,27 @@ fn split(text: &str, base: usize, single: bool, out: &mut Vec<Para>) {
         }
     }
     push(start, text.len() - start, 0);
+}
+
+/// How much of a very long paragraph to lay out in one piece: up to the last space, or else
+/// up to a place where nothing belongs together.
+fn piece(text: &str) -> usize {
+    let text = &text[..text.floor_char_boundary(PIECE)];
+    if let Some((at, c)) = text.char_indices().rfind(|(_, c)| c.is_whitespace())
+        && at > PIECE / 2
+    {
+        return at + c.len_utf8();
+    }
+    // Latin letters and ideographs, unlike letters that join, marks and parts of emoji.
+    let apart = |c: char| matches!(c, ' '..='\u{2ff}' | '\u{3041}'..='\u{3096}' | '\u{3400}'..='\u{9fff}');
+    let mut next = false;
+    for (at, c) in text.char_indices().rev().take(PIECE / 8) {
+        if next && apart(c) {
+            return at + c.len_utf8();
+        }
+        next = apart(c);
+    }
+    text.len()
 }
 
 fn number(paras: &mut [Para], next: &mut u64) {
@@ -743,7 +836,7 @@ fn visible(c: char) -> char {
 
 /// Offsets between user-perceived characters, including both ends. The text is not
 /// cached, because it may be a secret.
-fn characters(sys: &mut TextSystem, text: &str) -> Vec<usize> {
+pub(crate) fn characters(sys: &mut TextSystem, text: &str) -> Vec<usize> {
     if text.is_ascii() {
         return (0..=text.len()).collect();
     }
@@ -815,6 +908,74 @@ mod tests {
     }
 
     #[test]
+    fn only_what_is_selected_is_marked_in_mixed_directions() {
+        let (mut d, mut sys) = doc("abc שלום def\nnext", Some(300.0));
+        // From within the Hebrew word, whose first half is on the right, to the next line.
+        let half = "abc של".len();
+        let mut marked = Vec::new();
+        d.selection_rects(&mut sys, 0, &(half..d.end()), 300.0, |r| marked.push(r));
+        let [a, b] = marked[..] else { panic!("{marked:?}") };
+        let word =
+            [Caret::new(half), Caret { at: "abc שלום".len(), upstream: true }].map(|c| d.caret_rect(&mut sys, c).x);
+        assert!((a.right() - word[0]).abs() < 1.5 && (a.x - word[1]).abs() < 1.5, "{a:?} {word:?}");
+        assert!(b.x > a.right() + 5.0 && b.right() == 300.0, "{b:?}");
+    }
+
+    #[test]
+    fn very_long_paragraphs_are_laid_out_in_pieces() {
+        for (text, word) in [("lorem ipsum ".repeat(5_000), 6), ("漢字かな".repeat(5_000), 3), ("ab".repeat(30_000), 1)]
+        {
+            let (mut d, mut sys) = doc(&text, Some(200.0));
+            let n = d.para_count();
+            assert!(n > 5 && d.paras.iter().all(|p| p.len <= PIECE + SHORT && p.len % word == 0));
+            assert_eq!(d.whole_para(25_000), 0..text.len());
+            assert_eq!(d.paragraph_at(&mut sys, Point::ZERO), 0..text.len());
+            // From one piece to the next and back takes one key press per character.
+            let edge = d.paras[1].start;
+            let one = text.chars().next().unwrap().len_utf8();
+            let mut c = Caret::new(edge - one);
+            for want in [edge, edge + one] {
+                c = d.step(&mut sys, c, true);
+                assert_eq!(c.at, want);
+            }
+            for want in [edge, edge - one] {
+                c = d.step(&mut sys, c, false);
+                assert_eq!(c.at, want);
+            }
+            assert_eq!(d.before(&mut sys, edge).end, edge);
+            assert!(!d.before(&mut sys, edge).is_empty() && !d.after(&mut sys, edge).is_empty());
+            // Both sides of the seam are places for the caret, on lines of their own.
+            let end = d.caret_rect(&mut sys, Caret { at: edge, upstream: true });
+            let start = d.caret_rect(&mut sys, Caret::new(edge));
+            assert!(end.x > 0.0 && start.x == 0.0 && start.y > end.y);
+            assert_eq!(d.line_edge(&mut sys, Caret::new(edge - one), true).at, edge);
+            assert_eq!(d.next_line(&mut sys, Caret::new(edge), false, 0.0).map(|c| c.at < edge), Some(true));
+            let mut marked = 0;
+            d.selection_rects(&mut sys, 0, &(edge..edge + 1), 200.0, |_| marked += 1);
+            assert_eq!(marked, 0);
+            // Pieces do not grow without end or become tiny.
+            for _ in 0..30 {
+                d.replace(edge..edge, &"x".repeat(500));
+            }
+            d.replace(edge + 1..edge + 36_000, "");
+            d.replace(99..201, "\n");
+            assert!(d.paras.iter().all(|p| p.len <= PIECE + 2 * SHORT));
+            let covered: usize = d.paras.iter().map(|p| p.len + p.brk).sum();
+            assert_eq!(covered, d.end());
+            assert_eq!(d.whole_para(50), 0..99);
+            assert_eq!(d.whole_para(100), 100..d.end());
+            let all = d.end();
+            d.replace(0..all, "");
+            assert_eq!(d.para_count(), 1);
+        }
+        // Whatever is deleted, no empty line stays behind.
+        let (mut d, _) = doc(&"a ".repeat(6_000), Some(200.0));
+        let edge = d.paras[1].start;
+        d.replace(edge..d.end(), "");
+        assert_eq!(d.para_count(), 1);
+    }
+
+    #[test]
     fn differences_are_minimal_and_respect_characters() {
         assert_eq!(diff("hello", "heLlo"), (2..3, "L"));
         assert_eq!(diff("aaa", "aa"), (2..3, ""));
@@ -838,6 +999,29 @@ mod tests {
         for want in [31, 30, 29, 21, 3, 0, 0] {
             c = d.step(&mut sys, c, false);
             assert_eq!(c.at, want);
+        }
+    }
+
+    #[test]
+    fn deleting_takes_what_was_typed_as_one() {
+        // Emoji go as a whole, letters lose one mark after the other.
+        for (text, starts) in [
+            ("a🇩🇪", vec![1, 0]),
+            ("1\u{fe0f}\u{20e3}", vec![0]),
+            ("👍🏽👨\u{200d}👩\u{200d}👧", vec![8, 0]),
+            ("🏴\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}", vec![0]),
+            ("❤\u{fe0f}", vec![0]),
+            ("e\u{301}\u{323}", vec![3, 1, 0]),
+            ("ที่", vec![6, 3, 0]),
+            ("한", vec![0]),
+            ("a\r\nb", vec![3, 1, 0]),
+        ] {
+            let (mut d, mut sys) = doc(text, None);
+            for start in starts {
+                let r = d.before(&mut sys, d.end());
+                assert_eq!(r, start..d.end(), "{text:?}");
+                d.replace(r, "");
+            }
         }
     }
 

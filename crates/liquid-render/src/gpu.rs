@@ -6,11 +6,11 @@
 //! backdrop has not changed since, also in later frames, so a window full of separate
 //! glass controls usually needs a single one. See `frame.rs` for how that is decided.
 
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 
 use bytemuck::{Pod, Zeroable};
+use foldhash::HashMap;
 use parley::PositionedLayoutItem;
 
 use crate::atlas::{Atlas, AtlasFull, Coords, Entry, GlyphKey};
@@ -58,6 +58,13 @@ impl Gpu {
     /// created again from a new [`Gpu`].
     pub fn is_lost(&self) -> bool {
         self.lost.load(Ordering::Relaxed)
+    }
+
+    /// Whether the instance can use a graphics card. Otherwise the processor may still be
+    /// able to draw.
+    pub fn has_card(instance: &wgpu::Instance) -> bool {
+        let adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()));
+        adapters.iter().any(|a| a.get_info().device_type != wgpu::DeviceType::Cpu)
     }
 
     /// Opens the default adapter. Pass a surface to make sure it can present to it.
@@ -199,7 +206,7 @@ struct Pyramid {
 struct Past {
     of: Arc<Scene>,
     size: (u32, u32),
-    bind: wgpu::BindGroup,
+    view: wgpu::TextureView,
 }
 
 struct CachedImage {
@@ -243,6 +250,10 @@ pub struct WindowSurface {
     /// See [`Renderer::acquire`].
     next: Option<(wgpu::SurfaceTexture, bool)>,
     border: Border,
+    /// Whether the system still has the whole of the last frame.
+    shown: bool,
+    /// See [`WindowSurface::set_kept`].
+    kept: bool,
 }
 /// What is around the content of a window.
 #[derive(Default)]
@@ -297,7 +308,9 @@ impl WindowSurface {
         } else {
             config.format = format;
         }
-        config.present_mode = wgpu::PresentMode::AutoVsync;
+        // `AutoVsync` prefers a mode that tears whenever the last frame has been shown for more
+        // than one refresh, which is so for the first one of every movement.
+        config.present_mode = wgpu::PresentMode::Fifo;
         // What is on the screen should follow the pointer closely, so frames never queue up.
         config.desired_maximum_frame_latency = 1;
         use wgpu::CompositeAlphaMode as M;
@@ -316,6 +329,8 @@ impl WindowSurface {
             dirty: false,
             next: None,
             border: Border::default(),
+            shown: false,
+            kept: false,
         })
     }
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -331,7 +346,18 @@ impl WindowSurface {
     }
     /// Leaves so many pixels free on each side of what is drawn, to hold the window's shadow.
     pub fn set_margin(&mut self, margin: u32) {
+        self.shown &= self.border.margin == margin;
         self.border.margin = margin;
+    }
+    /// Says whether the system keeps what it was last given, so that it only has to be told
+    /// about what has changed since. That spares it from putting the whole screen together
+    /// again for a blinking cursor. It is not so on X11 without a compositor.
+    pub fn set_kept(&mut self, kept: bool) {
+        self.kept = kept;
+    }
+    /// Has the system show all of the next frame, because it may have lost the last one.
+    pub fn forget_frame(&mut self) {
+        self.shown = false;
     }
     /// The size of what is drawn. A border that leaves no room for it is not there.
     fn content(&mut self) -> (u32, u32) {
@@ -346,7 +372,7 @@ impl WindowSurface {
     pub fn set_shadow(&mut self, gpu: &Gpu, radius: f32, scale: f32, strength: f32) {
         let format = self.config.view_formats.first().copied().unwrap_or(self.config.format);
         let size = self.size();
-        self.border.set_shadow(gpu, format, size, radius, scale, strength);
+        self.shown &= !self.border.set_shadow(gpu, format, size, radius, scale, strength);
     }
     /// Whether what is behind the window can show through.
     pub fn is_transparent(&self) -> bool {
@@ -356,6 +382,7 @@ impl WindowSurface {
 }
 
 impl Border {
+    /// Returns whether that changes anything.
     fn set_shadow(
         &mut self,
         gpu: &Gpu,
@@ -364,10 +391,9 @@ impl Border {
         radius: f32,
         scale: f32,
         strength: f32,
-    ) {
+    ) -> bool {
         if self.margin == 0 {
-            self.shadow = None;
-            return;
+            return self.shadow.take().is_some();
         }
         let data = ShadowData {
             size: [w as f32, h as f32],
@@ -378,10 +404,12 @@ impl Border {
             pad: [0.0; 2],
         };
         let shadow = self.shadow.get_or_insert_with(|| Shadow::new(gpu, format));
-        if shadow.data != data {
+        let changed = shadow.data != data;
+        if changed {
             shadow.data = data;
             gpu.queue.write_buffer(&shadow.buffer, 0, bytemuck::bytes_of(&data));
         }
+        changed
     }
 }
 impl Shadow {
@@ -423,6 +451,7 @@ struct Pipes {
     glass_layout: wgpu::BindGroupLayout,
     blur_layout: wgpu::BindGroupLayout,
     blit_layout: wgpu::BindGroupLayout,
+    dissolve_layout: wgpu::BindGroupLayout,
     blit_shader: wgpu::ShaderModule,
     quad_shader: wgpu::ShaderModule,
 }
@@ -480,6 +509,7 @@ impl Pipes {
         );
         let blur_layout = layout("blur", &[buf_entry(0, false), tex_entry(1), samp_entry(2)]);
         let blit_layout = layout("blit", &[tex_entry(0)]);
+        let dissolve_layout = layout("dissolve", &[tex_entry(0), tex_entry(1), buf_entry(2, false)]);
 
         let common = concat!(include_str!("shaders/round.wgsl"), include_str!("shaders/common.wgsl"));
         let shader = |label, src: String| {
@@ -518,6 +548,7 @@ impl Pipes {
             glass_layout,
             blur_layout,
             blit_layout,
+            dissolve_layout,
             blit_shader,
             quad_shader,
         }
@@ -529,7 +560,8 @@ impl Pipes {
         pipeline(device, "blit", &[&self.blit_layout], &self.blit_shader, None, format, None)
     }
     fn dissolve_pipeline(&self, device: &wgpu::Device, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
-        pipeline(device, "dissolve", &[&self.blit_layout], &self.blit_shader, None, format, SHARE)
+        let shader = device.create_shader_module(wgpu::include_wgsl!("shaders/dissolve.wgsl"));
+        pipeline(device, "dissolve", &[&self.dissolve_layout], &shader, None, format, None)
     }
 }
 
@@ -542,14 +574,6 @@ const ADD: Option<wgpu::BlendState> = {
         operation: wgpu::BlendOperation::Add,
     };
     Some(wgpu::BlendState { color: sum, alpha: sum })
-};
-const SHARE: Option<wgpu::BlendState> = {
-    let part = wgpu::BlendComponent {
-        src_factor: wgpu::BlendFactor::Constant,
-        dst_factor: wgpu::BlendFactor::OneMinusConstant,
-        operation: wgpu::BlendOperation::Add,
-    };
-    Some(wgpu::BlendState { color: part, alpha: part })
 };
 
 fn instances(stride: usize, attributes: &[wgpu::VertexAttribute]) -> wgpu::VertexBufferLayout<'_> {
@@ -630,6 +654,8 @@ pub struct Renderer {
     glass_bind: Option<wgpu::BindGroup>,
     no_image: wgpu::BindGroup,
     images: HashMap<u64, CachedImage>,
+    /// The number of the last frame that needed all of the pyramid.
+    fitted: u64,
     /// How many frames have been drawn.
     frames: u64,
     targets: Option<Targets>,
@@ -682,7 +708,8 @@ impl Renderer {
             quad_bind: None,
             glass_bind: None,
             no_image: no_image.expect("a 1x1 image is valid"),
-            images: HashMap::new(),
+            images: HashMap::default(),
+            fitted: 0,
             targets: None,
             past: None,
             frame: Frame::default(),
@@ -714,7 +741,7 @@ impl Renderer {
         if surface.dirty {
             surface.next = None;
             surface.surface.configure(&self.gpu.device, &surface.config);
-            surface.dirty = false;
+            (surface.dirty, surface.shown) = (false, false);
         }
         if surface.next.is_some() {
             return Ok(true);
@@ -724,6 +751,7 @@ impl Renderer {
             C::Success(t) => Some((t, false)),
             C::Suboptimal(t) => Some((t, true)),
             C::Outdated | C::Lost => {
+                surface.shown = false;
                 surface.surface.configure(&self.gpu.device, &surface.config);
                 match surface.surface.get_current_texture() {
                     C::Success(t) | C::Suboptimal(t) => Some((t, false)),
@@ -764,11 +792,20 @@ impl Renderer {
             let format = format.unwrap_or(surface.config.format);
             surface.dissolve = Some(self.gpu.pipes().dissolve_pipeline(&self.gpu.device, format));
         }
-        self.present(&mut enc, &view, scene, &surface.blit, surface.dissolve.as_ref(), &surface.border);
+        self.present(&mut enc, &view, (scene, scale), &surface.blit, surface.dissolve.as_ref(), &surface.border);
         self.gpu.queue.submit([enc.finish()]);
         before_present();
-        self.gpu.queue.present(tex);
+        self.gpu.queue.present_with_damage(tex, &self.changes_in(surface));
+        // While one look turns into another, all of the window changes, and also at the end.
+        surface.shown = scene.before.is_none();
         Ok(true)
+    }
+    /// The parts of the window that look different from the last frame, or nothing if it could
+    /// be all of it.
+    fn changes_in(&self, surface: &WindowSurface) -> Vec<wgpu::wgt::Rect<u32>> {
+        let m = surface.border.margin;
+        let known = self.frame.damage.iter().filter(|_| surface.shown && surface.kept);
+        known.map(|d| wgpu::wgt::Rect { x: d.x as u32 + m, y: d.y as u32 + m, w: d.w as u32, h: d.h as u32 }).collect()
     }
 
     /// Shows the finished frame in `view`, within a border.
@@ -776,7 +813,7 @@ impl Renderer {
         &self,
         enc: &mut wgpu::CommandEncoder,
         view: &wgpu::TextureView,
-        scene: &Scene,
+        (scene, scale): (&Scene, f32),
         blit: &wgpu::RenderPipeline,
         dissolve: Option<&wgpu::RenderPipeline>,
         border: &Border,
@@ -790,7 +827,7 @@ impl Renderer {
         pass.set_bind_group(0, &t.blit, &[]);
         pass.draw(0..3, 0..1);
         if let Some(p) = dissolve {
-            self.show_past(&mut pass, p, scene);
+            self.show_past(&mut pass, p, scene, scale);
         }
         if let Some(s) = border.shadow.as_ref().filter(|_| at > 0) {
             let (w, h) = (t.width + 2 * at, t.height + 2 * at);
@@ -841,20 +878,22 @@ impl Renderer {
         let mut enc = gpu.device.create_command_encoder(&Default::default());
         self.draw(&mut enc, &b.scene, w, h, scale, b.clear);
         // That may itself have been about to take the place of something.
-        let texture = self.composed(&mut enc, &b.scene, w, h);
+        let texture = self.composed(&mut enc, &b.scene, w, h, scale);
         gpu.queue.submit([enc.finish()]);
         self.past = texture.map(|texture| {
             let view = texture.create_view(&Default::default());
-            let bind = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("past"),
-                layout: &gpu.pipes().blit_layout,
-                entries: &[entry(0, wgpu::BindingResource::TextureView(&view))],
-            });
-            Past { of: b.scene.clone(), size: (w, h), bind }
+            Past { of: b.scene.clone(), size: (w, h), view }
         });
     }
     /// A copy of the last frame with what is left of the past on top.
-    fn composed(&self, enc: &mut wgpu::CommandEncoder, scene: &Scene, w: u32, h: u32) -> Option<wgpu::Texture> {
+    fn composed(
+        &self,
+        enc: &mut wgpu::CommandEncoder,
+        scene: &Scene,
+        w: u32,
+        h: u32,
+        scale: f32,
+    ) -> Option<wgpu::Texture> {
         use wgpu::TextureUsages as U;
         let t = self.targets.as_ref()?;
         let texture = self.texture("past", (w, h), 1, U::COPY_SRC | U::COPY_DST);
@@ -863,19 +902,35 @@ impl Renderer {
         if scene.before.is_some() && self.past.is_some() {
             let pipe = self.gpu.pipes().dissolve_pipeline(&self.gpu.device, FORMAT);
             let view = texture.create_view(&Default::default());
-            self.show_past(&mut begin(enc, "past", &view, wgpu::LoadOp::Load), &pipe, scene);
+            self.show_past(&mut begin(enc, "past", &view, wgpu::LoadOp::Load), &pipe, scene, scale);
         }
         Some(texture)
     }
-    fn show_past(&self, pass: &mut wgpu::RenderPass<'_>, pipe: &wgpu::RenderPipeline, scene: &Scene) {
-        let (Some(b), Some(p)) = (&scene.before, &self.past) else { return };
+    fn show_past(&self, pass: &mut wgpu::RenderPass<'_>, pipe: &wgpu::RenderPipeline, scene: &Scene, scale: f32) {
+        let (Some(b), Some(p), Some(t)) = (&scene.before, &self.past, &self.targets) else { return };
         if !Arc::ptr_eq(&p.of, &b.scene) {
             return;
         }
-        let left = b.left as f64;
+        let wipe = b.wipe(p.size.0 as f32, p.size.1 as f32, scale);
+        let device = &self.gpu.device;
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("wipe"),
+            size: size_of_val(&wipe) as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.gpu.queue.write_buffer(&buffer, 0, bytemuck::cast_slice(&wipe));
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("dissolve"),
+            layout: &self.gpu.pipes().dissolve_layout,
+            entries: &[
+                entry(0, wgpu::BindingResource::TextureView(&p.view)),
+                entry(1, wgpu::BindingResource::TextureView(&t.scene_view)),
+                entry(2, buffer.as_entire_binding()),
+            ],
+        });
         pass.set_pipeline(pipe);
-        pass.set_blend_constant(wgpu::Color { r: left, g: left, b: left, a: left });
-        pass.set_bind_group(0, &p.bind, &[]);
+        pass.set_bind_group(0, &bind, &[]);
         pass.draw(0..3, 0..1);
     }
     fn wait(&self) -> Result<(), GpuError> {
@@ -902,7 +957,7 @@ impl Renderer {
         self.keep_past(scene, width, height, scale);
         let mut enc = self.gpu.device.create_command_encoder(&Default::default());
         self.draw(&mut enc, scene, width, height, scale, clear);
-        let composed = scene.before.as_ref().and_then(|_| self.composed(&mut enc, scene, width, height));
+        let composed = scene.before.as_ref().and_then(|_| self.composed(&mut enc, scene, width, height, scale));
         self.gpu.queue.submit([enc.finish()]);
         self.read_back(composed.as_ref(), width, height, row as u32)
     }
@@ -976,9 +1031,9 @@ impl Renderer {
         let look = Look { size: (w, h), scale, clear, atlas: self.atlas.generation };
         let changed = match self.look.replace(look) {
             Some(l) if l == look => self.frame.compare(&self.last),
-            _ => window,
+            _ => vec![window],
         };
-        self.frame.plan(changed, window, clear.to_array());
+        self.frame.plan(&changed, window, clear.to_array());
         let f = &self.frame;
         let Some(t) = self.targets.as_ref().filter(|_| !f.damage.is_empty()) else { return };
 
@@ -1033,7 +1088,7 @@ impl Renderer {
         }
         let (Some((quad_bind, _)), Some(glass_bind)) = (&self.quad_bind, &self.glass_bind) else { return };
 
-        let d = f.damage;
+        let mut part = Rect::ZERO;
         let mut load = match f.clear {
             Some([r, g, b, a]) => {
                 wgpu::LoadOp::Clear(wgpu::Color { r: r as f64, g: g as f64, b: b as f64, a: a as f64 })
@@ -1045,9 +1100,17 @@ impl Renderer {
             {
                 let mut pass = begin(enc, "scene", &t.scene_view, load);
                 load = wgpu::LoadOp::Load;
-                pass.set_scissor_rect(d.x as u32, d.y as u32, d.w as u32, d.h as u32);
+                let within = |pass: &mut wgpu::RenderPass<'_>, r: Rect| {
+                    pass.set_scissor_rect(r.x as u32, r.y as u32, r.w as u32, r.h as u32);
+                };
+                within(&mut pass, part);
                 while let Some(op) = ops.next_if(|o| !matches!(o, Op::Capture(_))) {
                     let (range, image) = match op {
+                        Op::Within(r) => {
+                            part = *r;
+                            within(&mut pass, part);
+                            continue;
+                        }
                         Op::Glass(range) => {
                             pass.set_pipeline(&pipes.glass);
                             pass.set_bind_group(0, glass_bind, &[]);
@@ -1145,16 +1208,26 @@ impl Renderer {
         });
         Targets { width: w, height: h, scene, scene_view, blit, pyramid: None }
     }
-    /// Makes sure that there is a pyramid if any glass needs one, and that it has all levels.
+    /// Makes sure that there is a pyramid with all levels if any glass needs one, and that it
+    /// does not stay for ever.
     fn fit_pyramid(&mut self) {
-        let mut needs = self.frame.items.iter().filter_map(|i| i.backdrop.as_ref()).map(|b| b.region.sharp).peekable();
-        let Some(t) = self.targets.as_mut().filter(|_| needs.peek().is_some()) else { return };
-        let sharp = needs.any(|s| s);
-        if t.pyramid.as_ref().is_some_and(|p| p.sharp >= sharp) {
+        // For how many frames it may be larger than needed. It takes a while to make, but also
+        // more memory than the window itself.
+        const SPARE: u64 = 600;
+        let backdrops = self.frame.items.iter().filter_map(|i| i.backdrop.as_ref());
+        // Whether level 0 is needed, or `None` if nothing is.
+        let sharp = backdrops.map(|b| b.region.sharp).reduce(|a, b| a || b);
+        let Some(t) = &mut self.targets else { return };
+        let has = t.pyramid.as_ref().map(|p| p.sharp);
+        if has > sharp && self.frames - self.fitted < SPARE {
+            return;
+        }
+        self.fitted = self.frames;
+        if has == sharp {
             return;
         }
         t.pyramid = None;
-        let p = self.targets.as_ref().map(|t| self.make_pyramid(t, sharp));
+        let p = self.targets.as_ref().zip(sharp).map(|(t, sharp)| self.make_pyramid(t, sharp));
         if let Some(t) = &mut self.targets {
             t.pyramid = p;
         }
@@ -1815,19 +1888,21 @@ mod tests {
         let image =
             Image::from_rgba(2, 2, vec![200, 0, 0, 255, 0, 200, 0, 255, 0, 0, 200, 255, 90, 90, 90, 100]).unwrap();
         let (mut part, mut whole) = (Renderer::new(&gpu), Renderer::new(&gpu));
-        let (mut saved, mut steps) = (0, 0);
+        let (mut saved, mut steps, mut apart) = (0, 0, 0);
         for round in 0..24 {
             let scale = 1.0 + (round % 3) as f32 * 0.5;
             let clear = if round % 4 == 0 { Color::rgba(0.2, 0.4, 0.6, 0.5) } else { Color::WHITE };
             let (w, h) = ((400.0 * scale) as u32, (300.0 * scale) as u32);
             let mut things: Vec<Scene> = (0..16).map(|_| anything(&mut rng, &image, &text)).collect();
             for step in 0..12 {
-                let at = rng(things.len() as f32) as usize;
-                match rng(5.0) as u32 {
-                    0 => drop(things.remove(at)),
-                    1 => things.insert(at, anything(&mut rng, &image, &text)),
-                    2 | 3 => things[at] = anything(&mut rng, &image, &text),
-                    _ => {}
+                for _ in 0..1 + rng(3.0) as usize {
+                    let at = rng(things.len() as f32) as usize;
+                    match rng(5.0) as u32 {
+                        0 => drop(things.remove(at)),
+                        1 => things.insert(at, anything(&mut rng, &image, &text)),
+                        2 | 3 => things[at] = anything(&mut rng, &image, &text),
+                        _ => {}
+                    }
                 }
                 let mut scene = Scene::new();
                 scene.prims.extend(things.iter().flat_map(|s| s.prims.clone()));
@@ -1842,9 +1917,49 @@ mod tests {
                 assert!(all < 200 && far < 10, "round {round}, step {step}: {all} values differ, by up to {far}");
                 saved += (cost * 2 < whole.stats().shaded) as usize;
                 steps += 1;
+                apart += (part.frame.damage.len() > 1) as usize;
             }
         }
+        assert!(apart > 5, "only {apart} of {steps} frames changed in several places");
         assert!(saved * 3 > steps, "only {saved} of {steps} frames were cheaper");
+    }
+
+    #[test]
+    fn small_changes_far_apart_do_not_redraw_what_is_between_them() {
+        let mut r = Renderer::new(&Gpu::headless().unwrap());
+        let mut draw = |t: f32| {
+            let mut s = Scene::new();
+            for at in [pt(10.0, 10.0), pt(900.0, 20.0), pt(500.0, 600.0)] {
+                s.fill(rect(at.x + t, at.y, 20.0, 20.0), 10.0, Color::BLACK);
+            }
+            r.render_offscreen(&s, 1000, 700, 1.0, Color::WHITE).unwrap()
+        };
+        draw(0.0);
+        let s = draw(5.0);
+        assert!(s.passes == 1 && s.shaded < 5000, "{s:?}");
+    }
+
+    #[test]
+    fn what_blurs_the_backdrop_goes_when_no_glass_has_needed_it_for_a_while() {
+        let mut r = Renderer::new(&Gpu::headless().unwrap());
+        let mut draw = |style: Option<GlassStyle>, n: usize| {
+            let mut s = Scene::new();
+            s.fill(rect(0.0, 0.0, 50.0, 100.0), 0.0, Color::BLACK);
+            if let Some(style) = style {
+                s.glass(Glass::new(rect(20.0, 20.0, 60.0, 60.0), 20.0, style));
+            }
+            for _ in 0..n {
+                r.render_offscreen(&s, 100, 100, 1.0, Color::WHITE).unwrap();
+            }
+            r.targets.as_ref().and_then(|t| t.pyramid.as_ref()).map(|p| p.sharp)
+        };
+        let (light, clear) = (GlassStyle::LIGHT, GlassStyle { blur: 0.0, ..GlassStyle::CLEAR });
+        assert_eq!(draw(Some(light), 1), Some(false));
+        assert_eq!(draw(Some(clear), 1), Some(true));
+        assert_eq!(draw(Some(light), 10), Some(true), "it may soon be needed again");
+        assert_eq!(draw(Some(light), 600), Some(false));
+        assert_eq!(draw(None, 700), None);
+        assert_eq!(draw(Some(light), 1), Some(false));
     }
 
     #[test]
@@ -1971,7 +2086,7 @@ mod tests {
                 b.set_shadow(&gpu, FORMAT, size, 14.0, k, strength);
                 let t = r.texture("window", size, 1, wgpu::TextureUsages::COPY_SRC);
                 let mut enc = gpu.device.create_command_encoder(&Default::default());
-                r.present(&mut enc, &t.create_view(&Default::default()), &s, &blit, None, &b);
+                r.present(&mut enc, &t.create_view(&Default::default()), (&s, k), &blit, None, &b);
                 gpu.queue.submit([enc.finish()]);
                 r.read_back(Some(&t), size.0, size.1, (size.0 * 4).next_multiple_of(256)).unwrap()
             };
@@ -2018,6 +2133,7 @@ mod tests {
             include_str!("shaders/glass.wgsl"),
             include_str!("shaders/blur.wgsl"),
             include_str!("shaders/blit.wgsl"),
+            include_str!("shaders/dissolve.wgsl"),
             include_str!("shaders/shadow.wgsl"),
         ] {
             let mut words = source.split(|c: char| !c.is_alphanumeric() && c != '_');

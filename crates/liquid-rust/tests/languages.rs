@@ -212,3 +212,13 @@ fn shortcuts_name_the_keys_as_the_keyboard_does() {
     };
     assert_eq!([keys("de-DE"), keys("fr-FR"), keys("en-GB")], [de, fr, en]);
 }
+
+#[test]
+fn the_units_of_a_length_of_time_are_spoken_in_full() {
+    let view = |_: &S, _: &ViewCx| duration_wheel(std::time::Duration::from_secs(5400)).seconds().el();
+    let h = harness(&["de"], "de-DE", view);
+    // They show the short forms.
+    for unit in ["Stunden", "Minuten", "Sekunden"] {
+        h.get(unit);
+    }
+}

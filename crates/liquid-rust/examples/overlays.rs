@@ -105,11 +105,13 @@ pub fn view(app: &State, cx: &ViewCx) -> El<State> {
         Sort::Newest => papers.sort_by_key(|p| std::cmp::Reverse(p.id)),
         Sort::Name => papers.sort_by(|a, b| a.name.cmp(&b.name)),
     }
-    let cards: Vec<_> = papers.into_iter().map(|p| card(app, p).key(p.id)).collect();
+    let cards: Vec<_> = papers.into_iter().map(|p| card(app, p, cx).key(p.id)).collect();
     let page = column((
         menus(app).padding((12.0, 6.0)),
         toolbar(app, cx).padding((20.0, 8.0)),
-        scroll(grid(170.0, 16.0, cards)).content_inset((6.0, 20.0, 40.0, 20.0)).flex(1.0),
+        scroll(grid(if cx.is_compact() { 150.0 } else { 240.0 }, 16.0, cards))
+            .content_inset((6.0, 20.0, 40.0, 20.0))
+            .flex(1.0),
     ))
     .gap(0.0)
     .items(Align::Stretch);
@@ -187,7 +189,7 @@ fn toolbar(app: &State, cx: &ViewCx) -> El<State> {
         (Album::Work, icons::BRIEFCASE, "Work"),
         (Album::Holidays, icons::TREE_PALM, "Holidays"),
     ];
-    let title = if cx.is_compact() { text("Papers").title2() } else { text("Wallpapers").title() };
+    let title = if cx.is_compact() { text("Papers").title2() } else { text("Wallpapers").title() }.as_heading();
     let export = icon_button(icons::SHARE, "Export").on_press(|app: &mut State, _| app.exporting = true);
     row((
         title.single_line(),
@@ -237,12 +239,13 @@ fn toolbar(app: &State, cx: &ViewCx) -> El<State> {
     .el()
 }
 
-fn card(app: &State, p: &Paper) -> El<State> {
+fn card(app: &State, p: &Paper, cx: &ViewCx) -> El<State> {
+    let height = if cx.is_compact() { 116.0 } else { 164.0 };
     let id = p.id;
     let art = Gradient::diagonal(&p.colors);
     let heart = p.favorite.then(|| icon(icons::HEART).filled().size(16.0).color(Color::WHITE).padding(12.0));
-    let art = View::<State>::height((), 116.0).background(art, 18.0);
-    let art = layers((art.fill_width(), heart.position_in(Align::End, Align::Start).max_height(116.0)));
+    let art = View::<State>::height((), height).background(art, 18.0);
+    let art = layers((art.fill_width(), heart.position_in(Align::End, Align::Start).max_height(height)));
     let name = app.names.then(|| text(p.name.clone()).medium().single_line().padding((4.0, 0.0)));
     let into = |album: Album, label: &str| {
         menu_item(label)

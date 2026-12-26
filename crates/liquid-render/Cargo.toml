@@ -17,3 +17,4 @@ bytemuck.workspace = true
 pollster.workspace = true
 image.workspace = true
 log.workspace = true
+foldhash.workspace = true
