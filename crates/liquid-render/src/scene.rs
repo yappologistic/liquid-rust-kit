@@ -384,6 +384,24 @@ impl Icon {
     pub fn is_directional(&self) -> bool {
         DIRECTIONAL.binary_search(&self.name).is_ok()
     }
+    /// The lines of the icon in black, as a PNG file with `size` pixels on each side, for parts
+    /// of the system that draw icons themselves. `turned` swaps left and right.
+    #[doc(hidden)]
+    pub fn png(&self, size: u32, turned: bool) -> Option<Vec<u8>> {
+        let d = IconData { path: (*self).into(), view_box: self.view_box.into(), stroke: 2.0, mirrored: turned };
+        let i = crate::atlas::draw_icon(&d, size as f32, size as f32 * 2.0)?;
+        let mut all = image::RgbaImage::new(size, size);
+        for (x, y, p) in all.enumerate_pixels_mut() {
+            let (x, y) = (x as i32 - i.left, y as i32 - i.top);
+            if (0..i.w as i32).contains(&x) && (0..i.h as i32).contains(&y) {
+                p.0[3] = i.data[(y as u32 * i.w + x as u32) as usize];
+            }
+        }
+        let mut png = Vec::new();
+        let into = image::codecs::png::PngEncoder::new(&mut png);
+        all.write_with_encoder(into).ok()?;
+        Some(png)
+    }
 }
 /// In alphabetical order. Leaves out what holds a tick, a digit, a clock or a magnifying
 /// glass, which must not be turned round.
@@ -1200,6 +1218,20 @@ impl Scene {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_icon_can_be_a_file_for_the_system() {
+        let icon = Icon { name: "arrow", path: "M20 12H4l4-4", view_box: 24 };
+        let read = |turned| image::load_from_memory(&icon.png(32, turned).unwrap()).unwrap().into_rgba8();
+        let (plain, turned) = (read(false), read(true));
+        assert_eq!((plain.dimensions(), plain.get_pixel(0, 0).0[3]), ((32, 32), 0));
+        // The line is in the middle, and the head on one side.
+        assert_eq!(plain.get_pixel(16, 16).0, [0, 0, 0, 255]);
+        assert!(plain.get_pixel(9, 12).0[3] > 100 && plain.get_pixel(22, 12).0[3] == 0);
+        let there = image::imageops::flip_horizontal(&plain);
+        let same = there.pixels().zip(turned.pixels()).all(|(a, b)| a.0[3].abs_diff(b.0[3]) < 4);
+        assert!(same, "the other one is its mirror image");
+    }
 
     #[test]
     fn a_picture_is_the_same_as_drawing_transformed() {
