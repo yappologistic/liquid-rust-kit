@@ -119,7 +119,7 @@ fn optics(s: &State, cx: &ViewCx) -> El<Gallery> {
         a.glass.blur = if m == Material::Clear { GlassStyle::CLEAR.blur } else { GlassStyle::LIGHT.blur };
     });
     let columns = if cx.is_compact() { 1 } else { 2 };
-    column((material.fill_width(), grid_columns(columns, 6.0, sliders)))
+    column((material.fill_width(), grid_columns(columns, (24.0, 6.0), sliders)))
         .gap(12.0)
         .items(Align::Stretch)
         .control_size(ControlSize::Small)

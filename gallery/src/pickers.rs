@@ -45,6 +45,6 @@ pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
         ),
         card("Timer", cx, duration_wheel(bind!(app.pickers.timer))),
         card("Wheel", cx, wheel_picker(fruit, bind!(app.pickers.fruit)).label("Fruit")),
-        card("Colour", cx, color_panel(bind!(app.pickers.color))),
+        card("Colour", cx, color_panel(bind!(app.pickers.color)).fill_width()),
     ])
 }

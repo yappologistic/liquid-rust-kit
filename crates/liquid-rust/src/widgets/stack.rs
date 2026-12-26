@@ -334,8 +334,8 @@ impl<S: 'static> Widget<S> for Flow {
 /// grid(160.0, 12.0, app.photos.iter().map(|p| image(p.clone()).aspect_ratio(1.0)))
 /// # }
 /// ```
-pub fn grid<S: 'static>(min_width: f32, gap: f32, children: impl Children<S>) -> El<S> {
-    El::with_children(Grid { min_width, gap, columns: None }, children.into_children())
+pub fn grid<S: 'static>(min_width: f32, gap: impl Into<Gaps>, children: impl Children<S>) -> El<S> {
+    El::with_children(Grid { min_width, gap: gap.into(), columns: None }, children.into_children())
 }
 /// A fixed number of columns of equal width.
 ///
@@ -346,12 +346,28 @@ pub fn grid<S: 'static>(min_width: f32, gap: f32, children: impl Children<S>) ->
 /// grid_columns(3, 8.0, (1..=9).map(|n| button(n.to_string()).fill_width()))
 /// # }
 /// ```
-pub fn grid_columns<S: 'static>(columns: usize, gap: f32, children: impl Children<S>) -> El<S> {
-    El::with_children(Grid { min_width: 0.0, gap, columns: Some(columns.max(1)) }, children.into_children())
+pub fn grid_columns<S: 'static>(columns: usize, gap: impl Into<Gaps>, children: impl Children<S>) -> El<S> {
+    El::with_children(Grid { min_width: 0.0, gap: gap.into(), columns: Some(columns.max(1)) }, children.into_children())
+}
+/// The space between the cells of a grid: the same in both directions, or `(columns, lines)`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Gaps {
+    pub columns: f32,
+    pub lines: f32,
+}
+impl From<f32> for Gaps {
+    fn from(g: f32) -> Self {
+        Gaps { columns: g, lines: g }
+    }
+}
+impl From<(f32, f32)> for Gaps {
+    fn from((columns, lines): (f32, f32)) -> Self {
+        Gaps { columns, lines }
+    }
 }
 struct Grid {
     min_width: f32,
-    gap: f32,
+    gap: Gaps,
     columns: Option<usize>,
 }
 impl<S: 'static> Widget<S> for Grid {
@@ -359,7 +375,7 @@ impl<S: 'static> Widget<S> for Grid {
     fn layout(&mut self, _: &mut (), cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         let cells: Vec<usize> = (0..cx.child_count()).filter(|i| !cx.child_absent(*i)).collect();
         let n = cells.len();
-        let g = self.gap;
+        let (g, between) = (self.gap.columns, self.gap.lines);
         let w = if c.max.w.is_finite() { c.max.w } else { (self.min_width.max(80.0) + g) * n as f32 - g };
         let fit = ((w + g) / (self.min_width + g).max(1.0)).floor().max(1.0) as usize;
         let cols = self.columns.unwrap_or(fit);
@@ -377,9 +393,9 @@ impl<S: 'static> Widget<S> for Grid {
                 }
                 cx.place_child(i, pt(column as f32 * (cell + g), y));
             }
-            y += h + g;
+            y += h + between;
         }
-        c.clamp(size(w.max(0.0), (y - g).max(0.0)))
+        c.clamp(size(w.max(0.0), (y - between).max(0.0)))
     }
 }
 

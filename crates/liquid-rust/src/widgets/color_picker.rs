@@ -317,7 +317,7 @@ impl<S: 'static> View<S> for ColorPanel<S> {
                 }
                 let h: Handle<S> = Rc::new(Shared { hsv: hsv.clone(), set, names, opacity });
                 let code = row((El::new(Preview(value)), El::new(Code(h.clone())).flex(1.0))).gap(10.0);
-                column((
+                let parts = column((
                     El::new(Shades(h.clone())),
                     El::new(Track { h: h.clone(), alpha: false }),
                     opacity.then(|| El::new(Track { h: h.clone(), alpha: true })),
@@ -325,10 +325,19 @@ impl<S: 'static> View<S> for ColorPanel<S> {
                     El::new(Swatches { h, colors: swatches }),
                 ))
                 .gap(12.0)
-                .items(Align::Stretch)
-                .width(WIDTH)
+                .items(Align::Stretch);
+                El::with_children(Natural, vec![parts.el()])
             },
         )
+    }
+}
+/// As wide as a panel usually is, or as it is told to be.
+struct Natural;
+impl<S: 'static> Widget<S> for Natural {
+    type State = ();
+    fn layout(&mut self, _: &mut (), cx: &mut LayoutCx<S>, c: Constraints) -> Size {
+        let w = c.clamp(size(WIDTH, 0.0)).w;
+        cx.layout_child(0, Constraints::new(size(w, c.min.h), size(w, c.max.h)))
     }
 }
 
@@ -719,13 +728,14 @@ impl<S: 'static> Widget<S> for Swatches<S> {
         let n = cx.child_count();
         *st = (*st).min(n.saturating_sub(1));
         let w = c.clamp(size(WIDTH, 0.0)).w;
-        let step = (w + 8.0) / COLUMNS as f32;
-        let d = (step - 8.0).max(0.0);
+        let d = ((w + 8.0) / COLUMNS as f32 - 8.0).clamp(0.0, 26.0);
+        // Spread out from edge to edge.
+        let step = pt((w - d) / (COLUMNS - 1) as f32, d + 8.0);
         for i in 0..n {
             cx.layout_child(i, Constraints::tight(Size::square(d)));
-            cx.place_child(i, pt((i % COLUMNS) as f32 * step, (i / COLUMNS) as f32 * step));
+            cx.place_child(i, pt((i % COLUMNS) as f32 * step.x, (i / COLUMNS) as f32 * step.y));
         }
-        c.clamp(size(w, (n.div_ceil(COLUMNS) as f32 * step - 8.0).max(0.0)))
+        c.clamp(size(w, (n.div_ceil(COLUMNS) as f32 * step.y - 8.0).max(0.0)))
     }
     fn paint(&mut self, st: &mut usize, cx: &mut PaintCx<S>) {
         cx.paint_children();
