@@ -10,9 +10,9 @@ use super::editing::{EditState, Editable, control_height, editable_builders, pai
 use super::suggestions::{self, Choose, Suggesting, Suggestions};
 use crate::words::tr;
 use crate::{
-    AccessCx, Animated, Binding, BuildCx, Constraints, Corners, Cursor, Cx, El, Env, Event, EventCx, Icon, Id, Insets,
-    LayoutCx, NamedKey, PaintCx, PressState, Rect, Size, Spring, TextAlign, TextStyle, View, WheelEvent, WheelPhase,
-    Widget, icons, pt, rect, size, text,
+    AccessCx, Animated, Binding, BuildCx, Constraints, Corners, Cursor, Cx, El, Emphasis, Env, Event, EventCx, Icon,
+    Id, Insets, LayoutCx, NamedKey, PaintCx, PressState, Rect, Size, Spring, TextAlign, TextStyle, View, WheelEvent,
+    WheelPhase, Widget, icons, pt, rect, size, text,
 };
 
 /// Edits one line of text. Create one with [`text_field`], [`secure_field`] or
@@ -505,13 +505,13 @@ impl<S: 'static> Widget<S> for FieldButton<S> {
         cx.scene.push_opacity(shown.min(1.0));
         cx.scene.push_transform(0.7 + 0.3 * shown - 0.08 * press, at, pt(0.0, 0.0));
         let s = env.size.icon_size();
-        let c = k.tertiary_label.mix(k.secondary_label, hover * 0.6 + press * 0.4);
+        let c = Emphasis::Tertiary.color(&env).mix(Emphasis::Secondary.color(&env), hover * 0.6 + press * 0.4);
         match self.icon {
             Some(i) => cx.scene.icon(
                 i,
                 Rect::from_center_size(at, Size::square(s)),
                 2.0,
-                k.secondary_label.mix(k.label, hover * 0.6),
+                Emphasis::Secondary.color(&env).mix(env.label(), hover * 0.6),
             ),
             None => {
                 cx.scene.fill(Rect::from_center_size(at, Size::square(s * 0.94)), Corners::CAPSULE, c);

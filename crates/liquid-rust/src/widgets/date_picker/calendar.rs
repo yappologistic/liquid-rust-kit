@@ -667,7 +667,7 @@ impl<S: 'static, V: DateValue> Grid<S, V> {
                 let b = days.next_back().unwrap_or(a);
                 let (ra, rb) = (shape(cells.rect(a)), shape(cells.rect(b)));
                 let band = rect(ra.x + dx, ra.y, rb.right() - ra.x, round);
-                cx.scene.fill(band, round / 2.0, env.tint.alpha(if env.theme.is_dark() { 0.28 } else { 0.16 }));
+                cx.scene.fill(band, round / 2.0, env.tint_bar().alpha(if env.theme.is_dark() { 0.28 } else { 0.16 }));
             }
         }
         let base = env.theme.typography.body.clone().size(env.size.font_size() * 1.05).tabular();
@@ -678,7 +678,7 @@ impl<S: 'static, V: DateValue> Grid<S, V> {
         let widest = names.map(|n| cx.text(&n, &bold, TextOptions::default()).size().w).fold(1.0, f32::max);
         let room = cell.w - if level == Level::Days { 5.0 } else { 24.0 };
         let base = base.clone().size(base.size * (room / widest).clamp(0.6, 1.0));
-        let (fill, ink) = env.theme.fill_color(env.tint);
+        let (fill, ink) = env.tint_fill();
         for i in 0..count {
             let Some(d) = date(i) else { continue };
             let r = cells.rect(i).translate(pt(dx, 0.0));
@@ -699,14 +699,14 @@ impl<S: 'static, V: DateValue> Grid<S, V> {
                 cx.scene.fill(
                     s,
                     Corners::CAPSULE,
-                    if range.is_some_and(|r| r.contains(d)) { env.tint.alpha(0.2) } else { k.tertiary_fill },
+                    if range.is_some_and(|r| r.contains(d)) { env.tint_bar().alpha(0.2) } else { k.tertiary_fill },
                 );
             }
             let is_today = level.same_cell(d, today);
             let color = match () {
                 _ if selected => ink,
                 _ if !here || !enabled => k.quaternary_label,
-                _ if is_today => env.theme.text_color(env.tint),
+                _ if is_today => env.tint_ink(),
                 _ => env.label(),
             };
             let font = base.clone().weight(if selected || is_today { 650.0 } else { 420.0 });

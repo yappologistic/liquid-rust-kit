@@ -338,7 +338,9 @@ pub trait View<S: 'static>: Sized {
     fn tint(self, c: Color) -> El<S> {
         wrap(self, EnvMod(Rc::new(move |e| e.tint = e.theme.fill_color(c).0)))
     }
-    /// Colour of text and icons inside the view.
+    /// Colour of text and icons inside the view, such as that of
+    /// [`Theme::fill_color`](crate::Theme::fill_color) on the accent colour. Where it could not be
+    /// read, such as white on a white card, text keeps the colour of the theme.
     fn foreground(self, c: Color) -> El<S> {
         wrap(self, EnvMod(Rc::new(move |e| e.foreground = Some(c))))
     }

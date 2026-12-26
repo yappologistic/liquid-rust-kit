@@ -609,3 +609,70 @@ fn the_first_and_the_last_star_stand_at_the_edges() {
     let after = r.w + 8.0 - to;
     assert!((from - after).abs() < 1.1 && from < 7.0, "{from} before and {after} after the stars");
 }
+
+/// The strongest contrast within `r` with the colour that is most frequent there.
+fn contrast_in(p: &Pixels, r: Rect) -> f32 {
+    let rows = (r.y * K) as usize..(r.bottom() * K) as usize;
+    let all: Vec<[u8; 4]> = rows
+        .flat_map(|y| ((r.x * K) as usize..(r.right() * K) as usize).map(move |x| y * p.width as usize + x))
+        .map(|i| p.data.as_chunks::<4>().0[i])
+        .collect();
+    let often = |c: &[u8; 4]| all.iter().filter(|o| *o == c).count();
+    let color = |c: &[u8; 4]| Color::rgb(c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0);
+    let behind = color(all.iter().step_by(7).max_by_key(|c| often(c)).unwrap());
+    all.iter().map(|c| color(c).contrast(behind)).fold(1.0, f32::max)
+}
+
+#[test]
+fn components_can_be_read_and_seen_on_the_accent_colour() {
+    for dark in [false, true] {
+        let mut h = harness(|s, cx| {
+            let tint = cx.theme.colors.accent;
+            let segments = segmented([(0, "HHH"), (1, "Two")], bind!(s.pick)).label("Segments");
+            let tabs = tab_bar([tab(0, icons::INBOX, "HHHH"), tab(1, icons::SEND, "MMMM")], bind!(s.pick));
+            let words = row((button("Glass"), segments, card(text("Card")).access_label("Card"), tabs));
+            let marks = row((
+                toggle("Switch", true).hide_label(),
+                checkbox("Box", true).hide_label(),
+                chip("Chip").selected(true),
+                slider(0.0..=1.0, 0.5).label("Slider").width(100.0),
+            ));
+            let all = column((words.gap(16.0), marks.gap(16.0))).gap(16.0).padding(20.0);
+            all.foreground(cx.theme.fill_color(tint).1).fill().background(tint, 0.0)
+        });
+        h = if dark { h.dark() } else { h };
+        h.settle();
+        let p = h.render();
+        for name in ["Glass", "Segments", "Card", "HHHH", "MMMM", "Chip"] {
+            let r = h.get(name).rect;
+            // The selected segment is the first half.
+            let r = if name == "Segments" { rect(r.x + 6.0, r.y + 6.0, r.w / 2.0 - 12.0, r.h - 12.0) } else { r };
+            let seen = contrast_in(&p, r.expand(-r.h.min(20.0) * 0.2));
+            assert!(seen >= 4.5, "{name}: {seen}, dark {dark}");
+        }
+        // Where only the tint would be.
+        for name in ["Switch", "Box", "Slider"] {
+            let r = h.get(name).rect;
+            let seen = contrast_in(&p, rect(r.x - 1.0, r.y, r.w * 0.3, r.h));
+            assert!(seen >= 3.0, "{name}: {seen}, dark {dark}");
+        }
+    }
+}
+
+#[test]
+fn what_is_typed_on_the_accent_colour_can_be_read() {
+    for dark in [false, true] {
+        let mut h = harness(|s, cx| {
+            let tint = cx.theme.colors.accent;
+            let field = text_field(bind!(s.text)).label("Field").width(200.0).padding(20.0);
+            field.foreground(cx.theme.fill_color(tint).1).fill().background(tint, 0.0)
+        });
+        h = if dark { h.dark() } else { h };
+        h.key(NamedKey::Tab);
+        h.type_text("HHHHHH");
+        h.settle();
+        let r = h.get("Field").rect;
+        let seen = contrast_in(&h.render(), rect(r.x + 11.0, r.y + 7.0, 40.0, r.h - 14.0));
+        assert!(seen >= 4.0, "{seen}, dark {dark}");
+    }
+}

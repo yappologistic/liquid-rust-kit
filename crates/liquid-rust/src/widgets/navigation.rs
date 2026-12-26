@@ -259,7 +259,8 @@ impl<S: 'static> Widget<S> for Group {
     type State = GroupState;
     fn env(&self, env: &mut Env) {
         // Plain buttons use the tint colour unless told otherwise.
-        env.foreground = Some(env.label());
+        let label = if env.on_glass { env.label() } else { env.label_on(env.theme.colors.raised) };
+        env.foreground = Some(label);
     }
     fn build(&mut self, st: &mut GroupState, cx: &mut BuildCx<S>) {
         let items: Vec<_> = std::mem::take(cx.children).into_iter().filter(|e| !e.absent).collect();
@@ -1758,10 +1759,15 @@ impl<S: 'static> Widget<S> for TabBox<S> {
             paint_tab(cx, &self.tabs[i], st.tiles[i].translate(o), st.widths[i], &font, st.compact, fold, color);
             cx.scene.pop_opacity();
         };
+        let label = if env.on_glass { env.label() } else { env.label_on(colors.raised) };
         // Readable on the tile, which is darker than the bar in light mode and lighter in dark
         // mode. Dark glass is a little lighter than any background.
         let bar = if env.theme.is_dark() { colors.raised.lighten(0.05) } else { colors.background };
-        let chosen = env.tint.legible_on(colors.secondary_fill.over(bar), env.theme.text_contrast());
+        let chosen = match env.on_own_tint() {
+            // The glass has the colour of the tint already.
+            Some(_) => label,
+            None => env.tint.legible_on(colors.secondary_fill.over(bar), env.theme.text_contrast()),
+        };
         // Tabs lie beneath the lens, which bends them at its rim, and once more on it, where
         // they are sharp and have the colour of the selection.
         let lit = |i: usize| {
@@ -1771,7 +1777,7 @@ impl<S: 'static> Widget<S> for TabBox<S> {
         for i in 0..self.tabs.len() {
             // Twice in the same place would look bold, unless there is glass in between.
             let inside = (lit(i) * 2.0 - 1.0).max(0.0);
-            tab(cx, i, env.label().mix(chosen, inside), 1.0 - inside * (1.0 - lift * 4.0).max(0.0));
+            tab(cx, i, label.mix(chosen, inside), 1.0 - inside * (1.0 - lift * 4.0).max(0.0));
         }
         if let Some(b) = lens {
             let scale = if clear { 1.0 + (LENS - 1.0) * lift } else { 1.0 };

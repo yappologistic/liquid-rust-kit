@@ -10,9 +10,9 @@ use super::list::TypeAhead;
 use crate::words::tr;
 use crate::{
     AccessCx, Action, AnchorAlign, Binding, BuildCx, Button, Choice, Color, Constraints, ControlSize, Cx, Edge, El,
-    Env, Event, EventCx, Glass, Icon, Id, Insets, Key, KeyEvent, LayoutCx, Modifiers, NamedKey, OnChange, Overlay,
-    PaintCx, Placement, Point, PointerButton, PressState, Rect, ScrollState, Shortcut, Size, TextOptions, TextStyle,
-    Transition, View, Widget, button, icons, impl_view, key_of, pt, rect, size,
+    Emphasis, Env, Event, EventCx, Glass, Icon, Id, Insets, Key, KeyEvent, LayoutCx, Modifiers, NamedKey, OnChange,
+    Overlay, PaintCx, Placement, Point, PointerButton, PressState, Rect, ScrollState, Shortcut, Size, TextOptions,
+    TextStyle, Transition, View, Widget, button, icons, impl_view, key_of, pt, rect, size,
 };
 
 // ---- data model ----------------------------------------------------------------
@@ -1529,7 +1529,7 @@ impl<S: 'static, T: Clone + PartialEq + 'static> Widget<S> for Picker<S, T> {
     fn paint(&mut self, st: &mut MenuButtonState, cx: &mut PaintCx<S>) {
         let (press, hover) = st.press.animate(cx);
         let env = cx.env().clone();
-        let (r, k, m) = (cx.bounds(), &env.theme.colors, Metrics::new(env.size));
+        let (r, m) = (cx.bounds(), Metrics::new(env.size));
         let radius = r.h / 2.0;
         let mid = r.center().y;
         cx.scene.push_opacity(if env.disabled { 0.42 } else { 1.0 });
@@ -1543,10 +1543,10 @@ impl<S: 'static, T: Clone + PartialEq + 'static> Widget<S> for Picker<S, T> {
         let s = env.size.icon_size() - 2.0;
         let end = r.right() - PICKER_END - s;
         let (label, color): (_, Color) =
-            current.map_or((&self.placeholder, k.secondary_label), |c| (&c.label, env.label()));
+            current.map_or((&self.placeholder, Emphasis::Secondary.color(&env)), |c| (&c.label, env.label()));
         let l = cx.text(label, &item_font(&env), TextOptions::single_line((end - 4.0 - x).max(0.0)));
         cx.scene.text(&l, pt(x, mid - l.size().h / 2.0), color);
-        cx.scene.icon(icons::CHEVRONS_UP_DOWN, rect(end, mid - s / 2.0, s, s), 2.2, k.secondary_label);
+        cx.scene.icon(icons::CHEVRONS_UP_DOWN, rect(end, mid - s / 2.0, s, s), 2.2, Emphasis::Secondary.color(&env));
         cx.scene.pop_opacity();
         cx.focus_ring(r, radius);
     }

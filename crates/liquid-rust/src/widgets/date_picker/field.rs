@@ -13,9 +13,10 @@ use crate::fold::fold;
 use crate::locale::digit;
 use crate::words::tr;
 use crate::{
-    AccessCx, AnchorAlign, Animated, Binding, BuildCx, Color, Constraints, Cx, Decor, Edge, El, Env, Event, EventCx,
-    GlassKind, Icon, Key, KeyEvent, LayoutCx, NamedKey, OnChange, Overlay, PaintCx, Placement, Point, PointerButton,
-    Rect, Size, Spring, TextOptions, TextStyle, View, Widget, icons, pt, rect, size, time_wheel, view::wrap,
+    AccessCx, AnchorAlign, Animated, Binding, BuildCx, Color, Constraints, Cx, Decor, Edge, El, Emphasis, Env, Event,
+    EventCx, GlassKind, Icon, Key, KeyEvent, LayoutCx, NamedKey, OnChange, Overlay, PaintCx, Placement, Point,
+    PointerButton, Rect, Size, Spring, TextOptions, TextStyle, View, Widget, icons, pt, rect, size, time_wheel,
+    view::wrap,
 };
 
 /// What a [`date_picker`] or [`time_picker`] can edit: a [`Date`] or [`Time`], or an
@@ -865,7 +866,7 @@ impl<S: 'static> Widget<S> for Field<S> {
 
     fn paint(&mut self, st: &mut FieldState, cx: &mut PaintCx<S>) {
         let env = cx.env().clone();
-        let (r, k) = (cx.bounds(), &env.theme.colors);
+        let r = cx.bounds();
         let hovered = cx.is_hovered();
         let hover = cx.animate(&mut st.hover, hovered as u8 as f32, Spring::QUICK);
         let focused = cx.is_focused();
@@ -887,7 +888,7 @@ impl<S: 'static> Widget<S> for Field<S> {
         };
         if self.empty {
             let t = cx.text(&self.placeholder, &font, TextOptions::default());
-            cx.scene.text(&t, pt(x, r.center().y - t.size().h / 2.0), k.secondary_label);
+            cx.scene.text(&t, pt(x, r.center().y - t.size().h / 2.0), Emphasis::Secondary.color(&env));
         }
         let parts = if self.empty { Vec::new() } else { self.parts() };
         let shown: Vec<_> = (0..parts.len())
@@ -942,12 +943,12 @@ impl<S: 'static> Widget<S> for Field<S> {
             if *active {
                 // Close enough to leave out the colon of a time.
                 let mark = Rect::from_center_size(pt(x + s.w / 2.0, r.center().y), size(s.w + 3.0, s.h + 1.0));
-                let (fill, ink) = env.theme.fill_color(env.tint);
+                let (fill, ink) = env.tint_fill();
                 cx.scene.fill(mark, 4.0, fill);
                 color = ink;
             }
             cx.scene.text(t, pt(x, y), color);
-            cx.scene.text(sep, pt(after, y), k.secondary_label);
+            cx.scene.text(sep, pt(after, y), Emphasis::Secondary.color(&env));
             st.spans.push((x - r.x, x - r.x + s.w));
         }
         cx.scene.pop_clip();
@@ -955,7 +956,7 @@ impl<S: 'static> Widget<S> for Field<S> {
         let i = env.size.icon_size();
         if button.w > i {
             let at = Rect::from_center_size(button.center() - pt(2.0, 0.0), Size::square(i));
-            let color: Color = if st.open { env.tint_ink() } else { k.secondary_label };
+            let color: Color = if st.open { env.tint_ink() } else { Emphasis::Secondary.color(&env) };
             cx.scene.icon(self.icon(), at, 2.0, color);
         }
         cx.paint_children();
