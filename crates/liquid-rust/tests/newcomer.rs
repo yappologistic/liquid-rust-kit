@@ -325,3 +325,56 @@ fn icons_are_found_by_the_names_they_had_before() {
     assert_eq!(icons::MUSIC, icons::EIGHTH_NOTES);
     assert_eq!(icons::TRIANGLE_ALERT, icons::TRIANGLE_EXCLAMATION_POINT);
 }
+
+#[test]
+fn files_can_be_dropped_on_a_view() {
+    let view = |files: &Vec<std::path::PathBuf>, _: &ViewCx| {
+        fixed_page("Import", empty_state(icons::FILE_UP, "Drop files here").message(files.len().to_string()))
+            .on_files_dropped(|all: &mut Vec<_>, files, _| all.extend(files))
+    };
+    let mut h = Harness::with_size(Vec::new(), 420.0, 320.0, view).scale(2.0);
+    let plain = h.screenshot("files-plain");
+    let files = vec!["a.csv".into(), "b.csv".into()];
+    h.input(Input::FilesHovered(files.clone()));
+    h.settle();
+    let lit = h.screenshot("files-over");
+    assert!(lit.data != plain.data, "it says that they can be let go here");
+    h.input(Input::FilesHovered(Vec::new()));
+    h.settle();
+    assert!(h.render().data == plain.data);
+    h.input(Input::FilesHovered(files.clone()));
+    h.input(Input::FilesDropped(files.clone()));
+    h.settle();
+    assert_eq!(h.state, files);
+    assert!(h.exists("2"));
+}
+
+#[test]
+fn buttons_that_differ_can_share_an_array() {
+    let h = Harness::new((), |_: &(), _| {
+        let undo = toolbar_button(icons::UNDO, "Undo").on_press(|_, _| {}).disabled(true);
+        toolbar_group([undo, toolbar_button(icons::PLUS, "New").on_press(|_, _| {})])
+    });
+    assert!(h.get("Undo").node.is_disabled() && !h.get("New").node.is_disabled());
+}
+
+#[test]
+fn rows_of_a_table_have_menus() {
+    struct App {
+        songs: Vec<&'static str>,
+        queue: Vec<&'static str>,
+    }
+    let songs = |app: &App, _: &ViewCx| {
+        table([table_column("Title", |app: &App, i| app.songs[i])], app.songs.len())
+            .row_menu(|app: &App, i| {
+                let song = app.songs[i];
+                menu([menu_item("Add to queue").on_select(move |app: &mut App, _| app.queue.push(song))])
+            })
+            .el()
+    };
+    let mut h = Harness::with_size(App { songs: vec!["One", "Two"], queue: vec![] }, 400.0, 300.0, songs);
+    let two = h.get("Two").rect;
+    h.right_click(pt(300.0, two.center().y));
+    h.click_label("Add to queue");
+    assert_eq!(h.state.queue, ["Two"]);
+}

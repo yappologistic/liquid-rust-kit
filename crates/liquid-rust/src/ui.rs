@@ -739,12 +739,14 @@ impl<S: 'static> Ui<S> {
                 self.core.rebuild = true;
             }
             Input::FilesHovered(f) => {
+                (self.core.files_over, self.core.frame) = (!f.is_empty(), true);
                 let at = self.hits(self.pointer.unwrap_or_default());
                 if let Some(at) = at.first() {
                     self.dispatch(app, at, &Event::FilesHovered(f), true);
                 }
             }
             Input::FilesDropped(f) => {
+                (self.core.files_over, self.core.frame) = (false, true);
                 let p = self.pointer.unwrap_or(pt(self.core.window.w / 2.0, self.core.window.h / 2.0));
                 for at in self.hits(p) {
                     if self.dispatch(app, &at, &Event::FilesDropped(p, f.clone()), true) {

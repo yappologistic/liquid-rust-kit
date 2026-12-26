@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -319,6 +320,9 @@ struct Win<S: 'static> {
     cursor: crate::Cursor,
     mods: Modifiers,
     touches: usize,
+    /// Files that are over the window, and those that were let go. They come one by one.
+    hovered_files: Vec<PathBuf>,
+    dropped_files: Vec<PathBuf>,
     shown: bool,
     /// Whether the system has said that nothing of the window can be seen.
     hidden: bool,
@@ -486,6 +490,8 @@ impl<S: 'static> Shell<S> {
                 cursor: Default::default(),
                 mods: Modifiers::NONE,
                 touches: 0,
+                hovered_files: Vec::new(),
+                dropped_files: Vec::new(),
                 shown: false,
                 hidden: false,
                 waited: false,
@@ -909,6 +915,14 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
             }
             return el.exit();
         }
+        let dropped = self.windows.iter_mut().filter(|(_, w)| !w.dropped_files.is_empty());
+        let dropped: Vec<_> = dropped.map(|(id, w)| (*id, std::mem::take(&mut w.dropped_files))).collect();
+        for (id, files) in dropped {
+            if let Some(w) = self.windows.get_mut(&id) {
+                w.hovered_files.clear();
+            }
+            self.input(el, id, Input::FilesDropped(files));
+        }
         let next = self.windows.values().filter_map(Win::next_wake).chain(self.exit_after).reduce(f64::min);
         el.set_control_flow(match next {
             Some(t) => wait_until(self.epoch, t),
@@ -1056,9 +1070,16 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
             WindowEvent::Ime(Ime::Commit(t)) => Input::Ime(ImeEvent::Commit(t)),
             // Whatever was being composed is not going to be finished.
             WindowEvent::Ime(Ime::Disabled) => Input::Ime(ImeEvent::Preedit(String::new(), None)),
-            WindowEvent::HoveredFile(p) => Input::FilesHovered(vec![p]),
-            WindowEvent::HoveredFileCancelled => Input::FilesHovered(Vec::new()),
-            WindowEvent::DroppedFile(p) => Input::FilesDropped(vec![p]),
+            WindowEvent::HoveredFile(p) => {
+                w.hovered_files.push(p);
+                Input::FilesHovered(w.hovered_files.clone())
+            }
+            WindowEvent::HoveredFileCancelled => {
+                w.hovered_files.clear();
+                Input::FilesHovered(Vec::new())
+            }
+            // The app gets them together, in `about_to_wait`.
+            WindowEvent::DroppedFile(p) => return w.dropped_files.push(p),
             _ => return,
         };
         self.input(el, id, input);

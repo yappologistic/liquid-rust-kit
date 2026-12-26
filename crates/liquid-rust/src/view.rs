@@ -2,6 +2,7 @@
 //! modifiers that work on all of them.
 
 use std::hash::Hash;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use crate::el::{Action, Align, El, OnChange};
@@ -159,6 +160,22 @@ pub trait View<S: 'static>: Sized {
     /// Runs `f` when the pointer enters (`true`) or leaves (`false`).
     fn on_hover(self, f: impl Fn(&mut S, bool, &mut Cx) + 'static) -> El<S> {
         wrap(self, Hover(Rc::new(f)))
+    }
+    /// Runs `f` with the files that are dropped on the view, which lights up while they are
+    /// held over the window. Put it around as much of the window as makes sense. Not all
+    /// systems have this: see the table in `docs/platforms.md`. So offer another way too,
+    /// such as a button that opens a file dialog.
+    ///
+    /// ```
+    /// # use liquid_rust::*;
+    /// # struct App { photos: Vec<std::path::PathBuf> }
+    /// # fn album(_: &App) -> El<App> { spacer() }
+    /// # fn view(app: &App) -> impl View<App> {
+    /// album(app).on_files_dropped(|app: &mut App, files, _| app.photos.extend(files))
+    /// # }
+    /// ```
+    fn on_files_dropped(self, f: impl Fn(&mut S, Vec<PathBuf>, &mut Cx) + 'static) -> El<S> {
+        wrap(self, DropFiles(Rc::new(f)))
     }
     /// Runs `f` when the shortcut, such as `"cmd+s"`, is pressed while the view exists.
     ///

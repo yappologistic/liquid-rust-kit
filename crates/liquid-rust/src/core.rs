@@ -110,6 +110,8 @@ pub(crate) struct Core {
     pub frame_opacity: f32,
     /// The interface brings its own window frame, which also draws the background.
     pub framed: bool,
+    /// The user holds files over the window.
+    pub files_over: bool,
     pub hover: Vec<Id>,
     pub capture: Option<Id>,
     pub capture_locked: bool,
@@ -178,6 +180,7 @@ impl Core {
             shadow: (0.0, 0.0),
             frame_opacity: 1.0,
             framed: false,
+            files_over: false,
             hover: Vec::new(),
             capture: None,
             capture_locked: false,

@@ -12,6 +12,7 @@
 | Shadow of such windows | By the system | By the system | By `window_frame` on X11, none on Wayland |
 | Screen readers | VoiceOver | Narrator, NVDA | Orca |
 | `cmd` in shortcuts | Command | Ctrl | Ctrl |
+| `.on_files_dropped(..)` | Yes | Yes | X11 only, as `winit` cannot do it on Wayland yet |
 | Middle click in text | | | Pastes what was selected last, in any window |
 
 Every change is built and tested on all three by the project's CI, which also opens the

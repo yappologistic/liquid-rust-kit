@@ -147,8 +147,9 @@ pub enum Event {
     ScrollIntoView(Rect),
     /// Sent to the widget that owns an overlay when it should close.
     OverlayDismissed(u64),
-    /// Files dropped on the window.
+    /// Files that are held over the window, or none when they have left it again.
     FilesHovered(Vec<std::path::PathBuf>),
+    /// Files dropped on the window.
     FilesDropped(Point, Vec<std::path::PathBuf>),
 }
 impl Event {
