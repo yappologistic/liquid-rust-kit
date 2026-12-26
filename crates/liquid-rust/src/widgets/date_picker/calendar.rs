@@ -6,8 +6,8 @@ use super::super::badge::also;
 use super::{Date, DateLocale, Weekday};
 use crate::{
     AccessCx, Animated, Binding, Color, Constraints, Corners, Cx, El, Event, EventCx, Key, KeyEvent, LayoutCx, Local,
-    NamedKey, PaintCx, Point, PointerButton, PressState, Rect, Size, Spring, TextOptions, View, Widget, icon_button,
-    icons, impl_view, pt, rect, row, size, spacer, with_state,
+    NamedKey, PaintCx, Point, PointerButton, PressState, Rect, Size, Spring, TextOptions, View, WheelPhase, Widget,
+    icon_button, icons, impl_view, pt, rect, row, size, spacer, with_state,
 };
 
 /// The first and the last day of a selection, both included.
@@ -827,7 +827,7 @@ impl<S: 'static, V: DateValue> Widget<S> for Grid<S, V> {
                 cx.request_frame();
             }
             // Sideways swipes turn pages; everything else scrolls what is around.
-            Event::Wheel(w) if w.precise && w.delta.x.abs() > w.delta.y.abs() => {
+            Event::Wheel(w) if w.precise && w.phase != WheelPhase::Began && w.delta.x.abs() > w.delta.y.abs() => {
                 cx.stop();
                 if cx.now() - n.swiped_at > 0.25 {
                     n.swipe = Some(0.0);

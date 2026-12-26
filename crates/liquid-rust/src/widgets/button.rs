@@ -33,6 +33,7 @@ impl PressState {
     /// Tracks a press. Returns `true` when the control was activated.
     pub fn event<S: 'static>(&mut self, cx: &mut EventCx<S>, e: &Event) -> bool {
         if cx.is_disabled() {
+            self.pressed = false;
             return false;
         }
         match e {

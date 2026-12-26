@@ -233,6 +233,9 @@ struct Win<S: 'static> {
     graphics: Option<(WindowSurface, Renderer)>,
     /// When to try again after a frame could not be shown.
     retry: Option<f64>,
+    /// Since when the system owes a chance to draw. It may never come for a window that
+    /// cannot be seen.
+    asked: Option<f64>,
     access: accesskit_winit::Adapter,
     access_active: bool,
     ui: Ui<S>,
@@ -247,9 +250,14 @@ struct Win<S: 'static> {
     window: Arc<Window>,
 }
 
+/// Seconds to wait for the system to let a window draw.
+const PATIENCE: f64 = 0.25;
+
 impl<S: 'static> Win<S> {
     fn next_wake(&self) -> Option<f64> {
-        self.ui.next_wake().into_iter().chain(self.retry).reduce(f64::min)
+        let t = self.ui.next_wake().into_iter().chain(self.retry).reduce(f64::min)?;
+        // Without a pause the event loop would spin until the window can be seen again.
+        Some(self.asked.map_or(t, |a| t.max(a + PATIENCE)))
     }
 }
 
@@ -327,6 +335,7 @@ impl<S: 'static> Shell<S> {
             Win {
                 graphics: Some(graphics),
                 retry: None,
+                asked: None,
                 access,
                 access_active: false,
                 ui,
@@ -343,7 +352,7 @@ impl<S: 'static> Shell<S> {
         );
         if let (Some(f), Some(w)) = (self.start.take(), self.windows.get_mut(&id)) {
             let state = &mut self.state;
-            w.ui.with_cx(|cx| f(state, cx));
+            w.ui.with_cx(self.epoch.elapsed().as_secs_f64(), |cx| f(state, cx));
             w.ui.invalidate();
         }
         // Drawn right here, because hidden windows are never asked to draw on Windows.
@@ -413,8 +422,9 @@ impl<S: 'static> Shell<S> {
             return;
         }
         let now = self.now();
+        self.update(id, now);
         let Some(w) = self.windows.get_mut(&id) else { return };
-        w.ui.frame(&mut self.state, now);
+        w.asked = None;
         let clear = match w.options.backdrop {
             Backdrop::Solid => w.ui.background(),
             // Without blur, a clearly visible desktop makes text hard to read, and on
@@ -454,19 +464,30 @@ impl<S: 'static> Shell<S> {
         // Presenting waits for the display, which paces animations. A window that cannot
         // be shown, because it is covered or on a display that sleeps, only checks back
         // now and then.
-        w.retry = (!drawn).then_some(now + 0.25);
+        w.retry = (!drawn).then_some(now + PATIENCE);
         if w.ui.needs_frame() && drawn {
             w.window.request_redraw();
         }
         self.run_commands(el, id);
     }
 
+    /// Brings a window's interface up to date without showing it.
+    fn update(&mut self, id: WindowId, now: f64) {
+        let Some(w) = self.windows.get_mut(&id) else { return };
+        w.ui.frame(&mut self.state, now);
+        if std::mem::take(&mut w.ui.core.changed) {
+            self.refresh(|w| w != id);
+        }
+    }
+
     fn run_commands(&mut self, el: &ActiveEventLoop, id: WindowId) {
         let Some(w) = self.windows.get_mut(&id) else { return };
+        let mut closing = false;
         for c in w.ui.take_commands() {
             let Some(w) = self.windows.get_mut(&id) else { return };
             match c {
-                Command::CloseWindow => self.close(el, id),
+                // Last, because another window may be opened to take its place.
+                Command::CloseWindow => closing = true,
                 Command::Minimize => w.window.set_minimized(true),
                 Command::ToggleMaximize => w.window.set_maximized(!w.window.is_maximized()),
                 Command::ToggleFullscreen => {
@@ -498,31 +519,41 @@ impl<S: 'static> Shell<S> {
                 Command::Quit => el.exit(),
             }
         }
+        if closing {
+            self.close(el, id);
+        }
     }
 
     fn close(&mut self, el: &ActiveEventLoop, id: WindowId) {
-        self.windows.remove(&id);
-        if self.windows.is_empty() {
-            el.exit();
+        let Some(old) = self.windows.remove(&id) else { return };
+        match self.windows.values_mut().next() {
+            // Timers belong to the app, whichever window they were started from.
+            Some(w) => w.ui.core.timers.extend(old.ui.core.timers),
+            None => el.exit(),
         }
     }
 
     /// Runs updates sent from other threads.
-    fn run_jobs(&mut self) {
+    fn run_jobs(&mut self, el: &ActiveEventLoop) {
+        // The main window if it is open, so that its title and the like can be changed.
+        let id = self.windows.iter().min_by_key(|(_, w)| w.name.is_some()).map(|(id, _)| *id);
+        let (Some(id), now) = (id, self.now()) else { return };
         let mut any = false;
-        while let Ok(j) = self.jobs.try_recv() {
-            let Some(w) = self.windows.values_mut().next() else { return };
+        while let Some(w) = self.windows.get_mut(&id)
+            && let Ok(j) = self.jobs.try_recv()
+        {
             let state = &mut self.state;
-            w.ui.with_cx(|cx| j(state, cx));
+            w.ui.with_cx(now, |cx| j(state, cx));
             any = true;
         }
         if any {
-            self.refresh_all();
+            self.refresh(|_| true);
+            self.run_commands(el, id);
         }
     }
     /// All windows show the same state, so a change may concern any of them.
-    fn refresh_all(&mut self) {
-        for w in self.windows.values_mut() {
+    fn refresh(&mut self, which: impl Fn(WindowId) -> bool) {
+        for (_, w) in self.windows.iter_mut().filter(|(id, _)| which(**id)) {
             w.ui.invalidate();
             w.window.request_redraw();
         }
@@ -531,14 +562,15 @@ impl<S: 'static> Shell<S> {
     fn input(&mut self, el: &ActiveEventLoop, id: WindowId, i: Input) {
         let now = self.now();
         let Some(w) = self.windows.get_mut(&id) else { return };
-        let was_dirty = w.ui.core.rebuild;
+        let was_dirty = std::mem::take(&mut w.ui.core.rebuild);
         w.ui.input(&mut self.state, now, i);
-        let changed = w.ui.core.rebuild && !was_dirty;
+        let changed = std::mem::take(&mut w.ui.core.changed) || w.ui.core.rebuild;
+        w.ui.core.rebuild |= was_dirty;
         if w.ui.needs_frame() {
             w.window.request_redraw();
         }
-        if changed && self.windows.len() > 1 {
-            self.refresh_all();
+        if changed {
+            self.refresh(|w| w != id);
         }
         // Some requests, such as moving the window, only work right away.
         self.run_commands(el, id);
@@ -555,11 +587,20 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
         }
     }
 
-    fn new_events(&mut self, _: &ActiveEventLoop, cause: StartCause) {
-        if matches!(cause, StartCause::ResumeTimeReached { .. }) {
-            let now = self.now();
-            for w in self.windows.values().filter(|w| w.next_wake().is_some_and(|t| t <= now + 0.001)) {
-                w.window.request_redraw();
+    fn new_events(&mut self, el: &ActiveEventLoop, cause: StartCause) {
+        if !matches!(cause, StartCause::ResumeTimeReached { .. }) {
+            return;
+        }
+        let now = self.now();
+        let due = |w: &Win<S>| w.next_wake().is_some_and(|t| t <= now + 0.001);
+        let ids: Vec<_> = self.windows.iter().filter(|(_, w)| due(w)).map(|(id, _)| *id).collect();
+        for id in ids {
+            let Some(w) = self.windows.get_mut(&id) else { continue };
+            w.window.request_redraw();
+            if w.asked.replace(now).is_some() {
+                // It cannot be seen, but its timers still count.
+                self.update(id, now);
+                self.run_commands(el, id);
             }
         }
     }
@@ -573,14 +614,14 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
         }
         let next = self.windows.values().filter_map(Win::next_wake).chain(self.exit_after).reduce(f64::min);
         el.set_control_flow(match next {
-            Some(t) => ControlFlow::WaitUntil(self.epoch + Duration::from_secs_f64(t.max(0.0))),
+            Some(t) => wait_until(self.epoch, t),
             None => ControlFlow::Wait,
         });
     }
 
     fn user_event(&mut self, el: &ActiveEventLoop, e: UserEvent) {
         match e {
-            UserEvent::Wake => self.run_jobs(),
+            UserEvent::Wake => self.run_jobs(el),
             UserEvent::Access(e) => {
                 use accesskit_winit::WindowEvent as W;
                 let Some(w) = self.windows.get_mut(&e.window_id) else { return };
@@ -693,6 +734,8 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
             }
             WindowEvent::Ime(Ime::Preedit(t, c)) => Input::Ime(ImeEvent::Preedit(t, c)),
             WindowEvent::Ime(Ime::Commit(t)) => Input::Ime(ImeEvent::Commit(t)),
+            // Whatever was being composed is not going to be finished.
+            WindowEvent::Ime(Ime::Disabled) => Input::Ime(ImeEvent::Preedit(String::new(), None)),
             WindowEvent::HoveredFile(p) => Input::FilesHovered(vec![p]),
             WindowEvent::HoveredFileCancelled => Input::FilesHovered(Vec::new()),
             WindowEvent::DroppedFile(p) => Input::FilesDropped(vec![p]),
@@ -713,6 +756,12 @@ fn shortcut_key(key: Key, physical: PhysicalKey, mods: Modifiers) -> Key {
         return Key::Character(letter.to_lowercase().into());
     }
     key
+}
+
+/// `t` is in seconds after `epoch`. Timers may be set to a time that never comes.
+fn wait_until(epoch: Instant, t: f64) -> ControlFlow {
+    let at = Duration::try_from_secs_f64(t.max(0.0)).ok().and_then(|d| epoch.checked_add(d));
+    at.map_or(ControlFlow::Wait, ControlFlow::WaitUntil)
 }
 
 fn log_err<E: std::fmt::Display>(r: Result<(), E>) {
@@ -783,6 +832,15 @@ fn material(a: winit::window::WindowAttributes, _: Backdrop) -> winit::window::W
 mod tests {
     use super::*;
     use winit::keyboard::KeyCode;
+
+    #[test]
+    fn distant_timers_do_not_crash() {
+        let now = Instant::now();
+        assert_eq!(wait_until(now, 2.0), ControlFlow::WaitUntil(now + Duration::from_secs(2)));
+        for t in [1.0e19, f64::MAX, f64::INFINITY] {
+            assert_eq!(wait_until(now, t), ControlFlow::Wait);
+        }
+    }
 
     #[test]
     fn shortcuts_work_on_every_keyboard_layout() {

@@ -100,6 +100,8 @@ pub struct ScrollState {
     flinging: bool,
     /// A finger or trackpad gesture is in progress.
     held: bool,
+    /// The gesture in progress goes in a direction this area does not scroll.
+    declined: bool,
     last_time: Option<f64>,
     last_wheel: f64,
     active_until: f64,
@@ -192,6 +194,15 @@ impl ScrollState {
         // Shift turns a vertical wheel sideways; so does an area that only goes sideways.
         if !e.precise && d.x == 0.0 && x && (!y || e.mods.shift) {
             d = pt(d.y, 0.0);
+        }
+        if e.phase == WheelPhase::Began {
+            self.declined = x != y && if x { d.y.abs() > d.x.abs() } else { d.x.abs() > d.y.abs() };
+        }
+        if self.declined && e.precise {
+            let ends = std::mem::take(&mut self.held);
+            self.flinging |= ends && self.clamp(self.offset) != self.offset;
+            self.declined = e.phase != WheelPhase::Ended;
+            return false;
         }
         let d = pt(if x { d.x } else { 0.0 }, if y { d.y } else { 0.0 });
         self.active_until = now + 0.9;

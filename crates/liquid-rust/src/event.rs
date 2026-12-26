@@ -167,11 +167,18 @@ impl Shortcut {
         Some(Shortcut { key: key?, mods })
     }
     pub fn matches(&self, e: &KeyEvent) -> bool {
+        let mut mods = e.mods;
         let same = match (&self.key, &e.key) {
-            (Key::Character(a), Key::Character(b)) => a.to_lowercase() == b.to_lowercase(),
+            (Key::Character(a), Key::Character(b)) => {
+                // Whether a symbol such as `+` needs Shift depends on the keyboard layout.
+                if !a.chars().any(char::is_alphabetic) {
+                    mods.shift = self.mods.shift;
+                }
+                a.to_lowercase() == b.to_lowercase()
+            }
             (a, b) => a == b,
         };
-        same && self.mods == e.mods
+        same && self.mods == mods
     }
     /// The combination as menus show it: symbols on macOS, words elsewhere.
     pub fn label(&self) -> String {

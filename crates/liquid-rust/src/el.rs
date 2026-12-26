@@ -2,7 +2,7 @@
 
 use std::any::{Any, TypeId};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -329,6 +329,7 @@ impl<S: 'static> El<S> {
         self.w.set_state(shared.states.remove(&self.node.id));
         let mut cx = BuildCx { core, node: &self.node, children: &mut self.children, shared };
         self.w.build(&mut cx);
+        distinct_keys(&[], &mut self.children);
         let shortcuts = shared.shortcuts.len();
         for (i, c) in self.children.iter_mut().enumerate() {
             c.attach(self.node.id, i, &self.node.env, core, shared);
@@ -361,6 +362,10 @@ impl<S: 'static> El<S> {
             return Some(self);
         }
         self.children.iter().find_map(|c| c.find(id))
+    }
+    /// The element that child indices lead to.
+    pub(crate) fn at(&self, path: &[usize]) -> Option<&El<S>> {
+        path.iter().try_fold(self, |e, i| e.children.get(*i))
     }
     /// Whether `id` is in this subtree and can receive input.
     pub(crate) fn reaches(&self, id: Id) -> bool {
@@ -432,6 +437,24 @@ impl<S: 'static> El<S> {
     pub(crate) fn reading_order(&self) -> impl Iterator<Item = &El<S>> {
         let (before, first) = self.children.split_at(self.w.first_read().min(self.children.len()));
         first.iter().chain(before)
+    }
+}
+
+/// Gives siblings that share a key different ones. Data can hold the same thing twice, and
+/// elements with equal identity would get each other's input.
+fn distinct_keys<S: 'static>(others: &[&[El<S>]], new: &mut [El<S>]) {
+    if new.iter().all(|c| c.key.is_none()) || new.len() + others.iter().map(|o| o.len()).sum::<usize>() < 2 {
+        return;
+    }
+    let mut seen: HashSet<_> =
+        others.iter().copied().flatten().filter_map(|c| c.key.map(|k| (k, c.w.state_type()))).collect();
+    for c in new {
+        let ty = c.w.state_type();
+        while let Some(k) = c.key
+            && !seen.insert((k, ty))
+        {
+            c.key = Some(k.wrapping_add(1));
+        }
     }
 }
 
@@ -661,6 +684,8 @@ impl<'a, S: 'static> LayoutCx<'a, S> {
         for c in &mut self.children[range.clone()] {
             c.collect_states(&mut self.shared.states);
         }
+        let (before, after) = (&self.children[..range.start], &self.children[range.end..]);
+        distinct_keys(&[before, after], &mut children);
         for (i, c) in children.iter_mut().enumerate() {
             c.attach(self.node.id, range.start + i, &self.node.env, self.core, self.shared);
         }
@@ -670,7 +695,7 @@ impl<'a, S: 'static> LayoutCx<'a, S> {
     pub fn animate<T: Animatable>(&mut self, a: &mut Animated<T>, target: T, spring: Spring) -> T {
         let moving = self.core.animate(a, target, spring, self.node.env.theme.reduce_motion);
         if moving {
-            self.request_layout();
+            self.core.layout_moves = true;
         }
         a.value()
     }
@@ -737,11 +762,13 @@ impl<S: 'static> EventCx<'_, S> {
     /// Runs an app callback and rebuilds the interface.
     pub fn emit(&mut self, a: &Action<S>) {
         a(self.app, &mut Cx { core: self.core });
+        self.core.changed = true;
         self.request_rebuild();
     }
     /// Runs an app callback with a value and rebuilds the interface.
     pub fn change<T>(&mut self, f: &OnChange<S, T>, v: T) {
         f(self.app, v, &mut Cx { core: self.core });
+        self.core.changed = true;
         self.request_rebuild();
     }
     /// Receives all pointer events until the button is released, wherever the pointer
@@ -757,6 +784,7 @@ impl<S: 'static> EventCx<'_, S> {
     pub fn release_pointer(&mut self) {
         if self.has_pointer() {
             self.core.capture = None;
+            self.core.capture_locked = false;
         }
     }
     /// Takes keyboard focus.

@@ -95,7 +95,7 @@ impl<S: 'static> Harness<S> {
     pub fn frame(&mut self) {
         while let Ok(j) = self.jobs.try_recv() {
             let state = &mut self.state;
-            self.ui.with_cx(|cx| j(state, cx));
+            self.ui.with_cx(self.now, |cx| j(state, cx));
             self.ui.invalidate();
         }
         self.ui.frame(&mut self.state, self.now);
@@ -130,7 +130,7 @@ impl<S: 'static> Harness<S> {
     pub fn wait_for_job(&mut self) {
         if let Ok(j) = self.jobs.recv_timeout(std::time::Duration::from_secs(10)) {
             let state = &mut self.state;
-            self.ui.with_cx(|cx| j(state, cx));
+            self.ui.with_cx(self.now, |cx| j(state, cx));
             self.ui.invalidate();
             self.frame();
         }
@@ -250,10 +250,10 @@ impl<S: 'static> Harness<S> {
         self.ui.core.ime_area
     }
     pub fn clipboard(&mut self) -> Option<String> {
-        self.ui.with_cx(|cx| cx.clipboard())
+        self.ui.with_cx(self.now, |cx| cx.clipboard())
     }
     pub fn set_clipboard(&mut self, t: &str) {
-        self.ui.with_cx(|cx| cx.set_clipboard(t));
+        self.ui.with_cx(self.now, |cx| cx.set_clipboard(t));
     }
 
     // ---- queries -------------------------------------------------------------
@@ -339,5 +339,27 @@ impl<S: 'static> Harness<S> {
             log::error!("could not save {name}: {e}");
         }
         p
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{View, text};
+
+    #[test]
+    fn work_that_arrives_after_a_long_pause_starts_timers_from_now() {
+        let mut h = Harness::with_size(0, 300.0, 200.0, |_, _| text("x").el());
+        h.settle();
+        let p = h.ui.with_cx(0.0, |cx| cx.proxy::<i32>()).unwrap();
+        h.now += 3600.0;
+        p.update(|_, cx| cx.after(5.0, |n: &mut i32, _| *n = 1));
+        h.frame();
+        h.run(4.0);
+        assert_eq!(h.state, 0);
+        h.ui.core.changed = false;
+        h.run(1.1);
+        assert_eq!(h.state, 1);
+        assert!(h.ui.core.changed, "other windows hear about it");
     }
 }

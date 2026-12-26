@@ -237,6 +237,7 @@ impl<S: 'static> Widget<S> for Tap<S> {
     type State = Pressed;
     fn event(&mut self, st: &mut Pressed, cx: &mut EventCx<S>, e: &Event) {
         if cx.is_disabled() {
+            st.0 = false;
             return;
         }
         match e {

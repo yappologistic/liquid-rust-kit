@@ -139,7 +139,7 @@ impl<T: Animatable> Animated<T> {
     }
     /// Sets the target without advancing time.
     pub fn set_target(&mut self, v: T) {
-        if self.target.is_none() {
+        if self.target.is_none() || self.pos.iter().any(|p| !p.is_finite()) {
             self.snap(v);
         }
         self.target = Some(v);
@@ -197,7 +197,9 @@ impl<T: Animatable> Animated<T> {
         (0..4).all(|i| {
             // Large values cannot come closer than their precision allows.
             let e = T::EPSILON.max(t[i].abs() * 2.0 * f32::EPSILON);
-            (self.pos[i] - t[i]).abs() < e && self.vel[i].abs() < e * 20.0
+            let d = self.pos[i] - t[i];
+            // There is no way to move towards infinity or NaN.
+            !d.is_finite() || d.abs() < e && self.vel[i].abs() < e * 20.0
         })
     }
 }
@@ -220,6 +222,19 @@ mod tests {
             assert!((run(30) - run(240)).abs() < 0.05, "damping {z}");
             let (x, _) = s.step(100.0, 0.0, 5.0);
             assert!(x.abs() < 0.01);
+        }
+    }
+
+    #[test]
+    fn values_that_are_not_numbers_do_not_animate_forever() {
+        // Such as a progress of 0 / 0.
+        for bad in [f32::NAN, f32::INFINITY] {
+            let mut a = Animated::new(1.0);
+            a.set_target(bad);
+            assert!(!a.tick(0.0, Spring::SMOOTH));
+            a.set_target(3.0);
+            assert!(!a.tick(1.0, Spring::SMOOTH));
+            assert_eq!(a.value(), 3.0, "and recover");
         }
     }
 
