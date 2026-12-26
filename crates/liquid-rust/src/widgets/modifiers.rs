@@ -1,5 +1,6 @@
 //! Widgets behind the modifiers on [`View`](crate::View).
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use crate::{
@@ -317,5 +318,14 @@ impl<S: 'static> Widget<S> for AccessLabel {
     type State = ();
     fn access(&self, _: &(), cx: &AccessCx) -> Option<accesskit::Node> {
         Some(cx.node(accesskit::Role::Group, self.0.clone()))
+    }
+}
+
+/// Hides its children from input while set.
+pub(crate) struct Cover(pub Rc<Cell<bool>>);
+impl<S: 'static> Widget<S> for Cover {
+    type State = ();
+    fn inert(&self) -> bool {
+        self.0.get()
     }
 }

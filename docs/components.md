@@ -58,6 +58,7 @@ take a binding (`bind!(app.field)`), or a plain value together with `.on_change(
 | Component | Options worth knowing |
 | --- | --- |
 | `split_view(sidebar, content)` | `.inspector(..)`, `.behind(..)`. Turns into a drawer in narrow windows |
+| `toolbar_group(buttons)`, `toolbar_button(icon, label)` | Buttons without room move into a menu |
 | `sidebar(sections, selection)`, `tab_view(tabs, selection, page)`, `tab_bar(..)` | `.badge(..)` |
 | `navigation_stack(path, root, page)` | Goes back with a button, Alt+Left (Cmd+[ on macOS), a mouse or a swipe |
 | `list_page(toolbar, lazy_list)` | `.pinned(..)`, `.margin(..)` |

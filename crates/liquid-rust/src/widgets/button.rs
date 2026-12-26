@@ -158,6 +158,20 @@ impl_view!(Button<S>);
 impl<S: 'static> Widget<S> for Button<S> {
     type State = PressState;
 
+    fn menu_item(&self) -> Option<crate::MenuItem<S>> {
+        let mut item = crate::menu_item(self.label.clone());
+        if let Some(i) = self.icon {
+            item = item.icon(i);
+        }
+        if self.destructive {
+            item = item.destructive();
+        }
+        Some(match self.action.clone() {
+            Some(a) => item.on_select(move |s: &mut S, cx: &mut Cx| a(s, cx)),
+            None => item.disabled(true),
+        })
+    }
+
     fn layout(&mut self, _: &mut PressState, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         let cs = cx.env().size;
         let h = cs.height();

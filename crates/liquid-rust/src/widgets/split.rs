@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use crate::view::wrap;
-use crate::widgets::modifiers::EnvMod;
+use crate::widgets::modifiers::{Cover, EnvMod};
 use crate::widgets::navigation::{BAR_HEIGHT, EDGE, Swipe, SwipeStep};
 use crate::{
     AccessCx, Action, Align, Animated, BadgeContent, Binding, BuildCx, Color, Constraints, Corners, Cursor, Cx, Decor,
@@ -394,15 +394,6 @@ fn adapt<S: 'static>(p: &Panel<S>, s: &mut PanelState, drawer: bool, cx: &mut La
     }
     // Handles, swipes and shortcuts depend on this.
     cx.request_rebuild();
-}
-
-/// Hides its children from input while set.
-struct Cover(Rc<Cell<bool>>);
-impl<S: 'static> Widget<S> for Cover {
-    type State = ();
-    fn inert(&self) -> bool {
-        self.0.get()
-    }
 }
 
 /// The edge of a panel, which resizes it.

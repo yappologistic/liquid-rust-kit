@@ -6,13 +6,13 @@ use std::hash::Hash;
 use std::rc::Rc;
 
 use crate::view::wrap;
-use crate::widgets::modifiers::{EnvMod, Padding};
+use crate::widgets::modifiers::{Cover, EnvMod, Padding};
 use crate::{
     AccessCx, Action, Align, Animated, BadgeContent, Binding, BuildCx, Button, Children, Color, Constraints, Corners,
-    Cx, El, Env, Event, EventCx, Glass, GlassShape, GlassStyle, Icon, Id, Insets, LayoutCx, LazyList, NamedKey,
-    OnChange, PaintCx, Point, PointerButton, PressState, Rect, Shortcut, Size, Spring, TextOptions, TextStyle, View,
-    Widget, WindowControlsStyle, column, icon_button, icons, key_of, pt, rect, row, scroll, size, window_controls,
-    window_drag_area,
+    Cx, El, Env, Event, EventCx, Glass, GlassShape, GlassStyle, Icon, Id, Insets, LayoutCx, LazyList, MenuItem,
+    NamedKey, OnChange, PaintCx, Point, PointerButton, PressState, Rect, Shortcut, Size, Spring, TextOptions,
+    TextStyle, View, Widget, WindowControlsStyle, column, icon_button, icons, key_of, menu, menu_button, pt, rect, row,
+    scroll, size, window_controls, window_drag_area,
 };
 
 /// Keeps `child` clear of the floating bars around it, such as a [`tab_view`]'s. Pages
@@ -152,31 +152,111 @@ pub fn toolbar_button<S: 'static>(icon: Icon, label: impl Into<String>) -> Butto
     icon_button(icon, label).plain()
 }
 
-/// Joins related toolbar buttons on one capsule of glass.
+/// Joins related toolbar buttons on one capsule of glass. Where there is no room for all
+/// of them, the last ones move into a menu.
 pub fn toolbar_group<S: 'static>(items: impl Children<S>) -> El<S> {
-    let items = row(items).gap(2.0);
-    El::with_children(Group, vec![wrap(items, EnvMod(Rc::new(|e| e.on_glass = true)))])
+    El::with_children(Group { items: 0 }, items.into_children())
 }
-struct Group;
+struct Group {
+    items: usize,
+}
+#[derive(Default)]
+struct GroupState {
+    /// Which items are in the menu for lack of room, and last whether there is no menu.
+    hidden: Vec<Rc<Cell<bool>>>,
+}
 const GROUP_PAD: f32 = 2.0;
+const GROUP_GAP: f32 = 2.0;
+
+/// What stands for an element in a menu, looking through modifiers.
+fn as_menu_item<S: 'static>(e: &El<S>, env: &Env) -> Option<MenuItem<S>> {
+    let mut env = env.clone();
+    e.w.env(&mut env);
+    match (e.w.menu_item(), e.children.as_slice()) {
+        (Some(i), _) if env.disabled => Some(i.disabled(true)),
+        (Some(i), _) => Some(i),
+        (None, [child]) => as_menu_item(child, &env),
+        _ => None,
+    }
+}
+
 impl<S: 'static> Widget<S> for Group {
-    type State = ();
+    type State = GroupState;
     fn env(&self, env: &mut Env) {
         // Plain buttons use the tint colour unless told otherwise.
         env.foreground = Some(env.label());
     }
-    fn layout(&mut self, _: &mut (), cx: &mut LayoutCx<S>, c: Constraints) -> Size {
+    fn build(&mut self, st: &mut GroupState, cx: &mut BuildCx<S>) {
+        let items: Vec<_> = std::mem::take(cx.children).into_iter().filter(|e| !e.absent).collect();
+        self.items = items.len();
+        // Opening the menu builds everything anew, so it always has the right items.
+        let missing = |i: usize| st.hidden.len() == items.len() + 1 && st.hidden[i].get();
+        let some = (0..items.len()).any(missing);
+        let entries = items.iter().enumerate().filter(|(i, _)| !some || missing(*i));
+        let entries: Vec<_> = entries.filter_map(|(_, e)| as_menu_item(e, cx.env())).collect();
+        let more = menu_button(toolbar_button(icons::ELLIPSIS, "More"), menu(entries)).el();
+        st.hidden.resize_with(items.len() + 1, Default::default);
+        for (e, hidden) in items.into_iter().chain([more]).zip(&st.hidden) {
+            // Until the layout decides. Shortcuts work either way.
+            hidden.set(false);
+            let e = wrap(e, EnvMod(Rc::new(|e| e.on_glass = true)));
+            cx.children.push(El::with_children(Cover(hidden.clone()), vec![e]));
+        }
+    }
+    fn layout(&mut self, st: &mut GroupState, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         let pad = GROUP_PAD * 2.0;
-        let s = cx.layout_child(0, c.loose().shrink(pad, pad));
-        let own = c.clamp(size(s.w + pad, s.h + pad));
-        cx.place_child(0, pt((own.w - s.w) / 2.0, (own.h - s.h) / 2.0));
+        let (n, room) = (self.items, c.max.w - pad);
+        let free = Constraints::up_to(size(f32::INFINITY, (c.max.h - pad).max(0.0)));
+        let mut sizes: Vec<Size> = (0..=n).map(|i| cx.layout_child(i, free)).collect();
+        let cost = |s: &Size| s.w + GROUP_GAP;
+        let all: f32 = sizes[..n].iter().map(cost).sum::<f32>() - GROUP_GAP;
+        let menu = all > room + 0.01;
+        if menu {
+            // What cannot be in a menu stays, and takes its share first.
+            let env = cx.env().clone();
+            let fixed: Vec<bool> = (0..n).map(|i| as_menu_item(&cx.children[i], &env).is_none()).collect();
+            let kept = |fixed: &[bool]| (0..n).filter(|i| fixed[*i]).map(|i| cost(&sizes[i])).sum::<f32>();
+            let mut left = room - sizes[n].w - kept(&fixed);
+            for i in 0..n {
+                let fits = fixed[i] || cost(&sizes[i]) <= left;
+                if !fixed[i] {
+                    // Once one is missing, so are those after it.
+                    left = if fits { left - cost(&sizes[i]) } else { 0.0 };
+                }
+                st.hidden[i].set(!fits);
+            }
+        }
+        st.hidden[n].set(!menu);
+        if !menu {
+            st.hidden[..n].iter().for_each(|h| h.set(false));
+        }
+        let shown = |i: usize| !st.hidden[i].get();
+        let used: f32 = (0..=n).filter(|i| shown(*i)).map(|i| cost(&sizes[i])).sum::<f32>() - GROUP_GAP;
+        if used > room + 0.01 {
+            // Not even that fits, so everything becomes narrower.
+            let k = (room / used).max(0.0);
+            for (i, s) in sizes.iter_mut().enumerate().filter(|(i, _)| shown(*i)) {
+                *s = cx.layout_child(i, Constraints::up_to(size(s.w * k, free.max.h)));
+            }
+        }
+        let h = (0..=n).filter(|i| shown(*i)).map(|i| sizes[i].h).fold(0.0, f32::max);
+        let own = c.clamp(size(used.max(0.0).min(room) + pad, h + pad));
+        let mut x = GROUP_PAD;
+        for i in (0..=n).filter(|i| shown(*i)) {
+            cx.place_child(i, pt(x, (own.h - sizes[i].h) / 2.0));
+            x += cost(&sizes[i]);
+        }
         own
     }
-    fn paint(&mut self, _: &mut (), cx: &mut PaintCx<S>) {
+    fn paint(&mut self, st: &mut GroupState, cx: &mut PaintCx<S>) {
         bar_glass(cx, vec![GlassShape { rect: cx.bounds(), radii: Corners::CAPSULE }], 0.0);
-        cx.paint_children();
+        for (i, hidden) in st.hidden.iter().enumerate() {
+            if !hidden.get() {
+                cx.paint_child(i);
+            }
+        }
     }
-    fn event(&mut self, _: &mut (), cx: &mut EventCx<S>, e: &Event) {
+    fn event(&mut self, _: &mut GroupState, cx: &mut EventCx<S>, e: &Event) {
         // A press between two buttons must not reach what is beneath.
         if matches!(e, Event::PointerDown(p) if p.button == PointerButton::Primary) {
             cx.stop();
@@ -526,9 +606,11 @@ impl<S: 'static> Widget<S> for PageBox<S> {
             if beneath > 0.0 {
                 // Controls are hard to read with text right behind them.
                 let r = cx.bounds();
-                let cover = rect(r.x, r.y, r.w, y + PINNED + 28.0);
-                let tint = cx.theme().colors.background.alpha(0.96 * beneath);
-                cx.scene.edge_blur(cover, crate::Edge::Top, 10.0 * beneath, tint);
+                let c = cx.theme().colors.background;
+                let c = c.alpha(if cx.theme().reduce_transparency { 1.0 } else { 0.95 } * beneath);
+                let h = y + PINNED - 8.0;
+                cx.scene.fill(rect(r.x, r.y, r.w, h), 0.0, c);
+                cx.scene.fill(rect(r.x, r.y + h, r.w, 18.0), 0.0, crate::Gradient::vertical(&[c, c.alpha(0.0)]));
             }
             cx.place_child(2, pt(0.0, y));
             cx.paint_child(2);

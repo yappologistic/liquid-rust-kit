@@ -137,6 +137,10 @@ pub trait Widget<S: 'static>: 'static {
     fn cursor(&self, st: &Self::State) -> Option<Cursor> {
         None
     }
+    /// What stands for the widget in a menu, for toolbars that have no room for it.
+    fn menu_item(&self) -> Option<crate::MenuItem<S>> {
+        None
+    }
 }
 
 /// Object-safe side of [`Widget`], bundled with its state.
@@ -156,6 +160,7 @@ pub(crate) trait AnyWidget<S: 'static> {
     fn inert(&self) -> bool;
     fn first_read(&self) -> usize;
     fn cursor(&self) -> Option<Cursor>;
+    fn menu_item(&self) -> Option<crate::MenuItem<S>>;
 }
 struct Holder<S: 'static, W: Widget<S>> {
     w: W,
@@ -207,6 +212,9 @@ impl<S: 'static, W: Widget<S>> AnyWidget<S> for Holder<S, W> {
     }
     fn first_read(&self) -> usize {
         self.w.first_read()
+    }
+    fn menu_item(&self) -> Option<crate::MenuItem<S>> {
+        self.w.menu_item()
     }
     fn cursor(&self) -> Option<Cursor> {
         self.w.cursor(&self.st)

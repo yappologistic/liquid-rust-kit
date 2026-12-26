@@ -196,3 +196,41 @@ fn three_columns_become_two_and_then_one() {
     assert_eq!(h.state.selected, None);
     assert!(!h.exists("Delete"));
 }
+
+#[test]
+fn toolbar_buttons_without_room_move_into_a_menu() {
+    let page = |log: &Vec<&'static str>, _: &ViewCx| {
+        let b = |i, name: &'static str| toolbar_button(i, name).on_press(move |l: &mut Vec<_>, _| l.push(name));
+        let group = toolbar_group((
+            b(icons::REPLY, "Reply").tooltip("Reply"),
+            b(icons::FLAG, "Flag"),
+            b(icons::ARCHIVE, "Archive").disabled(log.contains(&"Reply")),
+            b(icons::FOLDER, "Move").shortcut("cmd+m", |l: &mut Vec<_>, _| l.push("moved")),
+            b(icons::TRASH, "Delete").destructive(),
+        ));
+        fixed_page(toolbar("Title").leading(icon_button(icons::PANEL_LEFT, "Sidebar")).trailing(group), "Body").el()
+    };
+    let mut h = Harness::with_size(vec![], 500.0, 300.0, page).scale(2.0);
+    h.settle();
+    assert!(h.exists("Delete") && !h.exists("More"));
+
+    h.resize(200.0, 300.0);
+    h.settle();
+    assert!(!h.is_animating());
+    assert!(h.exists("Reply") && !h.exists("Delete"));
+    let more = h.get("More").rect;
+    assert!(more.right() < 200.0 && more.w > 25.0, "{more:?}");
+    h.click_label("Reply");
+    h.click_label("More");
+    h.settle();
+    h.screenshot("toolbar-more");
+    h.click_label("Delete");
+    assert_eq!(h.state, ["Reply", "Delete"]);
+    h.settle();
+    h.shortcut("cmd+m");
+    assert_eq!(h.state.last(), Some(&"moved"), "shortcuts work without the button");
+
+    h.resize(500.0, 300.0);
+    h.settle();
+    assert!(h.exists("Delete") && !h.exists("More"));
+}
