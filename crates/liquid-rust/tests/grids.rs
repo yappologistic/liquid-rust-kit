@@ -85,7 +85,7 @@ fn cells_take_the_width_in_equal_parts() {
 }
 
 #[test]
-fn neither_memory_nor_frames_depend_on_the_number_of_cells() {
+fn neither_what_exists_nor_work_depends_on_the_number_of_cells() {
     let measure = |n: usize| {
         let mut h = harness(items(n), |s| grid_of(s).selection(bind!(s.many)));
         let first = h.work().built;
@@ -227,7 +227,7 @@ fn the_arrow_keys_go_in_four_directions() {
     h.key(PageUp);
     assert_eq!(h.state.many.first(), Some(1));
     h.key_with(ArrowDown, Modifiers::SHIFT);
-    assert_eq!(h.state.many.ranges(), [1..6]);
+    assert_eq!(h.state.many, (1..6).into());
     h.key(Enter);
     assert_eq!(h.state.opened, [5]);
     if !cfg!(target_os = "macos") {
@@ -308,7 +308,7 @@ fn clicks_select_like_in_a_list() {
     h.click_label("cell 2");
     h.input(Input::Modifiers(Modifiers::SHIFT));
     h.click_label("cell 5");
-    assert_eq!(h.state.many.ranges(), [2..6]);
+    assert_eq!(h.state.many, (2..6).into());
     h.input(Input::Modifiers(Modifiers::COMMAND));
     h.click_label("cell 3");
     h.click_label("cell 9");
@@ -316,7 +316,7 @@ fn clicks_select_like_in_a_list() {
     h.input(Input::Modifiers(Modifiers::NONE));
     h.run(1.0);
     h.double_click(place(&h, "cell 6").center());
-    assert_eq!((h.state.many.ranges().to_vec(), h.state.opened.clone()), (vec![6..7], vec![6]));
+    assert_eq!((h.state.many.clone(), h.state.opened.clone()), ((6..7).into(), vec![6]));
 }
 
 #[test]

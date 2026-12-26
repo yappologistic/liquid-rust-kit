@@ -47,7 +47,7 @@ const NEAR: usize = 2000;
 /// # impl App { fn open(&mut self, _: usize) {} }
 /// # fn view(app: &App) -> impl View<App> {
 /// lazy_grid(140.0, 12.0, app.photos.len(), |app: &App, i| {
-///     image(app.photos[i].small.clone()).aspect_ratio(1.0).corner_radius(10.0)
+///     image(app.photos[i].small.clone()).aspect_ratio(1.0).radius(10.0)
 /// })
 /// .section_title(|app, i| app.photos[i].month.clone())
 /// .selection(bind!(app.selected))
