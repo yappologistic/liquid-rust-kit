@@ -650,7 +650,7 @@ fn swipeable(s: &S) -> LazyList<S> {
         let id = app.items[i];
         vec![
             swipe_action(icons::TRASH, "Delete")
-                .color(Color::hex(0xFF3B30))
+                .destructive()
                 .on_press(move |s: &mut S, _| s.items.retain(|x| *x != id)),
             swipe_action(icons::FLAG, "Flag").on_press(move |s: &mut S, _| s.log.push(format!("flag {id}"))),
         ]

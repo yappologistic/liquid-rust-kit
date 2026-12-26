@@ -122,6 +122,7 @@ pub struct Button<S: 'static> {
     trailing: Option<Icon>,
     style: ButtonStyle,
     destructive: bool,
+    disabled: bool,
     radius: Option<f32>,
     action: Option<Action<S>>,
     icon_only: bool,
@@ -146,6 +147,7 @@ pub fn button<S: 'static>(label: impl Into<String>) -> Button<S> {
         trailing: None,
         style: ButtonStyle::Glass,
         destructive: false,
+        disabled: false,
         radius: None,
         action: None,
         icon_only: false,
@@ -197,6 +199,12 @@ impl<S: 'static> Button<S> {
         self.destructive = true;
         self
     }
+    /// Like [`View::disabled`](crate::View::disabled), but it is still a `Button` after that,
+    /// and can go into an array with others.
+    pub fn disabled(mut self, d: bool) -> Self {
+        self.disabled = d;
+        self
+    }
     /// Corner radius. Buttons are capsules by default.
     pub fn radius(mut self, r: f32) -> Self {
         self.radius = Some(r);
@@ -216,6 +224,9 @@ impl_view!(Button<S>);
 impl<S: 'static> Widget<S> for Button<S> {
     type State = PressState;
 
+    fn env(&self, env: &mut crate::Env) {
+        env.disabled |= self.disabled;
+    }
     fn menu_item(&self) -> Option<crate::MenuItem<S>> {
         let mut item = crate::menu_item(self.label.clone());
         if let Some(i) = self.icon {

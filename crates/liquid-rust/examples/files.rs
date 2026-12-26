@@ -187,7 +187,7 @@ fn file_list(app: &Files) -> El<Files> {
     .on_reorder(|app, r, _| app.reorder(r))
     .on_delete(|app, _| app.delete_selected())
     .swipe_actions(|_, i| {
-        vec![swipe_action(icons::TRASH, "Delete").color(Color::hex(0xFF3B30)).on_press(move |app: &mut Files, _| {
+        [swipe_action(icons::TRASH, "Delete").destructive().on_press(move |app: &mut Files, _| {
             app.selected = HashSet::from([app.files[i].id]);
             app.delete_selected();
         })]

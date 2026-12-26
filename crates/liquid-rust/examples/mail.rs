@@ -217,7 +217,7 @@ fn messages(app: &Mail, cx: &ViewCx) -> El<Mail> {
                 let id = swipe(i);
                 vec![
                     swipe_action(icons::TRASH, "Delete")
-                        .color(Color::hex(0xFF3B30))
+                        .destructive()
                         .on_press(move |app: &mut Mail, _| app.delete(id)),
                     swipe_action(icons::ARCHIVE, "Archive").on_press(move |app: &mut Mail, _| app.archive(id)),
                 ]

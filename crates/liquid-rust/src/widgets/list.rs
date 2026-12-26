@@ -322,8 +322,11 @@ impl<S: 'static> LazyList<S> {
     /// trackpad. Swiping all the way runs the first one. For everyone who cannot swipe, a
     /// right click and the menu key offer them in a menu, unless the row has a
     /// [context menu](crate::View::context_menu) of its own, which should then include them.
-    pub fn swipe_actions(mut self, f: impl Fn(&S, usize) -> Vec<SwipeAction<S>> + 'static) -> Self {
-        self.swipe = Some(Box::new(f));
+    pub fn swipe_actions<A: IntoIterator<Item = SwipeAction<S>>>(
+        mut self,
+        f: impl Fn(&S, usize) -> A + 'static,
+    ) -> Self {
+        self.swipe = Some(Box::new(move |app, i| f(app, i).into_iter().collect()));
         self
     }
     /// Lets the app scroll the list.
@@ -403,11 +406,27 @@ enum Goal {
     Jump,
 }
 
+#[derive(Clone, Copy)]
+enum SwipeColor {
+    Tint,
+    Destructive,
+    Own(Color),
+}
+impl SwipeColor {
+    fn get(self, env: &Env) -> Color {
+        match self {
+            SwipeColor::Tint => env.tint,
+            SwipeColor::Destructive => env.theme.colors.red,
+            SwipeColor::Own(c) => c,
+        }
+    }
+}
+
 /// Something to do with a row, revealed by swiping. See [`LazyList::swipe_actions`].
 pub struct SwipeAction<S: 'static> {
     label: String,
     icon: Icon,
-    color: Option<Color>,
+    color: SwipeColor,
     action: Option<Action<S>>,
 }
 /// An action for [`LazyList::swipe_actions`]. The label is below the icon in rows that are
@@ -418,17 +437,24 @@ pub struct SwipeAction<S: 'static> {
 /// # struct App { mail: Vec<String> }
 /// # fn view(app: &App) -> impl View<App> {
 /// lazy_list(app.mail.len(), |app: &App, i| list_row(&app.mail[i])).swipe_actions(|_, i| {
-///     vec![swipe_action(icons::TRASH, "Delete").on_press(move |app: &mut App, _| { app.mail.remove(i); })]
+///     [swipe_action(icons::TRASH, "Delete").destructive().on_press(move |app: &mut App, _| {
+///         app.mail.remove(i);
+///     })]
 /// })
 /// # }
 /// ```
 pub fn swipe_action<S: 'static>(icon: Icon, label: impl Into<String>) -> SwipeAction<S> {
-    SwipeAction { label: label.into(), icon, color: None, action: None }
+    SwipeAction { label: label.into(), icon, color: SwipeColor::Tint, action: None }
 }
 impl<S: 'static> SwipeAction<S> {
     /// The default is the tint colour.
     pub fn color(mut self, c: Color) -> Self {
-        self.color = Some(c);
+        self.color = SwipeColor::Own(c);
+        self
+    }
+    /// Marks an action that deletes something, in red.
+    pub fn destructive(mut self) -> Self {
+        self.color = SwipeColor::Destructive;
         self
     }
     pub fn on_press(mut self, f: impl Fn(&mut S, &mut Cx) + 'static) -> Self {
@@ -442,9 +468,7 @@ fn swipe_menu<S: 'static>(row: El<S>, actions: Vec<SwipeAction<S>>) -> El<S> {
     let items = actions.into_iter().filter_map(|a| {
         let run = a.action?;
         let item = menu_item(a.label).icon(a.icon).on_select(move |s: &mut S, cx: &mut Cx| run(s, cx));
-        // Red stands for deleting here as it does in menus.
-        let red = a.color.is_some_and(|c| c.r > 0.75 && c.g.max(c.b) < 0.45);
-        Some(if red { item.destructive() } else { item })
+        Some(if let SwipeColor::Destructive = a.color { item.destructive() } else { item })
     });
     // A resting finger may be about to move the row.
     crate::view::wrap(row, ContextMenu { menu: menu(items), touch: false })
@@ -531,7 +555,7 @@ struct Gone {
     h: f32,
     fade: Animated<f32>,
     /// It had been swiped away, so that only its action was left to see.
-    swiped: Option<Option<Color>>,
+    swiped: Option<SwipeColor>,
 }
 /// How far a mouse has to move to pick a row up.
 const LIFT: f32 = 4.0;
@@ -568,7 +592,7 @@ struct Swipe {
     pressed: Option<usize>,
     full: Animated<f32>,
     /// Colour of the first action.
-    color: Option<Color>,
+    color: SwipeColor,
 }
 impl Swipe {
     /// How far a row can be pulled to the side without actions.
@@ -911,7 +935,7 @@ impl<S: 'static> ListBox<S> {
             cx.scene.push_opacity(t);
             if let Some(color) = g.swiped {
                 let b = rect(r.x + 4.0, r.y + y + 4.0, r.w - 8.0, ((g.h - 8.0) * t).max(0.0));
-                cx.scene.fill(b, (b.h / 2.0).min(16.0), color.unwrap_or(cx.env().tint));
+                cx.scene.fill(b, (b.h / 2.0).min(16.0), color.get(cx.env()));
             } else {
                 el.node.pos = pt(x, y);
                 el.do_paint(cx.node.origin, cx.core, cx.scene);
@@ -1443,7 +1467,7 @@ impl<S: 'static> ListBox<S> {
             if shown <= 0.05 {
                 continue;
             }
-            let color = a.color.unwrap_or(cx.env().tint);
+            let color = a.color.get(cx.env());
             let color = if s.pressed == Some(i) { color.darken(0.12) } else { color };
             cx.scene.push_opacity(shown);
             cx.scene.fill(b, (b.h / 2.0).min(16.0), color);

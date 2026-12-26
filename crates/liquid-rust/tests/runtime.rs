@@ -41,7 +41,7 @@ fn buttons_work_with_pointer_keyboard_and_assistive_technology() {
 
 #[test]
 fn disabled_views_ignore_input_and_focus() {
-    let mut h = harness(|_, _| add().disabled(true));
+    let mut h = harness(|_, _| add().disabled(true).el());
     h.click_label("Add");
     h.key(NamedKey::Tab);
     assert!(h.focused().is_none());
