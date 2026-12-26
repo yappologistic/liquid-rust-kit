@@ -1985,7 +1985,7 @@ mod tests {
                 b.set_shadow(&gpu, FORMAT, size, 14.0, k, strength);
                 let t = r.texture("window", size, 1, wgpu::TextureUsages::COPY_SRC);
                 let mut enc = gpu.device.create_command_encoder(&Default::default());
-                r.present(&mut enc, &t.create_view(&Default::default()), &s, &blit, None, &b);
+                r.present(&mut enc, &t.create_view(&Default::default()), (&s, k), &blit, None, &b);
                 gpu.queue.submit([enc.finish()]);
                 r.read_back(Some(&t), size.0, size.1, (size.0 * 4).next_multiple_of(256)).unwrap()
             };
