@@ -304,7 +304,11 @@ impl<S: 'static> Widget<S> for RowBox<S> {
             None => {}
         }
         let secondary = Emphasis::Secondary.color(&env);
-        let title_color = if self.row.destructive && env.foreground.is_none() { colors.red } else { env.label() };
+        let title_color = if self.row.destructive && env.foreground.is_none() {
+            env.theme.text_color(colors.red)
+        } else {
+            env.label()
+        };
         for (t, color) in
             [(&self.texts.title, title_color), (&self.texts.subtitle, secondary), (&self.texts.detail, secondary)]
         {
@@ -330,7 +334,7 @@ impl<S: 'static> Widget<S> for RowBox<S> {
         cx.scene.pop_opacity();
         cx.paint_children();
         if cx.is_focus_visible() {
-            cx.scene.stroke(area, radius, 2.5, env.tint.fade(0.65));
+            cx.scene.stroke(area, radius, 2.5, env.ring());
         }
     }
 

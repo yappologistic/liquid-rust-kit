@@ -459,7 +459,7 @@ impl<S: 'static> Widget<S> for DisclosureHead<S> {
         cx.scene.text(&t, pt(r.x + 22.0, (r.center().y - t.size().h / 2.0).round()), env.label());
         cx.scene.pop_opacity();
         if cx.is_focus_visible() {
-            cx.scene.stroke(r.expand(-1.0), 7.0, 2.0, env.tint.fade(0.65));
+            cx.scene.stroke(r.expand(-1.0), 7.0, 2.0, env.ring());
         }
     }
     fn event(&mut self, st: &mut ChevronState, cx: &mut EventCx<S>, e: &Event) {

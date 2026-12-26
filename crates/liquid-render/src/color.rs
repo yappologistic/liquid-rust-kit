@@ -64,10 +64,36 @@ impl Color {
         let (a, b) = (self.luminance(), o.luminance());
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
     }
-    /// White or near-black, whichever suits text on this colour. Prefers white on
-    /// saturated accents, as platform controls do.
+    /// White or near-black, for what is drawn on this colour. White wherever that can be
+    /// made out, as platform controls do. Small text may need more: see
+    /// [`legible_on`](Self::legible_on).
     pub fn on_color(self) -> Color {
-        if self.luminance() > 0.55 { Color::rgb(0.07, 0.07, 0.08) } else { Color::WHITE }
+        if self.contrast(Color::WHITE) < 3.0 { Color::rgb(0.07, 0.07, 0.08) } else { Color::WHITE }
+    }
+    /// This colour, as much darker or lighter as it takes to have a [`contrast`](Self::contrast)
+    /// of at least `ratio` with `other`. WCAG asks for 4.5 for text, and for 3 for icons,
+    /// outlines and the bars of charts.
+    ///
+    /// ```
+    /// # use liquid_render::Color;
+    /// let green = Color::hex(0x34C759);
+    /// assert!(green.contrast(Color::WHITE) < 2.5);
+    /// assert!(green.legible_on(Color::WHITE, 4.5).contrast(Color::WHITE) >= 4.5);
+    /// assert_eq!(green.legible_on(Color::BLACK, 4.5), green);
+    /// ```
+    pub fn legible_on(self, other: Color, ratio: f32) -> Color {
+        if self.contrast(other) >= ratio {
+            return self;
+        }
+        let end = if other.contrast(Color::BLACK) > other.contrast(Color::WHITE) { Color::BLACK } else { Color::WHITE };
+        // Halves the way that is left until the difference can no longer be seen.
+        let (mut near, mut far) = (0.0, 1.0);
+        while far - near > 0.004 {
+            let t = (near + far) / 2.0;
+            let enough = self.mix(end.alpha(self.a), t).contrast(other) >= ratio;
+            *if enough { &mut far } else { &mut near } = t;
+        }
+        self.mix(end.alpha(self.a), far)
     }
     /// Hue in degrees, saturation and value in `0..=1`.
     pub fn from_hsv(h: f32, s: f32, v: f32) -> Self {

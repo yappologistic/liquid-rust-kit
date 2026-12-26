@@ -835,9 +835,9 @@ impl<S: 'static> PaintCx<'_, S> {
         let on = self.is_focus_visible();
         let t = self.core.ring(self.node.id, on, self.reduces_motion());
         if t > 0.0 {
-            let c = self.node.env.tint;
+            let c = self.node.env.ring();
             let away = 4.0 + if self.reduces_motion() { 0.0 } else { 5.0 * (1.0 - t) };
-            self.scene.stroke(r.expand(away), radius + away, 2.5, c.fade(0.65 * t));
+            self.scene.stroke(r.expand(away), radius + away, 2.5, c.fade(t));
         }
     }
 }

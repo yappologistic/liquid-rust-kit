@@ -388,7 +388,7 @@ fn paint_well<S: 'static>(cx: &mut PaintCx<S>, r: Rect, radius: f32, on: f32, pr
     let env = cx.env().clone();
     let k = &env.theme.colors;
     cx.scene.fill(r, radius, k.tertiary_fill.mix(k.fill, press.max(hover * 0.5)));
-    let edge = if env.theme.increase_contrast { k.label } else { k.quaternary_label };
+    let edge = if env.theme.increase_contrast { k.label } else { k.tertiary_label };
     cx.scene.stroke(r, radius, 1.0, edge.fade(1.0 - on.min(1.0)));
     let tint = env.tint.lighten(press * 0.14);
     if on > 0.0 {

@@ -770,7 +770,7 @@ impl<S: 'static> Widget<S> for Field<S> {
         };
         if self.empty {
             let t = cx.text(&self.placeholder, &font, TextOptions::default());
-            cx.scene.text(&t, pt(x, r.center().y - t.size().h / 2.0), k.tertiary_label);
+            cx.scene.text(&t, pt(x, r.center().y - t.size().h / 2.0), k.secondary_label);
         }
         let units: &[(Unit, &str)] = if self.empty { &[] } else { self.units() };
         let shown: Vec<_> = (0..units.len())
@@ -822,8 +822,9 @@ impl<S: 'static> Widget<S> for Field<S> {
             let mut color = env.label();
             if *active {
                 let mark = Rect::from_center_size(pt(x + s.w / 2.0, r.center().y), size(s.w + 6.0, s.h + 1.0));
-                cx.scene.fill(mark, 5.0, env.tint);
-                color = env.tint.on_color();
+                let (fill, ink) = env.theme.fill_color(env.tint);
+                cx.scene.fill(mark, 5.0, fill);
+                color = ink;
             }
             cx.scene.text(t, pt(x, y), color);
             cx.scene.text(sep, pt(after, y), k.secondary_label);

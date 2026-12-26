@@ -754,11 +754,13 @@ impl<S: 'static> Widget<S> for Row<S> {
             Kind::Item => {}
         }
         let active = self.link.active.get() == Some(self.index);
-        let accent = if item.destructive { k.red } else { env.tint };
-        let (mut label, mut detail) = (if item.destructive { k.red } else { env.label() }, k.secondary_label);
+        let t = &env.theme;
+        let (mut label, mut detail) =
+            (if item.destructive { t.text_color(k.red) } else { env.label() }, k.secondary_label);
         if active {
-            cx.scene.fill(r, RADIUS - INSET, accent);
-            label = accent.on_color();
+            let (fill, ink) = t.fill_color(if item.destructive { k.red } else { env.tint });
+            cx.scene.fill(r, RADIUS - INSET, fill);
+            label = ink;
             detail = label.fade(0.78);
         }
         if env.disabled {
@@ -1068,7 +1070,7 @@ impl<S: 'static> Widget<S> for ContextMenu<S> {
         cx.paint_children();
         if st.is_open() && cx.env().row {
             // Shows which row the menu is about, whatever is selected.
-            cx.scene.stroke(cx.bounds().expand_xy(-6.0, -1.0), 8.0, 2.0, cx.env().tint.fade(0.65));
+            cx.scene.stroke(cx.bounds().expand_xy(-6.0, -1.0), 8.0, 2.0, cx.env().ring());
         }
     }
     fn event(&mut self, st: &mut ContextMenuState, cx: &mut EventCx<S>, e: &Event) {

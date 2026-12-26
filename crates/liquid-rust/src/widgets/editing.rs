@@ -1308,7 +1308,7 @@ impl EditState {
                 _ => 0.0,
             };
             let x = if o.multiline { origin.x } else { view.x } + x;
-            let c = env.foreground.map_or(env.theme.colors.tertiary_label, |c| c.fade(0.45));
+            let c = env.foreground.map_or(env.theme.colors.secondary_label, |c| c.fade(0.7));
             cx.scene.text(&l, pt(x, origin.y), c);
         }
 
@@ -1682,7 +1682,8 @@ pub(crate) fn paint_surface<S: 'static>(
 ) {
     let env = cx.env().clone();
     let k = &env.theme.colors;
-    let accent = env.tint.mix(k.red, error);
+    let ring = env.ring();
+    let ring = ring.mix(k.red.alpha(ring.a), error);
     match surface {
         TextFieldStyle::Plain => return,
         TextFieldStyle::Glass if !env.on_glass => {
@@ -1694,14 +1695,14 @@ pub(crate) fn paint_surface<S: 'static>(
                 cx.scene.fill(r, radius, k.surface.fade(focus * 0.85));
             }
             if env.theme.increase_contrast {
-                cx.scene.stroke(r, radius, 1.0, k.separator);
+                cx.scene.stroke(r, radius, 1.0, k.tertiary_label);
             }
         }
     }
     cx.scene.stroke(r, radius, 1.5, k.red.fade(error * (1.0 - focus) * 0.9));
     // The ring closes in on the field as it appears.
     let gap = 3.0 + 3.0 * (1.0 - focus);
-    cx.scene.stroke(r.expand(gap), radius + gap, 3.0, accent.fade(0.5 * focus));
+    cx.scene.stroke(r.expand(gap), radius + gap, 3.0, ring.fade(0.8 * focus));
 }
 
 /// The size of the surface around text: line height plus the padding of the control size.

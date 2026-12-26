@@ -509,7 +509,7 @@ impl<S: 'static> Widget<S> for Head<S> {
         cx.scene.line(at + pt(-dx, dy), at + pt(0.0, -dy), 1.5, ink);
         cx.scene.line(at + pt(0.0, -dy), at + pt(dx, dy), 1.5, ink);
         if cx.is_focus_visible() {
-            cx.scene.stroke(area, 6.0, 2.0, cx.env().tint.fade(0.65));
+            cx.scene.stroke(area, 6.0, 2.0, cx.env().ring());
         }
     }
     fn event(&mut self, st: &mut HeadState, cx: &mut EventCx<S>, e: &Event) {

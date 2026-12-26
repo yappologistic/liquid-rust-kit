@@ -662,6 +662,7 @@ impl<S: 'static, V: DateValue> Grid<S, V> {
             }
         }
         let base = env.theme.type_.body.clone().size(env.size.font_size() * 1.05).tabular();
+        let (fill, ink) = env.theme.fill_color(env.tint);
         for i in 0..count {
             let Some(d) = date(i) else { continue };
             let r = cells.rect(i).translate(pt(dx, 0.0));
@@ -677,7 +678,7 @@ impl<S: 'static, V: DateValue> Grid<S, V> {
                     let at = cx.animate(&mut n.dot, s.center() - cells.area.origin(), Spring::SNAPPY);
                     s = Rect::from_center_size(cells.area.origin() + at, s.size());
                 }
-                cx.scene.fill(s, Corners::CAPSULE, env.tint.lighten(if hovered { 0.1 } else { 0.0 }));
+                cx.scene.fill(s, Corners::CAPSULE, fill.lighten(if hovered { 0.1 } else { 0.0 }));
             } else if hovered {
                 cx.scene.fill(
                     s,
@@ -687,9 +688,9 @@ impl<S: 'static, V: DateValue> Grid<S, V> {
             }
             let is_today = level.same_cell(d, today);
             let color = match () {
-                _ if selected => env.tint.on_color(),
+                _ if selected => ink,
                 _ if !here || !enabled => k.quaternary_label,
-                _ if is_today => env.tint,
+                _ if is_today => env.theme.text_color(env.tint),
                 _ => env.label(),
             };
             let font = base.clone().weight(if selected || is_today { 650.0 } else { 420.0 });
@@ -704,7 +705,7 @@ impl<S: 'static, V: DateValue> Grid<S, V> {
                 cx.scene.fill(dot, Corners::CAPSULE, if selected { color } else { m });
             }
             if focus && here && level.same_cell(d, n.cursor) {
-                cx.scene.stroke(s.expand(3.0), Corners::CAPSULE, 2.5, env.tint.fade(0.65));
+                cx.scene.stroke(s.expand(3.0), Corners::CAPSULE, 2.5, env.ring());
             }
         }
     }
@@ -775,7 +776,7 @@ impl<S: 'static, V: DateValue> Widget<S> for Grid<S, V> {
                 let name = &self.cal.locale.short_weekdays[(start + i) % 7];
                 let t = cx.text(name, &font, TextOptions::single_line(cell.w));
                 let y = r.y + (heading(&env) - t.size().h) / 2.0;
-                cx.scene.text(&t, pt(cell.center().x - t.size().w / 2.0, y), env.theme.colors.tertiary_label);
+                cx.scene.text(&t, pt(cell.center().x - t.size().w / 2.0, y), env.theme.colors.secondary_label);
             }
         }
         // The focus ring of cells at the edge reaches a little further.

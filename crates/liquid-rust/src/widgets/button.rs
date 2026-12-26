@@ -5,7 +5,8 @@ use std::rc::Rc;
 use super::scroll::rubber;
 use crate::{
     AccessCx, Action, Animated, Color, Constraints, Corners, Cursor, Cx, Event, EventCx, Glass, GlassStyle, Icon,
-    LayoutCx, PaintCx, Point, PointerButton, Size, Spring, TextOptions, TextStyle, Widget, impl_view, pt, rect, size,
+    LayoutCx, PaintCx, Point, PointerButton, Rect, Size, Spring, TextOptions, TextStyle, Widget, impl_view, pt, rect,
+    size,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -112,6 +113,16 @@ impl PressState {
         }
         let h = cx.animate(&mut self.hover, hovered as u8 as f32, Spring::QUICK);
         (p, h)
+    }
+}
+
+/// The quiet fill behind controls that can be pressed, such as bordered buttons and pickers.
+pub(crate) fn paint_quiet<S: 'static>(cx: &mut PaintCx<S>, r: Rect, radius: f32, press: f32, hover: f32) {
+    let t = cx.env().theme.clone();
+    let k = &t.colors;
+    cx.scene.fill(r, radius, k.tertiary_fill.mix(k.fill, hover * 0.4 + press * 0.6));
+    if t.increase_contrast {
+        cx.scene.stroke(r, radius, 1.0, k.tertiary_label);
     }
 }
 
@@ -250,7 +261,8 @@ impl<S: 'static> Widget<S> for Button<S> {
         let env = cx.env().clone();
         let r = cx.bounds();
         let radius = self.radius.unwrap_or(r.h / 2.0);
-        let accent = if self.destructive { env.theme.colors.red } else { env.tint };
+        let (t, k) = (&env.theme, &env.theme.colors);
+        let accent = if self.destructive { k.red } else { env.tint };
         let dim = if env.disabled { 0.42 } else { 1.0 };
 
         // Glass swells under the finger, lights up from within, and stretches like a drop
@@ -265,32 +277,30 @@ impl<S: 'static> Widget<S> for Button<S> {
         let glass = |s: GlassStyle| {
             Glass::new(shape, Corners::all(radius), s).glow(st.at, r.w.max(r.h) * 0.7, press * 0.28 + hover * 0.03)
         };
+        let (fill, on_fill) = t.fill_color(accent);
         // White on a pale accent would be next to invisible.
-        let on_accent = if env.disabled { env.label() } else { accent.on_color() };
+        let on_fill = if env.disabled { env.label() } else { on_fill };
+        let ink = if self.destructive { t.text_color(accent) } else { env.label() };
         let label = match self.style {
             ButtonStyle::Glass if !env.on_glass => {
-                cx.scene.glass(glass(env.theme.glass));
-                if self.destructive { accent } else { env.label() }
+                cx.scene.glass(glass(t.glass));
+                ink
             }
             ButtonStyle::Prominent if !env.on_glass => {
-                cx.scene.glass(glass(env.theme.glass.tinted(accent, 0.86)));
-                on_accent
+                // Glass brightens its colour.
+                cx.scene.glass(glass(t.glass.tinted(fill.darken(0.04), 0.98)));
+                on_fill
             }
             ButtonStyle::Prominent => {
-                let c = accent.lighten(hover * 0.07 + press * 0.12);
-                cx.scene.fill(r, radius, c);
-                on_accent
+                cx.scene.fill(r, radius, fill.lighten(hover * 0.07 + press * 0.12));
+                on_fill
             }
             ButtonStyle::Glass | ButtonStyle::Bordered => {
-                let k = &env.theme.colors;
-                cx.scene.fill(r, radius, k.tertiary_fill.mix(k.fill, hover * 0.4 + press * 0.6));
-                if env.theme.increase_contrast {
-                    cx.scene.stroke(r, radius, 1.0, k.separator);
-                }
-                if self.destructive { accent } else { env.label() }
+                paint_quiet(cx, r, radius, press, hover);
+                ink
             }
             ButtonStyle::Plain => {
-                let c = if env.foreground.is_some() && !self.destructive { env.label() } else { accent };
+                let c = if env.foreground.is_some() && !self.destructive { ink } else { t.text_color(accent) };
                 cx.scene.fill(r, radius, c.alpha(hover * 0.09 + press * 0.1));
                 c
             }

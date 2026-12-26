@@ -1487,7 +1487,7 @@ impl<S: 'static> Widget<S> for TabBox<S> {
         for (i, t) in self.tabs.iter().enumerate() {
             let r = st.tiles[i].translate(o);
             let lit = blob.map_or(0.0, |b| b.intersect(&r).w / r.w.max(1.0));
-            let color = env.label().mix(env.tint, lit);
+            let color = env.label().mix(env.theme.text_color(env.tint), lit);
             let current = self.selected.unwrap_or(0) == i;
             cx.scene.push_opacity(if current { 1.0 } else { 1.0 - fold * 2.5 });
             paint_tab(cx, t, r, st.widths[i], &font, st.compact, fold, color);
@@ -1614,7 +1614,7 @@ fn paint_tab<S: 'static>(
         cx.scene.text(l, text_at, color.fade((1.0 - fold * 2.5).max(0.0)));
     }
     if let Some(b) = &t.badge {
-        let red = cx.theme().colors.red;
+        let (red, ink) = cx.theme().fill_color(cx.theme().colors.red);
         // Next to the icon, or after the label where that is beside the icon.
         let at = match &label {
             Some(_) if !compact => pt(text_at.x + text.w + 5.0, c.y - 8.0),
@@ -1629,7 +1629,7 @@ fn paint_tab<S: 'static>(
         let s = size((l.size().w + 8.0).max(15.0), 15.0);
         let pill = rect(at.x - 5.0, at.y - s.h / 2.0, s.w, s.h);
         cx.scene.fill(pill, Corners::CAPSULE, red);
-        cx.scene.text(&l, pill.center() - pt(l.size().w / 2.0, l.size().h / 2.0), Color::WHITE);
+        cx.scene.text(&l, pill.center() - pt(l.size().w / 2.0, l.size().h / 2.0), ink);
     }
 }
 

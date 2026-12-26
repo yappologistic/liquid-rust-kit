@@ -835,7 +835,7 @@ impl<S: 'static> Widget<S> for Row<S> {
         let l = cx.text(&self.face.label, &font, TextOptions::single_line((right - left).max(1.0)));
         cx.scene.text(&l, pt(left, middle - l.size().h / 2.0), env.label().fade(fade));
         if cx.is_focus_visible() {
-            cx.scene.stroke(r, radius, 2.0, env.tint.fade(0.65));
+            cx.scene.stroke(r, radius, 2.0, env.ring());
         }
     }
     fn event(&mut self, st: &mut PressState, cx: &mut EventCx<S>, e: &Event) {

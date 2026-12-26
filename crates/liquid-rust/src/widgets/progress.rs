@@ -644,7 +644,7 @@ impl Gauge {
             let small = Gauge::small(env);
             let lo = cx.text(&self.number(self.lo), &small, TextOptions::default());
             let hi = cx.text(&self.number(self.hi), &small, TextOptions::default());
-            let (y, c) = (track.bottom() + 4.0, env.theme.colors.tertiary_label);
+            let (y, c) = (track.bottom() + 4.0, env.theme.colors.secondary_label);
             cx.scene.text(&lo, pt(r.x, y), c);
             cx.scene.text(&hi, pt(r.right() - hi.size().w, y), c);
         }
@@ -687,7 +687,7 @@ impl Gauge {
                 // Centred below the round ends of the arc.
                 let end = c + pt(side, 1.0) * (radius * std::f32::consts::FRAC_1_SQRT_2);
                 let (x, y) = (end.x - l.size().w / 2.0, end.y + w * 0.75);
-                cx.scene.text(&l, pt(x, y), k.tertiary_label);
+                cx.scene.text(&l, pt(x, y), k.secondary_label);
             }
         }
     }

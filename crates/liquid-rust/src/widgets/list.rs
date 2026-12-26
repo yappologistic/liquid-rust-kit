@@ -1400,7 +1400,7 @@ impl<S: 'static> ListBox<S> {
             // Neighbouring selected rows form one shape.
             let corner = |joined: bool| if joined { RADIUS * solid } else { RADIUS };
             let (t, b) = (corner(above), corner(below));
-            let color = if cx.is_focused() { cx.env().tint } else { c.fill };
+            let color = if cx.is_focused() { cx.theme().fill_color(cx.env().tint).0 } else { c.fill };
             cx.scene.fill(mark, Corners::new(t, t, b, b), color);
         } else if list.zebra && i % 2 == 1 && solid < 1.0 {
             cx.scene.fill(mark, RADIUS, c.tertiary_fill.fade(0.6 * (1.0 - solid)));
@@ -1409,7 +1409,7 @@ impl<S: 'static> ListBox<S> {
             cx.scene.fill(mark, RADIUS, c.fill.fade(0.7 * st.glow_alpha.value()));
         }
         if st.cursor == Some(i) && !selected && cx.is_focus_visible() {
-            cx.scene.stroke(mark.expand_xy(0.0, -1.0), RADIUS, 2.0, cx.env().tint.fade(0.65));
+            cx.scene.stroke(mark.expand_xy(0.0, -1.0), RADIUS, 2.0, cx.env().ring());
         }
         if list.separators && i + 1 < list.count && !selected && !below && solid < 1.0 {
             let px = 1.0 / cx.scale_factor();
@@ -1443,12 +1443,11 @@ impl<S: 'static> ListBox<S> {
             if shown <= 0.05 {
                 continue;
             }
-            let color = a.color.unwrap_or(cx.env().tint);
+            let (color, ink) = cx.theme().fill_color(a.color.unwrap_or(cx.env().tint));
             let color = if s.pressed == Some(i) { color.darken(0.12) } else { color };
             cx.scene.push_opacity(shown);
             cx.scene.fill(b, (b.h / 2.0).min(16.0), color);
             let tall = b.h >= 40.0 && b.w >= Swipe::BUTTON * 0.7;
-            let ink = color.on_color();
             let icon_y = b.center().y - if tall { 7.0 } else { 0.0 };
             cx.scene.icon(a.icon, Rect::from_center_size(pt(b.center().x, icon_y), Size::square(17.0)), 2.1, ink);
             if tall {
@@ -1709,7 +1708,7 @@ impl<S: 'static> Widget<S> for ListBox<S> {
             st.scroll.paint_bars(cx, r, self.bar_inset());
         }
         if self.interactive() && st.cursor.is_none() && cx.is_focus_visible() {
-            cx.scene.stroke(r.expand(-1.0), RADIUS, 2.0, cx.env().tint.fade(0.65));
+            cx.scene.stroke(r.expand(-1.0), RADIUS, 2.0, cx.env().ring());
         }
     }
 
@@ -1820,7 +1819,7 @@ impl<S: 'static> Widget<S> for Shell<S> {
     fn env(&self, env: &mut Env) {
         env.row = true;
         if self.focused && self.selected == Some(true) {
-            env.foreground = Some(env.tint.on_color());
+            env.foreground = Some(env.theme.fill_color(env.tint).1);
         }
     }
     fn event(&mut self, _: &mut (), cx: &mut EventCx<S>, e: &Event) {

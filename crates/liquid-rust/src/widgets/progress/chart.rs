@@ -322,7 +322,7 @@ pub(super) fn series_color(chosen: &[Color], env: &Env, i: usize) -> Color {
     };
     let others = [k.blue, k.orange, k.purple, k.green, k.teal, k.pink];
     let all: Vec<_> = std::iter::once(env.tint).chain(others.into_iter().filter(differs)).take(6).collect();
-    all[i % all.len()]
+    env.theme.mark_color(all[i % all.len()])
 }
 
 /// Ends of the value axis, and what is written along it.
@@ -723,7 +723,7 @@ impl<S: 'static> Widget<S> for Chart {
             let strong = v.abs() < self.axis.step as f64 * 0.01;
             cx.scene.fill(rect(plot.x, at, plot.w, px), 0.0, k.separator.fade(if strong { 2.0 } else { 1.0 }));
             let l = cx.text(label, &font, TextOptions::default());
-            cx.scene.text(&l, pt(own.right() - l.size().w, at - l.size().h / 2.0), k.tertiary_label);
+            cx.scene.text(&l, pt(own.right() - l.size().w, at - l.size().h / 2.0), k.secondary_label);
         }
 
         let here = st.by_key && cx.is_focused() || !st.by_key && cx.is_hovered() || st.touched.is_some();

@@ -533,7 +533,9 @@ impl<S: 'static> Widget<S> for Rating<S> {
         let swell = cx.animate(&mut st.swell, st.held.is_some() as u8 as f32, Spring::BOUNCY);
         // Faded stars would show the overlap of their fill and outline, so mix instead.
         let color = self.color.unwrap_or(if env.theme.is_dark() { k.yellow } else { k.orange });
-        let color = if env.disabled { color.mix(k.background, 0.55) } else { color };
+        let dull = |c: Color| if env.disabled { c.mix(k.background, 0.55) } else { c };
+        // The outline tells how many there are where the fill is bright.
+        let (color, outline) = (dull(color), dull(env.theme.mark_color(color)));
         let empty = if env.disabled { k.quaternary_label } else { k.tertiary_label };
         let last = (value.ceil() as usize).saturating_sub(1);
         for i in 0..self.stars {
@@ -547,6 +549,7 @@ impl<S: 'static> Widget<S> for Rating<S> {
             if part > 0.0 {
                 cx.scene.push_clip(rect(cell.x, cell.y, cell.w * part, cell.h), 0.0);
                 cx.scene.icon_filled(icons::STAR, cell, 1.7, color);
+                cx.scene.icon(icons::STAR, cell, 1.7, outline);
                 cx.scene.pop_clip();
             }
         }

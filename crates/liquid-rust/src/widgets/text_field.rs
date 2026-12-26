@@ -157,7 +157,7 @@ impl<S: 'static> Widget<S> for Message {
     type State = ();
     fn build(&mut self, _: &mut (), cx: &mut BuildCx<S>) {
         let k = &cx.theme().colors;
-        let red = if cx.theme().is_dark() { k.red.lighten(0.15) } else { k.red.darken(0.16) };
+        let red = cx.theme().text_color(k.red);
         // Starts where the text in the field does.
         let x = if self.plain { 0.0 } else { cx.env().size.padding() * 0.72 };
         let t = text(std::mem::take(&mut self.text)).footnote().color(red);

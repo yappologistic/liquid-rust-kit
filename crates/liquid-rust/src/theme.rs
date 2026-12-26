@@ -18,7 +18,10 @@ pub enum Appearance {
 pub struct Colors {
     pub label: Color,
     pub secondary_label: Color,
+    /// For what can be missed without harm, outlines and small icons. Too pale for text that
+    /// has to be read.
     pub tertiary_label: Color,
+    /// For what cannot be used now.
     pub quaternary_label: Color,
     /// Window background.
     pub background: Color,
@@ -90,6 +93,33 @@ impl Theme {
     pub fn is_dark(&self) -> bool {
         self.appearance == Appearance::Dark
     }
+    /// `c` for text: as much darker or lighter as it takes to read it on the backgrounds of
+    /// this theme.
+    ///
+    /// ```
+    /// # use liquid_rust::*;
+    /// # fn view(cx: &ViewCx) -> impl View<()> {
+    /// let k = &cx.theme.colors;
+    /// text("Overdue").color(cx.theme.text_color(k.orange))
+    /// # }
+    /// ```
+    pub fn text_color(&self, c: Color) -> Color {
+        let k = &self.colors;
+        c.legible_on(if self.is_dark() { k.raised } else { k.background }, self.text_contrast())
+    }
+    /// `c` as the background of text, and the colour for that text. Many colours are too
+    /// bright for white text and get a little darker, or dark text.
+    pub fn fill_color(&self, c: Color) -> (Color, Color) {
+        let ink = c.on_color();
+        (c.legible_on(ink, self.text_contrast()), ink)
+    }
+    /// `c` for the bars and lines of charts and other shapes that say something.
+    pub(crate) fn mark_color(&self, c: Color) -> Color {
+        c.legible_on(self.colors.surface, if self.increase_contrast { 4.5 } else { 3.0 })
+    }
+    fn text_contrast(&self) -> f32 {
+        if self.increase_contrast { 7.0 } else { 4.5 }
+    }
     pub fn light() -> Self {
         let ink = |a| Color::rgba(0.09, 0.09, 0.11, a);
         let fill = |a| Color::rgba(0.45, 0.45, 0.50, a);
@@ -97,8 +127,8 @@ impl Theme {
             appearance: Appearance::Light,
             colors: Colors {
                 label: ink(0.93),
-                secondary_label: ink(0.62),
-                tertiary_label: ink(0.38),
+                secondary_label: ink(0.64),
+                tertiary_label: ink(0.50),
                 quaternary_label: ink(0.20),
                 background: Color::hex(0xF3F3F7),
                 surface: Color::hex(0xFFFFFF),
@@ -147,7 +177,7 @@ impl Theme {
             colors: Colors {
                 label: ink(0.95),
                 secondary_label: ink(0.62),
-                tertiary_label: ink(0.38),
+                tertiary_label: ink(0.46),
                 quaternary_label: ink(0.20),
                 background: Color::hex(0x121214),
                 surface: Color::hex(0x1D1D20),
@@ -156,7 +186,7 @@ impl Theme {
                 secondary_fill: fill(0.32),
                 tertiary_fill: fill(0.22),
                 separator: ink(0.13),
-                accent: Color::hex(0x1488FF),
+                accent: Color::hex(0x0A80FF),
                 red: Color::hex(0xFF453A),
                 orange: Color::hex(0xFF9F0A),
                 yellow: Color::hex(0xFFD60A),
@@ -164,7 +194,7 @@ impl Theme {
                 mint: Color::hex(0x63E6E2),
                 teal: Color::hex(0x40C8E0),
                 cyan: Color::hex(0x64D2FF),
-                blue: Color::hex(0x1488FF),
+                blue: Color::hex(0x0A80FF),
                 indigo: Color::hex(0x5E5CE6),
                 purple: Color::hex(0xBF5AF2),
                 pink: Color::hex(0xFF375F),
@@ -340,5 +370,43 @@ impl Env {
     }
     pub fn label(&self) -> Color {
         self.foreground.unwrap_or(self.theme.colors.label)
+    }
+    /// The colour of the ring around what has the keyboard focus.
+    pub(crate) fn ring(&self) -> Color {
+        self.theme.mark_color(self.tint).fade(0.85)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_colour_can_be_told_from_what_is_behind_it() {
+        for base in [Theme::light(), Theme::dark()] {
+            for more in [false, true] {
+                let t = base.clone().accessibility(false, false, more);
+                let k = &t.colors;
+                let (text, mark) = if more { (7.0, 4.5) } else { (4.5, 3.0) };
+                let behind = [k.background, k.surface, k.raised];
+                for (i, c) in [
+                    k.red, k.orange, k.yellow, k.green, k.mint, k.teal, k.cyan, k.blue, k.indigo, k.purple, k.pink,
+                    k.brown, k.gray,
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let what = format!("colour {i}, {:?}, more contrast: {more}", t.appearance);
+                    let (fill, ink) = t.fill_color(c);
+                    assert!(fill.contrast(ink) >= text, "{what}");
+                    assert!(behind.iter().all(|b| t.text_color(c).contrast(*b) >= text), "{what}");
+                    assert!(t.mark_color(c).contrast(k.surface) >= mark, "{what}");
+                }
+                for b in behind {
+                    assert!(k.secondary_label.over(b).contrast(b) >= 4.5, "{:?} {b:?}", t.appearance);
+                    assert!(k.tertiary_label.over(b).contrast(b) >= 3.0, "{:?} {b:?}", t.appearance);
+                }
+            }
+        }
     }
 }

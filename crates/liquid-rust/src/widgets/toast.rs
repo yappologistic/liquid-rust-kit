@@ -41,13 +41,13 @@ impl ToastKind {
     }
     fn color(self, t: &Theme) -> Color {
         let k = &t.colors;
-        match self {
+        t.mark_color(match self {
             ToastKind::Plain => k.label,
             ToastKind::Info => k.accent,
             ToastKind::Success => k.green,
             ToastKind::Warning => k.orange,
             ToastKind::Error => k.red,
-        }
+        })
     }
 }
 

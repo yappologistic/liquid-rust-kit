@@ -189,10 +189,12 @@ impl<S: 'static> Widget<S> for Badge {
         let color = self.color.unwrap_or(k.red);
         let (fill, ink) = if self.subtle {
             // Bright colours such as yellow need help to stay readable as text.
-            let ink = if env.theme.is_dark() { color.lighten(0.25) } else { color.darken(0.38) };
-            (color.alpha(if env.theme.is_dark() { 0.24 } else { 0.16 }), ink)
+            let (dark, k) = (env.theme.is_dark(), &env.theme.colors);
+            let fill = color.alpha(if dark { 0.24 } else { 0.16 });
+            let behind = fill.over(if dark { k.raised } else { k.background });
+            (fill, color.legible_on(behind, 4.5))
         } else {
-            (color, color.on_color())
+            env.theme.fill_color(color)
         };
         cx.scene.push_transform(pop, r.center(), Point::ZERO);
         cx.scene.push_opacity(if env.disabled { 0.42 } else { 1.0 });
@@ -507,8 +509,9 @@ impl<S: 'static> Widget<S> for Avatar {
         if let Some(i) = &self.image {
             cx.scene.image(i, r, Corners::CAPSULE, ContentMode::Fill);
         } else {
-            let c = self.color.unwrap_or_else(|| name_color(&self.name, &env));
-            cx.scene.fill(r, Corners::CAPSULE, Gradient::vertical(&[c.lighten(0.22), c.darken(0.06)]));
+            // White initials on a colour of their own, whichever that is.
+            let c = self.color.unwrap_or_else(|| name_color(&self.name, &env)).legible_on(Color::WHITE, 4.5);
+            cx.scene.fill(r, Corners::CAPSULE, Gradient::vertical(&[c.lighten(0.14), c.darken(0.06)]));
             let t = initials(&self.name);
             if t.is_empty() {
                 let i = Rect::from_center_size(r.center(), Size::square(d * 0.55));
