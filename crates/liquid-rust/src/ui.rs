@@ -7,6 +7,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use foldhash::HashSet;
+
 use crate::core::{Clipboard, Command, Core, Cx, Input, LocalJob, Proxy, TouchPhase};
 use crate::el::{Constraints, El, Id, Shared};
 use crate::event::*;
@@ -124,6 +126,8 @@ pub(crate) struct Ui<S: 'static> {
     /// Shortcuts with the overlay they were declared in, if any.
     /// The overlay and the element they belong to come first.
     shortcuts: Vec<(Option<Id>, Id, Shortcut, crate::Action<S>)>,
+    /// How many there have to be before it is worth looking for those that are gone.
+    many_shortcuts: usize,
     rebuilt: bool,
     /// The tab order before the last rebuild, and what was next to the focus in it if the
     /// focused element is gone since then.
@@ -167,6 +171,7 @@ impl<S: 'static> Ui<S> {
             overlays: Vec::new(),
             shared: Shared::default(),
             shortcuts: Vec::new(),
+            many_shortcuts: 0,
             rebuilt: false,
             tab_order: Vec::new(),
             tab_from: None,
@@ -443,6 +448,13 @@ impl<S: 'static> Ui<S> {
         }
         self.dismiss_overlays(old);
         self.shared.states.clear();
+        if self.shortcuts.len() > self.many_shortcuts.max(200) {
+            // Most may be of rows that were scrolled away.
+            let mut there = HashSet::default();
+            self.trees().for_each(|t| t.each_id(&mut |id| there.extend([id])));
+            self.shortcuts.retain(|s| there.contains(&s.1));
+            self.many_shortcuts = self.shortcuts.len() * 2;
+        }
     }
 
     /// Matches newly declared overlays with the ones already shown and returns them.
@@ -1642,6 +1654,10 @@ impl<S: 'static> Ui<S> {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn shortcut_count(&self) -> usize {
+        self.shortcuts.len()
+    }
     /// How often a button was pressed in a row.
     #[cfg(test)]
     pub(crate) fn clicks(&self) -> u32 {
@@ -2009,6 +2025,23 @@ fn find_key<S: 'static>(el: &El<S>, k: u64) -> Option<Id> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shortcuts_of_rows_that_were_scrolled_away_are_forgotten() {
+        use crate::{Harness, View, lazy_list, pt, text};
+        let view = |_: &u32, _: &ViewCx| {
+            let row = |_: &u32, i: usize| text(format!("row {i}")).shortcut("cmd+k", |n: &mut u32, _| *n += 1);
+            lazy_list(1_000_000, row).row_height(20.0).el()
+        };
+        let mut h = Harness::with_size(0, 300.0, 400.0, view);
+        for _ in 0..1000 {
+            h.wheel(pt(100.0, 200.0), -400.0);
+        }
+        let known = h.ui.shortcut_count();
+        assert!(known > 10 && known < 500, "{known}");
+        h.shortcut("cmd+k");
+        assert_eq!(h.state, 1);
+    }
 
     #[test]
     fn keys_of_the_menu_that_every_mac_app_has() {

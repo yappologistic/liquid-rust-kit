@@ -11,8 +11,8 @@ use super::modifiers::EnvMod;
 use crate::core::Clipboard;
 use crate::words::tr;
 use crate::{
-    BuildCx, Cursor, El, Event, EventCx, Id, Key, KeyEvent, NamedKey, Point, PointerButton, PointerEvent, Rect, Size,
-    View, Widget, icons, menu, menu_item, pt, view::wrap,
+    BuildCx, Cursor, El, Event, EventCx, Id, Key, KeyEvent, NamedKey, PaintCx, Point, PointerButton, PointerEvent,
+    Rect, Size, View, Widget, icons, menu, menu_item, pt, view::wrap,
 };
 
 /// Lets people select across all the [`text`](crate::text())s in a view with the mouse, such as an
@@ -39,6 +39,8 @@ pub fn selection_area<S: 'static>(content: impl View<S>) -> El<S> {
 pub(crate) struct Area {
     texts: RefCell<HashMap<Id, (Rc<str>, Look)>>,
     selected: RefCell<HashMap<Id, Range<usize>>>,
+    /// How many texts there have to be before it is worth looking for those that are gone.
+    many: Cell<usize>,
 }
 impl Area {
     /// Called by every text that is laid out.
@@ -47,6 +49,16 @@ impl Area {
     }
     pub fn selected(&self, id: Id) -> Option<Range<usize>> {
         self.selected.borrow().get(&id).cloned()
+    }
+    /// Forgets rows that a list has let go of, now and then.
+    fn tidy<S: 'static>(&self, inside: &[El<S>]) {
+        let mut texts = self.texts.borrow_mut();
+        if texts.len() > self.many.get().max(500) {
+            let mut left = HashMap::with_capacity(texts.len() / 2);
+            inside.iter().for_each(|c| c.each_id(&mut |id| left.extend(texts.remove_entry(&id))));
+            self.many.set(left.len() * 2);
+            *texts = left;
+        }
     }
 }
 
@@ -204,6 +216,10 @@ impl<S: 'static> Widget<S> for SelectionArea {
             st.menu.show(cx, &menu([copy, item("Select all", icons::TEXT_CURSOR, "cmd+a", true)]));
         }
     }
+    fn paint(&mut self, st: &mut AreaState, cx: &mut PaintCx<S>) {
+        cx.paint_children();
+        st.area.tidy(cx.children);
+    }
     fn event(&mut self, st: &mut AreaState, cx: &mut EventCx<S>, e: &Event) {
         // Text is the same whichever way the interface runs.
         let real = |cx: &EventCx<S>, p: Point| cx.node.to_window(Rect::from_origin_size(p, Size::ZERO)).origin();
@@ -282,4 +298,37 @@ impl<S: 'static> Widget<S> for SelectionArea {
 }
 fn asks_for(k: &KeyEvent, letter: &str) -> bool {
     k.mods == crate::Modifiers::COMMAND && matches!(&k.key, Key::Character(c) if c.eq_ignore_ascii_case(letter))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Constraints, Harness, LayoutCx, column, lazy_list, selection_area, text};
+
+    #[test]
+    fn rows_that_were_scrolled_away_are_forgotten() {
+        /// Shows what the area knows to the test.
+        struct Spy(Rc<RefCell<Rc<Area>>>);
+        impl Widget<()> for Spy {
+            type State = ();
+            fn layout(&mut self, _: &mut (), cx: &mut LayoutCx<()>, _: Constraints) -> Size {
+                self.0.replace(cx.env().area.clone().expect("it is within the area"));
+                Size::ZERO
+            }
+        }
+        let area: Rc<RefCell<Rc<Area>>> = Rc::default();
+        let spy = area.clone();
+        let mut h = Harness::with_size((), 300.0, 400.0, move |_, _| {
+            let list = lazy_list(1_000_000, |_: &(), i| text(format!("row {i}"))).row_height(20.0);
+            selection_area(column((El::new(Spy(spy.clone())), list.flex(1.0)))).el()
+        });
+        for _ in 0..1000 {
+            h.wheel(pt(100.0, 200.0), -400.0);
+        }
+        let known = area.borrow().texts.borrow().len();
+        assert!(known > 10 && known < 1000, "{known}");
+        h.click(pt(100.0, 200.0));
+        h.shortcut("cmd+a");
+        assert!(area.borrow().selected.borrow().len() > 10);
+    }
 }

@@ -484,6 +484,11 @@ impl<S: 'static> El<S> {
         }
         self.children.iter().find_map(|c| c.find(id))
     }
+    /// Passes the identity of everything in this subtree to `f`.
+    pub(crate) fn each_id(&self, f: &mut impl FnMut(Id)) {
+        f(self.node.id);
+        self.children.iter().for_each(|c| c.each_id(f));
+    }
     /// Whether `id` is in this subtree and can receive input.
     pub(crate) fn reaches(&self, id: Id) -> bool {
         self.node.id == id || (!self.w.inert() && self.children.iter().any(|c| c.reaches(id)))
