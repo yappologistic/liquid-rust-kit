@@ -204,6 +204,8 @@ struct Drag {
     /// Extent at the start, had nothing resisted.
     height: f32,
     trace: Trace,
+    /// The grabber was pressed, unlike when two fingers rest on the sheet.
+    pressed: bool,
 }
 impl SheetState {
     fn range(&self) -> (f32, f32) {
@@ -225,10 +227,10 @@ impl SheetState {
             _ => to,
         }
     }
-    fn begin(&mut self, y: f32, now: f64) {
+    fn begin(&mut self, y: f32, now: f64, pressed: bool) {
         let (at, (_, hi)) = (self.extent.value(), self.range());
         let height = if at > hi { hi + unrubber(at - hi, STRETCH) } else { at };
-        self.drag = Some(Drag { from: y, at: y, height, trace: Trace::new(pt(0.0, y), now) });
+        self.drag = Some(Drag { from: y, at: y, height, trace: Trace::new(pt(0.0, y), now), pressed });
     }
     fn move_to(&mut self, y: f32, now: f64) {
         if let Some(d) = &mut self.drag {
@@ -241,7 +243,7 @@ impl SheetState {
     fn end(&mut self, now: f64) -> Option<f32> {
         let d = self.drag.take()?;
         let v = d.trace.velocity(now).y;
-        if d.at == d.from && v == 0.0 {
+        if d.pressed && d.at == d.from && v == 0.0 {
             // A tap on the grabber goes to the next height.
             self.detent = (self.detent + 1) % self.heights.len().max(1);
             return None;
@@ -343,7 +345,7 @@ impl<S: 'static> Widget<S> for SheetPanel {
                 cx.stop();
                 let grabbed = p.pos.y < cx.bounds().y + self.header().max(28.0);
                 if self.compact && grabbed && p.button == PointerButton::Primary {
-                    st.begin(p.pos.y, now);
+                    st.begin(p.pos.y, now, true);
                     cx.lock_pointer();
                 }
             }
@@ -355,7 +357,7 @@ impl<S: 'static> Widget<S> for SheetPanel {
             // Swipes that nothing inside can use for scrolling move the sheet.
             Event::Wheel(w) if self.compact && w.precise => {
                 match w.phase {
-                    WheelPhase::Began => st.begin(w.pos.y, now),
+                    WheelPhase::Began => st.begin(w.pos.y, now, false),
                     WheelPhase::Moved => {
                         if let Some(y) = st.drag.as_ref().map(|d| d.at) {
                             st.move_to(y + w.delta.y, now);

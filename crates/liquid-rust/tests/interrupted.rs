@@ -83,6 +83,21 @@ fn a_field_that_was_disabled_notices_that_focus_has_left() {
     assert_eq!(h.state.log, ["true", "false", "true"]);
 }
 
+#[test]
+fn resting_fingers_on_a_sheet_do_not_change_its_height() {
+    let mut h = harness(|_, _| {
+        text("Page").sheet(true, |_: &mut S, _| {}, || sheet(text("Body")).title("Sheet").detents([0.4, 0.9]))
+    });
+    h.settle();
+    let y = h.get("Body").rect.y;
+    h.move_to(center(&h, "Body"));
+    wheel(&mut h, 0.0, 0.0, WheelPhase::Began);
+    h.run(0.1);
+    wheel(&mut h, 0.0, 0.0, WheelPhase::Ended);
+    h.settle();
+    assert_eq!(h.get("Body").rect.y, y);
+}
+
 fn rows() -> impl Fn(&S, &ViewCx) -> El<S> + 'static {
     |s, _| {
         lazy_list(s.rows.len(), |s: &S, i| text(format!("row {}", s.rows[i])).height(30.0))
