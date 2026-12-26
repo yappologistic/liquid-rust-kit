@@ -242,6 +242,10 @@ impl ScrollState {
     pub fn is_moving(&self) -> bool {
         self.glide.is_some() || self.flinging || self.held
     }
+    /// Whether fingers are scrolling.
+    pub(crate) fn is_held(&self) -> bool {
+        self.held
+    }
     /// Scrolls to `to`, smoothly unless `jump` is set.
     pub fn scroll_to(&mut self, to: Point, jump: bool) {
         let to = self.clamp(to);

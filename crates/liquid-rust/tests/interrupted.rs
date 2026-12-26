@@ -426,3 +426,30 @@ fn content_may_shrink_while_it_is_being_scrolled() {
     h.settle();
     assert_eq!(h.get("line 0").rect.y, y, "all of it fits now");
 }
+
+#[test]
+fn text_that_was_pulled_beyond_its_end_springs_back() {
+    let long = "a line of text that is much longer than its field is wide";
+    let mut h = Harness::new(S { text: long.into(), ..S::default() }, |s, _| {
+        text_field(bind!(s.text)).label("Name").width(200.0)
+    });
+    let at = center(&h, "Name");
+    h.click(at);
+    h.key(NamedKey::Home);
+    // Long enough for the caret to stop blinking.
+    h.run(60.0);
+    let before = h.render().data;
+    wheel(&mut h, 0.0, 0.0, WheelPhase::Began);
+    for _ in 0..5 {
+        wheel(&mut h, 20.0, 0.0, WheelPhase::Moved);
+        h.run(0.016);
+    }
+    assert!(h.render().data != before, "it follows the fingers");
+    wheel(&mut h, 0.0, 0.0, WheelPhase::Ended);
+    h.run(60.0);
+    assert!(h.render().data == before, "the text is back in its place");
+    // A wheel that tilts scrolls it as well.
+    h.input(Input::Wheel { delta: pt(-40.0, 0.0), precise: false, phase: WheelPhase::Moved });
+    h.run(60.0);
+    assert!(h.render().data != before, "the wheel moves it");
+}

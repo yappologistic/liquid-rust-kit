@@ -1282,6 +1282,9 @@ impl EditState {
         self.follow_finger(cx, sys, o);
         self.autoscroll(cx, sys, view, o.multiline);
         let shift = if o.multiline { inset.left } else { self.scroll_line(sys, view, o.align, rtl) };
+        if !o.multiline && self.scroll.tick(now) {
+            cx.request_frame();
+        }
         let visible = if o.multiline { self.scroll_lines(cx, sys, view, inset) } else { 0..1 };
         let origin = pt(view.x + shift - self.scroll.offset.x, view.y + inset.top - self.scroll.offset.y);
         self.origin = pt(origin.x, snap(origin.y));
