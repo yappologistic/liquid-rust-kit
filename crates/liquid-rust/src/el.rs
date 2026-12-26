@@ -902,7 +902,7 @@ impl<'a, S: 'static> LayoutCx<'a, S> {
     pub fn child_flex(&self, i: usize) -> f32 {
         self.children[i].flex
     }
-    /// What child `i` asked for with [`View::align`].
+    /// What child `i` asked for with [`View::align`](crate::View::align).
     pub fn child_align(&self, i: usize) -> Option<Align> {
         self.children[i].align
     }

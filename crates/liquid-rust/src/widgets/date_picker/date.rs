@@ -1,7 +1,4 @@
 //! Calendar dates and times of day, just enough for pickers and small apps.
-//!
-//! Dates follow the proleptic Gregorian calendar: today's leap year rule is applied to
-//! all years. Arithmetic never fails; it stops at [`Date::MIN`] and [`Date::MAX`].
 
 use std::fmt;
 use std::str::FromStr;
@@ -44,6 +41,9 @@ impl Weekday {
 }
 
 /// A day in the calendar. As text it is written like `2026-03-01`.
+///
+/// All years follow the Gregorian calendar of today. Calculating with dates never fails: it
+/// stops at [`Date::MIN`] and [`Date::MAX`].
 ///
 /// ```
 /// # use liquid_rust::*;

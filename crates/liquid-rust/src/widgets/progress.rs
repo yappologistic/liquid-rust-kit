@@ -101,7 +101,7 @@ pub struct ProgressBar {
 pub fn progress_bar(fraction: f32) -> ProgressBar {
     ProgressBar { fraction: Some(unit(fraction)), label: String::new(), value: None, colors: Vec::new() }
 }
-/// A bar for tasks of unknown length. See the [module](self) about its use in tests.
+/// A bar for tasks of unknown length. It moves only while it is visible.
 ///
 /// ```
 /// # use liquid_rust::*;
@@ -258,7 +258,7 @@ pub struct Spinner {
     label: String,
 }
 /// Shows that the app is busy. It takes the foreground colour of its surroundings and
-/// moves only while it is visible. See the [module](self) about its use in tests.
+/// moves only while it is visible, and only every now and then if the user wants less motion.
 ///
 /// ```
 /// # use liquid_rust::*;
