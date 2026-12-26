@@ -1209,3 +1209,118 @@ fn looks() {
         h.screenshot(&format!("options-{n}"));
     }
 }
+
+// ---- sections ----------------------------------------------------------------
+
+/// Ten rows for each letter.
+fn letter(app: &S, i: usize) -> String {
+    char::from(b'A' + (app.items[i] / 10) as u8).into()
+}
+fn people(app: &S) -> LazyList<S> {
+    list(app).section_title(letter).selection(bind!(app.many))
+}
+/// Where the titles of sections are drawn, which are quieter than the rows.
+fn titles(h: &Harness<S>) -> Vec<f32> {
+    let quiet = Theme::light().colors.secondary_label;
+    let drawn = h.drawn().into_iter().filter(|d| d.kind == "text" && d.color == quiet);
+    let mut all: Vec<_> = drawn.map(|d| d.rect.y).collect();
+    all.sort_by(f32::total_cmp);
+    all
+}
+
+#[test]
+fn titles_stand_above_sections_and_stay_at_the_top() {
+    let mut h = harness(items(100), |s, _| people(s).el());
+    assert_eq!((top(&h, "item 0"), top(&h, "item 9")), (32.0, 302.0));
+    let rest = titles(&h);
+    assert_eq!(rest.len(), 1);
+    let rest = rest[0];
+    h.wheel(pt(50.0, 100.0), -100.0);
+    h.settle();
+    assert_eq!((top(&h, "item 3"), titles(&h)), (22.0, vec![rest, rest + 232.0]), "it stays");
+    // The next one takes its place.
+    h.wheel(pt(50.0, 100.0), -222.0);
+    h.settle();
+    assert_eq!(top(&h, "item 10"), 42.0);
+    assert_eq!(titles(&h), [rest - 22.0, rest + 10.0]);
+    h.wheel(pt(50.0, 100.0), -30.0);
+    h.settle();
+    assert_eq!(titles(&h), [rest]);
+    // Neither a title nor what it covers can be pressed.
+    h.click(pt(50.0, 10.0));
+    assert!(selected(&h).is_empty());
+    h.click(row_of(&h, "item 12").rect.center());
+    assert_eq!(selected(&h), [12]);
+}
+
+#[test]
+fn rows_are_shown_clear_of_the_title_that_stays() {
+    let mut h = harness(items(260), |s, _| people(s).el());
+    h.state.list.jump_to(105);
+    h.resize(300.0, 301.0);
+    h.settle();
+    assert_eq!(top(&h, "item 105"), 32.0);
+    h.click(row_of(&h, "item 105").rect.center());
+    h.key(NamedKey::ArrowUp);
+    h.settle();
+    assert_eq!((selected(&h), top(&h, "item 104")), (vec![104], 32.0));
+    h.state.list.jump_to(110);
+    h.resize(300.0, 300.0);
+    h.settle();
+    assert_eq!(top(&h, "item 110"), 32.0, "below its own title");
+    // Data that changes above does not move what is visible, and titles follow.
+    h.update(|s| drop(s.items.drain(0..20)));
+    h.settle();
+    assert_eq!((top(&h, "item 110"), titles(&h).len()), (32.0, 1));
+}
+
+#[test]
+fn a_row_can_be_dragged_out_of_its_section() {
+    let mut h = harness(items(30), |s, _| people(s).on_reorder(|s, r, _| r.apply(&mut s.items)).el());
+    // The first one of a section leaves the title behind.
+    let (a, b) = (row_of(&h, "item 0").rect.center(), row_of(&h, "item 2").rect.center());
+    h.move_to(a);
+    h.press();
+    for i in 1..=20 {
+        h.move_to(a.lerp(b, i as f32 / 20.0));
+        h.step(0.016);
+    }
+    h.run(0.5);
+    let y = titles(&h);
+    assert!(y.len() == 1 && y[0] < 32.0, "{y:?}");
+    assert_eq!(top(&h, "item 1"), 32.0, "the next one is below it");
+    h.release();
+    h.settle();
+    assert_eq!(h.state.items[..4], [1, 2, 0, 3]);
+    assert_eq!((top(&h, "item 1"), top(&h, "item 0")), (32.0, 92.0));
+}
+
+#[test]
+fn sections_look_right() {
+    let names = ["Ada", "Alan", "Anita", "Barbara", "Bjarne", "Claude", "Dennis", "Donald", "Edsger", "Grace", "Hedy"];
+    let view = move |s: &S, _: &ViewCx| {
+        let rows = lazy_list(s.items.len(), move |_: &S, i| list_row(names[i / 3 % 11]).subtitle("Mathematics"))
+            .selection(bind!(s.one))
+            .separators()
+            .section_title(move |_, i| names[i / 3 % 11][..1].into());
+        if s.flag { rows.fill().glass(20.0) } else { list_page("People", rows).el() }
+    };
+    for (name, dark, rtl, flag, by) in [
+        ("sections", false, false, false, 0.0),
+        ("sections_scrolled", false, false, false, -230.0),
+        ("sections_dark_rtl", true, true, false, -230.0),
+        ("sections_glass", false, false, true, -120.0),
+    ] {
+        let mut s = items(33);
+        (s.flag, s.one) = (flag, Some(4));
+        let mut h = Harness::with_size(s, 340.0, 480.0, view);
+        h.settings(Settings {
+            appearance: Some(if dark { Appearance::Dark } else { Appearance::Light }),
+            direction: if rtl { LayoutDirection::RightToLeft } else { LayoutDirection::LeftToRight },
+            ..Default::default()
+        });
+        h.wheel(pt(170.0, 300.0), by);
+        h.settle();
+        h.screenshot(name);
+    }
+}

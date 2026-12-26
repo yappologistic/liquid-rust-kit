@@ -88,10 +88,13 @@ fn lists(app: &Lists, _: &ViewCx) -> El<Lists> {
         .row_key(|app: &Lists, i| app.items[i])
         .selection_by_key(|app: &Lists, i| app.items[i], bind!(app.chosen))
         .type_to_select(move |app, i| name(app.items[i]))
+        .section_title(|app, i| format!("Section {}", app.items[i] / 8))
         .on_activate(|app, i, _| app.path.push(app.items[i]))
         .on_delete(|app, _| app.items.retain(|i| !app.chosen.contains(i)))
         .swipe_actions(|_, i| {
-            let delete = move |app: &mut Lists, _: &mut Cx| drop(app.items.remove(i));
+            let delete = move |app: &mut Lists, _: &mut Cx| {
+                app.items.remove(i);
+            };
             vec![swipe_action(icons::TRASH, "Delete").on_press(delete)]
         });
     let root = list_page("Things", list).on_refresh(app.loading, |app, cx| {

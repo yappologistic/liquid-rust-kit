@@ -743,6 +743,10 @@ impl Lead {
     pub fn base(&self) -> f32 {
         self.base
     }
+    /// Where something that stays above the rows is once the large title has gone.
+    pub fn pinned(&self) -> f32 {
+        self.base + self.extra
+    }
     pub fn paint<S: 'static>(&self, cx: &mut PaintCx<S>, scrolled: f64) {
         self.state.offset.set(pt(0.0, scrolled as f32));
         let (r, h) = (cx.bounds(), self.state.title.get());
