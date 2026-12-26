@@ -505,3 +505,13 @@ fn a_link_in_quiet_text_keeps_its_colour() {
     assert!(link >= 4.5, "{link}");
     assert!((1.5..3.0).contains(&disabled), "{disabled}");
 }
+
+#[test]
+fn a_disabled_chip_that_is_on_can_still_be_read() {
+    let mut h = harness(|_, _| on_white(chip("HHHHHH").selected(true).disabled(true)));
+    let r = h.get("HHHHHH").rect;
+    let p = h.render();
+    let row = along(&p, pt(r.x + 6.0, r.center().y - 2.0), pt(r.right() - 6.0, r.center().y - 2.0));
+    let seen = row.iter().map(|c| c.contrast(row[0])).fold(1.0, f32::max);
+    assert!(seen > 2.0, "{seen}");
+}
