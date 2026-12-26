@@ -10,6 +10,13 @@ pub enum Wallpaper {
     Print,
 }
 
+impl Wallpaper {
+    /// What suits text and buttons that are directly on it.
+    pub fn appearance(self) -> Appearance {
+        if self == Wallpaper::Print { Appearance::Light } else { Appearance::Dark }
+    }
+}
+
 pub struct Backdrop(pub Wallpaper);
 impl_view!(Backdrop);
 

@@ -749,11 +749,14 @@ impl<S: 'static> Default for StepsState<S> {
     }
 }
 
+/// The current value and how to change it.
+type Current<S> = (Scale, f64, OnChange<S, f64>);
+
 /// Steps on a timer while a button is held. Timers outlive the widget value they were
 /// started from, so this part of the state is shared with them.
 struct Repeat<S: 'static> {
-    /// The current value and how to change it, refreshed by every build.
-    now: RefCell<Option<(Scale, f64, OnChange<S, f64>)>>,
+    /// Refreshed by every build.
+    now: RefCell<Option<Current<S>>>,
     /// Counts presses and releases. A timer from another run is out of date.
     run: Cell<u32>,
     stepped: Cell<bool>,

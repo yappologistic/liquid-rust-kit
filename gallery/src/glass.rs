@@ -56,9 +56,14 @@ impl State {
     }
 }
 
+/// Fills the whole window, so that the sidebar is glass over it as well.
+pub fn behind(app: &Gallery) -> El<Gallery> {
+    Backdrop(app.glass.wallpaper).el()
+}
+
 pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
     let s = &app.glass;
-    let bar = toolbar("Glass").inline_title().trailing(toolbar_group((
+    let bar = crate::bar(app, cx).inline_title().appearance(s.wallpaper.appearance()).trailing(toolbar_group((
         toolbar_button(icons::IMAGE, "Next wallpaper").on_press(|app: &mut Gallery, _| {
             app.glass.wallpaper = match app.glass.wallpaper {
                 Wallpaper::Dunes => Wallpaper::Aurora,
@@ -70,7 +75,6 @@ pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
             .on_press(|app: &mut Gallery, _| app.glass.show_panel = !app.glass.show_panel),
     )));
     let stage = layers((
-        Backdrop(s.wallpaper),
         Lenses { style: s.style(cx), merge: s.merge },
         safe_area(
             column((spacer(), s.show_panel.then(|| optics(s, cx)), player(s)))

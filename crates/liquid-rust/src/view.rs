@@ -153,6 +153,11 @@ pub trait View<S: 'static>: Sized {
     fn disabled(self, d: bool) -> El<S> {
         wrap(self, EnvMod(Rc::new(move |e| e.disabled |= d)))
     }
+    /// Makes everything inside the view light or dark, whatever the rest of the window is.
+    /// Useful for controls over a photo or video.
+    fn appearance(self, a: crate::Appearance) -> El<S> {
+        wrap(self, EnvMod(Rc::new(move |e| e.set_appearance(a))))
+    }
     /// Colour of prominent controls inside the view.
     fn tint(self, c: Color) -> El<S> {
         wrap(self, EnvMod(Rc::new(move |e| e.tint = c)))

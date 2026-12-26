@@ -15,7 +15,7 @@ pub enum Justify {
     SpaceBetween,
 }
 
-/// Arranges children in a line. Create one with [`row`] or [`column`].
+/// Arranges children in a line. Create one with [`row`] or [`column()`].
 ///
 /// Children get their natural size. If they do not fit, the largest ones give way
 /// first. Children with [`flex`](View::flex) share whatever space is left.

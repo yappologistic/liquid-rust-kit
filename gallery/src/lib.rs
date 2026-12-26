@@ -3,7 +3,10 @@
 
 mod controls;
 mod glass;
+mod indicators;
+mod lists;
 mod overlays;
+mod pickers;
 mod settings;
 mod styles;
 mod text;
@@ -18,11 +21,24 @@ pub enum Page {
     Controls,
     Text,
     Overlays,
+    Lists,
+    Pickers,
+    Indicators,
     Styles,
     Settings,
 }
 impl Page {
-    pub const ALL: [Page; 6] = [Page::Glass, Page::Controls, Page::Text, Page::Overlays, Page::Styles, Page::Settings];
+    pub const ALL: [Page; 9] = [
+        Page::Glass,
+        Page::Styles,
+        Page::Controls,
+        Page::Text,
+        Page::Overlays,
+        Page::Lists,
+        Page::Pickers,
+        Page::Indicators,
+        Page::Settings,
+    ];
 
     pub fn title(self) -> &'static str {
         match self {
@@ -30,6 +46,9 @@ impl Page {
             Page::Controls => "Controls",
             Page::Text => "Text input",
             Page::Overlays => "Menus and dialogs",
+            Page::Lists => "Lists and tables",
+            Page::Pickers => "Pickers",
+            Page::Indicators => "Indicators",
             Page::Styles => "Type, colour, icons",
             Page::Settings => "Appearance",
         }
@@ -40,6 +59,9 @@ impl Page {
             Page::Controls => icons::SLIDERS_HORIZONTAL,
             Page::Text => icons::TEXT_CURSOR_INPUT,
             Page::Overlays => icons::LAYERS,
+            Page::Lists => icons::LIST,
+            Page::Pickers => icons::CALENDAR_DAYS,
+            Page::Indicators => icons::CHART_COLUMN,
             Page::Styles => icons::PALETTE,
             Page::Settings => icons::SUN_MOON,
         }
@@ -54,6 +76,9 @@ pub struct Gallery {
     controls: controls::State,
     text: text::State,
     overlays: overlays::State,
+    lists: lists::State,
+    pickers: pickers::State,
+    indicators: indicators::State,
     styles: styles::State,
     settings: Settings,
     pub toasts: Toasts<Gallery>,
@@ -68,6 +93,9 @@ impl Default for Gallery {
             controls: Default::default(),
             text: Default::default(),
             overlays: Default::default(),
+            lists: Default::default(),
+            pickers: Default::default(),
+            indicators: Default::default(),
             styles: Default::default(),
             settings: Settings::default(),
             toasts: Default::default(),
@@ -82,20 +110,25 @@ pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
     let pages = sidebar(
         [
             sidebar_section("Material", items(&[Page::Glass, Page::Styles])),
-            sidebar_section("Components", items(&[Page::Controls, Page::Text, Page::Overlays])),
+            sidebar_section("Components", items(&Page::ALL[2..8])),
             sidebar_section("App", items(&[Page::Settings])),
         ],
         selection,
     );
     let content = match app.page {
         Page::Glass => glass::view(app, cx),
-        Page::Controls => page(app, controls::view(app, cx)),
-        Page::Text => page(app, text::view(app, cx)),
-        Page::Overlays => page(app, overlays::view(app, cx)),
-        Page::Styles => page(app, styles::view(app, cx)),
-        Page::Settings => page(app, settings::view(app, cx)),
+        Page::Controls => page(app, cx, controls::view(app, cx)),
+        Page::Text => page(app, cx, text::view(app, cx)),
+        Page::Overlays => page(app, cx, overlays::view(app, cx)),
+        Page::Lists => lists::view(app, cx),
+        Page::Pickers => page(app, cx, pickers::view(app, cx)),
+        Page::Indicators => page(app, cx, indicators::view(app, cx)),
+        Page::Styles => page(app, cx, styles::view(app, cx)),
+        Page::Settings => page(app, cx, settings::view(app, cx)),
     };
+    let behind = if app.page == Page::Glass { glass::behind(app) } else { ().el() };
     let split = split_view(pages, content.key(app.page))
+        .behind(behind)
         .shown(bind!(app.show_sidebar))
         .width(bind!(app.sidebar_width))
         .full_bleed()
@@ -104,8 +137,17 @@ pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
     window_frame(with_toasts).shortcut("cmd+b", |app: &mut Gallery, _| app.show_sidebar = !app.show_sidebar)
 }
 
-fn page(app: &Gallery, content: impl View<Gallery>) -> El<Gallery> {
-    scroll_page(toolbar(app.page.title()), content).margin(24.0).el()
+/// The bar at the top of every page. Without a sidebar it has a button to bring it back.
+fn bar(app: &Gallery, cx: &ViewCx) -> Toolbar<Gallery> {
+    let bar = toolbar(app.page.title()).window_bar();
+    if app.show_sidebar && !cx.is_compact() {
+        return bar;
+    }
+    bar.leading(icon_button(icons::PANEL_LEFT, "Show sidebar").on_press(|app: &mut Gallery, _| app.show_sidebar = true))
+}
+
+fn page(app: &Gallery, cx: &ViewCx, content: impl View<Gallery>) -> El<Gallery> {
+    scroll_page(bar(app, cx), content).margin(24.0).el()
 }
 
 /// A titled card, the building block of most pages.

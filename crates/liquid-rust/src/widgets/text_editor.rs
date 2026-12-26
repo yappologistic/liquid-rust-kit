@@ -20,8 +20,8 @@ pub struct TextEditor<S: 'static> {
 /// Edits text with several lines, wrapped to the width of the editor.
 ///
 /// It grows with its content, up to [`max_lines`](TextEditor::max_lines) or the space
-/// it is offered, and then scrolls. With [`View::height`](crate::View::height) or
-/// [`View::flex`](crate::View::flex) the size is fixed from the start.
+/// it is offered, and then scrolls. With [`View::height`] or
+/// [`View::flex`] the size is fixed from the start.
 ///
 /// Give editors for different documents different [keys](crate::View::key), so that each
 /// has its own caret and undo history.
@@ -92,6 +92,7 @@ impl<S: 'static> Widget<S> for Editor<S> {
 
     fn build(&mut self, st: &mut EditorState, cx: &mut BuildCx<S>) {
         st.edit.sync(&self.0.ed.value, false, cx.now());
+        st.edit.show_menu(cx, &self.0.ed);
     }
 
     fn layout(&mut self, st: &mut EditorState, cx: &mut LayoutCx<S>, c: Constraints) -> Size {

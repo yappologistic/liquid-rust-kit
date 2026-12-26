@@ -6,7 +6,10 @@ use liquid_rust::*;
 fn open(page: Page, w: f32, h: f32) -> Harness<Gallery> {
     let mut app = Gallery::default();
     app.page = page;
-    Harness::with_size(app, w, h, view)
+    let mut h = Harness::with_size(app, w, h, view);
+    // Spinners never come to rest otherwise.
+    h.settings(Settings { reduce_motion: page == Page::Indicators, ..Default::default() });
+    h
 }
 
 #[test]
@@ -28,9 +31,23 @@ fn pages_look_right() {
 
 #[test]
 fn the_sidebar_leads_to_every_page() {
-    let mut h = open(Page::Glass, 1120.0, 760.0);
+    let mut h = open(Page::Indicators, 1120.0, 760.0);
     for page in Page::ALL {
         h.click_label(page.title());
+        h.run(0.5);
         assert_eq!(h.state.page, page);
     }
+}
+
+#[test]
+fn a_narrow_window_has_a_button_for_the_sidebar() {
+    let mut h = open(Page::Controls, 390.0, 800.0);
+    h.settle();
+    h.click_label("Show sidebar");
+    h.click_label("Pickers");
+    h.settle();
+    assert_eq!(h.state.page, Page::Pickers);
+    h.click_label("Show sidebar");
+    h.screenshot("gallery-drawer");
+    assert!(h.exists("Appearance"));
 }

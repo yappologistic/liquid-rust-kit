@@ -4,12 +4,15 @@
 mod document;
 mod history;
 
+use std::cell::Cell;
 use std::ops::Range;
+use std::rc::Rc;
 
+use super::menu::ContextMenuState;
 use crate::{
-    Action, Animated, Corners, Env, Event, EventCx, Glass, ImeEvent, Insets, Key, KeyEvent, Modifiers, NamedKey,
-    OnChange, PaintCx, Point, PointerButton, PointerEvent, Rect, ScrollState, Spring, TextAlign, TextOptions,
-    TextStyle, TextSystem, WheelEvent, pt, rect, size,
+    Action, Animated, BuildCx, Corners, Env, Event, EventCx, Glass, Icon, ImeEvent, Insets, Key, KeyEvent, Menu,
+    Modifiers, NamedKey, OnChange, PaintCx, Point, PointerButton, PointerEvent, Rect, ScrollState, Spring, TextAlign,
+    TextOptions, TextStyle, TextSystem, WheelEvent, icons, menu, menu_item, menu_separator, pt, rect, size,
 };
 use document::{Caret, Document, Look, Preedit, diff};
 use history::{Edit, History, Kind};
@@ -60,6 +63,8 @@ pub(crate) struct Editable<S: 'static> {
     pub surface: TextFieldStyle,
     pub on_submit: Option<Action<S>>,
     pub on_focus: Option<OnChange<S, bool>>,
+    /// Replaces the menu with Cut, Copy and Paste.
+    pub menu: Option<Menu<S>>,
 }
 impl<S: 'static> Editable<S> {
     pub fn new(b: crate::Binding<S, String>, multiline: bool) -> Self {
@@ -78,6 +83,7 @@ impl<S: 'static> Editable<S> {
             surface: TextFieldStyle::Filled,
             on_submit: None,
             on_focus: None,
+            menu: None,
         }
     }
     pub fn is_editable(&self) -> bool {
@@ -123,6 +129,12 @@ macro_rules! editable_builders {
         /// Runs when the text gains (`true`) or loses (`false`) keyboard focus.
         pub fn on_focus_change(mut self, f: impl Fn(&mut S, bool, &mut Cx) + 'static) -> Self {
             self.ed.on_focus = Some(Rc::new(f));
+            self
+        }
+        /// Shows this menu on a right click or long press, instead of the one with Cut,
+        /// Copy and Paste.
+        pub fn context_menu(mut self, m: crate::Menu<S>) -> Self {
+            self.ed.menu = Some(m);
             self
         }
         /// Shown while the text is empty.
@@ -321,6 +333,9 @@ pub(crate) struct EditState {
     /// Where the text is, in window coordinates, as last drawn.
     view: Rect,
     origin: Point,
+    menu: ContextMenuState,
+    /// Chosen from the menu, to be run once that has closed.
+    chosen: Rc<Cell<Option<EditCommand>>>,
 }
 
 const BLINK: f64 = 0.53;
@@ -553,6 +568,37 @@ impl EditState {
         true
     }
 
+    /// Shows the menu if it is open. Called while the owner is built.
+    pub fn show_menu<S: 'static>(&mut self, cx: &mut BuildCx<S>, o: &Editable<S>) {
+        if !self.menu.is_open() {
+            return;
+        }
+        if let Some(m) = &o.menu {
+            return self.menu.show(cx, m);
+        }
+        let item = |c: EditCommand, label: &str, icon: Icon, keys: &str| {
+            let chosen = self.chosen.clone();
+            let item = menu_item(label).icon(icon).shortcut(keys).disabled(!self.can(c, o));
+            item.on_select(move |_: &mut S, _| chosen.set(Some(c)))
+        };
+        let undo = o.is_editable().then(|| {
+            [
+                item(EditCommand::Undo, "Undo", icons::UNDO_2, "cmd+z"),
+                item(EditCommand::Redo, "Redo", icons::REDO_2, "cmd+shift+z"),
+                menu_separator(),
+                item(EditCommand::Cut, "Cut", icons::SCISSORS, "cmd+x"),
+            ]
+        });
+        let mut items: Vec<_> = undo.into_iter().flatten().collect();
+        items.push(item(EditCommand::Copy, "Copy", icons::COPY, "cmd+c"));
+        if o.is_editable() {
+            items.push(item(EditCommand::Paste, "Paste", icons::CLIPBOARD_PASTE, "cmd+v"));
+        }
+        items.push(menu_separator());
+        items.push(item(EditCommand::SelectAll, "Select all", icons::TEXT_CURSOR, "cmd+a"));
+        self.menu.show(cx, &menu(items));
+    }
+
     pub fn can<S>(&self, c: EditCommand, o: &Editable<S>) -> bool {
         let (edit, selected) = (o.is_editable(), self.anchor != self.caret.at);
         match c {
@@ -646,6 +692,24 @@ impl EditState {
             return;
         }
         let now = cx.now();
+        if let Event::PointerDown(p) = e
+            && p.button == PointerButton::Secondary
+        {
+            self.secondary_press(cx, p.pos);
+        }
+        let caret = self.caret_rect(&mut cx.text_system().borrow_mut()).translate(self.origin);
+        if self.menu.event(cx, e, |_| caret) {
+            if matches!(e, Event::OverlayDismissed(_)) {
+                cx.focus();
+                if let Some(c) = self.chosen.take() {
+                    self.run(cx, c, o);
+                }
+            }
+            return;
+        }
+        if o.menu.as_ref().is_some_and(|m| m.run_shortcut(cx, e)) {
+            return;
+        }
         match e {
             Event::PointerDown(p) if p.button == PointerButton::Primary => {
                 cx.capture_pointer();
@@ -654,21 +718,6 @@ impl EditState {
                 if !p.touch {
                     self.press(cx, p, o);
                 }
-            }
-            Event::PointerDown(p) if p.button == PointerButton::Secondary => {
-                let sys = cx.text_system();
-                let sys = &mut *sys.borrow_mut();
-                let at = p.pos - self.origin;
-                let hit = self.doc.hit(sys, at);
-                let sel = self.selection();
-                if sel.is_empty() || !(sel.start..=sel.end).contains(&hit.at) {
-                    self.move_to(hit, false, now);
-                    if cfg!(target_os = "macos") {
-                        let w = self.doc.word_at(sys, at);
-                        self.place(w.start, Caret::new(w.end));
-                    }
-                }
-                self.focus(cx);
             }
             Event::PointerMove(p) if cx.has_pointer() => {
                 if let Some(d) = &mut self.drag {
@@ -689,6 +738,9 @@ impl EditState {
                 cx.stop();
                 self.ime(cx, e, o);
             }
+            // The menu borrows the focus. To the user and the app the text keeps it.
+            Event::FocusIn if self.focused => {}
+            Event::FocusOut if self.menu.is_open() => cx.set_ime_area(None),
             Event::FocusIn => {
                 self.focused = true;
                 self.tab_free = false;
@@ -725,6 +777,22 @@ impl EditState {
         }
     }
 
+    /// Selects what the menu will be about.
+    fn secondary_press<S: 'static>(&mut self, cx: &mut EventCx<S>, pos: Point) {
+        let sys = cx.text_system();
+        let sys = &mut *sys.borrow_mut();
+        let at = pos - self.origin;
+        let hit = self.doc.hit(sys, at);
+        let sel = self.selection();
+        if sel.is_empty() || !(sel.start..=sel.end).contains(&hit.at) {
+            self.move_to(hit, false, cx.now());
+            if cfg!(target_os = "macos") {
+                let w = self.doc.word_at(sys, at);
+                self.place(w.start, Caret::new(w.end));
+            }
+        }
+        self.focus(cx);
+    }
     fn focus<S: 'static>(&mut self, cx: &mut EventCx<S>) {
         if !self.focused {
             self.pressed_focus = true;

@@ -938,61 +938,85 @@ impl<S: 'static> Widget<S> for MenuButton<S> {
 
 /// Behind [`View::context_menu`].
 pub(crate) struct ContextMenu<S: 'static>(pub Menu<S>);
+/// Opens and closes a menu that belongs to a place rather than a button.
 #[derive(Default)]
 pub(crate) struct ContextMenuState(Option<Opened>);
+impl ContextMenuState {
+    pub fn is_open(&self) -> bool {
+        self.0.is_some()
+    }
+    pub fn show<S: 'static>(&mut self, cx: &mut BuildCx<S>, menu: &Menu<S>) {
+        self.0 = self.0.filter(|o| o.holds(cx));
+        let Some(o) = self.0 else { return };
+        let placement = match o.how {
+            How::Mouse => Placement::At(o.at.origin()),
+            How::Touch => {
+                // Clear of the finger.
+                let rect = o.at.expand(14.0);
+                Placement::AnchoredTo { rect, side: Edge::Bottom, align: AnchorAlign::Center, gap: 0.0 }
+            }
+            How::Keys => Placement::AnchoredTo { rect: o.at, side: Edge::Bottom, align: AnchorAlign::Start, gap: 4.0 },
+        };
+        show(cx, menu, &o, Start::Nowhere, placement);
+    }
+    /// Opens the menu if the event asks for it and closes it once it was dismissed. `at`
+    /// is where it appears for the keyboard. Returns whether that was all there is to do.
+    pub fn event<S: 'static>(&mut self, cx: &mut EventCx<S>, e: &Event, at: impl FnOnce(&EventCx<S>) -> Rect) -> bool {
+        match e {
+            Event::OverlayDismissed(_) => {
+                self.0 = None;
+                cx.request_rebuild();
+                return true;
+            }
+            _ if cx.is_disabled() => return false,
+            Event::PointerDown(p) if p.button == PointerButton::Secondary => {
+                let how = if p.touch { How::Touch } else { How::Mouse };
+                self.0 = Some(Opened::new(cx, how, Rect::from_origin_size(p.pos, Size::ZERO)));
+            }
+            Event::KeyDown(k) if k.is(NamedKey::ContextMenu) || (k.is(NamedKey::F10) && k.mods == Modifiers::SHIFT) => {
+                self.0 = Some(Opened::new(cx, How::Keys, at(cx)));
+            }
+            _ => return false,
+        }
+        cx.stop();
+        cx.request_rebuild();
+        true
+    }
+}
+
+impl<S: 'static> Menu<S> {
+    /// Runs the item with this shortcut, if there is one.
+    pub(crate) fn run_shortcut(&self, cx: &mut EventCx<S>, e: &Event) -> bool {
+        let Event::KeyDown(k) = e else { return false };
+        let mut hit = None;
+        self.shortcuts(&mut |s, a| {
+            if hit.is_none() && s.matches(k) {
+                hit = Some(a.clone());
+            }
+        });
+        let Some(a) = hit.filter(|_| !cx.is_disabled()) else { return false };
+        cx.emit(&a);
+        cx.stop();
+        true
+    }
+}
 
 impl<S: 'static> Widget<S> for ContextMenu<S> {
     type State = ContextMenuState;
     fn build(&mut self, st: &mut ContextMenuState, cx: &mut BuildCx<S>) {
-        st.0 = st.0.filter(|o| o.holds(cx));
-        if let Some(o) = st.0 {
-            let placement = match o.how {
-                How::Mouse => Placement::At(o.at.origin()),
-                How::Touch => {
-                    // Clear of the finger.
-                    let rect = o.at.expand(14.0);
-                    Placement::AnchoredTo { rect, side: Edge::Bottom, align: AnchorAlign::Center, gap: 0.0 }
-                }
-                How::Keys => {
-                    Placement::AnchoredTo { rect: o.at, side: Edge::Bottom, align: AnchorAlign::Start, gap: 4.0 }
-                }
-            };
-            show(cx, &self.0, &o, Start::Nowhere, placement);
-        }
+        st.show(cx, &self.0);
     }
     fn event(&mut self, st: &mut ContextMenuState, cx: &mut EventCx<S>, e: &Event) {
-        if let Event::OverlayDismissed(_) = e {
-            st.0 = None;
-            cx.request_rebuild();
+        if self.0.items.is_empty() && !matches!(e, Event::OverlayDismissed(_)) {
             return;
         }
-        if cx.is_disabled() || self.0.items.is_empty() {
-            return;
+        let at = |cx: &EventCx<S>| {
+            let focused = cx.core.focus.and_then(|f| cx.children.iter().find_map(|c| c.find(f)));
+            focused.map_or(cx.bounds(), |f| f.node.rect())
+        };
+        if !st.event(cx, e, at) {
+            self.0.run_shortcut(cx, e);
         }
-        match e {
-            Event::PointerDown(p) if p.button == PointerButton::Secondary => {
-                let how = if p.touch { How::Touch } else { How::Mouse };
-                st.0 = Some(Opened::new(cx, how, Rect::from_origin_size(p.pos, Size::ZERO)));
-            }
-            Event::KeyDown(k) if k.is(NamedKey::ContextMenu) || (k.is(NamedKey::F10) && k.mods == Modifiers::SHIFT) => {
-                let focused = cx.core.focus.and_then(|f| cx.children.iter().find_map(|c| c.find(f)));
-                let at = focused.map_or(cx.bounds(), |f| f.node.rect());
-                st.0 = Some(Opened::new(cx, How::Keys, at));
-            }
-            Event::KeyDown(k) => {
-                let mut hit = None;
-                self.0.shortcuts(&mut |s, a| {
-                    if hit.is_none() && s.matches(k) {
-                        hit = Some(a.clone());
-                    }
-                });
-                let Some(a) = hit else { return };
-                cx.emit(&a);
-            }
-            _ => return,
-        }
-        cx.stop();
-        cx.request_rebuild();
     }
     fn hit_test(&self) -> bool {
         true

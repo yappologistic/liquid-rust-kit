@@ -332,7 +332,7 @@ impl ScrollState {
         }
     }
     /// Draws the scroll indicators over `view`. Call from
-    /// [`Widget::paint`](crate::Widget::paint) after the content.
+    /// [`Widget::paint`] after the content.
     pub fn paint_bars<S: 'static>(&mut self, cx: &mut PaintCx<S>, view: Rect, inset: Insets) {
         let now = cx.now();
         let visible = self.held || self.drag.is_some() || self.active_until > now;

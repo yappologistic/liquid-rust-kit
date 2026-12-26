@@ -544,3 +544,33 @@ fn reading_can_start_at_a_later_child() {
     h.key(NamedKey::Tab);
     assert_eq!(h.focused().unwrap().label, "Bar");
 }
+
+#[test]
+fn part_of_a_window_can_have_its_own_appearance() {
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    struct Probe(std::rc::Rc<std::cell::RefCell<Vec<(Color, Color, bool)>>>);
+    impl_view!(Probe);
+    impl<S: 'static> Widget<S> for Probe {
+        type State = ();
+        fn paint(&mut self, _: &mut (), cx: &mut PaintCx<S>) {
+            let e = cx.env();
+            self.0.borrow_mut().push((e.label(), e.tint, e.theme.increase_contrast));
+        }
+    }
+    let log = seen.clone();
+    let mut h = Harness::new((), move |_: &(), _| {
+        let probe = || Probe(log.clone()).size(10.0, 10.0);
+        column((probe(), probe().appearance(Appearance::Dark), probe().tint(Color::BLACK).appearance(Appearance::Dark)))
+            .el()
+    });
+    h.settings(Settings { increase_contrast: true, ..Default::default() });
+    seen.borrow_mut().clear();
+    h.input(Input::WindowActive(true));
+    h.screenshot("appearance");
+    let (light, dark) = (Theme::light(), Theme::dark());
+    let v = seen.borrow();
+    let contrast = |t: Theme| t.accessibility(false, false, true).colors.label;
+    assert_eq!(v[0], (contrast(light.clone()), light.colors.accent, true));
+    assert_eq!(v[1], (contrast(dark.clone()), dark.colors.accent, true));
+    assert_eq!(v[2].1, Color::BLACK, "a tint set inside stays");
+}

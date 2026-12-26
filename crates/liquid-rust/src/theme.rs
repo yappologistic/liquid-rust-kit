@@ -189,6 +189,14 @@ impl Theme {
         self.colors.accent = c;
         self
     }
+    /// The same preferences in light or dark.
+    pub fn with_appearance(&self, appearance: Appearance) -> Self {
+        let mut t = Self::new(appearance);
+        if self.colors.accent != Self::new(self.appearance).colors.accent {
+            t = t.accent(self.colors.accent);
+        }
+        t.accessibility(self.reduce_motion, self.reduce_transparency, self.increase_contrast)
+    }
     /// Applies accessibility preferences to colours and materials.
     pub fn accessibility(mut self, reduce_motion: bool, reduce_transparency: bool, increase_contrast: bool) -> Self {
         (self.reduce_motion, self.reduce_transparency, self.increase_contrast) =
@@ -309,6 +317,16 @@ impl Env {
             disabled: false,
             on_glass: false,
             safe_area: Insets::ZERO,
+        }
+    }
+    pub(crate) fn set_appearance(&mut self, appearance: Appearance) {
+        if self.theme.appearance != appearance {
+            let theme = Rc::new(self.theme.with_appearance(appearance));
+            if self.tint == self.theme.colors.accent {
+                self.tint = theme.colors.accent;
+            }
+            self.theme = theme;
+            self.foreground = None;
         }
     }
     pub fn label(&self) -> Color {

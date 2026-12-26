@@ -268,6 +268,7 @@ fn a_vertical_slider_grows_upwards() {
 }
 
 #[test]
+#[allow(clippy::reversed_empty_ranges)]
 fn odd_ranges_and_values_do_no_harm() {
     let mut h = harness(|s, _| {
         column((

@@ -584,12 +584,61 @@ fn fingers_scroll_and_tap() {
 }
 
 #[test]
-fn a_right_click_leaves_the_selection_for_a_menu() {
-    let mut h = editor("one two three");
+fn a_right_click_opens_a_menu_about_the_selection() {
+    let mut h = Harness::with_size(with("one two three"), 300.0, 400.0, |s: &S, _| {
+        text_editor(bind!(s.text)).label("editor").padding(10.0)
+    });
     let p = h.get("editor").rect.origin() + pt(24.0, 18.0);
     h.double_click(p);
     h.right_click(p);
-    assert_eq!(selected(&mut h), "one");
+    h.click_label("Cut");
+    assert_eq!(h.state.text, " two three");
+    assert_eq!(h.clipboard().as_deref(), Some("one"));
+    assert_eq!(h.focused().map(|n| n.label), Some("editor".into()));
+    // The keyboard can open it as well.
+    h.key(NamedKey::ContextMenu);
+    h.settle();
+    h.screenshot("text-menu");
+    h.click_label("Undo");
+    assert_eq!(h.state.text, "one two three");
+    h.key(NamedKey::ContextMenu);
+    h.settle();
+    h.click_label("Select all");
+    h.key(NamedKey::ContextMenu);
+    h.settle();
+    h.click_label("Paste");
+    assert_eq!(h.state.text, "one");
+}
+
+#[test]
+fn the_menu_offers_only_what_is_possible() {
+    let mut h = custom("fixed", |f| f.read_only(true));
+    let p = h.get("field").rect.center();
+    h.right_click(p);
+    assert!(h.exists("Copy") && !h.exists("Paste") && !h.exists("Undo"));
+
+    let mut h = custom("secret", |f| f);
+    let p = h.get("field").rect.center();
+    h.right_click(p);
+    h.click_label("Copy");
+    assert_eq!(h.clipboard(), None, "nothing is selected");
+}
+
+#[test]
+fn an_app_can_bring_its_own_text_menu() {
+    let mut h = custom("text", |f| {
+        let shout = menu_item("Shout").shortcut("cmd+u").on_select(|s: &mut S, _| s.text = s.text.to_uppercase());
+        f.context_menu(menu([shout])).on_focus_change(|s: &mut S, on, _| s.log.push(on.to_string()))
+    });
+    let p = h.get("field").rect.center();
+    h.right_click(p);
+    assert!(!h.exists("Paste"));
+    h.click_label("Shout");
+    assert_eq!(h.state.text, "TEXT");
+    h.state.text = "again".into();
+    h.shortcut("cmd+u");
+    assert_eq!(h.state.text, "AGAIN");
+    assert_eq!(h.state.log, ["true"], "an open menu does not take the focus away");
 }
 
 #[test]

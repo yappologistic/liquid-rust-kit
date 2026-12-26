@@ -44,6 +44,7 @@ pub struct Toolbar<S: 'static> {
     window_bar: bool,
     height: f32,
     offset: Option<Offset>,
+    appearance: Option<crate::Appearance>,
 }
 /// Where a page is scrolled to, for the things that move with it.
 type Offset = Rc<Cell<Point>>;
@@ -77,6 +78,7 @@ pub fn toolbar<S: 'static>(title: impl Into<String>) -> Toolbar<S> {
         window_bar: false,
         height: BAR_HEIGHT,
         offset: None,
+        appearance: None,
     }
 }
 impl<S: 'static> From<&str> for Toolbar<S> {
@@ -112,6 +114,11 @@ impl<S: 'static> Toolbar<S> {
         self.window_bar = true;
         self
     }
+    /// Makes the bar light or dark to suit what is behind it, such as a photo.
+    pub fn appearance(mut self, a: crate::Appearance) -> Self {
+        self.appearance = Some(a);
+        self
+    }
     /// As low as a title bar.
     pub(crate) fn compact(mut self) -> Self {
         self.height = 44.0;
@@ -120,7 +127,7 @@ impl<S: 'static> Toolbar<S> {
 }
 impl<S: 'static> View<S> for Toolbar<S> {
     fn el(self) -> El<S> {
-        let Toolbar { title, mut leading, trailing, back, window_bar, height, offset, .. } = self;
+        let Toolbar { title, mut leading, trailing, back, window_bar, height, offset, appearance, .. } = self;
         if let Some((title, go)) = back {
             leading.insert(0, El::new(BackButton { title, go }));
         }
@@ -130,7 +137,11 @@ impl<S: 'static> View<S> for Toolbar<S> {
             children.push(window_controls().el());
         }
         let bar = El::with_children(Bar { title, height, offset }, children);
-        if window_bar { window_drag_area(bar) } else { bar }
+        let bar = if window_bar { window_drag_area(bar) } else { bar };
+        match appearance {
+            Some(a) => View::appearance(bar, a),
+            None => bar,
+        }
     }
 }
 
