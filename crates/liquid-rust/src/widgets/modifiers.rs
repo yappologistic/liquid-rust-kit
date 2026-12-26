@@ -248,6 +248,12 @@ pub(crate) struct Tap<S: 'static> {
     pub action: Action<S>,
     pub clicks: u32,
 }
+impl<S: 'static> Tap<S> {
+    /// Whether it is a button of its own. The keys that open a row belong to the list.
+    fn by_keys(&self, env: &Env) -> bool {
+        self.clicks == 1 || !env.row
+    }
+}
 impl<S: 'static> Widget<S> for Tap<S> {
     type State = Pressed;
     fn event(&mut self, st: &mut Pressed, cx: &mut EventCx<S>, e: &Event) {
@@ -282,7 +288,7 @@ impl<S: 'static> Widget<S> for Tap<S> {
         cx.focus_ring(cx.bounds(), 8.0);
     }
     fn access(&self, _: &Pressed, cx: &AccessCx) -> Option<accesskit::Node> {
-        let mut n = (self.clicks == 1).then(|| cx.node(accesskit::Role::Button, ""))?;
+        let mut n = self.by_keys(&cx.node.env).then(|| cx.node(accesskit::Role::Button, ""))?;
         n.add_action(accesskit::Action::Click);
         Some(n)
     }
@@ -290,7 +296,7 @@ impl<S: 'static> Widget<S> for Tap<S> {
         true
     }
     fn focusable_alone(&self, _: &Pressed, env: &Env) -> bool {
-        self.clicks == 1 && !env.disabled
+        self.by_keys(env) && !env.disabled
     }
 }
 

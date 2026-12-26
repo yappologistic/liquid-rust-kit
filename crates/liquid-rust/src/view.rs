@@ -155,8 +155,9 @@ pub trait View<S: 'static>: Sized {
     fn on_tap(self, f: impl Fn(&mut S, &mut Cx) + 'static) -> El<S> {
         wrap(self, Tap { action: Rc::new(f), clicks: 1 })
     }
-    /// Runs `f` on a double click. The keyboard and screen readers do not get here, so offer
-    /// another way to do the same.
+    /// Runs `f` on a double click. As with [`on_tap`](View::on_tap), Space, Enter and screen
+    /// readers get here too, unless there are controls inside. In the row of a list they
+    /// belong to the list: use `on_activate` there.
     fn on_double_tap(self, f: impl Fn(&mut S, &mut Cx) + 'static) -> El<S> {
         wrap(self, Tap { action: Rc::new(f), clicks: 2 })
     }
