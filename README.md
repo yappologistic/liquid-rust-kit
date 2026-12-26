@@ -3,15 +3,16 @@
 A native UI toolkit for **macOS, Windows and Linux**, written in Rust and drawn on the GPU.
 Its glass bends, blurs and tints whatever is behind it, live.
 
-![The gallery app: two lenses of glass over a sunset, with a glass sidebar and controls](docs/images/glass.webp)
+![The gallery app in use: lenses of glass are dragged over a sunset, menus and sheets open, a long list scrolls, and light turns into dark](docs/images/film.webp)
 
 - **Complete.** Around 80 components, from buttons to tables with a million rows, sheets,
   date pickers and charts. 2,212 icons and a typeface are built in.
 - **Native.** One file of about 20 MB. No browser, no JavaScript, no C++ toolkit to install.
 - **Fast.** Laying out and drawing a screen of 180 elements takes the processor about
-  0.04 ms. An idle window uses no CPU at all.
-- **For everyone.** Keyboard, touch, screen readers, input methods, light and dark,
-  reduced motion and transparency, high contrast.
+  0.04 ms. The graphics card only draws what has changed, and an idle window uses no CPU
+  at all.
+- **For everyone.** Keyboard, touch, screen readers, input methods, right-to-left layouts,
+  light and dark, reduced motion and transparency, high contrast.
 
 ## Try it
 
