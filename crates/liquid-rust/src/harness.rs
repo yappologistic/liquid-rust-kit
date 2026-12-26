@@ -299,6 +299,17 @@ impl<S: 'static> Harness<S> {
         let p = self.get(label).rect.center();
         self.click(p);
     }
+    /// Does to the element with this label what a screen reader would.
+    pub fn perform(&mut self, label: &str, action: accesskit::Action) {
+        let tree = self.ui.access_tree("");
+        let named = |n: &accesskit::Node| n.label() == Some(label) || n.value() == Some(label);
+        let Some((id, _)) = tree.nodes.iter().find(|(_, n)| named(n)) else {
+            panic!("nothing is labelled {label:?}");
+        };
+        let (target_tree, target_node) = (accesskit::TreeId::ROOT, *id);
+        self.input(Input::Access(accesskit::ActionRequest { action, target_tree, target_node, data: None }));
+        self.settle();
+    }
 
     // ---- pixels --------------------------------------------------------------
 

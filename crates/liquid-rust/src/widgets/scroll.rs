@@ -1,5 +1,8 @@
 //! Scrolling with momentum, rubber banding and indicators that fade out.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use crate::{
     AccessCx, Animated, Constraints, Edge, El, Event, EventCx, Insets, LayoutCx, PaintCx, Point, PointerButton, Rect,
     Size, Spring, View, WheelPhase, Widget, pt, rect, size,
@@ -14,6 +17,7 @@ pub struct Scroll<S: 'static> {
     top_fade: f32,
     bottom_fade: f32,
     indicators: bool,
+    offset: Option<Rc<Cell<Point>>>,
 }
 
 /// Scrolls vertically.
@@ -26,6 +30,7 @@ pub fn scroll<S: 'static>(child: impl View<S>) -> Scroll<S> {
         top_fade: 0.0,
         bottom_fade: 0.0,
         indicators: true,
+        offset: None,
     }
 }
 impl<S: 'static> Scroll<S> {
@@ -55,11 +60,17 @@ impl<S: 'static> Scroll<S> {
         self.indicators = false;
         self
     }
+    /// Writes the scroll offset to `cell` whenever the area is painted. Widgets painted
+    /// after it can read it to move along, as a title that collapses does.
+    pub fn offset_into(mut self, cell: Rc<Cell<Point>>) -> Self {
+        self.offset = Some(cell);
+        self
+    }
 }
 impl<S: 'static> View<S> for Scroll<S> {
     fn el(self) -> El<S> {
-        let Scroll { child, x, y, inset, top_fade, bottom_fade, indicators } = self;
-        El::with_children(ScrollBox { x, y, inset, fades: (top_fade, bottom_fade), indicators }, vec![child])
+        let Scroll { child, x, y, inset, top_fade, bottom_fade, indicators, offset } = self;
+        El::with_children(ScrollBox { x, y, inset, fades: (top_fade, bottom_fade), indicators, offset }, vec![child])
     }
 }
 
@@ -69,6 +80,7 @@ struct ScrollBox {
     inset: Insets,
     fades: (f32, f32),
     indicators: bool,
+    offset: Option<Rc<Cell<Point>>>,
 }
 
 /// The physics of one scrollable area. Public so that custom scrolling containers can
@@ -389,6 +401,9 @@ impl<S: 'static> Widget<S> for ScrollBox {
     fn paint(&mut self, st: &mut ScrollState, cx: &mut PaintCx<S>) {
         if st.tick(cx.now()) {
             cx.request_frame();
+        }
+        if let Some(o) = &self.offset {
+            o.set(st.offset);
         }
         let r = cx.bounds();
         // Whole device pixels keep text sharp while it rests.
