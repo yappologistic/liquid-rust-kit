@@ -358,17 +358,14 @@ fn pages_can_be_read_without_transparency() {
 
 #[test]
 fn names_of_buttons_are_not_cut_off_on_a_phone() {
-    let sizes = |w: f32| {
+    let widths = |w: f32| {
         let mut h = open(Page::Overlays, w, 700.0);
         h.settle();
-        ["Arrange", "Commands"].map(|name| h.get(name).rect.size())
+        ["Arrange", "Commands"].map(|name| h.get(name).rect.w)
     };
-    let whole = sizes(1120.0);
-    for w in [320.0, 360.0, 369.0, 370.0, 390.0, 430.0, 599.0, 600.0] {
-        for (now, whole) in sizes(w).into_iter().zip(whole) {
-            // The whole name, or a round button with an icon.
-            assert!(now.w == whole.w || now.w == now.h, "{now:?} instead of {whole:?} at {w}");
-        }
+    let wide = widths(1120.0);
+    for w in [320.0, 360.0, 390.0, 430.0, 479.0, 480.0, 600.0] {
+        assert_eq!(widths(w), wide, "at {w}");
     }
 }
 
