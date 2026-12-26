@@ -91,6 +91,10 @@ impl PressState {
             cx.request_frame();
         }
     }
+    /// Looks pressed from now on, but no longer follows the pointer.
+    pub(crate) fn stay_pressed(&mut self) {
+        (self.pressed, self.from) = (true, self.at);
+    }
     /// How far the control follows a pointer that is dragged while it is pressed, in pixels.
     pub(crate) fn pull<S: 'static>(&mut self, cx: &mut PaintCx<S>) -> Point {
         let d = self.at - self.from;
@@ -274,8 +278,8 @@ impl<S: 'static> Widget<S> for Button<S> {
         let long = pull * 0.6;
         let shape = rect(r.x + long.x.min(0.0), r.y + long.y.min(0.0), r.w + long.x.abs(), r.h + long.y.abs())
             .expand_xy(-0.2 * long.y.abs(), -0.2 * long.x.abs());
-        let glass = |s: GlassStyle| {
-            Glass::new(shape, Corners::all(radius), s).glow(st.at, r.w.max(r.h) * 0.7, press * 0.28 + hover * 0.03)
+        let glass = |s: GlassStyle, light: f32| {
+            Glass::new(shape, Corners::all(radius), s).glow(st.at, r.w.max(r.h) * 0.7, light)
         };
         let (fill, on_fill) = t.fill_color(accent);
         // White on a pale accent would be next to invisible.
@@ -283,12 +287,16 @@ impl<S: 'static> Widget<S> for Button<S> {
         let ink = if self.destructive { t.text_color(accent) } else { env.label() };
         let label = match self.style {
             ButtonStyle::Glass if !env.on_glass => {
-                cx.scene.glass(glass(t.glass));
+                cx.scene.glass(glass(t.glass, press * 0.28 + hover * 0.03));
+                if !t.is_dark() {
+                    // No light can be seen in white glass on white, so it also darkens a little.
+                    cx.scene.fill(shape, radius, Color::black(press * 0.07 + hover * 0.025));
+                }
                 ink
             }
             ButtonStyle::Prominent if !env.on_glass => {
-                // Glass brightens its colour.
-                cx.scene.glass(glass(t.glass.tinted(fill.darken(0.04), 0.98)));
+                // Glass brightens its colour, and too much light would swallow a white label.
+                cx.scene.glass(glass(t.glass.tinted(fill.darken(0.04), 0.98), press * 0.12 + hover * 0.03));
                 on_fill
             }
             ButtonStyle::Prominent => {

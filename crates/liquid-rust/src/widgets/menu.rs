@@ -957,7 +957,9 @@ impl<S: 'static> Widget<S> for MenuButton<S> {
     fn paint(&mut self, st: &mut MenuButtonState, cx: &mut PaintCx<S>) {
         // The button stays lit while its menu is open.
         let pressed = st.press.pressed;
-        st.press.pressed |= st.open.is_some();
+        if st.open.is_some() {
+            st.press.stay_pressed();
+        }
         self.button.paint(&mut st.press, cx);
         st.press.pressed = pressed;
     }
