@@ -257,6 +257,11 @@ impl Desktop {
         }
     }
     /// Whether windows have menus of the system.
+    /// Only macOS has a bar with the menus of apps.
+    pub fn place_of_menu(&self, _app: u32, _title: &str) -> Option<(f64, f64)> {
+        None
+    }
+    pub fn choose_first(&mut self) {}
     pub fn has_menus(&self) -> bool {
         true
     }
