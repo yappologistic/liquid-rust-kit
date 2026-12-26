@@ -9,6 +9,7 @@ use crate::{
 };
 
 /// Edits text with several lines. Create one with [`text_editor`].
+#[must_use]
 pub struct TextEditor<S: 'static> {
     ed: Editable<S>,
     radius: Option<f32>,
@@ -77,13 +78,13 @@ impl<S: 'static> TextEditor<S> {
     /// # struct App { note: String }
     /// # fn view(app: &App, cx: &ViewCx) -> impl View<App> {
     /// let title = app.note.lines().next().map_or(0, str::len);
-    /// let style = cx.theme.type_.title2.clone();
-    /// text_editor(bind!(app.note)).spans(vec![TextSpan { range: 0..title, style, color: None }])
+    /// let style = cx.theme.typography.title2.clone();
+    /// text_editor(bind!(app.note)).spans([TextSpan { range: 0..title, style, color: None }])
     /// # }
     /// ```
-    pub fn spans(mut self, mut s: Vec<TextSpan>) -> Self {
-        s.sort_by_key(|s| s.range.start);
-        self.spans = s;
+    pub fn spans(mut self, spans: impl IntoIterator<Item = TextSpan>) -> Self {
+        self.spans = spans.into_iter().collect();
+        self.spans.sort_by_key(|s| s.range.start);
         self
     }
     /// Lets the Tab key insert `indent`, such as `"\t"` or four spaces, and Shift-Tab

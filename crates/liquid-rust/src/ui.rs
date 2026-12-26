@@ -17,13 +17,14 @@ use crate::wheel::{NOTCH, zoom};
 use crate::widgets::scroll::Trace;
 use crate::{
     Animated, Color, Edge, Env, LayoutDirection, Locale, Point, Rect, Scene, Settings, Size, Spring, SystemSettings,
-    TextSystem, Theme, pt, rect,
+    TextSystem, Theme, View, pt, rect,
 };
 
 /// What a view function can know about its surroundings. Rows of lists are built later, so
 /// clone it, or only `cx.theme`, into their closures if they need it.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct ViewCx {
+    /// Colours, text styles and materials for the appearance that is on.
     pub theme: Rc<Theme>,
     /// What the app has chosen, for showing it in the app's own preferences. See
     /// [`Cx::update_settings`](crate::Cx::update_settings).
@@ -34,7 +35,9 @@ pub struct ViewCx {
     pub direction: LayoutDirection,
     /// Size of the window in logical pixels.
     pub size: Size,
+    /// Whether the window fills the screen.
     pub maximized: bool,
+    /// Whether the window is the one that the user works in.
     pub active: bool,
 }
 impl ViewCx {
@@ -45,6 +48,9 @@ impl ViewCx {
 }
 
 pub(crate) type ViewFn<S> = Rc<dyn Fn(&S, &ViewCx) -> El<S>>;
+pub(crate) fn erase<S: 'static, V: View<S>>(view: impl Fn(&S, &ViewCx) -> V + 'static) -> ViewFn<S> {
+    Rc::new(move |app, cx| view(app, cx).el())
+}
 
 const ROOT: Id = Id(1);
 

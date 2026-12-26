@@ -41,6 +41,7 @@ impl Default for ColorNames {
 }
 
 /// Edits a colour in place. Create one with [`color_panel`].
+#[must_use]
 pub struct ColorPanel<S: 'static> {
     value: Binding<S, Color>,
     opacity: bool,
@@ -63,6 +64,7 @@ pub fn color_panel<S: 'static>(value: impl Into<Binding<S, Color>>) -> ColorPane
 }
 
 /// Shows a colour and opens a panel to change it. Create one with [`color_well`].
+#[must_use]
 pub struct ColorWell<S: 'static> {
     panel: ColorPanel<S>,
     label: String,
@@ -642,7 +644,7 @@ struct CodeState {
 }
 impl<S: 'static> Code<S> {
     fn font(env: &Env) -> TextStyle {
-        env.theme.type_.body.clone().size(env.size.font_size()).mono()
+        env.theme.typography.body.clone().size(env.size.font_size()).mono()
     }
     fn digits(&self) -> usize {
         if self.0.opacity { 8 } else { 6 }

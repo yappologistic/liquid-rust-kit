@@ -141,7 +141,7 @@ fn optics(s: &State, cx: &ViewCx) -> El<Gallery> {
         .padding(16.0)
         .max_width(560.0)
         // The glass of panels hides more of what is behind small text and thin lines.
-        .glass_style(26.0, cx.theme.glass_panel)
+        .glass_style(cx.theme.glass_panel, 26.0)
 }
 
 /// Controls on glass, as in a media player.

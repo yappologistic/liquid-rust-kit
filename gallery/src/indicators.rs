@@ -36,7 +36,7 @@ pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
             row((
                 spinner(),
                 progress_ring(s.progress).show_percent().size(54.0).label("Synced"),
-                gauge(s.progress * 100.0, 0.0..=100.0).size(84.0),
+                gauge(0.0..=100.0, s.progress * 100.0).size(84.0),
             ))
             .gap(26.0),
         ))

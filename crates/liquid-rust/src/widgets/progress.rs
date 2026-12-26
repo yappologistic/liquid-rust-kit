@@ -81,6 +81,7 @@ fn access_progress(cx: &AccessCx, label: &str, fraction: Option<f32>, value: Opt
 // ---- bar ---------------------------------------------------------------------
 
 /// A bar that fills up. Create one with [`progress_bar`].
+#[must_use]
 pub struct ProgressBar {
     fraction: Option<f32>,
     label: String,
@@ -100,7 +101,7 @@ pub struct ProgressBar {
 pub fn progress_bar(fraction: f32) -> ProgressBar {
     ProgressBar { fraction: Some(unit(fraction)), label: String::new(), value: None, colors: Vec::new() }
 }
-/// A bar for tasks of unknown length. See the [module](self) about its use in tests.
+/// A bar for tasks of unknown length. It moves only while it is visible.
 ///
 /// ```
 /// # use liquid_rust::*;
@@ -137,7 +138,7 @@ impl ProgressBar {
 impl_view!(ProgressBar);
 
 fn title_styles(env: &Env) -> (TextStyle, TextStyle) {
-    let s = env.theme.type_.callout.clone().size(env.size.font_size() * 0.95);
+    let s = env.theme.typography.callout.clone().size(env.size.font_size() * 0.95);
     (s.clone().weight(500.0), s.tabular())
 }
 /// Height of the line with a title and a value above a bar.
@@ -251,12 +252,13 @@ impl<S: 'static> Widget<S> for ProgressBar {
 // ---- spinner -----------------------------------------------------------------
 
 /// Turns while something is going on. Create one with [`spinner`].
+#[must_use]
 pub struct Spinner {
     diameter: Option<f32>,
     label: String,
 }
 /// Shows that the app is busy. It takes the foreground colour of its surroundings and
-/// moves only while it is visible. See the [module](self) about its use in tests.
+/// moves only while it is visible, and only every now and then if the user wants less motion.
 ///
 /// ```
 /// # use liquid_rust::*;
@@ -345,6 +347,7 @@ pub(super) fn paint_pulled<S: 'static>(cx: &mut PaintCx<S>, r: Rect, pulled: Opt
 // ---- ring --------------------------------------------------------------------
 
 /// A circle that fills up. Create one with [`progress_ring`].
+#[must_use]
 pub struct ProgressRing {
     fraction: f32,
     diameter: Option<f32>,
@@ -473,6 +476,7 @@ pub fn goal(label: impl Into<String>, fraction: f32, color: Color) -> Goal {
     Goal { label: label.into(), fraction: f, color }
 }
 /// Several goals as rings inside each other. Create one with [`goal_rings`].
+#[must_use]
 pub struct GoalRings {
     goals: Vec<Goal>,
     diameter: f32,
@@ -556,6 +560,7 @@ impl<S: 'static> Widget<S> for GoalRings {
 // ---- gauge -------------------------------------------------------------------
 
 /// Shows a value on a scale. Create one with [`gauge`].
+#[must_use]
 pub struct Gauge {
     value: f32,
     lo: f32,
@@ -574,10 +579,10 @@ pub struct Gauge {
 /// # use liquid_rust::*;
 /// # struct App { spent: f32 }
 /// # fn view(app: &App) -> impl View<App> {
-/// gauge(app.spent, 0.0..=500.0).label("Budget").format(|v| format!("${v:.0}"))
+/// gauge(0.0..=500.0, app.spent).label("Budget").format(|v| format!("${v:.0}"))
 /// # }
 /// ```
-pub fn gauge(value: f32, range: RangeInclusive<f32>) -> Gauge {
+pub fn gauge(range: RangeInclusive<f32>, value: f32) -> Gauge {
     let ok = |v: f32| if v.is_finite() { v } else { 0.0 };
     let (a, b) = (ok(*range.start()), ok(*range.end()));
     let (lo, hi) = (a.min(b), a.max(b));
@@ -640,7 +645,7 @@ impl Gauge {
         if self.limits { 1.0 } else { 0.88 }
     }
     fn small(env: &Env) -> TextStyle {
-        env.theme.type_.caption.clone().size(env.size.font_size() * 0.82).tabular()
+        env.theme.typography.caption.clone().size(env.size.font_size() * 0.82).tabular()
     }
 }
 impl_view!(Gauge);

@@ -25,6 +25,18 @@
 //!     App::new(Counter { count: 0 }, view).title("Counter").run()
 //! }
 //! ```
+//!
+//! Every component is a function in this crate, such as [`button`], [`lazy_list`] or
+//! [`split_view`], and its options are methods on what the function returns. What any view can
+//! do, such as [`padding`](View::padding) or [`sheet`](View::sheet), is in [`View`]. Callbacks
+//! get a [`Cx`] to reach the window and the system, view functions a [`ViewCx`] to ask about
+//! them, and tests run in a [`Harness`].
+//!
+//! The [guide](https://github.com/yappologistic/Liquid-Rust/blob/main/docs/guide.md) goes through
+//! all of this, and the [list of components](https://github.com/yappologistic/Liquid-Rust/blob/main/docs/components.md)
+//! has everything there is on one page.
+
+#![warn(missing_docs)]
 
 mod app;
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -35,18 +47,20 @@ mod event;
 mod fold;
 mod harness;
 mod history;
+#[allow(missing_docs)]
 pub mod icons;
 mod locale;
 mod overlay;
 mod places;
 mod system;
 mod theme;
+mod too_late;
 mod ui;
 mod view;
 #[cfg(not(any(windows, target_os = "macos")))]
 mod wayland;
 mod wheel;
-pub mod widgets;
+mod widgets;
 #[cfg(windows)]
 mod windows;
 mod words;
@@ -56,9 +70,9 @@ mod x11;
 pub use accesskit;
 pub use liquid_render::{
     Animatable, Animated, Color, ContentMode, Corners, Edge, FontFace, FrameStats, Glass, GlassShape, GlassStyle, Gpu,
-    GpuError, Gradient, GradientKind, Icon, Image, Insets, LayoutDirection, Paint, Pixels, Point, Rect, Renderer,
-    Scene, Size, Spring, TextAlign, TextBrush, TextLayout, TextOptions, TextSpan, TextStyle, TextSystem, Vec2,
-    WindowSurface, parley, pt, rect, size,
+    GpuError, Gradient, GradientKind, Icon, Image, ImageError, Insets, LayoutDirection, Paint, Pixels, Point, Rect,
+    Renderer, Scene, Size, Spring, TextAlign, TextBrush, TextLayout, TextOptions, TextSpan, TextStyle, TextSystem,
+    Vec2, WindowSurface, parley, pt, rect, size,
 };
 
 #[doc(hidden)]
@@ -78,6 +92,8 @@ pub use overlay::{AnchorAlign, Overlay, Placement, Transition, key_of};
 pub use places::data_folder;
 pub use system::SystemSettings;
 pub use theme::{Appearance, Colors, ControlSize, Env, Theme, Typography};
+#[doc(hidden)]
+pub use too_late::Component;
 pub use ui::ViewCx;
 pub use view::{Binding, Children, View, action};
 pub use widgets::badge::*;

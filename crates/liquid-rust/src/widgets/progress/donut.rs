@@ -13,6 +13,7 @@ use crate::{
 };
 
 /// Parts of a whole. Create one with [`donut_chart`].
+#[must_use]
 pub struct DonutChart {
     names: Vec<String>,
     values: Vec<f32>,
@@ -196,7 +197,7 @@ impl<S: 'static> Widget<S> for DonutChart {
 
         // The sum gives way to the part that is looked at.
         let room = (ring.w - 2.0 * line_width(ring.w)) * 0.86;
-        let bold = env.theme.type_.body.clone().size((ring.w * 0.135).min(28.0)).weight(650.0).tabular();
+        let bold = env.theme.typography.body.clone().size((ring.w * 0.135).min(28.0)).weight(650.0).tabular();
         let small = axis_font(&env).size((ring.w * 0.075).clamp(9.0, 12.5));
         let whole = (self.number(self.total()), tr("Total"));
         let of = |i: usize| (self.number(self.values[i]), self.names[i].clone());

@@ -216,8 +216,8 @@ fn increased_contrast_outlines_what_is_empty() {
     let bars: [(f32, View); 6] = [
         (0.9, |_| progress_bar(0.0).label("It").width(200.0)),
         (0.5, |_| progress_ring(0.0).label("It").size(60.0).el()),
-        (0.5, |_| gauge(0.0, 0.0..=1.0).label("It").size(80.0).el()),
-        (0.9, |_| gauge(0.0, 0.0..=1.0).label("It").linear().width(200.0)),
+        (0.5, |_| gauge(0.0..=1.0, 0.0).label("It").size(80.0).el()),
+        (0.9, |_| gauge(0.0..=1.0, 0.0).label("It").linear().width(200.0)),
         (0.5, |s| slider(0.0..=1.0, bind!(s.v)).label("It").width(200.0)),
         (0.5, |s| text_field(bind!(s.text)).label("It").width(200.0)),
     ];
@@ -432,7 +432,7 @@ fn pickers_in_a_form_are_as_wide_as_the_widest() {
         let short = picker([(0, "On"), (1, "Off")], bind!(s.pick)).label("Short");
         let long = picker([(0, "Never"), (1, "When it is connected to power")], bind!(s.pick)).label("Long");
         let own = picker([(0, "Own")], bind!(s.pick)).label("Own").width(90.0);
-        section("", (form_row("Sound", short), form_row("Sleep", long), form_row("Width", own)), "")
+        section("", (form_row("Sound", short), form_row("Sleep", long), form_row("Width", own))).el()
     });
     let [short, long, own] = ["Short", "Long", "Own"].map(|n| h.get(n).rect);
     assert_eq!((short.x, short.w), (long.x, long.w));

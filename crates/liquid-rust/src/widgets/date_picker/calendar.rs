@@ -99,6 +99,7 @@ impl<S: 'static, V: DateValue> DateSource<S> for V {
 }
 
 /// Shows a month and lets the user pick days. Create one with [`calendar`].
+#[must_use]
 pub struct Calendar<S: 'static, V> {
     value: Binding<S, V>,
     locale: Rc<DateLocale>,
@@ -405,7 +406,7 @@ impl Title {
     }
 }
 fn title_font(env: &crate::Env) -> crate::TextStyle {
-    env.theme.type_.headline.clone().size(env.size.font_size() * 1.12).weight(650.0)
+    env.theme.typography.headline.clone().size(env.size.font_size() * 1.12).weight(650.0)
 }
 impl<S: 'static> Widget<S> for Title {
     type State = PressState;
@@ -669,7 +670,7 @@ impl<S: 'static, V: DateValue> Grid<S, V> {
                 cx.scene.fill(band, round / 2.0, env.tint.alpha(if env.theme.is_dark() { 0.28 } else { 0.16 }));
             }
         }
-        let base = env.theme.type_.body.clone().size(env.size.font_size() * 1.05).tabular();
+        let base = env.theme.typography.body.clone().size(env.size.font_size() * 1.05).tabular();
         // In a narrow calendar all of them get smaller together, instead of touching.
         let longest = if level == Level::Days { 27..28 } else { 0..count };
         let names = longest.filter_map(date).map(|d| self.cal.cell_name(level, d));
@@ -785,7 +786,7 @@ impl<S: 'static, V: DateValue> Widget<S> for Grid<S, V> {
         cx.scene.push_transform(1.0 - 0.08 * cx.swell(1.0 - appear), r.center(), Point::ZERO);
         if n.level == Level::Days {
             let start = self.cal.week_start.unwrap_or(self.cal.locale.week_start).index();
-            let font = env.theme.type_.caption.clone().size(env.size.font_size() * 0.8).weight(560.0);
+            let font = env.theme.typography.caption.clone().size(env.size.font_size() * 0.8).weight(560.0);
             // Long names are smaller, all of them, rather than run into each other.
             let names = &self.cal.locale.short_weekdays;
             let widest = names.iter().map(|n| cx.text(n, &font, TextOptions::default()).size().w).fold(1.0, f32::max);

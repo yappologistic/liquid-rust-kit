@@ -60,8 +60,8 @@ Rust is all you need, on every system. To build for Linux on a server without a 
 nothing changes: display and font libraries are loaded when the app starts, not when it is
 built.
 
-`cargo build --release` gives you one file to ship. On Linux, that of a small app has 30 MB. With
-these settings it has 16 MB, and takes no longer to build:
+`cargo build --release` gives you one file to ship. On Linux, that of a small app has 36 MB. With
+these settings it has 17 MB, and takes no longer to build:
 
 ```toml
 [profile.release]

@@ -112,9 +112,11 @@ pub enum GlassKind {
     Panel,
     /// Over photos and video.
     Clear,
+    /// A recipe of your own.
     Custom(GlassStyle),
 }
 impl GlassKind {
+    /// The recipe for the theme in `env`.
     pub fn style(self, env: &Env) -> GlassStyle {
         match self {
             GlassKind::Regular => env.theme.glass,
@@ -128,8 +130,11 @@ impl GlassKind {
 /// A drop shadow.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shadow {
+    /// Usually black with little alpha.
     pub color: Color,
+    /// How soft it is.
     pub blur: f32,
+    /// How far down it falls.
     pub y: f32,
 }
 impl Shadow {
@@ -152,6 +157,7 @@ pub struct Decor {
     pub(crate) resting: bool,
 }
 impl Decor {
+    /// Nothing yet, in a shape with these corners.
     pub fn new(radius: impl Into<Corners>) -> Self {
         Decor {
             radius: radius.into(),
@@ -163,18 +169,22 @@ impl Decor {
             resting: false,
         }
     }
+    /// Fills the shape with a colour or gradient.
     pub fn fill(mut self, p: impl Into<Paint>) -> Self {
         self.fill = Some(p.into());
         self
     }
+    /// Draws a line just inside the edge.
     pub fn border(mut self, width: f32, c: Color) -> Self {
         self.border = Some((width, c));
         self
     }
+    /// Lets the shape cast a shadow.
     pub fn shadow(mut self, s: Shadow) -> Self {
         self.shadow = Some(s);
         self
     }
+    /// Makes the shape a piece of glass.
     pub fn glass(mut self, g: GlassKind) -> Self {
         self.glass = Some(g);
         self
