@@ -216,8 +216,7 @@ impl<S: 'static> Widget<S> for Field<S> {
                 }
             };
             let visible = self.0.ed.is_editable() && !st.edit.text().is_empty();
-            let b = FieldButton { owner, icon: None, label: "Clear", visible, press: Rc::new(press) };
-            cx.children.push(El::new(b));
+            cx.children.push(FieldButton::clear(owner, visible, Rc::new(press)));
         }
         if self.0.ed.secure {
             let shown = st.revealed.get();
@@ -337,10 +336,10 @@ impl<S: 'static> Widget<S> for Field<S> {
     }
 }
 
-type Press<S> = Rc<dyn Fn(&mut EventCx<S>)>;
+pub(super) type Press<S> = Rc<dyn Fn(&mut EventCx<S>)>;
 
 /// A small button inside a field. It leaves keyboard focus with the text.
-struct FieldButton<S: 'static> {
+pub(super) struct FieldButton<S: 'static> {
     owner: Id,
     /// `None` is the clear button, which has a drawing of its own.
     icon: Option<Icon>,
@@ -348,8 +347,14 @@ struct FieldButton<S: 'static> {
     visible: bool,
     press: Press<S>,
 }
+impl<S: 'static> FieldButton<S> {
+    /// A button that empties the field `owner`, for as long as there is something in it.
+    pub fn clear(owner: Id, visible: bool, press: Press<S>) -> El<S> {
+        El::new(FieldButton { owner, icon: None, label: "Clear", visible, press })
+    }
+}
 #[derive(Default)]
-struct FieldButtonState {
+pub(super) struct FieldButtonState {
     press: PressState,
     shown: Animated<f32>,
 }

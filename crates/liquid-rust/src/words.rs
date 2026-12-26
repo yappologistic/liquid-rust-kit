@@ -24,6 +24,8 @@ pub const BUILT_IN_WORDS: &[&str] = &[
     "Menu",
     "Minimize",
     "More",
+    "No date",
+    "No time",
     "Opacity",
     "Page",
     "Paste",

@@ -76,7 +76,7 @@ removed, so that the same things stay selected. An `outline` always works like t
 | Component | Options worth knowing |
 | --- | --- |
 | `calendar(dates)` | A `Date`, an `Option<Date>` or a `DateRange`. `.min(..)`, `.max(..)`, `.allow(..)`, `.marks(..)` |
-| `date_picker(date)`, `time_picker(time)` | `.locale(..)`, `.minute_step(..)` |
+| `date_picker(date)`, `time_picker(time)` | `.min(..)`, `.max(..)`, `.locale(..)`, `.minute_step(..)`. An `Option` may be empty: it has a button to clear it and a `.placeholder(..)` |
 | `color_well(color)`, `color_panel(color)` | `.with_opacity()`, `.swatches(..)` |
 | `wheel_picker(options, index)`, `time_wheel(..)`, `duration_wheel(..)` | `.looping()`, `.rows(..)` |
 

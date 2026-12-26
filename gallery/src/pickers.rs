@@ -6,6 +6,8 @@ use crate::{Gallery, card, cards, setting};
 
 pub struct State {
     day: Date,
+    reminder: Option<Date>,
+    until: Option<Time>,
     trip: DateRange,
     time: Time,
     color: Color,
@@ -17,6 +19,8 @@ impl Default for State {
         let day = |d| Date::new(2027, 3, d).unwrap_or_default();
         State {
             day: day(18),
+            reminder: None,
+            until: Some(Time::hm(17, 30)),
             trip: DateRange::new(day(9), day(20)),
             time: Time::new(9, 41, 0).unwrap_or_default(),
             color: Color::hex(0x5E5CE6),
@@ -36,6 +40,8 @@ pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
             column((
                 setting("Date", date_picker(bind!(app.pickers.day)).label("Date")),
                 setting("Time", time_picker(bind!(app.pickers.time)).label("Time")),
+                setting("Reminder", date_picker(bind!(app.pickers.reminder)).label("Reminder").placeholder("Never")),
+                setting("Until", time_picker(bind!(app.pickers.until)).label("Until")),
                 setting("Colour", color_well(bind!(app.pickers.color)).label("Colour").with_opacity()),
                 divider(),
                 text("Type digits, use the arrow keys, or open the calendar.").footnote().secondary(),

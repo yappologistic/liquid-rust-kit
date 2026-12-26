@@ -574,6 +574,109 @@ fn midnight_and_noon_on_a_twelve_hour_clock() {
 }
 
 #[test]
+fn a_date_can_be_missing() {
+    let view = |d: &Option<Date>, _: &ViewCx| {
+        column([date_picker(own(d)).label("Day").placeholder("Never").today(day(2026, 3, 12))]).el()
+    };
+    let mut h = one(None, view);
+    let value = |h: &Harness<Option<Date>>| h.get("Day").value.unwrap();
+    assert_eq!(value(&h), "Never");
+    assert!(!h.exists("Clear"), "nothing to clear yet");
+    let width = h.get("Day").rect.w;
+    h.click_label("Day");
+    h.settle();
+    assert_eq!(h.state, None, "a click does not choose");
+    // Typing fills in the rest from today.
+    h.type_text("jul");
+    h.key(NamedKey::ArrowRight);
+    h.type_text("42027");
+    assert_eq!(h.state, Some(day(2027, 7, 4)));
+    assert_eq!(h.get("Day").rect.w, width, "nothing moves");
+    h.click_label("Clear");
+    h.settle();
+    assert_eq!((h.state, value(&h).as_str()), (None, "Never"));
+    assert_eq!(h.focused().map(|f| f.label), Some("Day".into()));
+    h.key(NamedKey::ArrowUp);
+    assert_eq!(h.state, Some(day(2026, 3, 12)), "stepping begins with today");
+    h.key(NamedKey::Delete);
+    assert_eq!(h.state, None);
+    // The calendar shows today, with nothing selected.
+    h.key(NamedKey::Enter);
+    h.settle();
+    assert!(h.exists("March 2026"));
+    assert_eq!(h.state, None);
+    h.click_label("Friday, March 20, 2026");
+    h.settle();
+    assert_eq!(h.state, Some(day(2026, 3, 20)));
+    h.access("Day", Action::SetValue, say("2026-05-06"));
+    assert_eq!(h.state, Some(day(2026, 5, 6)));
+    h.access("Day", Action::SetValue, say(""));
+    assert_eq!(h.state, None);
+    h.set_clipboard("2025-05-06");
+    h.shortcut("cmd+c");
+    assert_eq!(h.clipboard().as_deref(), Some("2025-05-06"), "nothing to copy");
+    h.shortcut("cmd+v");
+    assert_eq!(h.state, Some(day(2025, 5, 6)));
+
+    // Fields that need a date have no such button, and keep what they have.
+    let mut h = date_field(day(2026, 3, 18));
+    h.key(NamedKey::Tab);
+    h.key(NamedKey::Delete);
+    h.access("Day", Action::SetValue, say(""));
+    assert!(!h.exists("Clear"));
+    assert_eq!(h.state, day(2026, 3, 18));
+}
+
+#[test]
+fn a_time_can_be_missing() {
+    let view = |t: &Option<Time>, _: &ViewCx| time_picker(own(t)).label("Time").hour12(false).el().padding(20.0);
+    let mut h = one(None, view);
+    assert_eq!(h.get("Time").value.as_deref(), Some("No time"));
+    h.key(NamedKey::Tab);
+    h.type_text("0930");
+    assert_eq!(h.state, Some(Time::hm(9, 30)));
+    h.click_label("Clear");
+    assert_eq!(h.state, None);
+    h.key(NamedKey::Enter);
+    h.settle();
+    assert!(h.state.is_some(), "the drums show a time, so that is chosen");
+    // An empty field lets Tab pass.
+    let mut h =
+        one(None, |t: &Option<Time>, _: &ViewCx| column((time_picker(own(t)).label("Time"), button("next"))).el());
+    h.key(NamedKey::Tab);
+    h.key(NamedKey::Tab);
+    assert_eq!(h.focused().map(|f| f.label), Some("next".into()));
+    assert_eq!(h.state, None);
+}
+
+/// With and without a value, at every size, for looking at.
+#[test]
+fn looks_optional() {
+    for dark in [false, true] {
+        let mut h = Harness::with_size((), 900.0, 260.0, |_, _| {
+            let sizes = [ControlSize::Small, ControlSize::Regular, ControlSize::Large, ControlSize::ExtraLarge];
+            let line = |s| {
+                row((
+                    date_picker(None::<Date>).label("a"),
+                    date_picker(Binding::<(), _>::new(Some(day(2026, 9, 18)), |_, _, _| {})),
+                    time_picker(None::<Time>),
+                    time_picker(Binding::<(), _>::new(Some(Time::hm(17, 30)), |_, _, _| {})),
+                ))
+                .control_size(s)
+            };
+            column(sizes.map(line)).gap(12.0).items(Align::Start).padding(20.0)
+        })
+        .scale(2.0);
+        if dark {
+            h = h.dark();
+        }
+        h.key(NamedKey::Tab);
+        h.settle();
+        h.screenshot(if dark { "optional-dark" } else { "optional-light" });
+    }
+}
+
+#[test]
 fn names_can_be_translated() {
     let mut l = DateLocale::international();
     l.months[2] = "März".into();

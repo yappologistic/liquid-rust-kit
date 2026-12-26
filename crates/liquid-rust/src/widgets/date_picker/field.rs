@@ -5,22 +5,90 @@ use std::rc::Rc;
 use super::super::badge::also;
 use super::super::menu::on_new_surface;
 use super::super::modifiers::EnvMod;
+use super::super::text_field::FieldButton;
 use super::{Date, DateLocale, DateOrder, DateTime, Time, calendar, days_in_month};
+use crate::words::tr;
 use crate::{
     AccessCx, AnchorAlign, Animated, Binding, BuildCx, Color, Constraints, Corners, Cx, Decor, Edge, El, Env, Event,
-    EventCx, GlassKind, Icon, Key, KeyEvent, LayoutCx, NamedKey, OnChange, Overlay, PaintCx, Placement, PointerButton,
-    Rect, Size, Spring, TextOptions, TextStyle, View, Widget, icons, pt, rect, size, time_wheel, view::wrap,
+    EventCx, GlassKind, Icon, Key, KeyEvent, LayoutCx, NamedKey, OnChange, Overlay, PaintCx, Placement, Point,
+    PointerButton, Rect, Size, Spring, TextOptions, TextStyle, View, Widget, icons, pt, rect, size, time_wheel,
+    view::wrap,
 };
 
+/// What a [`date_picker`] or [`time_picker`] can edit: a [`Date`] or [`Time`], or an
+/// `Option` of one, which may be empty.
+pub trait PickerValue<T>: Copy + 'static {
+    /// Whether there may be no value.
+    const OPTIONAL: bool;
+    /// The value, if there is one.
+    fn get(self) -> Option<T>;
+    /// The other way round. `None` if something is needed but missing.
+    fn from_option(v: Option<T>) -> Option<Self>;
+}
+macro_rules! picker_values {
+    ($($t:ty)*) => {$(
+        impl PickerValue<$t> for $t {
+            const OPTIONAL: bool = false;
+            fn get(self) -> Option<$t> {
+                Some(self)
+            }
+            fn from_option(v: Option<$t>) -> Option<Self> {
+                v
+            }
+        }
+        impl PickerValue<$t> for Option<$t> {
+            const OPTIONAL: bool = true;
+            fn get(self) -> Option<$t> {
+                self
+            }
+            fn from_option(v: Option<$t>) -> Option<Self> {
+                Some(v)
+            }
+        }
+    )*};
+}
+picker_values!(Date Time);
+
+/// A [`PickerValue`] or a [`Binding`] to one, as accepted by [`date_picker`] and
+/// [`time_picker`].
+pub trait PickerSource<S: 'static, T> {
+    /// What is being picked.
+    type Value: PickerValue<T>;
+    /// The value and how to change it.
+    fn binding(self) -> Binding<S, Self::Value>;
+}
+impl<S: 'static, T, V: PickerValue<T>> PickerSource<S, T> for Binding<S, V> {
+    type Value = V;
+    fn binding(self) -> Self {
+        self
+    }
+}
+impl<S: 'static, T, V: PickerValue<T>> PickerSource<S, T> for V {
+    type Value = V;
+    fn binding(self) -> Binding<S, V> {
+        self.into()
+    }
+}
+/// Lets what may be empty change an app's value, which may have to be there.
+fn optional<S: 'static, T: 'static, V: PickerValue<T>>(set: Option<OnChange<S, V>>) -> Option<OnChange<S, Option<T>>> {
+    let set = set?;
+    Some(Rc::new(move |s, v, cx| {
+        if let Some(v) = V::from_option(v) {
+            set(s, v, cx)
+        }
+    }))
+}
+
 /// Edits a [`Date`] in a compact field. Create one with [`date_picker`].
-pub struct DatePicker<S: 'static> {
-    value: Binding<S, Date>,
+pub struct DatePicker<S: 'static, V = Date> {
+    value: Binding<S, V>,
     locale: Rc<DateLocale>,
     min: Date,
     max: Date,
     today: Option<Date>,
     numeric: bool,
     label: String,
+    placeholder: Option<String>,
 }
 /// A field whose parts can be typed or stepped with the arrow keys. Its button opens
 /// a [`calendar`], as do Space and Enter.
@@ -32,26 +100,44 @@ pub struct DatePicker<S: 'static> {
 /// date_picker(bind!(app.due)).label("Due date").min(Date::today())
 /// # }
 /// ```
-pub fn date_picker<S: 'static>(value: impl Into<Binding<S, Date>>) -> DatePicker<S> {
+///
+/// With an `Option<Date>` it may be empty. Then it shows a
+/// [`placeholder`](DatePicker::placeholder), and otherwise a button that clears it, as do
+/// Backspace and Delete.
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App { reminder: Option<Date> }
+/// # fn view(app: &App) -> impl View<App> {
+/// date_picker(bind!(app.reminder)).label("Reminder").placeholder("Never")
+/// # }
+/// ```
+pub fn date_picker<S: 'static, B: PickerSource<S, Date>>(value: B) -> DatePicker<S, B::Value> {
     DatePicker {
-        value: value.into(),
+        value: value.binding(),
         locale: DateLocale::shared(),
         min: Date::MIN,
         max: Date::MAX,
         today: None,
         numeric: false,
         label: String::new(),
+        placeholder: None,
     }
 }
-impl<S: 'static> DatePicker<S> {
+impl<S: 'static, V: PickerValue<Date>> DatePicker<S, V> {
     /// Runs when the user changes the date.
-    pub fn on_change(mut self, f: impl Fn(&mut S, Date, &mut Cx) + 'static) -> Self {
+    pub fn on_change(mut self, f: impl Fn(&mut S, V, &mut Cx) + 'static) -> Self {
         also(&mut self.value, f);
         self
     }
     /// What screen readers call the field.
     pub fn label(mut self, l: impl Into<String>) -> Self {
         self.label = l.into();
+        self
+    }
+    /// What an empty field shows. The default is `"No date"`.
+    pub fn placeholder(mut self, t: impl Into<String>) -> Self {
+        self.placeholder = Some(t.into());
         self
     }
     /// Names and conventions; the default comes from [`DateLocale::set_default`].
@@ -80,9 +166,10 @@ impl<S: 'static> DatePicker<S> {
         self
     }
 }
-impl<S: 'static> View<S> for DatePicker<S> {
+impl<S: 'static, V: PickerValue<Date>> View<S> for DatePicker<S, V> {
     fn el(self) -> El<S> {
-        let DatePicker { value: Binding { value, set }, locale, min, max, today, numeric, label } = self;
+        let DatePicker { value: Binding { value, set }, locale, min, max, today, numeric, label, placeholder } = self;
+        let (value, set) = (value.get(), optional(set));
         let popover = {
             let (set, locale) = (set.clone(), locale.clone());
             move || {
@@ -93,10 +180,16 @@ impl<S: 'static> View<S> for DatePicker<S> {
                 c.padding((14.0, 10.0, 12.0, 10.0))
             }
         };
+        let set = set.map(|f| -> OnChange<S, Option<DateTime>> {
+            Rc::new(move |s, v: Option<DateTime>, cx| f(s, v.map(|v| v.date), cx))
+        });
         El::new(Field {
             kind: Kind::Date { numeric },
-            value: value.at(Time::MIDNIGHT),
-            set: set.map(|f| -> OnChange<S, DateTime> { Rc::new(move |s, v, cx| f(s, v.date, cx)) }),
+            value: value.or(today).unwrap_or_else(Date::today).at(Time::MIDNIGHT),
+            empty: value.is_none(),
+            optional: V::OPTIONAL,
+            placeholder: placeholder.unwrap_or_else(|| tr("No date")),
+            set,
             limits: (min.at(Time::MIDNIGHT), max.at(Time::MIDNIGHT)),
             locale,
             label,
@@ -106,8 +199,8 @@ impl<S: 'static> View<S> for DatePicker<S> {
 }
 
 /// Edits a [`Time`] in a compact field. Create one with [`time_picker`].
-pub struct TimePicker<S: 'static> {
-    value: Binding<S, Time>,
+pub struct TimePicker<S: 'static, V = Time> {
+    value: Binding<S, V>,
     locale: Rc<DateLocale>,
     hour12: Option<bool>,
     seconds: bool,
@@ -115,6 +208,7 @@ pub struct TimePicker<S: 'static> {
     min: Time,
     max: Time,
     label: String,
+    placeholder: Option<String>,
 }
 /// A field whose parts can be typed or stepped with the arrow keys. Its button opens
 /// a [`time_wheel`], as do Space and Enter.
@@ -126,9 +220,12 @@ pub struct TimePicker<S: 'static> {
 /// time_picker(bind!(app.alarm)).label("Alarm").minute_step(5)
 /// # }
 /// ```
-pub fn time_picker<S: 'static>(value: impl Into<Binding<S, Time>>) -> TimePicker<S> {
+///
+/// With an `Option<Time>` it may be empty, like a [`date_picker`]. Opening an empty one
+/// begins with the current time.
+pub fn time_picker<S: 'static, B: PickerSource<S, Time>>(value: B) -> TimePicker<S, B::Value> {
     TimePicker {
-        value: value.into(),
+        value: value.binding(),
         locale: DateLocale::shared(),
         hour12: None,
         seconds: false,
@@ -136,17 +233,23 @@ pub fn time_picker<S: 'static>(value: impl Into<Binding<S, Time>>) -> TimePicker
         min: Time::MIDNIGHT,
         max: Time::MAX,
         label: String::new(),
+        placeholder: None,
     }
 }
-impl<S: 'static> TimePicker<S> {
+impl<S: 'static, V: PickerValue<Time>> TimePicker<S, V> {
     /// Runs when the user changes the time.
-    pub fn on_change(mut self, f: impl Fn(&mut S, Time, &mut Cx) + 'static) -> Self {
+    pub fn on_change(mut self, f: impl Fn(&mut S, V, &mut Cx) + 'static) -> Self {
         also(&mut self.value, f);
         self
     }
     /// What screen readers call the field.
     pub fn label(mut self, l: impl Into<String>) -> Self {
         self.label = l.into();
+        self
+    }
+    /// What an empty field shows. The default is `"No time"`.
+    pub fn placeholder(mut self, t: impl Into<String>) -> Self {
+        self.placeholder = Some(t.into());
         self
     }
     /// Names and the default for the twelve-hour clock.
@@ -180,18 +283,22 @@ impl<S: 'static> TimePicker<S> {
         self
     }
 }
-impl<S: 'static> View<S> for TimePicker<S> {
+impl<S: 'static, V: PickerValue<Time>> View<S> for TimePicker<S, V> {
     fn el(self) -> El<S> {
-        let TimePicker { value: Binding { value, set }, locale, hour12, seconds, step, min, max, label } = self;
+        let TimePicker { value, locale, hour12, seconds, step, min, max, label, placeholder } = self;
+        let (now, set) = (value.value.get(), optional(value.set));
         let hour12 = hour12.unwrap_or(locale.hour12);
         let day = Date::default();
-        let set: Option<OnChange<S, DateTime>> =
-            set.map(|f| -> OnChange<S, DateTime> { Rc::new(move |s, v, cx| f(s, v.time, cx)) });
+        let value = now.unwrap_or_else(|| {
+            let t = DateTime::now().time;
+            Time::hm(t.hour(), t.minute() / step * step)
+        });
         let popover = {
             let (set, locale) = (set.clone(), locale.clone());
             move || {
-                let set = set
-                    .map(|f| -> OnChange<S, Time> { Rc::new(move |s, t, cx| f(s, day.at(t.min(max).max(min)), cx)) });
+                let set = set.map(|f| -> OnChange<S, Time> {
+                    Rc::new(move |s, t: Time, cx| f(s, Some(t.min(max).max(min)), cx))
+                });
                 let mut w = time_wheel(Binding { value, set }).locale(locale).hour12(hour12).minute_step(step);
                 if seconds {
                     w = w.seconds();
@@ -199,9 +306,15 @@ impl<S: 'static> View<S> for TimePicker<S> {
                 w.padding(10.0)
             }
         };
+        let set = set.map(|f| -> OnChange<S, Option<DateTime>> {
+            Rc::new(move |s, v: Option<DateTime>, cx| f(s, v.map(|v| v.time), cx))
+        });
         El::new(Field {
             kind: Kind::Time { hour12, seconds, step },
             value: day.at(value),
+            empty: now.is_none(),
+            optional: V::OPTIONAL,
+            placeholder: placeholder.unwrap_or_else(|| tr("No time")),
             set,
             limits: (day.at(min), day.at(max)),
             locale,
@@ -245,8 +358,12 @@ struct FieldState {
 /// Both pickers edit a [`DateTime`] of which they show one half.
 struct Field<S: 'static> {
     kind: Kind,
+    /// Where an empty field begins once something is typed.
     value: DateTime,
-    set: Option<OnChange<S, DateTime>>,
+    empty: bool,
+    optional: bool,
+    placeholder: String,
+    set: Option<OnChange<S, Option<DateTime>>>,
     limits: (DateTime, DateTime),
     locale: Rc<DateLocale>,
     label: String,
@@ -336,17 +453,27 @@ impl<S: 'static> Field<S> {
 
     fn change(&mut self, cx: &mut EventCx<S>, v: DateTime) {
         let v = v.min(self.limits.1).max(self.limits.0);
-        if v != self.value
+        if (v != self.value || self.empty)
             && let Some(set) = &self.set
         {
             // Kept here as well, for keys that arrive before the next rebuild.
-            self.value = v;
-            cx.change(set, v);
+            (self.value, self.empty) = (v, false);
+            cx.change(set, Some(v));
         }
         cx.request_frame();
     }
+    fn clear(&mut self, st: &mut FieldState, cx: &mut EventCx<S>) {
+        (st.active, self.empty) = (0, true);
+        st.typed.clear();
+        if let Some(set) = &self.set {
+            cx.change(set, None);
+        }
+    }
     fn step(&mut self, st: &mut FieldState, cx: &mut EventCx<S>, by: i32) {
         st.typed.clear();
+        if self.empty {
+            return self.change(cx, self.value);
+        }
         let Some((u, _)) = self.units().get(st.active) else { return };
         let ((lo, hi), v) = (self.range(*u), self.get(*u));
         let by = match (u, self.kind) {
@@ -375,6 +502,9 @@ impl<S: 'static> Field<S> {
         let Some(digit) = c.to_digit(10) else { return self.type_letter(st, cx, u, c) };
         if u == Unit::Half {
             return;
+        }
+        if self.empty {
+            self.change(cx, self.value);
         }
         if !st.typed.starts_with(|c: char| c.is_ascii_digit()) {
             st.typed.clear();
@@ -444,6 +574,10 @@ impl<S: 'static> Field<S> {
     }
     fn open(&mut self, st: &mut FieldState, cx: &mut EventCx<S>) {
         self.finish(st, cx);
+        // Drums always show some time, so that is what is chosen.
+        if self.empty && matches!(self.kind, Kind::Time { .. }) {
+            self.change(cx, self.value);
+        }
         st.open = true;
         cx.request_rebuild();
     }
@@ -454,6 +588,9 @@ impl<S: 'static> Field<S> {
         }
     }
     fn set_iso(&mut self, st: &mut FieldState, cx: &mut EventCx<S>, t: &str) {
+        if t.is_empty() && self.optional {
+            return self.clear(st, cx);
+        }
         let DateTime { date, time } = self.value;
         let v = match self.kind {
             Kind::Date { .. } => t.parse().map(|d: Date| d.at(time)),
@@ -469,12 +606,12 @@ impl<S: 'static> Field<S> {
         let last = self.units().len() - 1;
         if k.mods.command() {
             match &k.key {
-                Key::Character(c) if c.eq_ignore_ascii_case("c") => {
+                Key::Character(c) if c.eq_ignore_ascii_case("c") && !self.empty => {
                     let t = self.iso();
                     cx.cx().set_clipboard(t);
                 }
                 Key::Character(c) if c.eq_ignore_ascii_case("v") => {
-                    if let Some(t) = cx.cx().clipboard() {
+                    if let Some(t) = cx.cx().clipboard().filter(|t| !t.is_empty()) {
                         self.set_iso(st, cx, &t);
                     }
                 }
@@ -493,10 +630,13 @@ impl<S: 'static> Field<S> {
                 NamedKey::ArrowDown => self.step(st, cx, -1),
                 NamedKey::ArrowLeft => self.activate(st, cx, self.beside(st, false)),
                 NamedKey::ArrowRight => self.activate(st, cx, self.beside(st, true)),
+                NamedKey::Tab if self.empty => return false,
                 NamedKey::Tab if k.mods.shift && st.active > 0 => self.activate(st, cx, st.active - 1),
                 NamedKey::Tab if !k.mods.shift && st.active < last => self.activate(st, cx, st.active + 1),
                 NamedKey::Backspace | NamedKey::Delete => {
-                    st.typed.pop();
+                    if st.typed.pop().is_none() && self.optional && !self.empty {
+                        self.clear(st, cx);
+                    }
                     cx.request_frame();
                 }
                 _ => {
@@ -564,6 +704,16 @@ impl<S: 'static> Widget<S> for Field<S> {
             let place = Placement::Anchored { side: Edge::Bottom, align: AnchorAlign::Start, gap: 6.0 };
             cx.overlay(Overlay::new(panel).placement(place));
         }
+        if self.optional {
+            let (set, visible) = (self.set.clone(), !self.empty && self.set.is_some() && !cx.is_disabled());
+            let press = move |cx: &mut EventCx<S>| {
+                if let Some(set) = &set {
+                    cx.change(set, None);
+                }
+            };
+            let owner = cx.id();
+            cx.children.push(FieldButton::clear(owner, visible, Rc::new(press)));
+        }
     }
 
     fn layout(&mut self, _: &mut FieldState, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
@@ -584,9 +734,17 @@ impl<S: 'static> Widget<S> for Field<S> {
             };
         }
         let h = env.size.height();
+        if self.optional {
+            w = w.max(width(&self.placeholder));
+        }
         let text = cx.text("0", &font, TextOptions::default());
         cx.set_baseline(Some(((h - text.size().h) / 2.0).round() + text.baseline()));
-        c.clamp(size((env.size.padding() + w + h).ceil(), h))
+        let clear = if self.optional { cx.layout_child(0, Constraints::up_to(size(f32::INFINITY, h))).w } else { 0.0 };
+        let s = c.clamp(size((env.size.padding() + w + clear + h).ceil(), h));
+        if self.optional {
+            cx.place_child(0, pt(self.button(Rect::from_origin_size(Point::ZERO, s)).x - clear, 0.0));
+        }
+        s
     }
 
     fn paint(&mut self, st: &mut FieldState, cx: &mut PaintCx<S>) {
@@ -603,13 +761,18 @@ impl<S: 'static> Widget<S> for Field<S> {
 
         let font = self.font(&env);
         let button = self.button(r);
-        cx.scene.push_clip(rect(r.x, r.y, (button.x - r.x).max(0.0), r.h), 0.0);
+        let end = if self.optional { cx.child_bounds(0).x } else { button.x };
+        cx.scene.push_clip(rect(r.x, r.y, (end - r.x).max(0.0), r.h), 0.0);
         let mut x = r.x + env.size.padding();
         let space = {
             let a = cx.text("a a", &font, TextOptions::default()).size().w;
             a - cx.text("aa", &font, TextOptions::default()).size().w
         };
-        let units = self.units();
+        if self.empty {
+            let t = cx.text(&self.placeholder, &font, TextOptions::default());
+            cx.scene.text(&t, pt(x, r.center().y - t.size().h / 2.0), k.tertiary_label);
+        }
+        let units: &[(Unit, &str)] = if self.empty { &[] } else { self.units() };
         let shown: Vec<_> = (0..units.len())
             .map(|i| {
                 let (u, after) = units[i];
@@ -672,6 +835,7 @@ impl<S: 'static> Widget<S> for Field<S> {
         let at = Rect::from_center_size(button.center() - pt(2.0, 0.0), Size::square(i));
         let color: Color = if st.open { env.tint } else { k.secondary_label };
         cx.scene.icon(self.icon(), at, 2.0, color);
+        cx.paint_children();
         cx.scene.pop_opacity();
         cx.focus_ring(r, r.h / 2.0);
     }
@@ -690,7 +854,7 @@ impl<S: 'static> Widget<S> for Field<S> {
                 st.pressed = p.touch || self.button(cx.bounds()).contains(p.pos);
                 let part = self.part_at(st, p.pos.x - cx.bounds().x);
                 cx.focus();
-                if !st.pressed {
+                if !st.pressed && !self.empty {
                     self.activate(st, cx, part);
                 }
                 cx.capture_pointer();
@@ -729,7 +893,7 @@ impl<S: 'static> Widget<S> for Field<S> {
             }
         };
         let mut n = cx.node(role, self.label.clone());
-        n.set_value(value);
+        n.set_value(if self.empty { self.placeholder.clone() } else { value });
         n.set_expanded(st.open);
         for a in [
             accesskit::Action::Click,
