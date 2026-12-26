@@ -1103,6 +1103,8 @@ struct BarLink {
     current: Cell<usize>,
     /// What had focus before the keyboard moved into the bar.
     before: Cell<Option<Id>>,
+    /// The title that got the focus last.
+    focused: Cell<Option<Id>>,
 }
 impl BarLink {
     fn show(&self, i: usize, by_keys: bool) {
@@ -1179,13 +1181,15 @@ impl<S: 'static> Widget<S> for MenuBar<S> {
         };
         if !cfg!(target_os = "macos") {
             let l = link.clone();
-            let enter: Action<S> = Rc::new(move |_, cx| match l.before.take() {
-                Some(f) => cx.core.set_focus(Some(f), true),
-                None => {
-                    l.before.set(cx.core.focus);
-                    l.current.set(0);
-                    cx.focus(title_key(&l, 0));
+            let enter: Action<S> = Rc::new(move |_, cx| {
+                // The user may also have left the bar with the pointer or the Tab key.
+                let inside = cx.core.focus.is_some() && cx.core.focus == l.focused.get();
+                if let Some(f) = l.before.take().filter(|_| inside) {
+                    return cx.core.set_focus(Some(f), true);
                 }
+                l.before.set(cx.core.focus);
+                l.current.set(0);
+                cx.focus(title_key(&l, 0));
             });
             for key in [NamedKey::Alt, NamedKey::F10] {
                 cx.shortcut(Shortcut { key: Key::Named(key), mods: Modifiers::NONE }, enter.clone());
@@ -1311,6 +1315,7 @@ impl<S: 'static> Widget<S> for Title {
             return;
         }
         match e {
+            Event::FocusIn => return self.link.focused.set(Some(cx.id())),
             Event::PointerDown(p) if p.button == PointerButton::Primary => self.link.show(self.index, false),
             Event::Activate => self.link.show(self.index, true),
             Event::KeyDown(k) if k.is_activation() || k.is(NamedKey::ArrowDown) || k.is(NamedKey::ArrowUp) => {

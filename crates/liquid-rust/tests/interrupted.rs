@@ -98,6 +98,27 @@ fn resting_fingers_on_a_sheet_do_not_change_its_height() {
     assert_eq!(h.get("Body").rect.y, y);
 }
 
+#[test]
+#[cfg(not(target_os = "macos"))]
+fn f10_enters_the_menu_bar_again_after_a_click_has_left_it() {
+    let mut h = harness(|_, _| {
+        column((menu_bar([("File", menu([menu_item("New")]))]), button("One"), button("Two"), button("Three"))).el()
+    });
+    h.key(NamedKey::Tab);
+    h.key(NamedKey::Tab);
+    assert_eq!(h.focused().unwrap().label, "One");
+    h.key(NamedKey::F10);
+    assert_eq!(h.focused().unwrap().label, "File");
+    for _ in 0..3 {
+        h.key(NamedKey::Tab);
+    }
+    assert_eq!(h.focused().unwrap().label, "Three");
+    h.key(NamedKey::F10);
+    assert_eq!(h.focused().unwrap().label, "File");
+    h.key(NamedKey::F10);
+    assert_eq!(h.focused().unwrap().label, "Three");
+}
+
 fn rows() -> impl Fn(&S, &ViewCx) -> El<S> + 'static {
     |s, _| {
         lazy_list(s.rows.len(), |s: &S, i| text(format!("row {}", s.rows[i])).height(30.0))
