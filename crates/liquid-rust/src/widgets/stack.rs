@@ -208,6 +208,9 @@ impl<S: 'static> Widget<S> for Line {
             Justify::SpaceBetween if present > 1 => (0.0, free / (present - 1) as f32),
             Justify::SpaceBetween => (0.0, 0.0),
         };
+        // Whole device pixels keep edges sharp, and motion as fine as the screen allows.
+        let scale = cx.scale_factor();
+        let snap = |v: f32| (v * scale).round() / scale;
         let mut baseline = None;
         for (i, s) in sizes.iter().enumerate() {
             let y = match cx.child_align(i).unwrap_or(self.align) {
@@ -217,7 +220,7 @@ impl<S: 'static> Widget<S> for Line {
                 Align::Baseline if self.horizontal => top - cx.child_baseline(i).unwrap_or(s.h),
                 Align::Baseline => 0.0,
             };
-            let p = self.p(at.round(), y.round());
+            let p = self.p(snap(at), snap(y));
             cx.place_child(i, p);
             if baseline.is_none() {
                 baseline = cx.child_baseline(i).map(|b| b + p.y);
