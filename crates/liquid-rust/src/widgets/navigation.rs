@@ -734,7 +734,7 @@ impl<S: 'static> Widget<S> for PageBox<S> {
             toolbar.offset = Some(st.offset.clone());
         }
         let below = if area.bottom > 0.0 { area.bottom + 16.0 } else { 0.0 };
-        let fades = (top + extra + 12.0, below);
+        let fades = (top + extra + 20.0, below);
         let mut hidden = None;
         let body = match body {
             Body::Scroll(content) => {

@@ -121,7 +121,8 @@ fn bend(u: f32) -> f32 {
         let e = t * t * (3.0 - 2.0 * t);
         let c = blurred(in.p, G.a.x * sqrt(e), G.plain);
         let a = smoothstep(0.0, 0.25, t) * clip * G.c.w;
-        let tinted = mix(c, vec4f(G.tint.rgb, 1.0), G.tint.a * e);
+        // Titles stand half way in, so by then much of the colour is there to set them off.
+        let tinted = mix(c, vec4f(G.tint.rgb, 1.0), G.tint.a * sqrt(e));
         return vec4f(tinted.rgb + noise(in.p) / 255.0, tinted.a) * a;
     }
 
