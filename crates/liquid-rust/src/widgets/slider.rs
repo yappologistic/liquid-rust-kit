@@ -11,8 +11,8 @@ use crate::widgets::toggle::{INSET, Knob, Slide, also, dim, is_drag, label_style
 use crate::words::tr;
 use crate::{
     AccessCx, Animated, Binding, BuildCx, Constraints, Corners, Cx, El, Env, Event, EventCx, Icon, Key, KeyEvent,
-    LayoutCx, NamedKey, OnChange, PaintCx, Point, PointerButton, PointerEvent, Rect, Scene, Size, Spring, TextOptions,
-    TextStyle, View, Widget, action, icons, pt, rect, size,
+    LayoutCx, Locale, NamedKey, OnChange, PaintCx, Point, PointerButton, PointerEvent, Rect, Scene, Size, Spring,
+    TextOptions, TextStyle, View, Widget, action, icons, pt, rect, size,
 };
 
 /// Numbers that sliders and steppers can edit: all of Rust's integers and floats.
@@ -110,7 +110,7 @@ impl Scale {
         match e {
             Event::Increment => Some(self.snap(v + small)),
             Event::Decrement => Some(self.snap(v - small)),
-            Event::SetValue(s) => s.trim().parse().ok().filter(|v: &f64| v.is_finite()).map(|v| self.snap(v)),
+            Event::SetValue(s) => Locale::shared().parse_number(s).map(|v| self.snap(v)),
             _ => None,
         }
     }
@@ -135,7 +135,7 @@ impl Scale {
             let x = finest * 10f64.powi(*d);
             x >= 0.999 && (self.step == 0.0 || (x - x.round()).abs() < 1.0e-6)
         });
-        format!("{v:.*}", digits.unwrap_or(6) as usize)
+        Locale::shared().write(&format!("{v:.*}", digits.unwrap_or(6) as usize), false)
     }
 }
 

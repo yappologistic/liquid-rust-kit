@@ -608,6 +608,20 @@ pub(crate) struct Before {
     pub clear: Color,
     /// How much of it can still be seen.
     pub left: f32,
+    /// Where the new scene spreads from.
+    pub from: Option<Point>,
+}
+impl Before {
+    /// Centre, radius and softness of the circle in which the new scene can be seen, in the
+    /// pixels of a window of this size. See `dissolve.wgsl`.
+    pub fn wipe(&self, w: f32, h: f32, scale: f32) -> [f32; 4] {
+        let Some(from) = self.from else { return [0.0, 0.0, self.left, 0.0] };
+        let c = pt(from.x * scale, from.y * scale);
+        let far = [0.0, w].into_iter().flat_map(|x| [0.0, h].map(|y| c.distance(pt(x, y)))).fold(0.0, f32::max);
+        // The edge begins outside of the circle, so that everything is new when it is full.
+        let soft = far * 0.24;
+        [c.x, c.y, (far + soft) * (1.0 - self.left) - soft, soft]
+    }
 }
 
 impl Scene {
@@ -636,7 +650,13 @@ impl Scene {
     /// Both are blended as finished pictures, so what looks the same in both does not
     /// change in between, unlike with [`Scene::push_opacity`].
     pub fn dissolve(&mut self, other: &Arc<Scene>, clear: Color, left: f32) {
-        self.before = Some(Before { scene: other.clone(), clear, left: left.clamp(0.0, 1.0) });
+        self.before = Some(Before { scene: other.clone(), clear, left: left.clamp(0.0, 1.0), from: None });
+    }
+    /// Like [`Scene::dissolve`], but the new scene spreads from a point in a circle with a
+    /// soft edge. Text can be read all the time, since only few words are between the two.
+    pub fn spread(&mut self, other: &Arc<Scene>, clear: Color, from: Point, left: f32) {
+        self.dissolve(other, clear, left);
+        self.before.as_mut().into_iter().for_each(|b| b.from = Some(from));
     }
     /// Swaps left and right in everything that follows, as in an area that is this wide:
     /// what is said to be at the left edge appears at the right one. Text, images and SVG

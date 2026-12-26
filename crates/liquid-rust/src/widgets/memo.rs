@@ -74,6 +74,8 @@ impl<S: 'static> Widget<S> for Memo<S> {
             return size;
         }
         let (size, lasts) = cx.layout_apart(|cx| cx.layout_stacked(c));
+        // Around it, text that can be selected is registered whenever it is laid out.
+        let lasts = lasts && cx.env().area.is_none();
         st.laid = lasts.then_some((c, size, cx.node.baseline, cx.node.text_inset));
         size
     }
@@ -173,9 +175,23 @@ mod tests {
         assert!(
             calls(&mut h, |h| h.settings(Settings { accent: Some(Color::hex(0xff0000)), ..Default::default() })) > 0
         );
-        let rtl = Settings { direction: LayoutDirection::RightToLeft, ..Default::default() };
+        let rtl = Settings { direction: Some(LayoutDirection::RightToLeft), ..Default::default() };
         assert!(calls(&mut h, |h| h.settings(rtl)) > 0);
         assert!(calls(&mut h, |h| h.resize(420.0, 400.0)) > 0);
+    }
+
+    #[test]
+    fn text_in_it_can_still_be_selected_after_a_rebuild() {
+        let view =
+            |_: &u32, _: &ViewCx| selection_area(memo(0, |_| column((text("One"), text("Two")))).padding(20.0)).el();
+        let mut h = Harness::with_size(0, 300.0, 200.0, view);
+        h.settle();
+        h.update(|n| *n += 1);
+        h.settle();
+        let (from, to) = (h.get("One").rect, h.get("Two").rect);
+        h.drag(from.origin() + pt(0.0, 5.0), pt(to.right() + 20.0, to.center().y));
+        h.shortcut("cmd+c");
+        assert_eq!(h.clipboard().as_deref(), Some("One\nTwo"));
     }
 
     #[test]

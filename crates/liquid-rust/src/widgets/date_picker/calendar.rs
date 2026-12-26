@@ -338,11 +338,11 @@ impl<S: 'static, V: DateValue> Calendar<S, V> {
     fn page_name(&self, n: &Nav) -> String {
         let shown = n.shown;
         match n.level {
-            Level::Days => format!("{} {}", self.locale.month(shown), shown.year()),
-            Level::Months => shown.year().to_string(),
+            Level::Days => as_title(&self.locale.format_month(shown)),
+            Level::Months => self.locale.digits(shown.year()),
             Level::Years => {
                 let first = shown.year().div_euclid(12) * 12;
-                format!("{first} – {}", first + 11)
+                self.locale.digits(format!("{first} – {}", first + 11))
             }
         }
     }
@@ -367,6 +367,12 @@ impl<S: 'static, V: DateValue> Calendar<S, V> {
         .gap(2.0)
         .el()
     }
+}
+
+/// Many languages write months with a small letter, but not at the beginning.
+fn as_title(t: &str) -> String {
+    let mut rest = t.chars();
+    rest.next().map(|c| c.to_uppercase().chain(rest).collect()).unwrap_or_default()
 }
 
 /// Puts the header above the grid and makes it just as wide.
@@ -421,7 +427,7 @@ impl<S: 'static> Widget<S> for Title {
         cx.scene.text(&t, pt(r.x + 8.0, r.center().y - t.size().h / 2.0), color);
         if !self.last {
             let at = rect(r.x + 8.0 + t.size().w + 3.0, r.center().y - icon / 2.0, icon, icon);
-            cx.scene.icon(icons::CHEVRON_RIGHT, at, 2.8, env.tint.fade(color.a));
+            cx.scene.icon(icons::CHEVRON_RIGHT, at, 2.8, env.tint_ink().fade(color.a));
         }
         cx.focus_ring(r, r.h / 3.0);
     }
@@ -492,9 +498,11 @@ impl<S: 'static, V: DateValue> Calendar<S, V> {
     }
     fn cell_name(&self, level: Level, d: Date) -> String {
         match level {
-            Level::Days => d.day().to_string(),
+            Level::Days => self.locale.digits(d.day()),
+            // Short names are for use after a day, where some languages change them.
+            Level::Months if !self.locale.months_after_day[0].is_empty() => self.locale.month(d).to_owned(),
             Level::Months => self.locale.short_months[d.month() as usize - 1].clone(),
-            Level::Years => d.year().to_string(),
+            Level::Years => self.locale.digits(d.year()),
         }
     }
 
@@ -725,8 +733,8 @@ impl<S: 'static, V: DateValue> Widget<S> for Grid<S, V> {
             }
             let label = match n.level {
                 Level::Days => self.cal.locale.format_long(date),
-                Level::Months => format!("{} {}", self.cal.locale.month(date), date.year()),
-                Level::Years => date.year().to_string(),
+                Level::Months => self.cal.locale.format_month(date),
+                Level::Years => self.cal.locale.digits(date.year()),
             };
             let selected = selected.is_some_and(|r| match n.level {
                 Level::Days => r.contains(date),

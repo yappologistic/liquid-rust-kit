@@ -7,6 +7,7 @@ struct S {
     selected: Option<usize>,
     open: bool,
     hour: usize,
+    zoom: f32,
 }
 type H = Harness<S>;
 
@@ -58,6 +59,50 @@ fn flick(h: &mut H, from: Point, way: Point) {
     touch(h, TouchPhase::Down, from);
     let p = drag(h, from, way, 0.08);
     touch(h, TouchPhase::Up, p);
+}
+
+/// A picture, for example, that says how large it has become.
+struct Zoomable;
+impl Widget<S> for Zoomable {
+    type State = ();
+    fn event(&mut self, _: &mut (), cx: &mut EventCx<S>, e: &Event) {
+        if let Event::Pinch(_, k) = e {
+            let k = *k;
+            cx.emit(
+                &(std::rc::Rc::new(move |s: &mut S, _: &mut Cx| s.zoom = (1.0 + s.zoom) * (1.0 + k) - 1.0)
+                    as Action<S>),
+            );
+            cx.stop();
+        }
+    }
+    fn hit_test(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn the_wheel_enlarges_with_control_and_scrolls_without() {
+    let mut h = harness(|_, _| {
+        let picture = El::with_children(Zoomable, vec![text("picture").height(100.0).width(400.0)]);
+        scroll(column((picture, rows("row", 40)))).el()
+    });
+    h.move_to(pt(200.0, 50.0));
+    h.input(Input::Modifiers(Modifiers { ctrl: true, ..Default::default() }));
+    notch(&mut h, 60.0);
+    h.settle();
+    if cfg!(target_os = "macos") {
+        // There, all of the screen becomes larger.
+        return assert_eq!(h.state.zoom, 0.0);
+    }
+    assert!((h.state.zoom - 0.15).abs() < 0.01, "by {}", h.state.zoom);
+    assert_eq!(y(&h, "picture"), 0.0, "and it stays where it is");
+    notch(&mut h, -60.0);
+    h.settle();
+    assert!(h.state.zoom.abs() < 1e-3, "back again, to {}", h.state.zoom);
+    h.input(Input::Modifiers(Modifiers::default()));
+    notch(&mut h, -60.0);
+    h.settle();
+    assert_eq!(y(&h, "picture"), -60.0);
 }
 
 #[test]

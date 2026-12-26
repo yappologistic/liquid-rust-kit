@@ -124,7 +124,7 @@ fn many_suggestions_scroll() {
 #[test]
 fn suggestions_follow_the_direction_and_leave_composing_alone() {
     let mut h = harness();
-    h.settings(Settings { direction: LayoutDirection::RightToLeft, ..Default::default() });
+    h.settings(Settings { direction: Some(LayoutDirection::RightToLeft), ..Default::default() });
     h.type_text("os");
     h.settle();
     h.screenshot("suggestions-rtl");

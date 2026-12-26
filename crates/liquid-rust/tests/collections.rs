@@ -1053,7 +1053,7 @@ fn a_column_on_the_move_looks_right() {
             Harness::with_size(s, 420.0, 260.0, |s: &S, _: &ViewCx| sample_table(s).order(bind!(s.order)).zebra().el());
         h.settings(Settings {
             appearance: Some(if dark { Appearance::Dark } else { Appearance::Light }),
-            direction: if rtl { LayoutDirection::RightToLeft } else { LayoutDirection::LeftToRight },
+            direction: rtl.then_some(LayoutDirection::RightToLeft),
             ..Default::default()
         });
         h.wheel(pt(100.0, 150.0), -50.0);
@@ -1308,10 +1308,10 @@ fn the_example_works() {
     assert_eq!(h.state.files.len(), 1200);
     h.click_label("Size");
     h.shortcut("cmd+a");
-    assert!(h.exists("1200 files"), "focus is still in the sidebar");
+    assert!(h.exists("1,200 files"), "focus is still in the sidebar");
     h.click(pt(500.0, 200.0));
     h.key(NamedKey::Delete);
-    assert!(h.exists("1199 files"));
+    assert!(h.exists("1,199 files"));
     for page in ["List", "Options", "Table"] {
         h.click_label(page);
     }
@@ -1478,7 +1478,7 @@ fn sections_look_right() {
         let mut h = Harness::with_size(s, 340.0, 480.0, view);
         h.settings(Settings {
             appearance: Some(if dark { Appearance::Dark } else { Appearance::Light }),
-            direction: if rtl { LayoutDirection::RightToLeft } else { LayoutDirection::LeftToRight },
+            direction: rtl.then_some(LayoutDirection::RightToLeft),
             ..Default::default()
         });
         h.wheel(pt(170.0, 300.0), by);
@@ -1563,6 +1563,33 @@ fn older_messages_do_not_move_what_is_visible() {
     let first = rows(&h)[0].clone();
     h.update(|s| s.items.splice(0..0, 100..120).count());
     assert_eq!(top(&h, &first.label), first.rect.y);
+}
+
+#[test]
+fn a_file_is_renamed_in_its_row() {
+    let mut h = Harness::with_size(Files::default(), 860.0, 560.0, example::view).scale(2.0);
+    h.click_label("Documents");
+    let name = h.state.files[1].name();
+    h.click_label(&name);
+    h.key(NamedKey::F2);
+    h.settle();
+    assert_eq!(h.focused().unwrap().label, "New name");
+    h.screenshot("files-rename");
+    // The ending is not selected.
+    h.type_text("Lighthouse at the end of a very long and stormy winter day");
+    h.key(NamedKey::Enter);
+    h.settle();
+    h.screenshot("files-renamed");
+    let ending = name.rsplit_once('.').unwrap().1;
+    let new = format!("Lighthouse at the end of a very long and stormy winter day.{ending}");
+    assert_eq!(h.state.files[1].name(), new);
+    assert_eq!(h.focused().unwrap().label, "Files", "the arrow keys go on in the table");
+    // Escape takes it back.
+    h.key(NamedKey::F2);
+    h.type_text("no");
+    h.key(NamedKey::Escape);
+    assert_eq!(h.state.files[1].name(), new);
+    assert_eq!(h.focused().unwrap().label, "Files");
 }
 
 #[test]

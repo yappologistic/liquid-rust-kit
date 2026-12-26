@@ -84,6 +84,7 @@ pub struct Gallery {
     indicators: indicators::State,
     styles: styles::State,
     settings: Settings,
+    sample: settings::Sample,
     pub toasts: Toasts<Gallery>,
 }
 impl Default for Gallery {
@@ -103,6 +104,7 @@ impl Default for Gallery {
             indicators: Default::default(),
             styles: Default::default(),
             settings: Settings::default(),
+            sample: Default::default(),
             toasts: Default::default(),
         }
     }
@@ -178,7 +180,7 @@ fn card(title: &str, cx: &ViewCx, content: impl View<Gallery>) -> El<Gallery> {
 
 /// Cards in as many columns as fit.
 fn cards(cards: Vec<El<Gallery>>) -> El<Gallery> {
-    masonry(300.0, 16.0, cards)
+    masonry(340.0, 16.0, cards)
 }
 
 /// A label with a control at the end of the line.

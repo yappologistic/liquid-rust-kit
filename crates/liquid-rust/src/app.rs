@@ -22,9 +22,10 @@ use crate::core::{Clipboard, Command, Cx, Input, Proxy, TouchPhase, mistake};
 use crate::event::{ImeEvent, Key, KeyEvent, Modifiers, PointerButton, WheelPhase};
 use crate::places::{Place, Places};
 use crate::ui::{Ui, ViewCx, ViewFn};
+use crate::wheel::{self, Strokes};
 use crate::{
-    Appearance, Color, Edge, El, Gpu, GpuError, Image, Rect, Renderer, Settings, Size, SystemSettings, TextSystem,
-    WindowSurface, pt,
+    Appearance, Color, Edge, El, Gpu, GpuError, Image, Point, Rect, Renderer, Settings, Size, SystemSettings,
+    TextSystem, WindowSurface, pt,
 };
 use liquid_render::wgpu;
 
@@ -258,16 +259,34 @@ impl<S: 'static> App<S> {
         self.settings.accent = Some(c);
         self
     }
-    /// Which way the interface runs, for apps in Arabic, Hebrew and the like.
-    /// [`Cx::set_direction`] changes it later.
+    /// The languages in which the app has its own text, such as `["en", "de", "pt-BR"]`. Of
+    /// these, the one is used that the user reads best, by the settings of the system, and the
+    /// first one if there is none. [`Cx::set_language`] lets users choose another one.
+    ///
+    /// The components then speak the same language, and in Arabic, Hebrew and the like the
+    /// interface runs from right to left. An app that says nothing here stays in English.
     ///
     /// ```
     /// # use liquid_rust::*;
+    /// fn view(_: &(), cx: &ViewCx) -> El<()> {
+    ///     text(match cx.locale.language() {
+    ///         "de" => "Guten Tag",
+    ///         "ar" => "مرحبًا",
+    ///         _ => "Hello",
+    ///     })
+    ///     .el()
+    /// }
     /// # let app =
-    /// App::new((), |_: &(), _| text("مرحبا").el()).direction(LayoutDirection::RightToLeft);
+    /// App::new((), view).languages(["en", "de", "ar"]);
     /// ```
-    pub fn direction(mut self, d: crate::LayoutDirection) -> Self {
-        self.settings.direction = d;
+    pub fn languages(mut self, tags: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.settings.languages = tags.into_iter().map(Into::into).collect();
+        self
+    }
+    /// Which way the interface runs, whatever its language is. Only for apps in a language
+    /// that the toolkit does not know: otherwise [`App::languages`] sees to it.
+    pub fn direction(mut self, d: impl Into<Option<crate::LayoutDirection>>) -> Self {
+        self.settings.direction = d.into();
         self
     }
     /// Makes a font file available through [`FontFace::Named`](crate::FontFace).
@@ -350,7 +369,10 @@ impl<S: 'static> App<S> {
             }
             text
         });
-        let event_loop = EventLoop::<UserEvent>::with_user_event().build().map_err(AppError::EventLoop)?;
+        let mut event_loop = EventLoop::<UserEvent>::with_user_event();
+        #[cfg(windows)]
+        crate::windows::listen(&mut event_loop);
+        let event_loop = event_loop.build().map_err(AppError::EventLoop)?;
         let display = event_loop.owned_display_handle();
         let card = cfg!(target_os = "linux").then(|| std::thread::spawn(|| open_card(display)));
         let wake = event_loop.create_proxy();
@@ -359,9 +381,9 @@ impl<S: 'static> App<S> {
             move || drop(wake.send_event(UserEvent::Wake))
         }));
         let (news, system_news) = channel();
-        watch_system(news, wake.clone());
+        let system = watch_system(news, wake.clone());
         let mut shell = Shell {
-            system: SystemSettings::default(),
+            system,
             system_news,
             state: self.state,
             main: self.main,
@@ -383,10 +405,13 @@ impl<S: 'static> App<S> {
             jobs,
             wake,
             epoch: Instant::now(),
+            turn: Turn::default(),
             error: None,
             frames: 0,
             #[cfg(not(any(windows, target_os = "macos")))]
             x11: None,
+            #[cfg(not(any(windows, target_os = "macos")))]
+            buttons: Default::default(),
             #[cfg(not(any(windows, target_os = "macos")))]
             wayland: None,
             composited: true,
@@ -431,10 +456,13 @@ struct Win<S: 'static> {
     /// Where it was before it was maximised.
     place: Option<Place>,
     title: String,
+    /// How much larger than usual everything is.
+    zoom: f64,
     ime_area: Option<Rect>,
     cursor: crate::Cursor,
     mods: Modifiers,
     touches: usize,
+    strokes: Strokes,
     /// Files that are over the window, and those that were let go. They come one by one.
     hovered_files: Vec<PathBuf>,
     dropped_files: Vec<PathBuf>,
@@ -471,8 +499,27 @@ const PATIENCE: f64 = 0.25;
 const REPLACE_WITHIN: f64 = 30.0;
 
 impl<S: 'static> Win<S> {
+    /// Device pixels for each pixel of the interface.
+    fn scale(&self) -> f64 {
+        self.window.scale_factor() * self.zoom
+    }
     fn margin(&self) -> u32 {
-        margin_px(self.has_margin, self.window.scale_factor())
+        margin_px(self.has_margin, self.scale())
+    }
+    /// Keeps the user from making the window too small.
+    fn set_least_size(&self) {
+        if self.options.resizable {
+            let screen = self.window.current_monitor().map(|m| m.size().to_logical(m.scale_factor()));
+            let least = zoomed(self.options.min_size, self.zoom, screen);
+            let around = if self.has_margin { MARGIN * self.zoom } else { 0.0 };
+            self.window.set_min_inner_size(Some(with_margin(least, around as f32)));
+        }
+    }
+    /// A point of the interface as the system counts, from the corner of the window with its
+    /// margin.
+    fn on_system(&self, p: Point) -> LogicalPosition<f32> {
+        let (m, k) = (self.ui.core.margin, self.zoom as f32);
+        LogicalPosition::new((p.x + m) * k, (p.y + m) * k)
     }
     /// The size of what the app draws, in device pixels.
     fn content(&self) -> PhysicalSize<u32> {
@@ -517,6 +564,23 @@ impl<S: 'static> Win<S> {
     }
 }
 
+/// Tells how long events may have been waiting. The system does not say when they happened.
+#[derive(Default)]
+struct Turn {
+    began: f64,
+    ended: f64,
+    /// Those of this turn, in seconds.
+    waited: f64,
+}
+impl Turn {
+    /// All events that are there are handled in one turn. If the next one follows at once, its
+    /// events may have come at any time during the last one, which was as long as a frame.
+    fn begin(&mut self, now: f64) {
+        self.waited = if now - self.ended < 0.002 { now - self.began } else { 0.0 };
+        self.began = now;
+    }
+}
+
 struct Shell<S: 'static> {
     state: S,
     main: (ViewFn<S>, WindowOptions),
@@ -544,12 +608,15 @@ struct Shell<S: 'static> {
     jobs: Receiver<Job<S>>,
     wake: EventLoopProxy<UserEvent>,
     epoch: Instant,
+    turn: Turn,
     error: Option<AppError>,
     /// How many frames have been shown.
     frames: u64,
     exit_after: Option<f64>,
     #[cfg(not(any(windows, target_os = "macos")))]
     x11: Option<crate::x11::X11>,
+    #[cfg(not(any(windows, target_os = "macos")))]
+    buttons: wheel::Buttons,
     #[cfg(not(any(windows, target_os = "macos")))]
     wayland: Option<crate::wayland::Wayland>,
     /// Whether what is behind a window can show through, as far as is known.
@@ -609,9 +676,13 @@ impl<S: 'static> Shell<S> {
             .with_visible(false);
         let home = place.and_then(|p| home(el, &p));
         let screen = home.clone().or_else(|| el.primary_monitor()).or_else(|| el.available_monitors().next());
-        attrs = in_the_middle(attrs, screen, &options, around);
+        let (size, at) = in_the_middle(screen.as_ref(), options.size, options.min_size, around);
+        attrs = attrs.with_inner_size(size);
+        if let Some(at) = at {
+            attrs = attrs.with_position(at);
+        }
         if let Some(p) = place {
-            attrs = back_in(attrs, home, &p, around);
+            attrs = back_in(attrs, home.as_ref(), &p, around);
         }
         if options.title_bar == TitleBar::Integrated {
             attrs = integrated(attrs, options.backdrop);
@@ -620,7 +691,7 @@ impl<S: 'static> Shell<S> {
         let window = Arc::new(el.create_window(attrs).map_err(|e| AppError::Window(e.to_string()))?);
         #[cfg(target_os = "macos")]
         if options.title_bar == TitleBar::Integrated {
-            tall_title_bar(&window);
+            tall_title_bar(&window, true);
         }
         let access = accesskit_winit::Adapter::with_event_loop_proxy(el, &window, self.wake.clone());
 
@@ -636,13 +707,35 @@ impl<S: 'static> Shell<S> {
         if self.windows.is_empty() {
             // A window that starts light and then turns dark is worse than a short wait.
             // By now the answer has normally arrived.
-            self.system = self.system_news.recv_timeout(Duration::from_millis(100)).unwrap_or(self.system);
+            self.system =
+                self.system_news.recv_timeout(Duration::from_millis(100)).unwrap_or_else(|_| self.system.clone());
         }
         #[cfg(any(windows, target_os = "macos"))]
         {
             self.system = crate::system::read(appearance(window.theme()));
         }
-        ui.core.system = self.system;
+        ui.core.system = self.system.clone();
+        let zoom = self.zoom(el);
+        if zoom != 1.0 {
+            // Only now is it known how much room the app needs. The size of a window that was
+            // open before has the zoom in it, but the zoom may have grown since.
+            let around = if has_margin { MARGIN * zoom } else { 0.0 };
+            let room = screen.as_ref().map(|m| m.size().to_logical(m.scale_factor()));
+            let least = zoomed(options.min_size, zoom, room);
+            let size = match place.filter(|_| options.resizable) {
+                Some(p) => Size::new(p.size.w.max(least.w), p.size.h.max(least.h)),
+                None => zoomed(options.size, zoom, None),
+            };
+            let (size, at) = in_the_middle(screen.as_ref(), size, least, around as f32);
+            if !place.is_some_and(|p| p.maximized) {
+                let _ = window.request_inner_size(size);
+            }
+            if let (Some(p), Some(h)) = (place.and_then(|p| p.at), &home) {
+                window.set_outer_position(without_margin(p, around, h));
+            } else if let Some(at) = at {
+                window.set_outer_position(at);
+            }
+        }
         // Windows rounds the corners of all other windows by itself.
         let rounds = !cfg!(windows) || options.backdrop == Backdrop::Transparent;
         ui.core.round_corners = rounds && graphics.0.is_transparent() && self.composited;
@@ -674,10 +767,12 @@ impl<S: 'static> Shell<S> {
                 place: None,
                 title: options.title.clone(),
                 options,
+                zoom,
                 ime_area: None,
                 cursor: Default::default(),
                 mods: Modifiers::NONE,
                 touches: 0,
+                strokes: Strokes::default(),
                 hovered_files: Vec::new(),
                 dropped_files: Vec::new(),
                 shown: false,
@@ -698,6 +793,9 @@ impl<S: 'static> Shell<S> {
             if has_margin {
                 x.set_margin(&w.window, Some(w.margin()));
             }
+        }
+        if let Some(w) = self.windows.get(&id).filter(|w| w.zoom != 1.0) {
+            w.set_least_size();
         }
         self.resized(id);
         if let (Some(f), Some(w)) = (self.start.take(), self.windows.get_mut(&id)) {
@@ -773,7 +871,7 @@ impl<S: 'static> Shell<S> {
     fn resized(&mut self, id: WindowId) {
         let now = self.now();
         let Some(w) = self.windows.get_mut(&id) else { return };
-        let scale = w.window.scale_factor() as f32;
+        let scale = w.scale() as f32;
         let (own, m) = (w.content(), w.margin());
         if let Some((surface, _)) = &mut w.graphics {
             let all = w.window.inner_size();
@@ -787,6 +885,10 @@ impl<S: 'static> Shell<S> {
         let tiled = false;
         w.note_place();
         let core = &mut w.ui.core;
+        #[cfg(target_os = "macos")]
+        if w.options.title_bar == TitleBar::Integrated && core.fullscreen != fullscreen {
+            tall_title_bar(&w.window, !fullscreen);
+        }
         let margin = m as f32 / scale;
         if (core.fullscreen, core.tiled, core.margin) != (fullscreen, tiled, margin) {
             (core.fullscreen, core.tiled, core.margin) = (fullscreen, tiled, margin);
@@ -800,6 +902,9 @@ impl<S: 'static> Shell<S> {
     /// Adapts all windows to a change in what is around them.
     #[cfg(not(any(windows, target_os = "macos")))]
     fn surroundings_changed(&mut self, el: &ActiveEventLoop) {
+        if let Some(x) = &self.x11 {
+            x.catch_up();
+        }
         self.look_around(el);
         let ids: Vec<_> = self.windows.keys().copied().collect();
         for id in ids {
@@ -832,10 +937,8 @@ impl<S: 'static> Shell<S> {
         let resize = !fullscreen && !std::mem::take(&mut w.was_fullscreen);
         w.was_fullscreen |= fullscreen;
         w.has_margin = wanted;
-        let (m, around) = (w.margin(), if wanted { MARGIN as f32 } else { 0.0 });
-        if w.options.resizable {
-            w.window.set_min_inner_size(Some(with_margin(w.options.min_size, around)));
-        }
+        let m = w.margin();
+        w.set_least_size();
         x.set_margin(&w.window, wanted.then_some(m));
         w.input_area = None;
         if resize {
@@ -919,6 +1022,8 @@ impl<S: 'static> Shell<S> {
         #[cfg(not(any(windows, target_os = "macos")))]
         self.fit_margin(id);
         let Some(w) = self.windows.get_mut(&id) else { return };
+        #[cfg(windows)]
+        crate::windows::set_maximize_button(&w.window, w.ui.core.maximize_button, w.ui.core.scale);
         #[cfg(not(any(windows, target_os = "macos")))]
         if let Some(x) = self.x11.as_ref().filter(|_| w.has_margin) {
             let (own, m) = (w.content(), w.margin());
@@ -940,8 +1045,8 @@ impl<S: 'static> Shell<S> {
         let (radius, strength) = w.ui.core.shadow;
         #[cfg(not(any(windows, target_os = "macos")))]
         if let (Some(s), Some(wayland), true) = (&mut w.shadow, &mut self.wayland, ready) {
-            let size = window.inner_size().to_logical(scale as f64);
-            s.fit(wayland, (size.width, size.height), radius, strength);
+            let size = window.inner_size().to_logical(window.scale_factor());
+            s.fit(wayland, (size.width, size.height), radius * w.zoom as f32, strength);
         }
         let Some((surface, renderer)) = &mut w.graphics else { return };
         surface.set_kept(self.composited);
@@ -966,7 +1071,7 @@ impl<S: 'static> Shell<S> {
         }
         if w.access_active {
             let (ui, title) = (&w.ui, &w.title);
-            w.access.update_if_active(|| ui.access_tree(title));
+            w.access.update_if_active(|| ui.access_tree_for_system(title));
         }
         if w.cursor != w.ui.core.cursor {
             w.cursor = w.ui.core.cursor;
@@ -980,9 +1085,9 @@ impl<S: 'static> Shell<S> {
             w.ime_area = w.ui.core.ime_area;
             w.window.set_ime_allowed(w.ime_area.is_some());
             if let Some(r) = w.ime_area {
-                let m = w.ui.core.margin;
                 let y = if takes_a_point(el) { r.bottom() } else { r.y };
-                w.window.set_ime_cursor_area(LogicalPosition::new(r.x + m, y + m), LogicalSize::new(r.w, r.h));
+                let (at, k) = (w.on_system(pt(r.x, y)), w.zoom as f32);
+                w.window.set_ime_cursor_area(at, LogicalSize::new(r.w * k, r.h * k));
             }
         }
         // A window that cannot be shown, for example because its display sleeps, only checks
@@ -1019,6 +1124,14 @@ impl<S: 'static> Shell<S> {
                 Command::CloseWindow => closing = true,
                 Command::Minimize => w.window.set_minimized(true),
                 Command::ToggleMaximize => w.window.set_maximized(!w.window.is_maximized()),
+                // As with the green button. winit would come out of step with the system when it
+                // is asked again while the window is still growing.
+                #[cfg(target_os = "macos")]
+                Command::ToggleFullscreen if w.window.is_resizable() => {
+                    if let Some(w) = ns_window(&w.window) {
+                        w.toggleFullScreen(None);
+                    }
+                }
                 Command::ToggleFullscreen => {
                     let on = w.window.fullscreen().is_none();
                     w.window.set_fullscreen(on.then_some(Fullscreen::Borderless(None)));
@@ -1030,7 +1143,7 @@ impl<S: 'static> Shell<S> {
                         x.show_window_menu(&w.window);
                     }
                     if let Some(p) = w.ui.pointer() {
-                        w.window.show_window_menu(LogicalPosition::new(p.x, p.y));
+                        w.window.show_window_menu(w.on_system(p));
                     }
                 }
                 Command::ResizeWindow(h, v) => {
@@ -1053,6 +1166,7 @@ impl<S: 'static> Shell<S> {
                         w.ui.apply_settings(s.clone());
                         w.window.request_redraw();
                     }
+                    self.fit_zoom(el);
                 }
                 Command::Quit => el.exit(),
             }
@@ -1101,15 +1215,53 @@ impl<S: 'static> Shell<S> {
     }
 
     /// Passes changed system settings on to all windows.
-    fn set_system(&mut self, s: SystemSettings) {
+    fn set_system(&mut self, el: &ActiveEventLoop, s: SystemSettings) {
         if self.system == s {
             return;
         }
-        self.system = s;
+        self.system = s.clone();
         let now = self.now();
         for w in self.windows.values_mut() {
-            w.ui.input(&mut self.state, now, Input::System(s));
+            w.ui.input(&mut self.state, now, Input::System(s.clone()));
             w.window.request_redraw();
+        }
+        self.fit_zoom(el);
+    }
+    fn zoom(&self, el: &ActiveEventLoop) -> f64 {
+        // On X11, desktops raise the resolution of the screen for larger text.
+        #[cfg(not(any(windows, target_os = "macos")))]
+        if winit::platform::x11::ActiveEventLoopExtX11::is_x11(el) {
+            return self.settings.zoom(1.0);
+        }
+        let _ = el;
+        self.settings.zoom(self.system.text_scale)
+    }
+    /// Draws everything larger or smaller if the user has changed that.
+    fn fit_zoom(&mut self, el: &ActiveEventLoop) {
+        let zoom = self.zoom(el);
+        let changed: Vec<_> = self.windows.iter().filter(|(_, w)| w.zoom != zoom).map(|(id, _)| *id).collect();
+        for id in changed {
+            let Some(w) = self.windows.get_mut(&id) else { continue };
+            #[cfg(not(any(windows, target_os = "macos")))]
+            let (own, before) = (w.content(), w.margin() as i32);
+            w.zoom = zoom;
+            w.set_least_size();
+            #[cfg(not(any(windows, target_os = "macos")))]
+            if let Some(x) = self.x11.as_ref().filter(|_| w.has_margin) {
+                // The shadow takes more room, which should not come from what is inside.
+                let m = w.margin();
+                x.set_margin(&w.window, Some(m));
+                let _ = w.window.request_inner_size(PhysicalSize::new(own.width + 2 * m, own.height + 2 * m));
+                if let Ok(at) = w.window.outer_position() {
+                    let by = before - m as i32;
+                    w.window.set_outer_position(PhysicalPosition::new(at.x + by, at.y + by));
+                }
+            }
+            if !w.options.resizable {
+                let around = if w.has_margin { MARGIN * zoom } else { 0.0 };
+                let _ = w.window.request_inner_size(with_margin(zoomed(w.options.size, zoom, None), around as f32));
+            }
+            self.resized(id);
         }
     }
     /// Runs updates sent from other threads.
@@ -1138,9 +1290,80 @@ impl<S: 'static> Shell<S> {
         }
     }
 
+    /// What it means that something scrolled by some lines, as `winit` calls what is a notch of
+    /// a wheel, and on some systems also a small movement on a trackpad.
+    #[cfg(target_os = "macos")]
+    fn lines(&mut self, _: WindowId, x: f32, y: f32) -> Vec<Input> {
+        vec![wheel::turned(x, y)]
+    }
+    #[cfg(windows)]
+    fn lines(&mut self, id: WindowId, x: f32, y: f32) -> Vec<Input> {
+        let now = self.now();
+        let Some(w) = self.windows.get_mut(&id) else { return Vec::new() };
+        if crate::windows::pinches() {
+            return vec![Input::Pinch(wheel::zoom(y))];
+        }
+        let (across, down) = crate::windows::notch(w.ui.core.window);
+        let (x, y) = (x * across, y * down);
+        if crate::windows::is_trackpad(x) {
+            return w.strokes.moved(pt(x, y) * wheel::NOTCH, wheel::End::Coasting, now);
+        }
+        vec![wheel::turned(x, y)]
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    fn lines(&mut self, id: WindowId, x: f32, y: f32) -> Vec<Input> {
+        use crate::x11::Scroller;
+        if let Some((x, y)) = self.wayland.as_mut().and_then(|w| w.turned()) {
+            return vec![wheel::turned(x, y)];
+        }
+        let now = self.now();
+        let Some(w) = self.windows.get_mut(&id) else { return Vec::new() };
+        match self.x11.as_mut().map_or(Scroller::Wheel, |d| d.scroller(now)) {
+            Scroller::Trackpad(_) if x == 0.0 && y == 0.0 => w.strokes.end().into_iter().collect(),
+            Scroller::Trackpad(end) => w.strokes.moved(pt(x, y) * wheel::NOTCH, end, now),
+            Scroller::Buttons if !self.buttons.counts(x, y, now) => Vec::new(),
+            Scroller::Buttons | Scroller::Wheel => vec![wheel::turned(x, y)],
+        }
+    }
+    /// What it means that something scrolled by some pixels.
+    #[cfg(any(windows, target_os = "macos"))]
+    fn pixels(&mut self, _: WindowId, delta: Point, phase: WheelPhase) -> Vec<Input> {
+        vec![Input::Wheel { delta, precise: true, phase }]
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    fn pixels(&mut self, id: WindowId, delta: Point, phase: WheelPhase) -> Vec<Input> {
+        // Also what `winit` makes of a wheel that moves by less than a notch.
+        if let Some((x, y)) = self.wayland.as_mut().and_then(|w| w.turned()) {
+            return if (x, y) == (0.0, 0.0) { Vec::new() } else { vec![wheel::turned(x, y)] };
+        }
+        let now = self.now();
+        let Some(w) = self.windows.get_mut(&id) else { return Vec::new() };
+        // Desktops do not say that a gesture has ended when its window loses the pointer.
+        let mut all = Vec::new();
+        if delta != Point::ZERO {
+            all = w.strokes.moved(delta, wheel::End::Told, now);
+        }
+        if phase == WheelPhase::Ended {
+            all.extend(w.strokes.end());
+        }
+        all
+    }
+    /// Ends gestures of which nothing has been heard for a while.
+    fn end_strokes(&mut self, el: &ActiveEventLoop) {
+        let now = self.now();
+        let over = |w: &Win<S>| w.strokes.ends_at().is_some_and(|t| t <= now + 0.001);
+        let ids: Vec<_> = self.windows.iter().filter(|(_, w)| over(w)).map(|(id, _)| *id).collect();
+        for id in ids {
+            if let Some(end) = self.windows.get_mut(&id).and_then(|w| w.strokes.end()) {
+                self.input(el, id, end);
+            }
+        }
+    }
+
     fn input(&mut self, el: &ActiveEventLoop, id: WindowId, i: Input) {
         let now = self.now();
         let Some(w) = self.windows.get_mut(&id) else { return };
+        w.ui.core.waited = self.turn.waited;
         w.ui.input(&mut self.state, now, i);
         let changed = std::mem::take(&mut w.ui.core.changed);
         if w.ui.needs_frame() {
@@ -1165,9 +1388,11 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
     }
 
     fn new_events(&mut self, el: &ActiveEventLoop, cause: StartCause) {
+        self.turn.begin(self.now());
         if !matches!(cause, StartCause::ResumeTimeReached { .. }) {
             return;
         }
+        self.end_strokes(el);
         let now = self.now();
         let due = |w: &Win<S>| w.next_wake().is_some_and(|t| t <= now + 0.001);
         let ids: Vec<_> = self.windows.iter().filter(|(_, w)| due(w)).map(|(id, _)| *id).collect();
@@ -1193,11 +1418,29 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        #[cfg(windows)]
+        if let Some(t) = crate::windows::take_text()
+            && let Some(id) = self.windows.iter().find(|(_, w)| w.ui.core.window_active).map(|(id, _)| *id)
+        {
+            self.input(el, id, Input::Ime(ImeEvent::Commit(t)));
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        if let Some(w) = &mut self.wayland {
+            w.listen();
+        }
         if self.exit_after.is_some_and(|t| self.now() >= t) {
             if self.frames == 0 {
                 self.error = Some(AppError::Window("nothing was shown".into()));
             }
             return el.exit();
+        }
+        // Nothing is said at the end of the animation with which a window leaves the full screen.
+        #[cfg(target_os = "macos")]
+        for id in self.windows.keys().copied().collect::<Vec<_>>() {
+            if self.windows.get(&id).is_some_and(|w| w.window.fullscreen().is_some() != w.ui.core.fullscreen) {
+                self.resized(id);
+                self.windows[&id].window.request_redraw();
+            }
         }
         let dropped = self.windows.iter_mut().filter(|(_, w)| !w.dropped_files.is_empty());
         let dropped: Vec<_> = dropped.map(|(id, w)| (*id, std::mem::take(&mut w.dropped_files))).collect();
@@ -1207,11 +1450,14 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
             }
             self.input(el, id, Input::FilesDropped(files));
         }
-        let next = self.windows.values().filter_map(Win::next_wake).chain(self.exit_after).reduce(f64::min);
+        let windows = self.windows.values();
+        let next = windows.flat_map(|w| [w.next_wake(), w.strokes.ends_at()]).flatten().chain(self.exit_after);
+        let next = next.reduce(f64::min);
         el.set_control_flow(match next {
             Some(t) => wait_until(self.epoch, t),
             None => ControlFlow::Wait,
         });
+        self.turn.ended = self.now();
     }
 
     fn user_event(&mut self, el: &ActiveEventLoop, e: UserEvent) {
@@ -1220,7 +1466,7 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
             UserEvent::Surroundings => self.surroundings_changed(el),
             UserEvent::Wake => {
                 if let Some(s) = self.system_news.try_iter().last() {
-                    self.set_system(s);
+                    self.set_system(el, s);
                 }
                 self.run_jobs(el);
             }
@@ -1231,7 +1477,7 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
                     W::InitialTreeRequested => {
                         w.access_active = true;
                         let (ui, title) = (&w.ui, &w.title);
-                        w.access.update_if_active(|| ui.access_tree(title));
+                        w.access.update_if_active(|| ui.access_tree_for_system(title));
                     }
                     W::ActionRequested(r) => self.input(el, e.window_id, Input::Access(r)),
                     W::AccessibilityDeactivated => w.access_active = false,
@@ -1243,7 +1489,7 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
     fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, e: WindowEvent) {
         let Some(w) = self.windows.get_mut(&id) else { return };
         w.access.process_event(&w.window, &e);
-        let scale = w.window.scale_factor();
+        let scale = w.scale();
         let logical = |p: PhysicalPosition<f64>| {
             let p = p.to_logical::<f32>(scale);
             pt(p.x, p.y)
@@ -1256,8 +1502,9 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
             WindowEvent::Moved(_) => return w.note_place(),
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
                 let px = w.window.inner_size();
-                // Windows gives minimised windows no size at all.
-                let none = px.width == 0 || px.height == 0;
+                // Windows gives minimised windows no size at all, or that of the title bar that they
+                // once were on the desktop.
+                let none = px.width == 0 || px.height == 0 || cfg!(windows) && w.window.is_minimized() == Some(true);
                 if cfg!(windows) {
                     w.set_hidden(w.covered, none);
                 }
@@ -1275,13 +1522,13 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
             }
             WindowEvent::Occluded(covered) => return w.set_hidden(covered, w.away),
             WindowEvent::ThemeChanged(t) => {
-                return self.set_system(SystemSettings { appearance: appearance(Some(t)), ..self.system });
+                return self.set_system(el, SystemSettings { appearance: appearance(Some(t)), ..self.system.clone() });
             }
             WindowEvent::Focused(a) => {
                 // The user may just have been to the system's settings.
                 #[cfg(any(windows, target_os = "macos"))]
                 if a {
-                    self.set_system(crate::system::read(self.system.appearance));
+                    self.set_system(el, crate::system::read(self.system.appearance));
                 }
                 Input::WindowActive(a)
             }
@@ -1291,7 +1538,13 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
                 }
                 Input::PointerMoved(inside(position))
             }
-            WindowEvent::CursorLeft { .. } => Input::PointerLeft,
+            WindowEvent::CursorLeft { .. } => {
+                // The rest of a gesture goes to another window.
+                if let Some(end) = w.strokes.end() {
+                    self.input(el, id, end);
+                }
+                Input::PointerLeft
+            }
             WindowEvent::MouseInput { state, button, .. } => {
                 let button = match button {
                     MouseButton::Left => PointerButton::Primary,
@@ -1303,19 +1556,24 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
                 };
                 Input::PointerButton { button, pressed: state == ElementState::Pressed }
             }
-            WindowEvent::MouseWheel { delta, phase, .. } => {
+            WindowEvent::MouseWheel { delta: MouseScrollDelta::LineDelta(x, y), .. } => {
+                for i in self.lines(id, x, y) {
+                    self.input(el, id, i);
+                }
+                return;
+            }
+            WindowEvent::MouseWheel { delta: MouseScrollDelta::PixelDelta(p), phase, .. } => {
                 use winit::event::TouchPhase as T;
                 let phase = match phase {
                     T::Started => WheelPhase::Began,
                     T::Moved => WheelPhase::Moved,
                     T::Ended | T::Cancelled => WheelPhase::Ended,
                 };
-                match delta {
-                    MouseScrollDelta::LineDelta(x, y) => {
-                        Input::Wheel { delta: pt(x * 60.0, y * 60.0), precise: false, phase: WheelPhase::Moved }
-                    }
-                    MouseScrollDelta::PixelDelta(p) => Input::Wheel { delta: logical(p), precise: true, phase },
+                let delta = logical(p);
+                for i in self.pixels(id, delta, phase) {
+                    self.input(el, id, i);
                 }
+                return;
             }
             WindowEvent::PinchGesture { delta, .. } => Input::Pinch(delta as f32),
             WindowEvent::Touch(t) => {
@@ -1434,27 +1692,30 @@ fn direction(h: Option<Edge>, v: Option<Edge>) -> Option<ResizeDirection> {
 fn with_margin(s: Size, margin: f32) -> LogicalSize<f32> {
     LogicalSize::new(s.w + 2.0 * margin, s.h + 2.0 * margin)
 }
-/// Opens a window in the middle of a screen, and no larger than fits there.
+/// The size that something needs when all of it is larger, but no more than fits on a screen.
+fn zoomed(s: Size, zoom: f64, screen: Option<LogicalSize<f32>>) -> Size {
+    let want = Size::new(s.w * zoom as f32, s.h * zoom as f32);
+    screen.map_or(want, |screen| fitting(want, s, Size::new(screen.width, screen.height)))
+}
+/// The size of a new window, which is no larger than fits on a screen, and where it is in the
+/// middle of that.
 fn in_the_middle(
-    a: winit::window::WindowAttributes,
-    screen: Option<MonitorHandle>,
-    o: &WindowOptions,
+    screen: Option<&MonitorHandle>,
+    size: Size,
+    least: Size,
     margin: f32,
-) -> winit::window::WindowAttributes {
+) -> (LogicalSize<f32>, Option<PhysicalPosition<i32>>) {
     let Some(m) = screen else {
-        return a.with_inner_size(with_margin(o.size, margin));
+        return (with_margin(size, margin), None);
     };
     let (scale, at) = (m.scale_factor(), m.position());
     let screen = m.size().to_logical::<f32>(scale);
-    let size = fitting(o.size, o.min_size, Size::new(screen.width, screen.height));
-    let a = a.with_inner_size(with_margin(size, margin));
-    // macOS does this by itself, and Wayland does not let apps choose.
-    if cfg!(target_os = "macos") {
-        return a;
-    }
+    let size = fitting(size, least, Size::new(screen.width, screen.height));
     let middle =
         |start: i32, all: f32, own: f32| start + (((all - own).max(0.0) / 2.0 - margin) as f64 * scale).round() as i32;
-    a.with_position(PhysicalPosition::new(middle(at.x, screen.width, size.w), middle(at.y, screen.height, size.h)))
+    let at = PhysicalPosition::new(middle(at.x, screen.width, size.w), middle(at.y, screen.height, size.h));
+    // macOS does this by itself, and Wayland does not let apps choose.
+    (with_margin(size, margin), (!cfg!(target_os = "macos")).then_some(at))
 }
 /// The screen that a window was on, unless it is gone or the window could not be moved there.
 fn home(el: &ActiveEventLoop, p: &Place) -> Option<MonitorHandle> {
@@ -1471,14 +1732,18 @@ fn home(el: &ActiveEventLoop, p: &Place) -> Option<MonitorHandle> {
 /// Puts a window where it was, if its screen is still there.
 fn back_in(
     a: winit::window::WindowAttributes,
-    home: Option<MonitorHandle>,
+    home: Option<&MonitorHandle>,
     p: &Place,
     margin: f32,
 ) -> winit::window::WindowAttributes {
     let a = a.with_maximized(p.maximized);
-    let Some((screen, (x, y))) = home.zip(p.at) else { return a };
-    let m = (margin as f64 * screen.scale_factor()).round() as i32;
-    a.with_position(PhysicalPosition::new(x - m, y - m))
+    let Some((screen, at)) = home.zip(p.at) else { return a };
+    a.with_position(without_margin(at, margin as f64, screen))
+}
+/// Where a window with a margin is, if what is inside is to be at `at`.
+fn without_margin((x, y): (i32, i32), margin: f64, screen: &MonitorHandle) -> PhysicalPosition<i32> {
+    let m = (margin * screen.scale_factor()).round() as i32;
+    PhysicalPosition::new(x - m, y - m)
 }
 /// Whether the window system only takes the corner of the area where text is edited. The
 /// candidates of an input method then appear right below that point and not below the area.
@@ -1504,23 +1769,24 @@ fn integrated(a: winit::window::WindowAttributes, _: Backdrop) -> winit::window:
     a.with_titlebar_transparent(true).with_title_hidden(true).with_fullsize_content_view(true)
 }
 /// Makes the title bar as tall as a toolbar, which moves the window buttons to where they
-/// belong in a window with a sidebar.
+/// belong in a window with a sidebar. When the window fills the screen, the toolbar would lie
+/// on top of what the app draws.
 #[cfg(target_os = "macos")]
-fn tall_title_bar(window: &Window) {
-    use objc2::MainThreadMarker;
-    use objc2_app_kit::{NSTitlebarSeparatorStyle, NSToolbar, NSView, NSWindowToolbarStyle};
+fn tall_title_bar(window: &Window, on: bool) {
+    use objc2_app_kit::{NSTitlebarSeparatorStyle, NSToolbar, NSWindowToolbarStyle};
+    let (Some(w), Some(main)) = (ns_window(window), objc2::MainThreadMarker::new()) else { return };
+    w.setToolbar(on.then(|| NSToolbar::new(main)).as_deref());
+    w.setToolbarStyle(NSWindowToolbarStyle::Unified);
+    w.setTitlebarSeparatorStyle(NSTitlebarSeparatorStyle::None);
+}
+#[cfg(target_os = "macos")]
+fn ns_window(window: &Window) -> Option<objc2::rc::Retained<objc2_app_kit::NSWindow>> {
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-
-    let (Ok(handle), Some(main)) = (window.window_handle(), MainThreadMarker::new()) else { return };
-    let RawWindowHandle::AppKit(h) = handle.as_raw() else { return };
+    let handle = window.window_handle().ok()?;
+    let RawWindowHandle::AppKit(h) = handle.as_raw() else { return None };
     // SAFETY: winit promises a valid `NSView`, which lives as long as `handle`, and this is
     // the main thread.
-    let view = unsafe { h.ns_view.cast::<NSView>().as_ref() };
-    if let Some(w) = view.window() {
-        w.setToolbar(Some(&NSToolbar::new(main)));
-        w.setToolbarStyle(NSWindowToolbarStyle::Unified);
-        w.setTitlebarSeparatorStyle(NSTitlebarSeparatorStyle::None);
-    }
+    unsafe { h.ns_view.cast::<objc2_app_kit::NSView>().as_ref() }.window()
 }
 #[cfg(windows)]
 fn integrated(a: winit::window::WindowAttributes, b: Backdrop) -> winit::window::WindowAttributes {
@@ -1533,13 +1799,19 @@ fn integrated(a: winit::window::WindowAttributes, _: Backdrop) -> winit::window:
     a.with_decorations(false)
 }
 
-/// Reports what the user has set for all apps, now and whenever it changes.
+/// Reports what the user has set for all apps, now and whenever it changes. Returns what is
+/// known at once.
 #[cfg(not(any(windows, target_os = "macos")))]
-fn watch_system(news: Sender<SystemSettings>, wake: EventLoopProxy<UserEvent>) {
-    crate::system::portal::watch(move |s| news.send(s).is_ok() && wake.send_event(UserEvent::Wake).is_ok());
+fn watch_system(news: Sender<SystemSettings>, wake: EventLoopProxy<UserEvent>) -> SystemSettings {
+    let base = crate::system::spoken(|name| std::env::var(name).ok());
+    let tell = move |s| news.send(s).is_ok() && wake.send_event(UserEvent::Wake).is_ok();
+    crate::system::portal::watch(base.clone(), tell);
+    base
 }
 #[cfg(any(windows, target_os = "macos"))]
-fn watch_system(_: Sender<SystemSettings>, _: EventLoopProxy<UserEvent>) {}
+fn watch_system(_: Sender<SystemSettings>, _: EventLoopProxy<UserEvent>) -> SystemSettings {
+    SystemSettings::default()
+}
 
 /// Opens a graphics card before there is a window. Loading OpenGL takes time and memory, which
 /// is wasted next to a Vulkan driver, so only that is tried.
@@ -1580,6 +1852,38 @@ mod tests {
     use winit::keyboard::KeyCode;
 
     #[test]
+    fn events_wait_as_long_as_a_frame_takes() {
+        let mut t = Turn::default();
+        t.begin(1.0);
+        // Nothing to do for a while, so the next event was handled at once.
+        t.ended = 1.01;
+        t.begin(2.0);
+        assert_eq!(t.waited, 0.0);
+        // Drawing took long, and there was something new right after it.
+        t.ended = 2.3;
+        t.begin(2.3);
+        assert!((t.waited - 0.3).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_slow_frame_does_not_break_a_double_click() {
+        use crate::{Harness, View, button, pt};
+        let second_after = |pause: f64, waited: f64| {
+            let mut h = Harness::with_size((), 200.0, 100.0, |_: &(), _| button("Press").el());
+            h.move_to(pt(100.0, 50.0));
+            h.press();
+            h.release();
+            h.run(pause);
+            h.ui.core.waited = waited;
+            h.press();
+            h.ui.clicks()
+        };
+        assert_eq!(second_after(0.1, 0.0), 2);
+        assert_eq!(second_after(0.6, 0.0), 1);
+        assert_eq!(second_after(0.6, 0.5), 2);
+    }
+
+    #[test]
     fn an_error_from_main_can_be_read() {
         let e = AppError::Window("the screen is full".into());
         assert_eq!(format!("{e:?}"), "could not open a window: the screen is full");
@@ -1602,6 +1906,10 @@ mod tests {
         assert_eq!(fitting(want, min, Size::new(1920.0, 1080.0)), want);
         assert_eq!(fitting(want, min, Size::new(1024.0, 768.0)), Size::new(992.0, 700.0));
         assert_eq!(fitting(want, min, Size::ZERO), want, "some systems do not say");
+        // With larger text the least size grows too, but never beyond the screen.
+        let screen = Some(LogicalSize::new(1024.0, 768.0));
+        assert_eq!(zoomed(Size::new(360.0, 480.0), 1.25, screen), Size::new(450.0, 600.0));
+        assert_eq!(zoomed(Size::new(360.0, 480.0), 2.0, screen), Size::new(720.0, 656.0));
     }
 
     #[test]

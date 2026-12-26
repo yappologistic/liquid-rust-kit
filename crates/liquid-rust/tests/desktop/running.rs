@@ -36,6 +36,10 @@ pub struct Seen {
 
 pub type Result<T = ()> = std::result::Result<T, String>;
 
+pub fn expect(is: bool, otherwise: impl FnOnce() -> String) -> Result {
+    if is { Ok(()) } else { Err(otherwise()) }
+}
+
 /// Longer than anything should take, also on a slow machine.
 const PATIENCE: Duration = Duration::from_secs(10);
 
@@ -132,11 +136,17 @@ impl Running {
         let s = self.said.0.lock().unwrap();
         s.all[mark..].iter().filter_map(|l| Some(l.strip_prefix(name)?.strip_prefix(' ')?.to_owned())).collect()
     }
-    /// Waits until the app has dealt with everything that it was told and has shown the result.
+    /// Waits until the app has dealt with everything that it was told.
     pub fn catch_up(&mut self) -> Result {
         let n = self.mark().to_string();
         self.tell(&format!("echo {n}"));
         self.wait("echo", &n)
+    }
+    /// Waits until the app has drawn everything that changed until now.
+    pub fn draw(&mut self) -> Result {
+        let n = self.mark().to_string();
+        self.tell(&format!("draw {n}"));
+        self.wait("drawn", &n)
     }
     /// Numbers that the app said, such as those of a rectangle.
     pub fn numbers<const N: usize>(&self, name: &str) -> Result<[f64; N]> {

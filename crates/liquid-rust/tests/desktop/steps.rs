@@ -1,11 +1,11 @@
 //! What a person does, step by step, and what has to come of it.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use liquid_rust::PointerButton::{Primary, Secondary};
 
 use crate::app::{OTHER, TITLE};
-use crate::running::{Key, Result, Running, Seen, until};
+use crate::running::{Key, Result, Running, Seen, expect, until};
 use crate::system::Desktop;
 
 /// Command on macOS, Control elsewhere.
@@ -30,6 +30,7 @@ pub fn run() -> bool {
     t.step("clicks", Test::clicks);
     t.step("drags", Test::drags);
     t.step("turns the wheel", Test::wheel);
+    t.step("swipes a row away", Test::swipes);
     t.step("types", Test::types);
     t.step("uses shortcuts", Test::shortcuts);
     t.step("copies and pastes", Test::clipboard);
@@ -83,8 +84,9 @@ impl Test {
     /// Where on the screen a part of the main window is that the app has told about. `x` and `y`
     /// go from 0 to 1.
     fn place(&mut self, name: &str, x: f64, y: f64) -> Result<(f64, f64)> {
-        let [left, top, w, h] = self.app.numbers(name)?;
         let s = self.window("the window to be there", |s| !s.minimized)?;
+        self.app.draw()?;
+        let [left, top, w, h] = self.app.numbers(name)?;
         Ok((s.x + (left + w * x) * s.scale, s.y + (top + h * y) * s.scale))
     }
     fn point_at(&mut self, name: &str, x: f64, y: f64) -> Result {
@@ -96,6 +98,12 @@ impl Test {
         self.point_at(name, 0.5, 0.5)?;
         self.desk.click(Primary);
         Ok(())
+    }
+    /// No faster than a hand. Some window managers lose the second click otherwise.
+    fn double_click(&mut self) {
+        self.desk.click(Primary);
+        std::thread::sleep(Duration::from_millis(60));
+        self.desk.click(Primary);
     }
     /// Moves the pointer in steps while the button is held, as a hand does.
     fn drag(&mut self, from: (f64, f64), to: (f64, f64)) -> Result {
@@ -123,6 +131,9 @@ impl Test {
     /// Moves the keyboard focus with a click. Waits for that, because window managers look at
     /// clicks before the app gets them, but not at keys.
     fn focus(&mut self, name: &str) -> Result {
+        if self.app.get("focus").is_some_and(|f| f == name) {
+            return Ok(());
+        }
         self.click(name)?;
         self.app.wait("focus", name)
     }
@@ -131,6 +142,15 @@ impl Test {
         self.app.tell("text ");
         self.app.catch_up()?;
         self.focus("field")
+    }
+
+    /// Saves a picture of the screen once everything rests.
+    fn photo(&mut self, name: &str) -> Result {
+        self.app.draw()?;
+        // Neither the app nor the system says when animations are over.
+        std::thread::sleep(Duration::from_millis(if MAC { 1200 } else { 400 }));
+        self.desk.photo(name);
+        Ok(())
     }
 
     fn opens(&mut self) -> Result {
@@ -147,8 +167,8 @@ impl Test {
 
     fn clicks(&mut self) -> Result {
         self.click_works()?;
-        self.click("probe")?;
-        self.desk.click(Primary);
+        self.point_at("probe", 0.5, 0.5)?;
+        self.double_click();
         self.app.wait("pressed", "Primary 2")?;
         self.desk.click(Secondary);
         self.app.wait("pressed", "Secondary 1")
@@ -179,11 +199,23 @@ impl Test {
             }
         }
         self.point_at("list", 0.5, 0.5)?;
+        // Windows may tell about the wheel first.
+        self.app.wait("pointer", "list")?;
         self.desk.wheel(0.0, -1.0);
         if MAC {
             return self.app.wait_for("offset", "more than 0", |v| (!v.ends_with(" 0")).then_some(()));
         }
         self.app.wait("offset", "0 60")
+    }
+
+    fn swipes(&mut self) -> Result {
+        self.point_at("rows", 0.9, 0.5)?;
+        self.app.wait("pointer", "rows")?;
+        if self.desk.swipe() {
+            return self.app.wait("removed", "row 1");
+        }
+        println!("        cannot be done here");
+        Ok(())
     }
 
     fn types(&mut self) -> Result {
@@ -239,7 +271,9 @@ impl Test {
         self.app.wait_for("key", "Control", |v| v.contains("Control").then_some(()))?;
         self.show_other_window()?;
         self.desk.key(Key::Control, false);
-        self.click("probe")?;
+        // Somewhere else than before, or macOS takes it for the rest of a double click.
+        self.point_at("probe", 0.8, 0.5)?;
+        self.desk.click(Primary);
         self.app.wait("other", "active false")?;
         self.app.wait("active", "true")?;
         self.press(&[Key::Char('x')]);
@@ -253,41 +287,62 @@ impl Test {
         let by = (80.0 * before.scale, 50.0 * before.scale);
         self.drag(from, (from.0 + by.0, from.1 + by.1))?;
         // The first few pixels only show that it is a drag, and the rest must not get lost.
-        let near = |a: f64, b: f64| b - a < 40.0 && a <= b;
+        let near = |a: f64, b: f64| b - a < 40.0 * before.scale && a <= b;
         let after = self.window("the window to move", |s| near(s.x - before.x, by.0) && near(s.y - before.y, by.1))?;
-        expect(after.active, || format!("it is not active: {after:?}"))?;
+        self.settle()?;
         expect((after.w, after.h) == (before.w, before.h), || format!("its size became {after:?}"))?;
         self.click_works()
     }
 
     fn resizes_window(&mut self) -> Result {
         let s = self.window("the window", |_| true)?;
-        let corner = (s.x + s.w - 1.0, s.y + s.h - 1.0);
+        // The outermost pixels are cut off where corners are round.
+        let corner = (s.x + s.w - 3.0 * s.scale, s.y + s.h - 3.0 * s.scale);
         self.drag(corner, (corner.0 + 60.0 * s.scale, corner.1 + 40.0 * s.scale))?;
         let wider = self.window("the window to grow", |n| n.w > s.w + 40.0 * s.scale && n.h > s.h + 20.0 * s.scale)?;
         self.app.wait("size", &format!("{} {}", wider.w / s.scale, wider.h / s.scale))?;
+        self.settle()?;
         let left = (s.x + 0.5, s.y + s.h / 2.0);
         self.drag(left, (left.0 + 60.0 * s.scale, left.1))?;
         let moved = |n: &Seen| n.x > wider.x + 40.0 * s.scale && (n.x + n.w - wider.x - wider.w).abs() < 2.0;
-        self.window("the left edge to move while the right one stays", moved).map(|_| ())
+        self.window("the left edge to move while the right one stays", moved)?;
+        self.settle()
+    }
+    /// Waits until the window manager is done with a window. It keeps all input until then.
+    fn settle(&mut self) -> Result {
+        self.app.catch_up()?;
+        self.app.wait("active", "true")
     }
 
     fn maximises(&mut self) -> Result {
         let before = self.window("the window", |s| !s.maximized)?;
         self.point_at("title", 0.5, 0.5)?;
-        self.desk.click(Primary);
-        self.desk.click(Primary);
-        let large = self.window("the window to be maximised", |s| s.maximized)?;
+        self.double_click();
+        let large = self.window("the window to be maximised", |s| s.maximized && s.w > before.w)?;
         self.app.wait("maximized", "true")?;
         self.app.wait("size", &format!("{} {}", large.w / large.scale, large.h / large.scale))?;
-        self.desk.photo("desktop-maximised");
+        self.photo("desktop-maximised")?;
         self.point_at("title", 0.5, 0.5)?;
         // A third click would not be a double click.
         self.desk.pause_between_clicks();
-        self.desk.click(Primary);
-        self.desk.click(Primary);
+        self.double_click();
         let same = |s: &Seen| !s.maximized && (s.x, s.y, s.w, s.h) == (before.x, before.y, before.w, before.h);
         self.window(&format!("the window to be as before, {before:?}"), same)?;
+        self.app.wait("maximized", "false")?;
+        if MAC { Ok(()) } else { self.maximises_with_the_button(before) }
+    }
+    fn maximises_with_the_button(&mut self, before: Seen) -> Result {
+        self.point_at("controls", 0.5, 0.5)?;
+        // Windows 11 offers layouts by now.
+        self.desk.pause_between_clicks();
+        self.desk.photo("desktop-layouts");
+        self.desk.click(Primary);
+        self.window("the button to maximise the window", |s| s.maximized && s.w > before.w)?;
+        self.app.wait("maximized", "true")?;
+        self.point_at("controls", 0.5, 0.5)?;
+        self.app.catch_up()?;
+        self.desk.click(Primary);
+        self.window("the button to restore the window", |s| !s.maximized && s.w == before.w)?;
         self.app.wait("maximized", "false")
     }
 
@@ -343,10 +398,22 @@ impl Test {
         let (w, h) = self.desk.screen();
         self.window("the window to fill the screen", |s| s.fullscreen && (s.w, s.h) == (w, h))?;
         self.app.wait("size", &format!("{} {}", w / before.scale, h / before.scale))?;
-        self.desk.photo("desktop-full-screen");
-        self.app.tell("full screen");
+        self.photo("desktop-full-screen")?;
+        // macOS does not listen while it is still moving things.
+        let mut asked = None::<Instant>;
+        until("the window to leave the full screen", || {
+            if asked.is_none_or(|a| a.elapsed() > Duration::from_secs(1)) {
+                self.app.tell("full screen");
+                asked = Some(Instant::now());
+            }
+            self.look(TITLE).filter(|s| !s.fullscreen)
+        })?;
         let same = |s: &Seen| !s.fullscreen && (s.x, s.y, s.w, s.h) == (before.x, before.y, before.w, before.h);
-        self.window(&format!("the window to be as before, {before:?}"), same).map(|_| ())
+        self.window(&format!("the window to be as before, {before:?}"), same)?;
+        let start = Instant::now();
+        self.app.wait("size", &format!("{} {}", before.w / before.scale, before.h / before.scale))?;
+        println!("        drawn as before after {} ms", start.elapsed().as_millis());
+        self.photo("desktop-after-full-screen")
     }
 
     fn dark(&mut self) -> Result {
@@ -356,7 +423,7 @@ impl Test {
             return Ok(());
         }
         let r = self.app.wait("dark", &(!before).to_string());
-        self.desk.photo("desktop-dark");
+        self.photo("desktop-dark")?;
         self.desk.set_dark(before);
         r.and_then(|_| self.app.wait("dark", &before.to_string()))
     }
@@ -364,7 +431,7 @@ impl Test {
     fn second_window(&mut self) -> Result {
         self.show_other_window()?;
         until("the other window", || self.look(OTHER))?;
-        self.desk.photo("desktop-two-windows");
+        self.photo("desktop-two-windows")?;
         self.desk.close_by_keyboard();
         until("the other window to close", || self.look(OTHER).is_none().then_some(()))?;
         self.app.wait("active", "true")
@@ -392,8 +459,4 @@ pub fn picture(name: &str) -> std::path::PathBuf {
     let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../out");
     let _ = std::fs::create_dir_all(&folder);
     folder.join(name).with_extension("png")
-}
-
-fn expect(is: bool, otherwise: impl FnOnce() -> String) -> Result {
-    if is { Ok(()) } else { Err(otherwise()) }
 }

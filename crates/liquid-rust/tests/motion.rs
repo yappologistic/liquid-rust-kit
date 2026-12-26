@@ -459,7 +459,7 @@ fn motion_is_mirrored_from_right_to_left() {
         let mut h = make();
         let plain = film(&mut h, 60.0, 3.0, |h, t| act(h, t, false));
         let mut h = make();
-        h.settings(Settings { direction: LayoutDirection::RightToLeft, ..Settings::default() });
+        h.settings(Settings { direction: Some(LayoutDirection::RightToLeft), ..Settings::default() });
         let turned = film(&mut h, 60.0, 3.0, |h, t| act(h, t, true));
         // Whole points are rounded towards the other side.
         let (d, what) = plain.differs(&turned.mirrored());
@@ -543,7 +543,7 @@ fn text_does_not_snap_into_place_when_scaling_ends() {
 }
 
 #[test]
-fn light_and_dark_fade_into_each_other() {
+fn light_and_dark_pass_into_each_other() {
     let mut h = harness(200.0, 100.0, |_, _| text("Hello").center()).scale(1.0);
     let light = h.render().get(5, 5)[0];
     h.input(Input::System(SystemSettings { appearance: Appearance::Dark, ..Default::default() }));
@@ -553,7 +553,8 @@ fn light_and_dark_fade_into_each_other() {
         seen.push(h.render().get(5, 5)[0]);
     }
     assert!(light > 200 && seen.last().is_some_and(|c| *c < 50));
-    assert!(seen.windows(2).all(|w| w[1] <= w[0] + 1 && w[0] - w[1].min(w[0]) < 50), "{seen:?}");
+    // The soft edge of the dark passes by. In a window this small that does not take long.
+    assert!(seen.windows(2).all(|w| w[1] <= w[0] + 1 && w[0] - w[1].min(w[0]) < 100), "{seen:?}");
     assert!((8..60).contains(&seen.len()));
 }
 

@@ -27,12 +27,16 @@
 //! ```
 
 mod app;
+#[cfg(not(any(windows, target_os = "macos")))]
+mod at_spi;
 mod core;
 mod el;
 mod event;
+mod fold;
 mod harness;
 mod history;
 pub mod icons;
+mod locale;
 mod overlay;
 mod places;
 mod system;
@@ -41,7 +45,10 @@ mod ui;
 mod view;
 #[cfg(not(any(windows, target_os = "macos")))]
 mod wayland;
+mod wheel;
 pub mod widgets;
+#[cfg(windows)]
+mod windows;
 mod words;
 #[cfg(not(any(windows, target_os = "macos")))]
 mod x11;
@@ -66,6 +73,7 @@ pub use event::{
 };
 pub use harness::{Found, Harness};
 pub use history::History;
+pub use locale::Locale;
 pub use overlay::{AnchorAlign, Overlay, Placement, Transition, key_of};
 pub use places::data_folder;
 pub use system::SystemSettings;
@@ -88,6 +96,7 @@ pub use widgets::palette::{CommandPalette, command_palette};
 pub use widgets::progress::*;
 pub use widgets::scroll::*;
 pub use widgets::segmented::*;
+pub use widgets::selection_area::*;
 pub use widgets::slider::*;
 pub use widgets::split::*;
 pub use widgets::stack::*;

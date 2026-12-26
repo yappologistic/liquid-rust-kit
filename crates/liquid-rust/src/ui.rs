@@ -12,8 +12,12 @@ use crate::core::{Clipboard, Command, Core, Cx, Input, LocalJob, Proxy, TouchPha
 use crate::el::{Constraints, El, Id, Shared};
 use crate::event::*;
 use crate::overlay::{self, Entry, Placement, Transition};
+use crate::wheel::{NOTCH, zoom};
 use crate::widgets::scroll::Trace;
-use crate::{Animated, Color, Edge, Env, Point, Rect, Scene, Settings, Size, Spring, TextSystem, Theme, pt, rect};
+use crate::{
+    Animated, Color, Edge, Env, LayoutDirection, Locale, Point, Rect, Scene, Settings, Size, Spring, SystemSettings,
+    TextSystem, Theme, pt, rect,
+};
 
 /// What a view function can know about its surroundings. Rows of lists are built later, so
 /// clone it, or only `cx.theme`, into their closures if they need it.
@@ -23,6 +27,10 @@ pub struct ViewCx {
     /// What the app has chosen, for showing it in the app's own preferences. See
     /// [`Cx::update_settings`](crate::Cx::update_settings).
     pub settings: Settings,
+    /// The language of the interface, and how dates and numbers are written.
+    pub locale: Rc<Locale>,
+    /// Which way the interface runs.
+    pub direction: LayoutDirection,
     /// Size of the window in logical pixels.
     pub size: Size,
     pub maximized: bool,
@@ -71,7 +79,7 @@ struct Gesture {
     left: Option<f64>,
 }
 /// Whether fingers that moved this far are clearly going somewhere.
-fn is_aimed(way: Point) -> bool {
+pub(crate) fn is_aimed(way: Point) -> bool {
     let (x, y) = (way.x.abs(), way.y.abs());
     x.max(y) >= 6.0 || x.max(y) >= 2.0 && x.max(y) >= 2.0 * x.min(y)
 }
@@ -88,8 +96,19 @@ struct Turning {
 }
 /// Seconds without a notch after which a wheel counts as resting.
 const WHEEL_RESTS: f64 = 0.4;
+/// How large anything is at least that a finger presses.
+const FINGER: f32 = 44.0;
 /// Seconds until a resting finger counts as a long press.
 const LONG_PRESS: f64 = 0.5;
+
+/// The picture that was there before light became dark, or the other way round.
+struct OldLook {
+    scene: Arc<Scene>,
+    clear: Color,
+    /// Where the new one spreads from.
+    from: Point,
+    left: Animated<f32>,
+}
 
 pub(crate) struct Ui<S: 'static> {
     pub core: Core,
@@ -110,6 +129,10 @@ pub(crate) struct Ui<S: 'static> {
     mods: Modifiers,
     last_click: Option<(f64, Point, PointerButton, u32)>,
     touch: Option<TouchState>,
+    /// What has the pointer made something scroll that has not arrived yet.
+    pulls: bool,
+    /// From where the last finger came down to the small control that it was meant for.
+    nudge: Point,
     gesture: Option<Gesture>,
     turning: Option<Turning>,
     /// What an input method is composing.
@@ -122,9 +145,11 @@ pub(crate) struct Ui<S: 'static> {
     /// Alt is held and nothing else has been pressed since.
     alt_tap: bool,
     theme: Rc<Theme>,
+    /// What the locale was made from.
+    chosen_by: Option<(Settings, SystemSettings)>,
     /// What the window looked like before a change between light and dark, on which colour,
     /// and how much of that is left.
-    old_look: Option<(Arc<Scene>, Color, Animated<f32>)>,
+    old_look: Option<OldLook>,
     /// Everything the last frame was painted for that no element is told about.
     painted_in: Option<Circumstances>,
 }
@@ -146,6 +171,8 @@ impl<S: 'static> Ui<S> {
             mods: Modifiers::NONE,
             last_click: None,
             touch: None,
+            nudge: Point::ZERO,
+            pulls: false,
             gesture: None,
             turning: None,
             composing: String::new(),
@@ -154,6 +181,7 @@ impl<S: 'static> Ui<S> {
             drag: None,
             alt_tap: false,
             theme: Rc::new(Theme::light()),
+            chosen_by: None,
             old_look: None,
             painted_in: None,
         }
@@ -202,6 +230,7 @@ impl<S: 'static> Ui<S> {
     }
     /// Runs `f` at the time `now`, because the last frame may have been long ago.
     pub fn with_cx<R>(&mut self, now: f64, f: impl FnOnce(&mut Cx) -> R) -> R {
+        self.speak();
         (self.core.now, self.core.cause) = (now, now);
         f(&mut Cx { core: &mut self.core })
     }
@@ -210,6 +239,7 @@ impl<S: 'static> Ui<S> {
 
     /// Brings everything up to date and paints. `now` is in seconds.
     pub fn frame(&mut self, app: &mut S, now: f64) -> &Scene {
+        self.speak();
         self.core.now = now;
         if let Some(due) = self.core.wake_at.take_if(|w| *w <= now) {
             // What waited for this moment begins then, however late the frame is.
@@ -219,6 +249,10 @@ impl<S: 'static> Ui<S> {
         self.run_timers(app);
         self.long_press(app);
         self.scroll_near_edges(app);
+        if std::mem::take(&mut self.pulls) && self.core.capture.is_some() {
+            self.pointer_moved(app);
+            self.flush(app);
+        }
         // Reacting to the new layout can ask for another pass, for example when
         // something slides under the pointer. A few passes are plenty; anything
         // left over is picked up by the next frame.
@@ -240,7 +274,11 @@ impl<S: 'static> Ui<S> {
             && let Some(n) = self.find(id).map(|e| &e.node)
         {
             let r = n.to_window(r.translate(n.origin));
+            let frame = std::mem::take(&mut self.core.frame);
             self.send(app, id, &Event::ScrollIntoView(r), true);
+            // A pointer that rests beyond the edge while it selects gets on as well.
+            self.pulls = self.core.frame && self.core.capture == Some(id);
+            self.core.frame |= frame;
         }
         self.carry(app);
         let start = Instant::now();
@@ -253,6 +291,24 @@ impl<S: 'static> Ui<S> {
         }
         self.core.text.borrow_mut().end_frame();
         &self.scene
+    }
+
+    /// Works out the language and the customs again if something they depend on has changed.
+    fn choose_locale(&mut self) {
+        let (settings, system) = (&self.core.settings, &self.core.system);
+        if self.chosen_by.as_ref().is_none_or(|(a, b)| a != settings || b != system) {
+            self.chosen_by = Some((settings.clone(), system.clone()));
+            let locale = Locale::choose(settings, system);
+            if *self.core.locale != locale {
+                self.core.locale = Rc::new(locale);
+            }
+            self.speak();
+        }
+    }
+    /// Makes the locale of this interface the one in use, as tests have several interfaces.
+    fn speak(&self) {
+        Locale::share(&self.core.locale);
+        self.core.text.borrow_mut().set_language(&self.core.locale.fonts);
     }
 
     fn run_timers(&mut self, app: &mut S) {
@@ -285,13 +341,18 @@ impl<S: 'static> Ui<S> {
         self.core.tabs = 0.0;
         self.core.fold.enabled = false;
         self.rebuilt = true;
+        self.choose_locale();
         self.tab_order = if self.core.focus.is_some() { self.tab_order() } else { Vec::new() };
         let theme = self.core.settings.theme(&self.core.system);
         if *self.theme != theme {
             if self.theme.is_dark() != theme.is_dark() && self.root.is_some() {
                 let see_through = self.core.framed && self.core.round_corners;
                 let clear = if see_through { Color::TRANSPARENT } else { self.background() };
-                self.old_look = Some((Arc::new(std::mem::take(&mut self.scene)), clear, Animated::new(1.0)));
+                // From where the user asked for it, or like a curtain when the system did.
+                let asked = self.core.now - self.core.last_press < 0.5;
+                let from = self.pointer.filter(|_| asked).unwrap_or(pt(self.core.window.w / 2.0, 0.0));
+                let scene = Arc::new(std::mem::take(&mut self.scene));
+                self.old_look = Some(OldLook { scene, clear, from, left: Animated::new(1.0) });
             }
             self.theme = Rc::new(theme);
         }
@@ -304,15 +365,18 @@ impl<S: 'static> Ui<S> {
         }
         self.shared.old_shortcuts = self.shortcuts.drain(..).map(|(_, id, s, a)| (id, s, a)).collect();
         self.core.overlay_owners = self.overlays.iter().filter(|o| !o.leaving).map(|o| o.owner).collect();
+        let direction = self.core.settings.direction.unwrap_or(self.core.locale.direction());
         let cx = ViewCx {
             theme: self.theme.clone(),
             settings: self.core.settings.clone(),
+            locale: self.core.locale.clone(),
+            direction,
             size: self.core.window,
             maximized: self.core.maximized,
             active: self.core.window_active,
         };
         let mut root = (self.view)(app, &cx);
-        let env = Env { direction: self.core.settings.direction, ..Env::new(self.theme.clone()) };
+        let env = Env { direction, ..Env::new(self.theme.clone()) };
         root.attach_root(ROOT, &Rc::new(env), &mut self.core, &mut self.shared);
         self.take_shortcuts(None);
         self.root = Some(root);
@@ -525,6 +589,7 @@ impl<S: 'static> Ui<S> {
             // The element is gone, so nothing can be told to end its text input.
             self.core.focus = None;
             self.core.ime_area = None;
+            self.core.maximize_button = None;
             self.core.frame = true;
             // The Tab key goes on from where it was, as after deleting something with a button
             // that is part of it.
@@ -552,11 +617,11 @@ impl<S: 'static> Ui<S> {
             r.2 = false;
         }
         let win = Rect::from_origin_size(Point::ZERO, self.core.window);
-        // Light turns into dark softly: the new look appears in place of the old one.
-        if let Some((old, clear, t)) = &mut self.old_look {
-            if self.core.animate(t, 0.0, Spring::new(0.35, 1.0), false) {
+        // Light turns into dark softly: the new look spreads over the old one.
+        if let Some(old) = &mut self.old_look {
+            if self.core.animate(&mut old.left, 0.0, Spring::new(0.55, 1.0), false) {
                 self.core.frame = true;
-                self.scene.dissolve(old, *clear, t.value());
+                self.scene.spread(&old.scene, old.clear, old.from, old.left.value());
             } else {
                 self.old_look = None;
             }
@@ -767,6 +832,7 @@ impl<S: 'static> Ui<S> {
     }
 
     pub fn input(&mut self, app: &mut S, now: f64, input: Input) {
+        self.speak();
         (self.core.now, self.core.cause) = (now, now);
         // Movement comes too often for this, and rarely does more than give feedback.
         let acts = match &input {
@@ -804,11 +870,7 @@ impl<S: 'static> Ui<S> {
             }
             Input::Pinch(k) => {
                 if let Some(p) = self.pointer {
-                    for at in self.hits(p) {
-                        if self.dispatch(app, &at, &Event::Pinch(p, k), true) {
-                            break;
-                        }
-                    }
+                    self.pinch(app, p, k);
                 }
             }
             Input::Touch { id, phase, pos } => self.touch(app, id, phase, pos),
@@ -985,7 +1047,8 @@ impl<S: 'static> Ui<S> {
         }
         let now = self.core.now;
         let clicks = match self.last_click {
-            Some((t, q, b, n)) if now - t < 0.4 && q.distance(p) < 6.0 && b == button => n + 1,
+            // A slow frame in between does not make the hand slower.
+            Some((t, q, b, n)) if now - self.core.waited - t < 0.4 && q.distance(p) < 6.0 && b == button => n + 1,
             _ => 1,
         };
         self.last_click = Some((now, p, button, clicks));
@@ -1080,7 +1143,11 @@ impl<S: 'static> Ui<S> {
         // Momentum begins when the fingers have just left. No hand is that quick.
         let coasts = left.is_some_and(|t| e.phase != WheelPhase::Began || e.delta != Point::ZERO && now - t < 0.07);
         if !e.precise {
-            self.notch(app, e);
+            // On macOS, Control and the wheel enlarge the whole screen.
+            let zooms = e.mods.ctrl && !cfg!(target_os = "macos");
+            if !(zooms && self.pinch(app, e.pos, zoom(e.delta.y / NOTCH))) {
+                self.notch(app, e);
+            }
         } else if coasts {
             let phase = if e.phase == WheelPhase::Began { WheelPhase::Moved } else { e.phase };
             self.scroll(app, WheelEvent { phase, ..e });
@@ -1098,6 +1165,10 @@ impl<S: 'static> Ui<S> {
             self.follow(app, e);
         }
         self.update_hover(app);
+    }
+    /// Returns whether something could be enlarged.
+    fn pinch(&mut self, app: &mut S, p: Point, k: f32) -> bool {
+        self.hits(p).iter().any(|at| self.dispatch(app, at, &Event::Pinch(p, k), true))
     }
     /// Starts a gesture whose direction is not known yet.
     fn begin(&mut self, app: &mut S, pos: Point) {
@@ -1235,13 +1306,51 @@ impl<S: 'static> Ui<S> {
         ids
     }
 
+    /// A place in the small control that a finger just missed. Everything that can be pressed
+    /// is as large as a fingertip that way, whatever it looks like.
+    fn meant(&self, p: Point) -> Option<Point> {
+        let at = self.hit(p);
+        let (layer, path) = match &at {
+            Some((layer, path)) => (*layer, &path[..]),
+            // Beside what is open, a tap closes it.
+            None if self.overlays.is_empty() => (Layer::Root, &[][..]),
+            None => return None,
+        };
+        let tree = self.tree(layer)?;
+        if at.is_some() && path.iter().try_fold(tree, |el, i| el.children.get(*i)).is_none_or(|el| el.w.focusable()) {
+            return None;
+        }
+        let mut controls = Vec::new();
+        tree.focus_order(None, &mut controls);
+        // A tap beside the text that is being edited ends that.
+        controls.retain(|id| self.core.ime_area.is_none() || self.core.focus != Some(*id));
+        let near = controls.into_iter().filter_map(|id| {
+            let mut to = Vec::new();
+            // What lies behind the finger must not get in the way.
+            let el = tree.path_to(id, &mut to).then(|| to.iter().fold(tree, |el, i| &el.children[*i]))?;
+            let r = el.node.window_rect();
+            let room = |size: f32| ((FINGER - size) / 2.0).max(0.0);
+            if r.w < 1.0 || r.h < 1.0 || !to.starts_with(path) || !r.expand_xy(room(r.w), room(r.h)).contains(p) {
+                return None;
+            }
+            let inner = pt(p.x.clamp(r.x + 0.5, r.right() - 0.5), p.y.clamp(r.y + 0.5, r.bottom() - 0.5));
+            let reached = self.hit(inner).is_some_and(|(l, hit)| l == layer && hit.starts_with(&to));
+            reached.then_some((inner, inner.distance(p)))
+        });
+        near.min_by(|a, b| a.1.total_cmp(&b.1)).map(|n| n.0)
+    }
+
     fn touch(&mut self, app: &mut S, id: u64, phase: TouchPhase, pos: Point) {
         if self.touch.as_ref().is_some_and(|t| t.id != id) {
             return;
         }
         let now = self.core.now;
-        self.pointer = Some(pos);
         self.core.pointer_is_touch = true;
+        if phase == TouchPhase::Down {
+            self.nudge = self.meant(pos).map_or(Point::ZERO, |to| to - pos);
+        }
+        let pos = pos + self.nudge;
+        self.pointer = Some(pos);
         if self.carries() {
             match phase {
                 TouchPhase::Down => {}
@@ -1402,6 +1511,9 @@ impl<S: 'static> Ui<S> {
         if alt || self.run_shortcut(app, &e) {
             return;
         }
+        if e.is(NamedKey::F6) && !e.mods.ctrl && !e.mods.alt && !e.mods.meta {
+            return self.next_pane(e.mods.shift);
+        }
         // A sheet has to be answered first.
         let command = window_command(&e).filter(|c| *c != Command::CloseWindow || self.modal().is_none());
         if cfg!(target_os = "macos") && command.is_some() {
@@ -1436,6 +1548,11 @@ impl<S: 'static> Ui<S> {
         }
     }
 
+    /// How often a button was pressed in a row.
+    #[cfg(test)]
+    pub(crate) fn clicks(&self) -> u32 {
+        self.last_click.map_or(0, |c| c.3)
+    }
     /// Where the pointer is, if it is in the window.
     pub(crate) fn pointer(&self) -> Option<Point> {
         self.pointer
@@ -1486,6 +1603,39 @@ impl<S: 'static> Ui<S> {
         self.core.set_focus(Some(order[next]), true);
     }
 
+    /// Moves the focus to the next sidebar, toolbar or page, past all that is in this one.
+    fn next_pane(&mut self, back: bool) {
+        // Where each stop of the Tab key is, without the ones between panes.
+        let stops: Vec<_> = self.tab_order().into_iter().filter_map(|id| Some((self.pane_of(id)?, id))).collect();
+        let mut panes: Vec<(Id, Id)> = Vec::new();
+        for s in stops {
+            if panes.iter().all(|p| p.0 != s.0) {
+                panes.push(s);
+            }
+        }
+        let n = panes.len();
+        let now = self.core.focus.or(self.tab_from).and_then(|f| self.pane_of(f));
+        let next = match now.and_then(|now| panes.iter().position(|p| p.0 == now)) {
+            Some(i) if back => (i + n - 1) % n,
+            Some(i) => (i + 1) % n,
+            None if back => n.saturating_sub(1),
+            None => 0,
+        };
+        if let Some((_, stop)) = panes.get(next) {
+            self.core.set_focus(Some(*stop), true);
+        }
+    }
+    fn pane_of(&self, id: Id) -> Option<Id> {
+        let (layer, path) = self.locate(id)?;
+        let (mut el, mut pane) = (self.tree(layer)?, None);
+        for i in path {
+            let is_pane = el.w.pane(i);
+            el = el.children.get(i)?;
+            pane = if is_pane { Some(el.node.id) } else { pane };
+        }
+        pane
+    }
+
     // ---- accessibility -------------------------------------------------------
 
     fn access_action(&mut self, app: &mut S, r: accesskit::ActionRequest) {
@@ -1533,8 +1683,17 @@ impl<S: 'static> Ui<S> {
         Some((owner, Rect::from_points(pt(v(b.x0), v(b.y0)), pt(v(b.x1), v(b.y1)))))
     }
 
+    /// Describes the whole window in the way that the system understands best.
+    pub fn access_tree_for_system(&self, title: &str) -> accesskit::TreeUpdate {
+        let tree = self.access_tree(title);
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let tree = crate::at_spi::put_into_words(tree);
+        tree
+    }
+
     /// Describes the whole window to assistive technology.
     pub fn access_tree(&self, title: &str) -> accesskit::TreeUpdate {
+        self.speak();
         use accesskit::{Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
         let mut nodes = Vec::new();
         let mut top = Vec::new();
@@ -1542,6 +1701,16 @@ impl<S: 'static> Ui<S> {
             if let Some(t) = self.tree(l) {
                 access_nodes(t, &self.core, &mut nodes, &mut top);
             }
+        }
+        let (n, said) = &self.core.announcement;
+        if !said.is_empty() {
+            let mut status = Node::new(Role::Status);
+            status.set_label(said.clone());
+            status.set_live(accesskit::Live::Polite);
+            // What appears is read, also when it is the same again.
+            let id = NodeId(ROOT.child(("announcement", n)).0 as _);
+            nodes.push((id, status));
+            top.push(id);
         }
         let mut root = Node::new(Role::Window);
         root.set_label(title);
@@ -1574,10 +1743,24 @@ fn access_nodes<S: 'static>(
     let own = el.w.access(&cx);
     let (one, active) = (cx.one.get(), cx.active.get());
     let (parts, description) = (cx.parts.into_inner(), cx.description.into_inner());
-    // What reacts to taps is a button, unless it is the ground that buttons are on.
-    let own = own.filter(|n| n.role() != Role::Button || n.label().is_some() || el.is_tab_stop());
+    let own = own.filter(|n| stands_alone(el, n));
     let mut kids = Vec::new();
     let (first, before) = (nodes.len(), parent.len());
+    if one
+        && el.wraps
+        && let Some(label) = own.as_ref().and_then(|n| n.label())
+        && let Some(id) = labelled(el, core)
+    {
+        el.children.iter().for_each(|c| access_nodes(c, core, nodes, parent));
+        // It comes after what is inside of it.
+        let Some(at) = nodes[first..].iter().position(|n| n.0 == id).map(|i| first + i) else { return };
+        nodes[at].1.set_label(label);
+        if nodes[at].1.role() == Role::Button && !nodes[first..at].iter().any(|(_, k)| does_something(k)) {
+            nodes[at].1.clear_children();
+            nodes.drain(first..at);
+        }
+        return;
+    }
     if own.is_some() {
         kids.extend(parts.iter().map(|p| p.0));
     }
@@ -1590,11 +1773,19 @@ fn access_nodes<S: 'static>(
         n.set_bounds(access_rect(el.node.window_rect(), core.scale));
         let named_by_content =
             matches!(n.role(), Role::ListItem | Role::TreeItem | Role::Row | Role::Cell | Role::Button | Role::Heading);
+        // The words beside a switch or a slider are for the eyes if it has the same name.
+        if let Some((_, words)) = first.checked_sub(1).map(|i| &mut nodes[i]).filter(|w| parent.last() == Some(&w.0))
+            && words.role() == Role::Label
+            && !matches!(n.role(), Role::Label | Role::Heading)
+            && words.value().is_some_and(|w| Some(w) == n.label())
+        {
+            words.set_hidden();
+        }
         if n.label().is_none() && named_by_content {
             // Rows are announced as a whole, but only know their content as children.
             let parts: Vec<_> = nodes[first..]
                 .iter()
-                .filter(|(id, k)| kids.contains(id) && k.role() != Role::DisclosureTriangle)
+                .filter(|(id, k)| kids.contains(id) && k.role() != Role::DisclosureTriangle && !k.is_hidden())
                 .filter_map(|(_, k)| k.label().or(k.value()))
                 .collect();
             let label = parts.join(", ");
@@ -1674,13 +1865,31 @@ fn window_command(e: &KeyEvent) -> Option<Command> {
     }
 }
 
-/// Assistive technology counts in device pixels.
 /// Whether there is more to do with a node than to read it.
+/// What reacts to taps is a button, unless it is the ground that buttons are on.
+fn stands_alone<S: 'static>(el: &El<S>, n: &accesskit::Node) -> bool {
+    n.role() != accesskit::Role::Button || n.label().is_some() || el.is_tab_stop()
+}
+
+/// The control that a label is put on, with nothing in between that has room for others.
+fn labelled<S: 'static>(el: &El<S>, core: &Core) -> Option<accesskit::NodeId> {
+    let inner = el.children.first()?;
+    match inner.w.access(&crate::el::AccessCx::new(core, &inner.node)) {
+        Some(n) => {
+            let control = does_something(&n) || inner.w.focusable();
+            (control && stands_alone(inner, &n)).then_some(accesskit::NodeId(inner.node.id.0 as _))
+        }
+        None if inner.wraps && !inner.w.inert() => labelled(inner, core),
+        None => None,
+    }
+}
+
 fn does_something(n: &accesskit::Node) -> bool {
     use accesskit::Action::*;
     n.live().is_some() || [Click, Focus, Increment, SetValue].iter().any(|a| n.supports_action(*a))
 }
 
+/// Assistive technology counts in device pixels.
 pub(crate) fn access_rect(r: Rect, scale: f32) -> accesskit::Rect {
     let k = scale as f64;
     accesskit::Rect { x0: r.x as f64 * k, y0: r.y as f64 * k, x1: r.right() as f64 * k, y1: r.bottom() as f64 * k }
@@ -1749,7 +1958,7 @@ mod tests {
             (state >> 8) % n
         };
         for direction in [LayoutDirection::LeftToRight, LayoutDirection::RightToLeft] {
-            let settings = Settings { direction, ..Default::default() };
+            let settings = Settings { direction: Some(direction), ..Default::default() };
             let mut all = [(); 2].map(|_| Harness::with_size(Form::default(), 400.0, 500.0, long_page));
             all.iter_mut().for_each(|h| h.settings(settings.clone()));
             let mut painted = [0; 2];

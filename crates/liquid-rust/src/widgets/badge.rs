@@ -9,7 +9,7 @@ use super::progress::phase;
 use crate::words::tr;
 use crate::{
     AccessCx, Action, Align, Animated, Binding, Color, Constraints, ContentMode, Corners, Cx, El, Emphasis, Env, Event,
-    EventCx, Gradient, GradientKind, Icon, Image, Insets, LayoutCx, LayoutDirection, NamedKey, PaintCx, Point,
+    EventCx, Gradient, GradientKind, Icon, Image, Insets, LayoutCx, LayoutDirection, Locale, NamedKey, PaintCx, Point,
     PointerButton, PressState, Rect, Shortcut, Size, Spring, TextAlign, TextLayout, TextOptions, TextRole, TextStyle,
     View, Widget, column, icon, icons, impl_view, pt, rect, row, size, text,
 };
@@ -58,8 +58,8 @@ impl BadgeContent {
     pub(super) fn short(self) -> Option<String> {
         match self {
             BadgeContent::Count(0) => None,
-            BadgeContent::Count(n) if n > 999 => Some("999+".into()),
-            BadgeContent::Count(n) => Some(n.to_string()),
+            BadgeContent::Count(n) if n > 999 => Some(Locale::shared().plain(999) + "+"),
+            BadgeContent::Count(n) => Some(Locale::shared().plain(n)),
             BadgeContent::Text(t) => Some(t),
             BadgeContent::Dot => Some(String::new()),
         }
@@ -144,8 +144,8 @@ impl Badge {
     fn text(&self) -> Option<String> {
         match &self.content {
             BadgeContent::Count(0) => None,
-            BadgeContent::Count(n) if *n > self.max => Some(format!("{}+", self.max)),
-            BadgeContent::Count(n) => Some(n.to_string()),
+            BadgeContent::Count(n) if *n > self.max => Some(Locale::shared().number(self.max as f64, 0) + "+"),
+            BadgeContent::Count(n) => Some(Locale::shared().number(*n as f64, 0)),
             BadgeContent::Text(t) => Some(t.clone()),
             BadgeContent::Dot => Some(String::new()),
         }
@@ -385,6 +385,10 @@ impl<S: 'static> Widget<S> for Chip<S> {
         if self.selected.is_some() {
             n.set_toggled(self.is_on().into());
         }
+        if let Some((label, _)) = &self.remove {
+            n.set_description(label.clone());
+            n.set_keyboard_shortcut("Backspace");
+        }
         Some(n)
     }
     fn hit_test(&self) -> bool {
@@ -406,7 +410,7 @@ impl<S: 'static> Widget<S> for ChipRemove<S> {
         let (press, hover) = st.animate(cx);
         let env = cx.env().clone();
         let r = cx.bounds();
-        let ink = if self.on { env.tint.on_color() } else { env.label() };
+        let ink = if self.on { env.on_tint() } else { env.label() };
         let c = Rect::from_center_size(r.center(), Size::square(r.h * 0.62));
         cx.scene.fill(c, Corners::CAPSULE, ink.alpha(0.1 * hover + 0.1 * press));
         let i = Rect::from_center_size(r.center(), Size::square(r.h * 0.43));
@@ -587,7 +591,7 @@ impl<S: 'static> View<S> for AvatarStack {
         let hidden = avatars.len().saturating_sub(max);
         avatars.truncate(max);
         let names = avatars.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ");
-        let label = if hidden > 0 { format!("{names}, +{hidden}") } else { names };
+        let label = if hidden > 0 { format!("{names}, +{}", Locale::shared().plain(hidden)) } else { names };
         El::new(StackOfAvatars { avatars, hidden, size, ring, label })
     }
 }
@@ -643,7 +647,11 @@ impl<S: 'static> Widget<S> for MoreAvatars {
         let r = cx.bounds();
         cx.scene.fill(r.expand((r.w * 0.06).max(1.5)), Corners::CAPSULE, self.ring);
         cx.scene.fill(r, Corners::CAPSULE, k.fill);
-        let l = cx.text(&format!("+{}", self.count), &TextStyle::new(self.size * 0.36, 600.0), TextOptions::default());
+        let l = cx.text(
+            &format!("+{}", Locale::shared().plain(self.count)),
+            &TextStyle::new(self.size * 0.36, 600.0),
+            TextOptions::default(),
+        );
         center_text(cx, &l, r, k.secondary_label);
     }
 }
@@ -967,7 +975,8 @@ impl<S: 'static> Widget<S> for PageDots<S> {
             return None;
         }
         let mut n = cx.node(accesskit::Role::Slider, self.label.clone());
-        n.set_value(format!("{} / {}", self.current() + 1, self.count));
+        let l = Locale::shared();
+        n.set_value(format!("{} / {}", l.plain(self.current() + 1), l.plain(self.count)));
         n.add_action(accesskit::Action::Increment);
         n.add_action(accesskit::Action::Decrement);
         Some(n)
@@ -1081,12 +1090,12 @@ impl<S: 'static> View<S> for EmptyState<S> {
     fn el(self) -> El<S> {
         let mut c = column((
             icon(self.icon).size(44.0).weight(1.5).emphasis(Emphasis::Tertiary).padding((0.0, 0.0, 8.0, 0.0)),
-            text(self.title).title3().text_align(TextAlign::Center),
+            text(self.title).title3().balanced().text_align(TextAlign::Center),
         ))
         .gap(6.0)
         .items(Align::Center);
         if let Some(m) = self.message {
-            c = c.child(text(m).callout().secondary().text_align(TextAlign::Center));
+            c = c.child(text(m).callout().secondary().balanced().text_align(TextAlign::Center));
         }
         if let Some(a) = self.action {
             c = c.child(a.padding((10.0, 0.0, 0.0, 0.0)));

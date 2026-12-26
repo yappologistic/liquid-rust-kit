@@ -82,7 +82,24 @@ impl Desktop {
     /// Turns the wheel. Positive notches show what is above or to the left.
     pub fn wheel(&mut self, x: f64, y: f64) {
         let e = CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Line, 2, y as i32, x as i32, 0);
+        // It would be where the pointer was before the events that are still on their way.
+        CGEvent::set_location(e.as_deref(), self.at);
         CGEvent::post(CGEventTapLocation::HIDEventTap, e.as_deref());
+    }
+    /// Moves two fingers on a trackpad to the left, by 150 pixels in all. Returns whether that
+    /// is possible.
+    pub fn swipe(&mut self) -> bool {
+        let (began, changed, ended) = (1, 2, 4);
+        let steps = [(began, -15)].into_iter().chain([(changed, -15); 9]).chain([(ended, 0)]);
+        for (phase, by) in steps {
+            let e = CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Pixel, 2, 0, by, 0);
+            CGEvent::set_location(e.as_deref(), self.at);
+            CGEvent::set_integer_value_field(e.as_deref(), CGEventField::ScrollWheelEventIsContinuous, 1);
+            CGEvent::set_integer_value_field(e.as_deref(), CGEventField::ScrollWheelEventScrollPhase, phase);
+            CGEvent::post(CGEventTapLocation::HIDEventTap, e.as_deref());
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        true
     }
 
     fn code(&self, code: u16, down: bool) {

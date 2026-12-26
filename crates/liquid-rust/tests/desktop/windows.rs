@@ -89,6 +89,16 @@ impl Desktop {
             self.mouse((0, 0), (y * 120.0) as i32, MOUSEEVENTF_WHEEL);
         }
     }
+    /// Moves two fingers on a trackpad to the left, by 150 pixels in all. Returns whether that
+    /// is possible.
+    pub fn swipe(&mut self) -> bool {
+        // They send small parts of a notch.
+        for _ in 0..10 {
+            self.wheel(-0.25, 0.0);
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        true
+    }
 
     fn virtual_key(&self, key: VIRTUAL_KEY, down: bool) {
         // SAFETY: the layout was loaded and never unloaded.
@@ -140,7 +150,18 @@ impl Desktop {
                     self.type_text(&letter.to_string());
                 }
                 (None, Some(key)) => self.tap(key),
-                (None, None) => panic!("no key for {c}"),
+                (None, None) => self.insert(c),
+            }
+        }
+    }
+    /// Types a character that no key has, as the emoji panel and programs that expand
+    /// abbreviations do: one half at a time.
+    fn insert(&self, c: char) {
+        for half in c.encode_utf16(&mut [0; 2]) {
+            for up in [0, KEYEVENTF_KEYUP] {
+                let flags = KEYEVENTF_UNICODE | up;
+                let ki = KEYBDINPUT { wVk: 0, wScan: *half, dwFlags: flags, time: 0, dwExtraInfo: 0 };
+                self.send(INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki } });
             }
         }
     }
@@ -166,7 +187,7 @@ impl Desktop {
 
     /// Layouts to try, and what to type with them.
     pub fn layouts(&self) -> Vec<(&'static str, &'static str)> {
-        vec![("de", "Grüße @ 5€"), ("us(intl)", "Olé, mañana"), ("ru", "Привет")]
+        vec![("us", "World 🌍"), ("de", "Grüße @ 5€"), ("us(intl)", "Olé, mañana"), ("ru", "Привет")]
     }
     /// Switches the app to another layout, as the button in the taskbar does.
     pub fn set_layout(&mut self, app: &mut Running, name: &'static str) {

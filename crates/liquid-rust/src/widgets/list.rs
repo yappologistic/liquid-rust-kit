@@ -11,6 +11,7 @@ use super::menu::{ContextMenu, menu, menu_item};
 use super::navigation::Lead;
 use super::scroll::{Refresh, Trace, catch_up, rubber, unrubber};
 use crate::el::Keep;
+use crate::fold::{fold, fold_char};
 use crate::{
     AccessCx, Action, Animated, BuildCx, Color, Constraints, Corners, Cx, El, Env, Event, EventCx, Icon, Id, Insets,
     KeyEvent, LayoutCx, Modifiers, NamedKey, OnChange, PaintCx, Point, PointerButton, PointerEvent, Rect, ScrollState,
@@ -710,13 +711,13 @@ impl TypeAhead {
             self.text.clear();
         }
         self.at = now;
-        self.text.push_str(&typed.to_lowercase());
+        self.text.push_str(&fold(typed));
         let first = self.text.chars().next()?;
         let repeated = self.text.chars().all(|c| c == first);
         let word = if repeated { first.to_string() } else { self.text.clone() };
         let from = current.map_or(0, |i| i + repeated as usize);
         let begins = |t: String| {
-            let mut letters = t.chars().flat_map(char::to_lowercase);
+            let mut letters = t.chars().flat_map(fold_char);
             word.chars().all(|c| letters.next() == Some(c))
         };
         (0..n).map(|d| (from + d) % n).find(|i| text(*i).is_some_and(begins))
@@ -2219,7 +2220,7 @@ impl<S: 'static> Widget<S> for Shell<S> {
     fn env(&self, env: &mut Env) {
         env.row = true;
         if self.focused && self.selected == Some(true) {
-            env.foreground = Some(env.theme.fill_color(env.tint).1);
+            env.foreground = Some(env.on_tint());
         }
     }
     fn event(&mut self, _: &mut (), cx: &mut EventCx<S>, e: &Event) {

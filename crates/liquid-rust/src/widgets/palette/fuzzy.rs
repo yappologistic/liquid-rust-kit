@@ -2,6 +2,8 @@
 
 use std::ops::Range;
 
+use crate::fold::{fold, fold_char};
+
 /// What the first letter of a word is worth, since those are what people type to abbreviate.
 const WORD: i32 = 10;
 /// The same for the first letter of the whole text.
@@ -29,29 +31,6 @@ struct Letter {
     bonus: i32,
 }
 
-/// Lower case and without accents, so that `uber` finds `Über`.
-fn fold(c: char) -> char {
-    let c = c.to_lowercase().next().unwrap_or(c);
-    match c {
-        'à'..='å' | 'ā' | 'ă' | 'ą' => 'a',
-        'ç' | 'ć' | 'č' => 'c',
-        'ď' | 'đ' => 'd',
-        'è'..='ë' | 'ē' | 'ė' | 'ę' | 'ě' => 'e',
-        'ğ' => 'g',
-        'ì'..='ï' | 'ī' | 'į' | 'ı' => 'i',
-        'ł' => 'l',
-        'ñ' | 'ń' | 'ň' => 'n',
-        'ò'..='ö' | 'ø' | 'ō' | 'ő' => 'o',
-        'ř' => 'r',
-        'ś' | 'ş' | 'š' | 'ș' => 's',
-        'ţ' | 'ť' | 'ț' => 't',
-        'ù'..='ü' | 'ū' | 'ů' | 'ű' => 'u',
-        'ý' | 'ÿ' => 'y',
-        'ź' | 'ż' | 'ž' => 'z',
-        _ => c,
-    }
-}
-
 fn letters(text: &str) -> Vec<Letter> {
     let mut before = None::<char>;
     let mut all = Vec::with_capacity(text.len());
@@ -63,7 +42,8 @@ fn letters(text: &str) -> Vec<Letter> {
             _ if begins => WORD,
             _ => 0,
         };
-        all.push(Letter { at, folded: fold(c), bonus });
+        // Marks belong to the letter before, and some letters count as two.
+        all.extend(fold_char(c).map(|folded| Letter { at, folded, bonus }));
         before = Some(c);
     }
     all
@@ -118,8 +98,9 @@ fn parts(text: &str, letters: &[Letter], mut places: Vec<usize>) -> Vec<Range<us
     let mut parts: Vec<Range<usize>> = Vec::new();
     for p in places {
         let start = letters[p].at;
-        let end = letters.get(p + 1).map_or(text.len(), |l| l.at);
+        let end = letters[p..].iter().map(|l| l.at).find(|at| *at > start).unwrap_or(text.len());
         match parts.last_mut() {
+            Some(last) if last.end == end => {}
             Some(last) if last.end == start => last.end = end,
             _ => parts.push(start..end),
         }
@@ -129,7 +110,7 @@ fn parts(text: &str, letters: &[Letter], mut places: Vec<usize>) -> Vec<Range<us
 
 impl Query {
     pub fn new(typed: &str) -> Self {
-        Query(typed.split_whitespace().map(|w| w.chars().map(fold).collect()).collect())
+        Query(typed.split_whitespace().map(|w| fold(w).chars().collect::<Vec<_>>()).filter(|w| !w.is_empty()).collect())
     }
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
@@ -216,6 +197,9 @@ mod tests {
         assert_eq!(found("OFFNEN", &["Datei öffnen"]), ["Datei [öffnen]"]);
         assert_eq!(found("öff", &["Datei öffnen"]), ["Datei [öff]nen"]);
         assert_eq!(found("新し", &["新しいウィンドウ"]), ["[新し]いウィンドウ"]);
+        assert_eq!(found("istan", &["İstanbul", "ıstanpa"]), ["[ıstan]pa", "[İstan]bul"]);
+        assert_eq!(found("strasse", &["Neue Straße"]), ["Neue [Straße]"]);
+        assert_eq!(found("محمد", &["مُحَمَّد"]), ["[مُحَمَّد]"]);
         assert!(found("x", &["", "…"]).is_empty());
     }
 }

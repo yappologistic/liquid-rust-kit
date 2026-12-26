@@ -1,6 +1,7 @@
-//! The shadow of a window without decorations on Wayland.
+//! What winit does not cover on Wayland: what the user scrolls with, and the shadow of a window
+//! without decorations.
 //!
-//! It is made of surfaces of its own that lie around the window, and the desktop does not count
+//! The shadow is made of surfaces of its own that lie around the window, and the desktop does not count
 //! them as part of it. They only change together with the next frame of the window, so the
 //! two never come apart, not even while it is being resized.
 
@@ -12,14 +13,16 @@ use wayland_client::backend::{Backend, ObjectId};
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_buffer::{self, WlBuffer};
 use wayland_client::protocol::wl_compositor::WlCompositor;
+use wayland_client::protocol::wl_pointer::{self, Axis, AxisSource, WlPointer};
 use wayland_client::protocol::wl_region::WlRegion;
 use wayland_client::protocol::wl_registry::{self, WlRegistry};
+use wayland_client::protocol::wl_seat::{self, Capability, WlSeat};
 use wayland_client::protocol::wl_shm::{Format, WlShm};
 use wayland_client::protocol::wl_shm_pool::WlShmPool;
 use wayland_client::protocol::wl_subcompositor::WlSubcompositor;
 use wayland_client::protocol::wl_subsurface::WlSubsurface;
 use wayland_client::protocol::wl_surface::WlSurface;
-use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, delegate_noop};
+use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop};
 use wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
 use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 use winit::event_loop::{ActiveEventLoop, OwnedDisplayHandle};
@@ -34,7 +37,8 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 /// Shares the connection of winit, with a queue of events of its own.
 pub(crate) struct Wayland {
     conn: Connection,
-    queue: EventQueue<Nothing>,
+    queue: EventQueue<Heard>,
+    heard: Heard,
     compositor: WlCompositor,
     subcompositor: WlSubcompositor,
     shm: WlShm,
@@ -43,18 +47,70 @@ pub(crate) struct Wayland {
     _display: OwnedDisplayHandle,
 }
 
-/// None of the events matters here, apart from the one below.
-struct Nothing;
+/// What the desktop said that winit leaves out.
+#[derive(Default)]
+struct Heard {
+    pointer: Option<WlPointer>,
+    /// Whether the last thing that scrolled was a wheel.
+    wheel: bool,
+    /// How far the wheel was turned since the last question, in notches to the right and down.
+    turned: (f64, f64),
+    /// The same for the events that belong together at the moment, and the pixels in them.
+    frame: [(f64, f64); 2],
+}
+impl Heard {
+    fn end_frame(&mut self) {
+        // Every desktop has its own idea of how many pixels a notch is worth, but 15 is common.
+        let [notches, pixels] = std::mem::take(&mut self.frame);
+        let (x, y) = if notches == (0.0, 0.0) { (pixels.0 / 15.0, pixels.1 / 15.0) } else { notches };
+        if self.wheel {
+            self.turned = (self.turned.0 + x, self.turned.1 + y);
+        }
+    }
+}
+impl Dispatch<WlSeat, ()> for Heard {
+    fn event(h: &mut Self, seat: &WlSeat, e: wl_seat::Event, _: &(), _: &Connection, q: &QueueHandle<Self>) {
+        // Mice come and go.
+        if let wl_seat::Event::Capabilities { capabilities: WEnum::Value(c) } = e {
+            match h.pointer.take() {
+                Some(p) if !c.contains(Capability::Pointer) => p.release(),
+                Some(p) => h.pointer = Some(p),
+                None => h.pointer = c.contains(Capability::Pointer).then(|| seat.get_pointer(q, ())),
+            }
+        }
+    }
+}
+impl Dispatch<WlPointer, ()> for Heard {
+    fn event(h: &mut Self, _: &WlPointer, e: wl_pointer::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        use wl_pointer::Event as E;
+        let (i, axis, by) = match e {
+            E::AxisSource { axis_source: WEnum::Value(s) } => {
+                h.wheel = matches!(s, AxisSource::Wheel | AxisSource::WheelTilt);
+                return;
+            }
+            E::Frame => return h.end_frame(),
+            E::AxisValue120 { axis, value120 } => (0, axis, value120 as f64 / 120.0),
+            // Instead of the one above on older desktops.
+            E::AxisDiscrete { axis, discrete } => (0, axis, discrete as f64),
+            E::Axis { axis, value, .. } => (1, axis, value),
+            _ => return,
+        };
+        match axis {
+            WEnum::Value(Axis::HorizontalScroll) => h.frame[i].0 += by,
+            _ => h.frame[i].1 += by,
+        }
+    }
+}
 /// Every buffer is used once. It goes when the desktop has finished with it: Weston 13 does not
 /// survive it when that happens before the window has shown the frame that it belongs to.
-impl Dispatch<WlBuffer, ()> for Nothing {
+impl Dispatch<WlBuffer, ()> for Heard {
     fn event(_: &mut Self, b: &WlBuffer, e: wl_buffer::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         if let wl_buffer::Event::Release = e {
             b.destroy();
         }
     }
 }
-impl Dispatch<WlRegistry, GlobalListContents> for Nothing {
+impl Dispatch<WlRegistry, GlobalListContents> for Heard {
     fn event(
         _: &mut Self,
         _: &WlRegistry,
@@ -65,15 +121,15 @@ impl Dispatch<WlRegistry, GlobalListContents> for Nothing {
     ) {
     }
 }
-delegate_noop!(Nothing: ignore WlCompositor);
-delegate_noop!(Nothing: ignore WlSubcompositor);
-delegate_noop!(Nothing: ignore WlSubsurface);
-delegate_noop!(Nothing: ignore WlRegion);
-delegate_noop!(Nothing: ignore WlSurface);
-delegate_noop!(Nothing: ignore WlShm);
-delegate_noop!(Nothing: ignore WlShmPool);
-delegate_noop!(Nothing: ignore WpViewporter);
-delegate_noop!(Nothing: ignore WpViewport);
+delegate_noop!(Heard: ignore WlCompositor);
+delegate_noop!(Heard: ignore WlSubcompositor);
+delegate_noop!(Heard: ignore WlSubsurface);
+delegate_noop!(Heard: ignore WlRegion);
+delegate_noop!(Heard: ignore WlSurface);
+delegate_noop!(Heard: ignore WlShm);
+delegate_noop!(Heard: ignore WlShmPool);
+delegate_noop!(Heard: ignore WpViewporter);
+delegate_noop!(Heard: ignore WpViewport);
 
 impl Wayland {
     /// `None` on X11 and where the desktop cannot do this.
@@ -85,8 +141,10 @@ impl Wayland {
         let backend = unsafe { Backend::from_foreign_display(h.display.as_ptr().cast()) };
         let open = || -> Result<Self> {
             let conn = Connection::from_backend(backend);
-            let (globals, queue) = registry_queue_init::<Nothing>(&conn)?;
+            let (globals, queue) = registry_queue_init::<Heard>(&conn)?;
             let q = queue.handle();
+            // Older ones do not say what the user scrolls with.
+            let _ = globals.bind::<WlSeat, _, _>(&q, 5..=8, ());
             Ok(Wayland {
                 compositor: globals.bind(&q, 4..=4, ())?,
                 subcompositor: globals.bind(&q, 1..=1, ())?,
@@ -94,10 +152,23 @@ impl Wayland {
                 viewporter: globals.bind(&q, 1..=1, ())?,
                 conn,
                 queue,
+                heard: Heard::default(),
                 _display: display.clone(),
             })
         };
         open().inspect_err(|e| log::warn!("windows get no shadow: {e}")).ok()
+    }
+
+    /// Takes in what the desktop has said. It piles up otherwise.
+    pub fn listen(&mut self) {
+        let _ = self.queue.dispatch_pending(&mut self.heard);
+    }
+    /// How many notches a wheel was turned to the left and up since the last question. `None`
+    /// if it was not a wheel that scrolled last.
+    pub fn turned(&mut self) -> Option<(f32, f32)> {
+        self.listen();
+        let (x, y) = std::mem::take(&mut self.heard.turned);
+        self.heard.wheel.then_some((-x as f32, -y as f32))
     }
 
     /// Prepares a shadow for a window. It cannot be seen before [`Shadow::fit`].
@@ -195,8 +266,6 @@ impl Shadow {
     /// Makes the shadow fit the next frame of a window of this size. With a strength of 0
     /// there is none.
     pub fn fit(&mut self, w: &mut Wayland, size: (i32, i32), radius: f32, strength: f32) {
-        // Nobody asked for these, but they would pile up.
-        let _ = w.queue.dispatch_pending(&mut Nothing);
         let inside = inside(radius);
         let visible = strength > 0.0 && size.0.min(size.1) > 2 * inside;
         let look = visible.then_some((radius, strength));
@@ -284,7 +353,7 @@ mod tests {
             let corners = corners_of_shadow(radius, 1.0);
             let at = |c: usize, x: usize, y: usize| corners[c][y * side + x];
             for i in 0..side {
-                // Nothing is left at the outer end.
+                // Heard is left at the outer end.
                 assert!(at(0, i, 0) <= 1 && at(0, 0, i) <= 1 && at(3, i, side - 1) <= 1 && at(3, side - 1, i) <= 1);
                 assert_eq!(at(0, i, i), at(1, side - 1 - i, i), "left and right are alike");
                 // Edges are made of the last pixel, so the one before has to be the same.

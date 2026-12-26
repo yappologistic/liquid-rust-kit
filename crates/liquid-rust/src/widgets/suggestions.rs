@@ -7,6 +7,7 @@ use accesskit::{Action as Act, Role};
 
 use super::menu::{INSET, Metrics, PAD, RADIUS, item_font, on_new_surface};
 use super::scroll::ScrollState;
+use crate::fold::fold;
 use crate::{
     AccessCx, AnchorAlign, BuildCx, Constraints, Edge, El, Env, Event, EventCx, Glass, Id, Insets, KeyEvent, LayoutCx,
     NamedKey, Overlay, PaintCx, Placement, PressState, Size, TextOptions, Widget, pt, size,
@@ -57,12 +58,12 @@ impl Default for Suggesting {
 pub(super) type Choose<S> = Rc<dyn Fn(&mut EventCx<S>, String)>;
 
 /// Sorts what fits `typed`: first what starts with it, then where a word does, then the
-/// rest. Upper and lower case count as the same.
+/// rest. Case and accents do not matter.
 fn matching(options: &[String], typed: &str) -> Vec<String> {
-    let typed = typed.trim().to_lowercase();
+    let typed = fold(typed.trim());
     let mut found = Vec::new();
     for o in options {
-        let low = o.to_lowercase();
+        let low = fold(o);
         let Some(at) = low.find(&typed) else { continue };
         let begins = |i: usize| !low[..i].chars().next_back().is_some_and(char::is_alphanumeric);
         let rank = match at {
@@ -327,7 +328,7 @@ impl<S: 'static> Widget<S> for Row<S> {
     fn access(&self, _: &PressState, cx: &AccessCx) -> Option<accesskit::Node> {
         let mut n = cx.node(Role::ListBoxOption, self.text.clone());
         n.set_selected(self.state.active.get() == Some(self.index));
-        n.set_position_in_set(self.index + 1);
+        n.set_position_in_set(self.index);
         n.set_size_of_set(self.of);
         n.add_action(Act::Click);
         Some(n)

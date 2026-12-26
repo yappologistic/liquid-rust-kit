@@ -304,6 +304,9 @@ impl<S: 'static> Widget<S> for SplitBox<S> {
     fn first_read(&self) -> usize {
         self.sidebar_at
     }
+    fn pane(&self, i: usize) -> bool {
+        i == 1 || i >= 2 && (i - 2) % PER_PANEL == PANEL
+    }
     fn layout(&mut self, st: &mut SplitState, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         let own = c.biggest_or(size(960.0, 640.0));
         let sidebar_min = self.panels[1].as_ref().map_or(0.0, |p| p.limits.0);
@@ -887,7 +890,7 @@ impl<S: 'static> Widget<S> for Row<S> {
         let mut right = r.right() - 10.0;
         if let Some(i) = self.face.icon {
             let s = env.size.icon_size() + 1.0;
-            cx.scene.icon(i, rect(left, middle - s / 2.0, s, s), 2.0, env.tint.fade(fade));
+            cx.scene.icon(i, rect(left, middle - s / 2.0, s, s), 2.0, env.tint_ink().fade(fade));
             left += s + 9.0;
         }
         if let Some(b) = &self.face.badge {
