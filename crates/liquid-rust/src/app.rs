@@ -1204,6 +1204,8 @@ impl<S: 'static> Shell<S> {
                         self.fail(el, e);
                     }
                 }
+                Command::OpenUrl(url) => crate::links::open(&url),
+                Command::RevealFile(path) => crate::links::reveal(&path),
                 Command::Settings(s) => {
                     self.settings = s.clone();
                     for w in self.windows.values_mut() {
@@ -1214,6 +1216,12 @@ impl<S: 'static> Shell<S> {
                 }
                 Command::Quit => el.exit(),
             }
+        }
+        if !closing
+            && let Some(w) = self.windows.get_mut(&id)
+            && let Some((dialog, chosen)) = w.ui.core.asking.next.take()
+        {
+            crate::files::ask(&w.window, dialog, chosen);
         }
         closing
     }

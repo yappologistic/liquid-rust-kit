@@ -129,6 +129,7 @@ impl Desktop {
             Key::AltGr => VK_RMENU,
             Key::Meta => VK_LWIN,
             Key::Escape => VK_ESCAPE,
+            Key::Enter => VK_RETURN,
             Key::F4 => VK_F4,
         };
         self.virtual_key(key, down);
@@ -260,6 +261,16 @@ impl Desktop {
     /// Only macOS has a bar with the menus of apps.
     pub fn place_of_menu(&self, _app: u32, _title: &str) -> Option<(f64, f64)> {
         None
+    }
+    /// What the user will do with a dialog for files. Here, they do it with the keyboard.
+    pub fn will_choose(&mut self, _file: Option<&str>) {}
+    /// Why dialogs for files cannot be tried.
+    pub fn without_dialogs(&self) -> Option<&str> {
+        None
+    }
+    /// What a dialog has been asked for, where the system says so.
+    pub fn dialogs(&self) -> Vec<String> {
+        Vec::new()
     }
     pub fn choose_first(&mut self) {}
     pub fn has_menus(&self) -> bool {

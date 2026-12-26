@@ -527,6 +527,49 @@ fn view(app: &Shop, _: &ViewCx) -> El<Shop> {
 The first argument has to contain all of the app's state that the view uses. What is missing
 there does not show up when it changes.
 
+## Opening and saving files
+
+`cx.pick_file`, `cx.pick_files`, `cx.pick_folder` and `cx.save_file` show the dialogs of the
+system. The interface goes on meanwhile, and your function runs once something was chosen:
+
+```rust
+use liquid_rust::*;
+#[derive(Default)]
+struct App {
+    text: String,
+    error: Option<String>,
+}
+
+fn open(_: &mut App, cx: &mut Cx) {
+    let dialog = FileDialog::new().filter("Text", ["txt", "md"]);
+    cx.pick_file(dialog, |app: &mut App, path, _| match std::fs::read_to_string(path) {
+        Ok(text) => app.text = text,
+        Err(e) => app.error = Some(e.to_string()),
+    });
+}
+
+fn save(_: &mut App, cx: &mut Cx) {
+    let dialog = FileDialog::new().filter("Text", ["txt"]).name("Untitled.txt");
+    cx.save_file(dialog, |app: &mut App, path, _| {
+        app.error = std::fs::write(path, &app.text).err().map(|e| e.to_string());
+    });
+}
+
+let mut h = Harness::new(App::default(), |app: &App, _: &ViewCx| {
+    column((text(&app.text), button("Open…").on_press(open), button("Save…").on_press(save)))
+        .shortcut("cmd+o", open)
+        .shortcut("cmd+s", save)
+});
+h.click_label("Open…");
+h.choose_files(["Cargo.toml"]); // answers for the user, as tests have no dialogs
+assert!(h.state.text.contains("[package]"));
+```
+
+`.folder(path)` says where to begin, and `.title(..)` what is on top. Read and write large files
+with `cx.spawn`, so that nothing waits for them. `cx.reveal_file(path)` shows a file in the
+Finder, the Explorer or the file manager of the desktop, and `cx.open_url("https://..")` opens a
+link in the browser.
+
 ## Pictures
 
 `Image::decode` reads PNG and JPEG files. Large ones take a while, so do it on another thread and

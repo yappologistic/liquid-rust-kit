@@ -258,7 +258,12 @@ fn obey(app: &mut State, cx: &mut Cx, line: &str) {
         "stay" => app.stays = true,
         "go" => app.stays = false,
         _ => match line.split_once(' ') {
+            Some(("save", folder)) => {
+                let dialog = FileDialog::new().title("A wish").filter("Text", ["txt"]).folder(folder).name("wish.txt");
+                cx.save_file(dialog, |_: &mut State, path, _| tell("saves", path.display()));
+            }
             Some(("text", t)) => app.text = t.into(),
+            Some(("link", t)) => cx.open_url(t),
             Some(("draw", t)) => app.drawn = t.into(),
             #[cfg(target_os = "macos")]
             Some(("choose", t)) => crate::system::choose(t),
