@@ -561,10 +561,10 @@ impl ScrollState {
                     d = l.apply(d);
                 }
                 // Touch screens report a release velocity. Trackpads do not, and only
-                // macOS keeps sending momentum events by itself.
+                // macOS and Windows go on by themselves.
                 let v = if e.delta != Point::ZERO {
                     d
-                } else if cfg!(target_os = "macos") || now - self.last_wheel > 0.08 {
+                } else if cfg!(any(windows, target_os = "macos")) || now - self.last_wheel > 0.08 {
                     Point::ZERO
                 } else {
                     self.velocity
