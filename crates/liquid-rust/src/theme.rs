@@ -452,7 +452,7 @@ impl Env {
     }
     /// The colour of the ring around what has the keyboard focus.
     pub(crate) fn ring(&self) -> Color {
-        self.theme.mark_color(self.tint).fade(0.85)
+        if self.theme.is_dark() { self.tint_ink() } else { self.theme.mark_color(self.tint) }
     }
 }
 

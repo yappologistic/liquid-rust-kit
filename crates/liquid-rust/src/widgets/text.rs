@@ -480,7 +480,8 @@ impl<S: 'static> Widget<S> for LinkedText<S> {
             let on = cx.core.focus_visible && cx.core.focus == Some(child);
             let t = cx.core.ring(child, on, cx.reduces_motion());
             for r in lines.iter().filter(|_| t > 0.0) {
-                cx.scene.stroke(r.translate(o).expand_xy(3.0, 0.0), 5.0, 2.0, cx.env().ring().fade(t));
+                // Narrow, to keep clear of the words around it.
+                cx.scene.stroke(r.translate(o).expand_xy(2.5, 0.0), 5.0, 1.5, cx.env().ring().fade(t));
             }
         }
     }

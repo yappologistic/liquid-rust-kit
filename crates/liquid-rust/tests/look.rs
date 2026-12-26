@@ -434,3 +434,28 @@ fn a_long_placeholder_ends_with_an_ellipsis() {
         assert!(!ink(last - i as f32 / K, r.y + 6.0, r.center().y + 1.0), "a letter ends {i} pixels before {last}");
     }
 }
+
+#[test]
+fn the_focus_ring_can_be_seen_on_every_colour() {
+    for dark in [false, true] {
+        let k = if dark { Theme::dark() } else { Theme::light() }.colors;
+        let blue_night = Color::hex(0x0A1E4A);
+        for behind in [k.background, k.surface, k.accent, k.pink, k.orange, blue_night, Color::hex(0x7FB2FF)] {
+            let mut h = harness(move |_, _| {
+                button("Go").position_in(Align::Center, Align::Center).background(behind, 0.0).el()
+            });
+            if dark {
+                h = h.dark();
+            }
+            h.key(NamedKey::Tab);
+            h.run(1.0);
+            let r = h.get("Go").rect;
+            let p = h.render();
+            // Across the ring, from well outside to the button.
+            let across = along(&p, pt(r.center().x, r.y - 12.0), pt(r.center().x, r.y - 1.0));
+            // The ring stands out from what it lies on, or else from the line along it.
+            let best = across.iter().flat_map(|a| across.iter().map(|b| a.contrast(*b))).fold(1.0, f32::max);
+            assert!(best > 3.0, "{best} on {behind:?}, dark: {dark}");
+        }
+    }
+}
