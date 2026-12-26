@@ -254,9 +254,9 @@ impl Morph {
             return;
         }
         self.controls = controls;
-        // Something that never stops changing, such as a number that counts, shows what it has
-        // come to on the way. It would never arrive if it started again each time.
-        if self.under.len() > 1 {
+        // Something that never stops changing, such as a number that counts, would never arrive
+        // if it started again each time. Nobody presses that many buttons so quickly.
+        if self.under.len() > 7 {
             return;
         }
         if let Some((mut scene, parts)) = self.last.take() {
