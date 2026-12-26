@@ -642,6 +642,7 @@ impl<S: 'static> Dialog<S> {
         if let Some(c) = self.content {
             body = body.child(c);
         }
+        let count = buttons.len();
         body = body.child(El::with_children(Buttons, buttons));
         let panel = DialogPanel {
             title: self.title,
@@ -649,6 +650,7 @@ impl<S: 'static> Dialog<S> {
             width,
             glass,
             has_content,
+            buttons: count,
             enter,
             escape: dismissed.clone(),
         };
@@ -659,16 +661,18 @@ impl<S: 'static> Dialog<S> {
 /// Buttons next to each other if two of them fit, otherwise one below the other.
 struct Buttons;
 impl<S: 'static> Widget<S> for Buttons {
-    type State = ();
+    /// Whether they are next to each other.
+    type State = bool;
     fn env(&self, env: &mut Env) {
         env.size = ControlSize::Large;
     }
-    fn layout(&mut self, _: &mut (), cx: &mut LayoutCx<S>, c: Constraints) -> Size {
+    fn layout(&mut self, st: &mut bool, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         const GAP: f32 = 8.0;
         let n = cx.child_count();
         let w = c.max.w;
         let half = (w - GAP) / 2.0;
         let fits = n == 2 && (0..n).all(|i| cx.layout_child(i, Constraints::UNBOUNDED).w <= half);
+        *st = fits;
         let mut y = 0.0;
         for i in 0..n {
             let width = if fits { half } else { w };
@@ -684,6 +688,22 @@ impl<S: 'static> Widget<S> for Buttons {
         }
         c.clamp(size(w, (y - GAP).max(0.0)))
     }
+    fn event(&mut self, side_by_side: &mut bool, cx: &mut EventCx<S>, e: &Event) {
+        let Event::KeyDown(k) = e else { return };
+        // The first one is on the trailing side or at the top.
+        let (first, last) = match side_by_side {
+            true => (NamedKey::ArrowRight, NamedKey::ArrowLeft),
+            false => (NamedKey::ArrowUp, NamedKey::ArrowDown),
+        };
+        let at = cx.core.focus.and_then(|f| cx.children.iter().position(|c| c.find(f).is_some()));
+        let to = match at {
+            Some(i) if k.is(first) => i.saturating_sub(1),
+            Some(i) if k.is(last) => (i + 1).min(cx.child_count() - 1),
+            _ => return,
+        };
+        cx.stop();
+        cx.focus_child(to);
+    }
 }
 
 struct DialogPanel<S: 'static> {
@@ -693,6 +713,7 @@ struct DialogPanel<S: 'static> {
     /// Off when the panel is part of a popover.
     glass: bool,
     has_content: bool,
+    buttons: usize,
     enter: Option<Action<S>>,
     escape: Action<S>,
 }
@@ -721,6 +742,14 @@ impl<S: 'static> Widget<S> for DialogPanel<S> {
                 }
             }
             Event::KeyDown(k) if k.is(NamedKey::Escape) => cx.emit(&self.escape),
+            // From the dialog itself, the arrow keys go to the button that is safe to press.
+            Event::KeyDown(k) if cx.is_focused() && k.is_arrow() => {
+                let mut stops = Vec::new();
+                cx.children[0].focus_order(None, &mut stops);
+                let first = stops.len() - self.buttons;
+                let safe = if self.enter.is_some() { first } else { stops.len() - 1 };
+                cx.core.set_focus(Some(stops[safe]), true);
+            }
             Event::PointerDown(_) => {}
             _ => return,
         }
