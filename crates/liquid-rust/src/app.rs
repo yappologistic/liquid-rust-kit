@@ -1209,6 +1209,12 @@ impl<S: 'static> Shell<S> {
                 Command::Quit => el.exit(),
             }
         }
+        if !closing
+            && let Some(w) = self.windows.get_mut(&id)
+            && let Some((dialog, chosen)) = w.ui.core.asking.next.take()
+        {
+            crate::files::ask(&w.window, dialog, chosen);
+        }
         closing
     }
 

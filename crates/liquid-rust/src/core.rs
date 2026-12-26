@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use crate::el::Id;
 use crate::event::Cursor;
+use crate::files::Asking;
 use crate::overlay::key_of;
 use crate::widgets::editing::{EditCommand, Edits};
 use crate::{
@@ -291,6 +292,7 @@ pub(crate) struct Core {
     pub double_click: f64,
     pub cursor: Cursor,
     pub commands: Vec<Command>,
+    pub asking: Asking,
     pub timers: Vec<Timer>,
     pub clipboard: Clipboard,
     /// What the classic control keys of macOS cut and insert instead of the clipboard.
@@ -388,6 +390,7 @@ impl Core {
             double_click: 0.4,
             cursor: Cursor::Default,
             commands: Vec::new(),
+            asking: Asking::default(),
             timers: Vec::new(),
             clipboard,
             proxy: Box::new(proxy),
