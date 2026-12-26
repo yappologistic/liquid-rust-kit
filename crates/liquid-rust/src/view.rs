@@ -9,7 +9,7 @@ use std::rc::Rc;
 use crate::el::{Action, Align, El, OnChange};
 use crate::overlay::key_of;
 use crate::widgets::dialog::{Modal, Presenter, Tooltip};
-use crate::widgets::drag::{Draggable, Target, drop_zone, source};
+use crate::widgets::drag::{Draggable, DropColumn, Part, Target, drop_zone, source};
 use crate::widgets::menu::{ContextMenu, Picker};
 use crate::widgets::modifiers::*;
 use crate::widgets::navigation::BottomBar;
@@ -278,6 +278,29 @@ pub trait View<S: 'static>: Sized {
     ) -> El<S> {
         drop_zone(self.el(), Target::new(accepts, Rc::new(f)))
     }
+    /// Like [`on_drop`](View::on_drop), for a column whose children are in an order. A line
+    /// shows where the thing would go, and `f` also gets the number of children before that
+    /// place. One that comes from the same column is not counted, so take it out first and
+    /// then put it in.
+    ///
+    /// ```
+    /// # use liquid_rust::*;
+    /// # #[derive(Clone)] struct TaskId(u32);
+    /// # struct Task { id: u32, title: String }
+    /// # struct App { tasks: Vec<Task> }
+    /// # fn view(app: &App) -> impl View<App> {
+    /// let tasks = app.tasks.iter().map(|t| card(text(&t.title)).draggable(TaskId(t.id)).key(t.id));
+    /// column(tasks.collect::<Vec<_>>()).gap(8.0).on_drop_between(|app: &mut App, TaskId(id), to, _| {
+    ///     if let Some(from) = app.tasks.iter().position(|t| t.id == id) {
+    ///         let task = app.tasks.remove(from);
+    ///         app.tasks.insert(to, task);
+    ///     }
+    /// })
+    /// # }
+    /// ```
+    fn on_drop_between<T: Clone + 'static>(self, f: impl Fn(&mut S, T, usize, &mut Cx) + 'static) -> El<S> {
+        El { part: Some(Part::Target(Rc::new(Target::between(f)))), ..wrap(self, DropColumn) }
+    }
     /// Runs `f` when the shortcut, such as `"cmd+s"`, is pressed while the view exists.
     ///
     /// # Panics
@@ -358,13 +381,15 @@ pub trait View<S: 'static>: Sized {
     }
 
     /// Opens a menu on a right click, a long press, or the menu key (or Shift-F10)
-    /// while keyboard focus is inside the view. The innermost view with a menu wins.
+    /// while keyboard focus is inside the view. The innermost view with a menu wins. The Tab
+    /// key stops at a view that has no controls inside, where Enter and Space open the menu.
     fn context_menu(self, m: Menu<S>) -> El<S> {
         wrap(self, ContextMenu { menu: m, touch: true })
     }
-    /// Explains the view when the pointer rests on it.
+    /// Explains the view when the pointer rests on it. Buttons without words show their label
+    /// by themselves.
     fn tooltip(self, t: impl Into<String>) -> El<S> {
-        wrap(self, Tooltip(t.into()))
+        wrap(self, Tooltip::new(t.into()))
     }
     /// Shows a sheet while `open` is true: a card in the middle of wide windows, and a
     /// panel at the bottom of narrow ones that can be dragged away.
@@ -631,7 +656,7 @@ macro_rules! only_child {
 }
 only_child! {
     [] El<S>, [] &str, [] String, [] &String, [V: View<S>] Option<V>,
-    [] AvatarStack, [] Card<S>, [] Chip<S>, [] ColorPanel<S>, [] ColorWell<S>, [] Disclosure<S>, [] Divider,
+    [] AvatarStack, [] Button<S>, [] Card<S>, [] Chip<S>, [] ColorPanel<S>, [] ColorWell<S>, [] Disclosure<S>, [] Divider,
     [] DurationWheel<S>, [] EmptyState<S>, [] Label, [] LazyList<S>, [] ListDetail<S>, [] ListRow<S>, [] PageView<S>,
     [] Scroll<S>, [] Section<S>, [] SplitView<S>, [] Stack<S>, [] Table<S>, [] Text, [] TextEditor<S>, [] TextField<S>, [] TimeWheel<S>,
     [] Toolbar<S>, [] WheelGroup<S>, [] WheelPicker<S>, [] WindowFrame<S>,

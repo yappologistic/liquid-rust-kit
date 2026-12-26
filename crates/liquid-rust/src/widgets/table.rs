@@ -6,8 +6,8 @@ use std::rc::Rc;
 use super::list::{KeySelection, LIFT, ListSelection, PerRow, RowSpec, Wide};
 use crate::{
     AccessCx, Align, Animated, Binding, BuildCx, Color, Constraints, Cursor, Cx, El, Env, Event, EventCx, Glass,
-    GlassStyle, Insets, LayoutCx, LazyList, ListHandle, Menu, NamedKey, OnChange, PaintCx, Point, PointerButton,
-    PointerEvent, PressState, Rect, Size, Spring, TextOptions, TextStyle, View, Widget, pt, rect, size,
+    GlassStyle, Insets, LayoutCx, LazyList, ListHandle, Menu, Modifiers, NamedKey, OnChange, PaintCx, Point,
+    PointerButton, PointerEvent, PressState, Rect, Size, Spring, TextOptions, TextStyle, View, Widget, pt, rect, size,
 };
 
 const HEADER: f32 = 30.0;
@@ -467,17 +467,25 @@ impl<S: 'static> Widget<S> for TableBox<S> {
         });
 
         let mut heads = Vec::new();
+        // The Tab key stops once, and the arrow keys go through the titles from there.
+        let movable = self.order.as_ref().is_some_and(|o| o.set.is_some());
+        let usable = |c: &TableColumn<S>| movable || c.sortable && self.sort.is_some();
+        let stops: Vec<usize> = (0..self.columns.len()).filter(|i| usable(&self.columns[*i])).collect();
+        let sorted = self.sort.as_ref().and_then(|s| s.value).map(|s| s.column);
+        let stop = stops.iter().copied().find(|i| Some(self.columns[*i].index) == sorted).or(stops.first().copied());
         for (place, c) in self.columns.iter().enumerate() {
             let (columns, widths, on_resize) = (self.columns.clone(), st.clone(), self.on_resize.clone());
             let set_order = self.order.as_ref().and_then(|o| o.set.clone());
             let head = Head { place, columns, widths, on_resize, sort: self.sort.clone(), set_order };
-            heads.push(El::new(head).key(("title", c.index)));
+            let mut head = El::new(head).key(("title", c.index));
+            head.passed = stop != Some(place);
+            heads.push(head);
         }
         for (place, c) in self.columns.iter().enumerate().filter(|(_, c)| c.resizable) {
             let (columns, widths, on_resize) = (self.columns.clone(), st.clone(), self.on_resize.clone());
             heads.push(El::new(Grip { place, columns, widths, on_resize }).key(("line", c.index)));
         }
-        let header = Header { count: self.columns.len(), widths: st.clone(), grips: self.grips() };
+        let header = Header { count: self.columns.len(), stops, widths: st.clone(), grips: self.grips() };
         *cx.children = vec![list.el(), El::with_children(header, heads)];
     }
     fn layout(&mut self, st: &mut Rc<Widths>, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
@@ -502,6 +510,17 @@ impl<S: 'static> Widget<S> for TableBox<S> {
         cx.layout_child(1, Constraints::tight(size(s.w, HEADER)));
         cx.place_child(1, pt(0.0, self.top));
         s
+    }
+    fn event(&mut self, _: &mut Rc<Widths>, cx: &mut EventCx<S>, e: &Event) {
+        // From the titles to the rows.
+        if let Event::KeyDown(k) = e
+            && k.is(NamedKey::ArrowDown)
+            && k.mods == Modifiers::NONE
+            && cx.focused_child() == Some(1)
+            && cx.enter_child(0)
+        {
+            cx.stop();
+        }
     }
     fn paint(&mut self, st: &mut Rc<Widths>, cx: &mut PaintCx<S>) {
         for s in st.shift.borrow_mut().iter_mut() {
@@ -555,7 +574,8 @@ impl<S: 'static> Widget<S> for Cells<S> {
         }
         for i in 0..cx.child_count() {
             let w = (self.widths.span(i).1 - 2.0 * PAD).max(0.0);
-            h = h.max(cx.layout_child(i, Constraints::up_to(size(w, f32::INFINITY))).h + 8.0);
+            // A small control fits as it is, so that editing in place does not move other rows.
+            h = h.max(cx.layout_child(i, Constraints::up_to(size(w, f32::INFINITY))).h + 6.0);
         }
         for i in 0..cx.child_count() {
             let ((x, w), s) = (self.widths.span(i), cx.child_size(i));
@@ -607,6 +627,8 @@ impl<S: 'static> Widget<S> for TableCell {
 /// The bar with the column titles. Its children are the titles, then the grips.
 struct Header {
     count: usize,
+    /// The titles that do something.
+    stops: Vec<usize>,
     widths: Rc<Widths>,
     grips: Vec<usize>,
 }
@@ -688,6 +710,17 @@ impl<S: 'static> Widget<S> for Header {
     fn event(&mut self, _: &mut (), cx: &mut EventCx<S>, e: &Event) {
         // Rows beneath must not be selected by a click between the titles.
         if matches!(e, Event::PointerDown(_)) {
+            cx.stop();
+        }
+        let Event::KeyDown(k) = e else { return };
+        let by = if k.is(NamedKey::ArrowLeft) { -1 } else { 1 };
+        if k.mods == Modifiers::NONE
+            && (k.is(NamedKey::ArrowLeft) || k.is(NamedKey::ArrowRight))
+            && let Some(at) = cx.focused_child().and_then(|i| self.stops.iter().position(|s| *s == i))
+        {
+            if let Some(next) = at.checked_add_signed(by).and_then(|i| self.stops.get(i)) {
+                cx.focus_child(*next);
+            }
             cx.stop();
         }
     }

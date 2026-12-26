@@ -516,20 +516,19 @@ impl TextSystem {
                 let size = size(full.unwrap_or(l.width()), l.height());
                 return TextLayout { layout: l, size, truncated };
             }
-            // Start from where the last allowed line ends and shorten until the
-            // ellipsis fits too.
-            let mut end = l.get(max - 1).map_or(0, |line| line.text_range().end).min(text.len());
+            // Shorten what would fill the last allowed line until the ellipsis fits too.
+            let room = opts.max_width.map_or(f32::MAX, |w| w.max(0.0) + 0.5);
+            // Neither balanced lines nor justified ones, whose spaces are stretched, tell what fits.
+            break_lines(&mut l, opts.max_width, (Alignment::Left, Alignment::Left), None);
+            let mut ends = ends_within(&l, text, max - 1, room);
             loop {
-                while !text.is_char_boundary(end) {
-                    end -= 1;
-                }
-                let cut = format!("{}…", text[..end].trim_end());
-                l = self.shape(&cut, style, spans);
-                break_lines(&mut l, opts.max_width, place, full);
-                if l.len() <= max || end == 0 {
+                let end = ends.pop().unwrap_or(0);
+                l = self.shape(&format!("{}…", text[..end].trim_end()), style, spans);
+                break_lines_until(&mut l, opts.max_width, place, full, max - 1);
+                let fits = l.get(max - 1).is_none_or(|line| line_width(&line) <= room);
+                if fits || end == 0 {
                     break;
                 }
-                end -= 1;
             }
         }
         if again && l.len() > 1 {
@@ -582,22 +581,64 @@ fn balanced(l: &mut Layout<TextBrush>, max: f32) -> f32 {
     hi
 }
 
+/// Where a text could end in line `n`, were that line not broken between words but filled to
+/// the last letter. The last place is the furthest.
+fn ends_within(l: &Layout<TextBrush>, text: &str, n: usize, room: f32) -> Vec<usize> {
+    let start = l.get(n).map_or(0, |line| line.text_range().start);
+    let mut letters: Vec<_> = l
+        .lines()
+        .skip(n)
+        .flat_map(|line| {
+            line.runs().flat_map(|run| run.clusters().map(|c| (c.text_range().end, c.advance())).collect::<Vec<_>>())
+        })
+        .collect();
+    letters.sort_unstable_by_key(|(end, _)| *end);
+    let stop = text[start..].find('\n').map_or(text.len(), |i| start + i);
+    let mut x = 0.0;
+    let fitting = letters.into_iter().take_while(|(end, w)| {
+        x += w;
+        *end <= stop && x <= room
+    });
+    std::iter::once(start).chain(fitting.map(|(end, _)| end)).collect()
+}
+
+/// The width of a line without the space it ends with.
+fn line_width(line: &parley::Line<TextBrush>) -> f32 {
+    let m = line.metrics();
+    m.advance - m.hanging_advance
+}
+
 /// Breaks text that is wrapped at `max` into lines, and aligns them within a width, or
 /// within the longest line if there is none. `place` is the alignment, and that of the last
 /// line of each paragraph.
 fn break_lines(l: &mut Layout<TextBrush>, max: Option<f32>, place: (Alignment, Alignment), within: Option<f32>) {
+    break_lines_until(l, max, place, within, usize::MAX);
+}
+
+/// Like [`break_lines`], but line `last` takes all that is left.
+fn break_lines_until(
+    l: &mut Layout<TextBrush>,
+    max: Option<f32>,
+    place: (Alignment, Alignment),
+    within: Option<f32>,
+    last: usize,
+) {
     // Alignment takes effect when lines are broken.
     l.set_alignment(place.0, AlignmentOptions { last_line_alignment: Some(place.1), ..Default::default() });
     // Half a pixel of slack stops text from wrapping at its own measured width.
     let max = max.map(|w| w.max(0.0) + 0.5);
-    let Some(w) = within else { return l.break_all_lines(max) };
     let max = max.unwrap_or(f32::MAX);
     let mut lines = l.break_lines();
-    lines.state_mut().set_layout_max_advance(max);
-    lines.state_mut().set_line_max_advance(max);
-    while lines.break_next().is_some() {
-        // Without the slack.
-        lines.set_prior_line_width(w);
+    lines.state_mut().set_layout_max_advance(if last == usize::MAX { max } else { f32::INFINITY });
+    for n in 0.. {
+        lines.state_mut().set_line_max_advance(if n == last { f32::MAX } else { max });
+        if lines.break_next().is_none() {
+            break;
+        }
+        if let Some(w) = within {
+            // Without the slack.
+            lines.set_prior_line_width(w);
+        }
     }
     lines.finish();
 }
@@ -910,6 +951,32 @@ mod tests {
         // A word is not taken apart for it.
         let l = t.layout("A Donaudampfschifffahrtsgesellschaft", &s, TextOptions { balance: true, ..opts });
         assert_eq!(l.line_count(), t.layout("A Donaudampfschifffahrtsgesellschaft", &s, opts).line_count());
+    }
+
+    #[test]
+    fn a_cut_leaves_out_as_little_as_possible() {
+        let mut t = TextSystem::new();
+        let s = TextStyle::new(14.0, 400.0);
+        let text = "Benachrichtigungen zurücksetzen und mit Voreinstellungen weiterarbeiten";
+        let width = |t: &mut TextSystem, text: &str| t.layout(text, &s, TextOptions::default()).size().w;
+        // Room for a part of the second word.
+        let part = width(&mut t, "Benachrichtigungen zurück…");
+        let cut = t.layout(text, &s, TextOptions::single_line(part + 1.0));
+        assert!(cut.is_truncated() && cut.line_count() == 1);
+        assert!((cut.size().w - part).abs() < 0.5, "{} of {part}", cut.size().w);
+        // The last of several lines is filled too, and the ones before it still end with a word.
+        let two = TextOptions { max_width: Some(part + 1.0), max_lines: Some(2), ..Default::default() };
+        let two = t.layout(text, &s, two);
+        assert!(two.is_truncated() && two.line_count() == 2);
+        assert_eq!(two.layout.get(0).unwrap().text_range(), 0.."Benachrichtigungen ".len());
+        let last = line_width(&two.layout.get(1).unwrap());
+        assert!(last > part - 12.0 && last <= part + 1.5, "{last} of {part}");
+        // A mark stays with its letter, and the next paragraph on its own line.
+        let half = width(&mut t, "Cafe…");
+        let cut = t.layout("Cafe\u{301}teria", &s, TextOptions::single_line(half + 1.0));
+        assert!((cut.size().w - half).abs() < 0.5);
+        let one = t.layout("One\nTwo", &s, TextOptions::single_line(500.0));
+        assert!((one.size().w - width(&mut t, "One…")).abs() < 0.5);
     }
 
     #[test]

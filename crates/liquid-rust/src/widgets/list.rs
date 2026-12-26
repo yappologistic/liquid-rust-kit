@@ -12,7 +12,7 @@ use super::menu::{ContextMenu, menu, menu_item};
 use super::navigation::Lead;
 use super::scroll::{Refresh, Trace, catch_up, rubber, unrubber};
 use crate::el::Keep;
-use crate::fold::{fold, fold_char};
+use crate::fold::{fold, letters};
 use crate::{
     AccessCx, Action, Animated, BuildCx, Color, Constraints, Corners, Cx, El, Env, Event, EventCx, Icon, Id, Insets,
     KeyEvent, LayoutCx, Modifiers, NamedKey, OnChange, PaintCx, Point, PointerButton, PointerEvent, Rect, ScrollState,
@@ -362,7 +362,8 @@ impl<S: 'static> LazyList<S> {
         self.words = Some(Box::new(text));
         self
     }
-    /// Runs `f` when Delete or Backspace is pressed in the list.
+    /// Runs `f` when Delete or Backspace is pressed in the list. If nothing is selected once
+    /// the rows are gone, the list selects the next one.
     pub fn on_delete(mut self, f: impl Fn(&mut S, &mut Cx) + 'static) -> Self {
         self.on_delete = Some(Rc::new(f));
         self
@@ -632,6 +633,8 @@ struct ListState {
     /// What took the place of the current row when that was removed. The keyboard goes on
     /// from here.
     resume: Option<usize>,
+    /// The Delete key was pressed, and nothing has gone yet. The app may be asking first.
+    deleting: bool,
     typed: TypeAhead,
     active: Option<Id>,
     press: Option<Press>,
@@ -739,8 +742,8 @@ impl TypeAhead {
         let word = if repeated { first.to_string() } else { self.text.clone() };
         let from = current.map_or(0, |i| i + repeated as usize);
         let begins = |t: String| {
-            let mut letters = t.chars().flat_map(fold_char);
-            word.chars().all(|c| letters.next() == Some(c))
+            let mut own = letters(&t).map(|(_, c)| c);
+            word.chars().all(|c| own.next() == Some(c))
         };
         (0..n).map(|d| (from + d) % n).find(|i| text(*i).is_some_and(begins))
     }
@@ -964,6 +967,21 @@ impl<S: 'static> ListBox<S> {
             st.drag = None;
         }
         std::mem::take(&mut st.rows)
+    }
+
+    /// After the selected rows have been deleted, the next one is selected, so that the keys
+    /// go on working and there is something to see next to the list. Apps can have chosen
+    /// another one themselves.
+    fn select_neighbour(&self, st: &mut ListState, cx: &mut LayoutCx<S>) {
+        let Some((picker, set)) = self.list.picker.as_ref().and_then(|p| Some((p, p.set.clone()?))) else { return };
+        let (n, app) = (self.list.count, cx.app());
+        if n == 0 || (0..n).any(|i| picker.contains(app, i)) {
+            return;
+        }
+        let i = st.cursor.or(st.resume).unwrap_or(0).min(n - 1);
+        (st.cursor, st.pivot) = (Some(i), Some(i));
+        (st.goal, st.gliding) = (Some((i, Goal::Nearest)), false);
+        cx.before_paint(move |app, cx| set(app, Pick::Rows((i..i + 1).into()), cx));
     }
 
     fn begins_section(&self, app: &S, i: usize) -> bool {
@@ -1476,7 +1494,8 @@ impl<S: 'static> ListBox<S> {
         let cursor = st.cursor;
         // Without a current row, the first press chooses the first one on screen.
         let first = st.heights.index_at(st.scroll.position());
-        let resume = st.resume.filter(|_| cursor.is_none());
+        // What a search has found is looked through from the top.
+        let resume = st.resume.filter(|_| cursor.is_none() && !cx.core.leaves_search);
         let next = match named {
             // The usual way on Windows and Linux to select rows that are not next to each other.
             NamedKey::ArrowUp | NamedKey::ArrowDown | NamedKey::Space
@@ -1524,6 +1543,7 @@ impl<S: 'static> ListBox<S> {
             }
             NamedKey::Delete | NamedKey::Backspace => {
                 if let Some(f) = &self.list.on_delete {
+                    st.deleting = true;
                     cx.emit(f);
                     cx.stop();
                 }
@@ -1863,6 +1883,10 @@ impl<S: 'static> Widget<S> for ListBox<S> {
         let old = (!self.ready).then(|| self.refresh(st, cx.app()));
 
         let (n, inset) = (self.list.count, self.list.inset);
+        if st.deleting && n < old_count {
+            st.deleting = false;
+            self.select_neighbour(st, cx);
+        }
         let window = cx.window_size();
         let room = c.biggest_or(window);
         let visible_w = (room.w - inset.horizontal()).max(0.0);
@@ -2186,7 +2210,11 @@ impl<S: 'static> Widget<S> for ListBox<S> {
                 }
             }
             // Rows look different while the list has the focus.
-            Event::FocusIn | Event::FocusOut => cx.request_rebuild(),
+            Event::FocusIn | Event::FocusOut => {
+                // Back from being asked, whatever the answer was.
+                st.deleting &= *e == Event::FocusOut;
+                cx.request_rebuild()
+            }
             _ if cx.is_disabled() => {}
             _ if self.list.indicators && st.scroll.bar_event(cx, e, r, self.bar_inset()) => {
                 st.goal = None;
@@ -2251,6 +2279,9 @@ impl<S: 'static> Widget<S> for ListBox<S> {
         true
     }
     fn focusable(&self) -> bool {
+        self.interactive()
+    }
+    fn follows_search(&self) -> bool {
         self.interactive()
     }
     fn focusable_alone(&self, st: &ListState, _: &Env) -> bool {

@@ -1,7 +1,7 @@
 //! Panels that flow out of what they belong to like a drop, and back into it.
 
 use crate::core::Core;
-use crate::overlay::Entry;
+use crate::overlay::{Entry, Transition};
 use crate::{Corners, Glass, GlassShape, Point, Rect, Scene, Size, pt, rect};
 
 /// How close two drops have to be to flow together, when that is strongest.
@@ -51,7 +51,9 @@ pub(super) fn paint<S: 'static>(o: &mut Entry<S>, core: &mut Core, scene: &mut S
     let near = from.rect.center();
     let part = pt(share(near.x, to.x, to.w), share(near.y, to.y, to.h));
     let at = |r: Rect| pt(r.x + r.w * part.x, r.y + r.h * part.y);
-    let scale = (drop.w / to.w).max(0.5);
+    // As wide as the drop, but at least half as large as it will be. One flows into the other.
+    let wide = drop.w / to.w;
+    let scale = 0.5 + 0.5 * (wide - 0.5 + ((wide - 0.5).powi(2) + 0.006 * (1.0 - wide).powi(2)).sqrt());
     scene.push_clip(drop, round(from).tl + (round(glass.shapes[0]).tl - round(from).tl) * t.min(1.0));
     scene.push_opacity(smooth((t - 0.3) / 0.5));
     scene.picture(&content, scale, at(to), at(drop) - at(to));
@@ -89,6 +91,10 @@ fn button<S: 'static>(o: &Entry<S>, core: &Core, scene: &mut Scene, panel: &Glas
 /// Where a panel starts that has no glass to flow out of: as large as what it belongs to, but
 /// beside it, so that its label can be read all the time.
 fn seed<S: 'static>(o: &Entry<S>, to: Rect) -> GlassShape {
+    if o.spec.transition == Transition::Zoom {
+        // On its way through the window, it can start right on top.
+        return GlassShape { rect: o.from, radii: Corners::all(o.from.h.min(40.0) / 2.0) };
+    }
     let r = if o.from.is_empty() { Rect::from_center_size(o.pivot, Size::square(24.0)) } else { o.from };
     let (w, h) = (r.w.min(to.w), r.h.min(to.h / 2.0));
     let rect = rect(r.x.min(to.right() - w).max(to.x), r.y.min(to.bottom() - h).max(to.y), w, h);

@@ -209,6 +209,8 @@ pub(crate) struct Core {
     /// What the pointer carries to another place, and what would take it.
     pub dragged: Option<Id>,
     pub drop_target: Option<Id>,
+    /// Where in it, if that is a column.
+    pub drop_place: Option<crate::widgets::drag::Place>,
     pub hover: Vec<Id>,
     pub capture: Option<Id>,
     pub capture_locked: bool,
@@ -286,6 +288,10 @@ pub(crate) struct Core {
     /// The key being handled belongs to the text it was pressed in, even if that has no use
     /// for it, so it must not scroll.
     pub key_taken: bool,
+    /// The key goes on in what a search field has found.
+    pub leaves_search: bool,
+    /// The layout has found something to change in the app's state before anything is drawn.
+    pub before_paint: bool,
     /// What was pressed last can be dragged away.
     pub can_carry: bool,
     pub proxy: Box<dyn Any>,
@@ -327,6 +333,7 @@ impl Core {
             soft_press: false,
             dragged: None,
             drop_target: None,
+            drop_place: None,
             capture_button: Default::default(),
             focus: None,
             focus_visible: false,
@@ -372,6 +379,8 @@ impl Core {
             state_name: type_name::<S>(),
             killed: String::new(),
             key_taken: false,
+            leaves_search: false,
+            before_paint: false,
             can_carry: false,
             settings: Settings::default(),
             locale: Rc::default(),

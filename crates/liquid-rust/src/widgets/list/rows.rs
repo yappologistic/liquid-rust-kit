@@ -1,5 +1,6 @@
 //! Rows with a standard layout, and the cards that group them.
 
+use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -439,7 +440,7 @@ impl<S: 'static> View<S> for Section<S> {
         let mut children = vec![Note { header: true }.wrap(self.title)];
         children.extend(self.rows);
         children.push(Note { header: false }.wrap(self.footer));
-        El::with_children(SectionBox { card: Rect::ZERO, lines: Vec::new() }, children)
+        El::with_children(SectionBox { card: Rect::ZERO, lines: Vec::new(), pickers: Rc::default() }, children)
     }
 }
 
@@ -486,44 +487,64 @@ struct SectionBox {
     card: Rect,
     /// Separators as `(start, position)` relative to the section.
     lines: Vec<(f32, f32)>,
+    /// See [`crate::Env::pickers`].
+    pickers: Rc<Cell<(f32, bool)>>,
+}
+impl SectionBox {
+    const SIDE: f32 = 14.0;
+
+    /// Places the rows below each other, and returns where they end.
+    fn layout_rows<S: 'static>(&mut self, cx: &mut LayoutCx<S>, rows: &[usize], w: f32) -> f32 {
+        let mut y = self.card.y;
+        self.lines.clear();
+        for i in rows {
+            let full = Constraints::new(size(w, 0.0), size(w, f32::INFINITY));
+            let mut h = cx.layout_child(*i, full).h;
+            let inset = cx.child_text_inset(*i);
+            if inset.is_some() {
+                cx.place_child(*i, pt(0.0, y));
+            } else {
+                // Only rows know their margins.
+                let inner = full.shrink(2.0 * Self::SIDE, 0.0);
+                h = cx.layout_child(*i, inner).h + 20.0;
+                cx.place_child(*i, pt(Self::SIDE, y + 10.0));
+            }
+            y += h;
+            if Some(i) != rows.last() && h > 0.0 {
+                self.lines.push((inset.unwrap_or(Self::SIDE), y));
+            }
+        }
+        y
+    }
 }
 impl<S: 'static> Widget<S> for SectionBox {
     type State = ();
+    fn env(&self, env: &mut crate::Env) {
+        env.pickers = Some(self.pickers.clone());
+    }
     fn layout(&mut self, _: &mut (), cx: &mut LayoutCx<S>, c: Constraints) -> Size {
-        const SIDE: f32 = 14.0;
+        let side = Self::SIDE;
         let w = if c.max.w.is_finite() { c.max.w } else { c.min.w.max(320.0) };
-        let text = Constraints::up_to(size((w - 2.0 * SIDE).max(0.0), f32::INFINITY));
+        let text = Constraints::up_to(size((w - 2.0 * side).max(0.0), f32::INFINITY));
         let mut y = 0.0;
         let header = cx.layout_child(0, text);
-        cx.place_child(0, pt(SIDE, 0.0));
+        cx.place_child(0, pt(side, 0.0));
         // An empty string is as high as a line, but has no width.
         if header.h > 0.0 && header.w > 0.0 {
             y += header.h + 7.0;
         }
         self.card = rect(0.0, y, w, 0.0);
-        self.lines.clear();
         let last = cx.child_count() - 1;
         let rows: Vec<usize> = (1..last).filter(|i| !cx.child_absent(*i)).collect();
-        for &i in &rows {
-            let full = Constraints::new(size(w, 0.0), size(w, f32::INFINITY));
-            let mut h = cx.layout_child(i, full).h;
-            let inset = cx.child_text_inset(i);
-            if inset.is_some() {
-                cx.place_child(i, pt(0.0, y));
-            } else {
-                // Only rows know their margins.
-                let inner = full.shrink(2.0 * SIDE, 0.0);
-                h = cx.layout_child(i, inner).h + 20.0;
-                cx.place_child(i, pt(SIDE, y + 10.0));
-            }
-            y += h;
-            if Some(&i) != rows.last() && h > 0.0 {
-                self.lines.push((inset.unwrap_or(SIDE), y));
-            }
+        self.pickers.set((0.0, false));
+        y = self.layout_rows(cx, &rows, w);
+        if self.pickers.get().1 {
+            // Now that the widest picker is known.
+            y = self.layout_rows(cx, &rows, w);
         }
         self.card.h = y - self.card.y;
         let footer = cx.layout_child(last, text);
-        cx.place_child(last, pt(SIDE, y + 7.0));
+        cx.place_child(last, pt(side, y + 7.0));
         if footer.h > 0.0 && footer.w > 0.0 {
             y += footer.h + 7.0;
         }
