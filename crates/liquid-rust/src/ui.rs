@@ -57,6 +57,7 @@ struct TouchState {
 struct Gesture {
     /// Everything that was hit, topmost first, each from the root of its tree inwards.
     over: Vec<Vec<Id>>,
+    pos: Point,
     /// Whether the direction is known.
     aimed: bool,
 }
@@ -679,7 +680,8 @@ impl<S: 'static> Ui<S> {
             }
             Input::PointerButton { button, pressed } => self.pointer_button(app, button, pressed),
             Input::Wheel { delta, precise, phase } => {
-                if let Some(pos) = self.pointer {
+                // The pointer may leave the window in the middle of a gesture.
+                if let Some(pos) = self.pointer.or(self.gesture.as_ref().map(|g| g.pos)) {
                     self.wheel(app, WheelEvent { pos, delta, precise, phase, mods: self.mods });
                 }
             }
@@ -914,7 +916,7 @@ impl<S: 'static> Ui<S> {
             // With a finger on the screen and two on the trackpad.
             self.cancel_gesture(app, e);
             let over = self.hits(e.pos).iter().map(|at| self.ids_along(at)).collect();
-            self.gesture = Some(Gesture { over, aimed: e.delta != Point::ZERO });
+            self.gesture = Some(Gesture { over, pos: e.pos, aimed: e.delta != Point::ZERO });
             self.scroll(app, e);
         } else {
             if e.delta != Point::ZERO

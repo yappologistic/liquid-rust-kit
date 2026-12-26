@@ -509,3 +509,19 @@ fn a_swipe_that_is_cancelled_does_nothing() {
     h.settle();
     assert!(!h.state.rows.contains(&3));
 }
+
+#[test]
+fn a_gesture_ends_after_the_pointer_has_left_the_window() {
+    let mut h = harness(rows());
+    change(&mut h, |s| s.rows = (0..50).collect());
+    let p = center(&h, "row 1");
+    let y = h.get("row 0").rect.y;
+    h.move_to(p);
+    wheel(&mut h, 0.0, 0.0, WheelPhase::Began);
+    wheel(&mut h, 0.0, 100.0, WheelPhase::Moved);
+    assert!(h.get("row 0").rect.y > y);
+    h.input(Input::PointerLeft);
+    wheel(&mut h, 0.0, 0.0, WheelPhase::Ended);
+    h.settle();
+    assert_eq!(h.get("row 0").rect.y, y);
+}
