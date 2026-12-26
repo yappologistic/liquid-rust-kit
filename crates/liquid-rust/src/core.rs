@@ -43,8 +43,8 @@ pub struct Settings {
 }
 impl Settings {
     /// The factor between what the system calls a logical pixel and what the interface does.
-    pub(crate) fn zoom(&self, system: &SystemSettings) -> f64 {
-        let zoom = f64::from(self.zoom.unwrap_or(1.0)) * f64::from(system.text_scale);
+    pub(crate) fn zoom(&self, text_scale: f32) -> f64 {
+        let zoom = f64::from(self.zoom.unwrap_or(1.0)) * f64::from(text_scale);
         if zoom.is_finite() { zoom.clamp(0.5, 4.0) } else { 1.0 }
     }
     pub(crate) fn theme(&self, system: &SystemSettings) -> Theme {
@@ -659,9 +659,7 @@ mod tests {
 
     #[test]
     fn the_zoom_of_an_app_adds_to_that_of_the_system() {
-        let zoom = |own: Option<f32>, text_scale: f32| {
-            Settings { zoom: own, ..Default::default() }.zoom(&SystemSettings { text_scale, ..Default::default() })
-        };
+        let zoom = |own: Option<f32>, text_scale| Settings { zoom: own, ..Default::default() }.zoom(text_scale);
         assert_eq!((zoom(None, 1.0), zoom(None, 1.5), zoom(Some(2.0), 1.25)), (1.0, 1.5, 2.5));
         assert_eq!((zoom(Some(0.0), 1.0), zoom(Some(9.0), 2.0), zoom(Some(f32::NAN), 1.0)), (0.5, 4.0, 1.0));
     }

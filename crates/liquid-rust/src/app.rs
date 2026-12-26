@@ -621,7 +621,7 @@ impl<S: 'static> Shell<S> {
             self.system = crate::system::read(appearance(window.theme()));
         }
         ui.core.system = self.system.clone();
-        let zoom = self.settings.zoom(&self.system);
+        let zoom = self.zoom(el);
         if zoom != 1.0 && !remembered {
             // Only now is it known how much room the app needs.
             let around = if has_margin { MARGIN * zoom } else { 0.0 };
@@ -986,7 +986,7 @@ impl<S: 'static> Shell<S> {
                         w.ui.apply_settings(s.clone());
                         w.window.request_redraw();
                     }
-                    self.fit_zoom();
+                    self.fit_zoom(el);
                 }
                 Command::Quit => el.exit(),
             }
@@ -1035,7 +1035,7 @@ impl<S: 'static> Shell<S> {
     }
 
     /// Passes changed system settings on to all windows.
-    fn set_system(&mut self, s: SystemSettings) {
+    fn set_system(&mut self, el: &ActiveEventLoop, s: SystemSettings) {
         if self.system == s {
             return;
         }
@@ -1045,11 +1045,20 @@ impl<S: 'static> Shell<S> {
             w.ui.input(&mut self.state, now, Input::System(s.clone()));
             w.window.request_redraw();
         }
-        self.fit_zoom();
+        self.fit_zoom(el);
+    }
+    fn zoom(&self, el: &ActiveEventLoop) -> f64 {
+        // On X11, desktops raise the resolution of the screen for larger text.
+        #[cfg(not(any(windows, target_os = "macos")))]
+        if winit::platform::x11::ActiveEventLoopExtX11::is_x11(el) {
+            return self.settings.zoom(1.0);
+        }
+        let _ = el;
+        self.settings.zoom(self.system.text_scale)
     }
     /// Draws everything larger or smaller if the user has changed that.
-    fn fit_zoom(&mut self) {
-        let zoom = self.settings.zoom(&self.system);
+    fn fit_zoom(&mut self, el: &ActiveEventLoop) {
+        let zoom = self.zoom(el);
         let changed: Vec<_> = self.windows.iter().filter(|(_, w)| w.zoom != zoom).map(|(id, _)| *id).collect();
         for id in changed {
             let Some(w) = self.windows.get_mut(&id) else { continue };
@@ -1183,7 +1192,7 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
             UserEvent::Surroundings => self.surroundings_changed(el),
             UserEvent::Wake => {
                 if let Some(s) = self.system_news.try_iter().last() {
-                    self.set_system(s);
+                    self.set_system(el, s);
                 }
                 self.run_jobs(el);
             }
@@ -1240,13 +1249,13 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
                 return;
             }
             WindowEvent::ThemeChanged(t) => {
-                return self.set_system(SystemSettings { appearance: appearance(Some(t)), ..self.system.clone() });
+                return self.set_system(el, SystemSettings { appearance: appearance(Some(t)), ..self.system.clone() });
             }
             WindowEvent::Focused(a) => {
                 // The user may just have been to the system's settings.
                 #[cfg(any(windows, target_os = "macos"))]
                 if a {
-                    self.set_system(crate::system::read(self.system.appearance));
+                    self.set_system(el, crate::system::read(self.system.appearance));
                 }
                 Input::WindowActive(a)
             }

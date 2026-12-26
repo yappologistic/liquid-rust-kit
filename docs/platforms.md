@@ -8,7 +8,7 @@
 | Follows light and dark | Yes | Yes | Yes, on desktops with a settings portal, such as GNOME and KDE |
 | Follows reduced motion and contrast | Yes | Yes | Yes, as above |
 | Follows reduced transparency | Yes | Yes | There is no such setting |
-| Follows the size of text | There is no such setting | Yes | Yes, on GNOME |
+| Follows the size of text | There is no such setting | Yes | Yes, on GNOME, and on X11 with the resolution |
 | Follows the language and the region | Yes | Yes | Yes, from `LANG` and the like |
 | Follows changes to the clock and the week | Yes | Yes | The clock, on GNOME |
 | Rounded window corners | By the system | By the system on Windows 11 | By `window_frame` |
