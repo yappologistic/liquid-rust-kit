@@ -575,7 +575,7 @@ impl<S: 'static> Dialog<S> {
 
     fn panel(mut self, dismissed: &Action<S>, width: f32, glass: bool) -> El<S> {
         if self.buttons.is_empty() {
-            self = self.button("OK", DialogRole::Default, None);
+            self = self.button(tr("OK"), DialogRole::Default, None);
         }
         if !glass && self.buttons.len() > 1 {
             // Popovers are cancelled by clicking elsewhere.

@@ -26,6 +26,7 @@ pub const BUILT_IN_WORDS: &[&str] = &[
     "More",
     "No date",
     "No time",
+    "OK",
     "Opacity",
     "Page",
     "Paste",

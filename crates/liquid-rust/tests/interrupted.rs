@@ -306,6 +306,13 @@ fn four_quick_clicks_are_two_double_clicks() {
     }
 }
 
+#[test]
+fn the_button_that_dialogs_bring_themselves_is_translated() {
+    translate(|w| (w == "OK").then(|| "D'accord".into()));
+    let h = harness(|_, _| text("Page").alert(true, |_: &mut S, _| {}, || dialog("Done")));
+    assert!(h.exists("D'accord") && BUILT_IN_WORDS.contains(&"OK"));
+}
+
 /// Shows an overlay, and logs when it should close.
 struct Shows(fn() -> Overlay<S>, &'static str);
 impl_view!(Shows for S);
