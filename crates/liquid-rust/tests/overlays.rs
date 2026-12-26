@@ -973,6 +973,35 @@ fn toasts_can_be_answered_or_swiped_away() {
 }
 
 #[test]
+fn what_toasts_are_about_can_be_undone_when_they_are_gone() {
+    let mut h = harness(|s, _| {
+        let page = text_field(Binding::new(String::new(), |_: &mut S, _, _| {})).label("Name");
+        layers((page, toasts(&s.toasts, |s: &mut S| &mut s.toasts)))
+    });
+    for name in ["one", "two", "three"] {
+        h.update(|s| {
+            s.toasts.push(toast(name).undo(move |s: &mut S, _| s.add(name)));
+        });
+    }
+    h.settle();
+    h.shortcut("cmd+z");
+    assert_eq!((&h.state.log[..], h.state.toasts.len()), (&["three"][..], 2), "the last one, and its toast goes");
+    h.run(30.0);
+    assert!(h.state.toasts.is_empty());
+    h.click_label("Name");
+    h.shortcut("cmd+z");
+    assert_eq!(h.state.log, ["three", "two"], "from a field that has nothing to undo, too");
+    h.update(|s| {
+        s.toasts.push(toast("four").undo(|s: &mut S, _| s.add("four")));
+    });
+    h.settle();
+    h.click_label("Undo");
+    h.shortcut("cmd+z");
+    h.shortcut("cmd+z");
+    assert_eq!(h.state.log, ["three", "two", "four", "one"], "each of them once");
+}
+
+#[test]
 fn toasts_stay_usable_above_a_sheet() {
     let mut h = Harness::with_size(S::default(), 900.0, 600.0, |s: &S, _| {
         layers((page(s, |s| s), toasts(&s.toasts, |s: &mut S| &mut s.toasts)))
@@ -1077,7 +1106,7 @@ fn pictures() {
         h.resize(860.0, 621.0);
         h.settle();
         h.screenshot(&name("toasts"));
-        h.move_to(h.get("New").rect.center());
+        h.move_to(h.get("New wallpaper").rect.center());
         h.run(0.9);
         h.settle();
         h.screenshot(&name("tooltip"));
