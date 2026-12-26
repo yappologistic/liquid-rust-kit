@@ -66,9 +66,15 @@ pub(crate) struct Timer {
     pub run: Box<dyn Any>,
 }
 
+/// The longest time in seconds between an input and the frame that shows its effect, for
+/// which motion makes up. Longer ones would let it skip ahead.
+const START_WITHIN: f64 = 0.035;
+
 pub(crate) struct Core {
     pub text: Rc<RefCell<TextSystem>>,
     pub now: f64,
+    /// When something last happened that motion can be the answer to.
+    pub cause: f64,
     pub scale: f32,
     pub window: Size,
     pub window_active: bool,
@@ -87,6 +93,13 @@ pub(crate) struct Core {
     pub focus: Option<Id>,
     pub focus_visible: bool,
     pub focus_changes: Vec<(Option<Id>, Option<Id>)>,
+    /// How much of an overlay's own way in the user has left of it, for what is behind it.
+    /// Set during its layout.
+    pub overlay_shown: f32,
+    /// Pixels per second at which the user threw away an overlay.
+    pub thrown: f32,
+    /// Focus rings that can be seen, and whether they were drawn in this frame.
+    pub rings: Vec<(Id, Animated<f32>, bool)>,
     /// Element key that should receive focus after the next layout.
     pub focus_key: Option<u64>,
     pub frame: bool,
@@ -120,6 +133,7 @@ impl Core {
         Core {
             text,
             now: 0.0,
+            cause: f64::NEG_INFINITY,
             scale: 1.0,
             window: Size::ZERO,
             window_active: true,
@@ -134,6 +148,9 @@ impl Core {
             focus: None,
             focus_visible: false,
             focus_changes: Vec::new(),
+            overlay_shown: 1.0,
+            thrown: 0.0,
+            rings: Vec::new(),
             focus_key: None,
             tabs: 0.0,
             frame: true,
@@ -156,13 +173,41 @@ impl Core {
             system: SystemSettings::default(),
         }
     }
+    #[must_use = "a value that moves needs another frame"]
     pub fn animate<T: Animatable>(&mut self, a: &mut Animated<T>, target: T, s: Spring, reduce: bool) -> bool {
         if reduce {
             a.snap(target);
             return false;
         }
         a.set_target(target);
+        // What an input or a timer sets in motion begins at that moment. The frame that
+        // shows it may come a little later, and would otherwise look the same as the one before.
+        if (0.0..START_WITHIN).contains(&(self.now - self.cause)) {
+            a.begin_at(self.cause);
+        }
         a.tick(self.now, s)
+    }
+    /// Rounds a distance to whole device pixels. Text and icons sit on them, and would
+    /// otherwise move unevenly against the shapes around them.
+    pub fn to_pixels(&self, d: f32) -> f32 {
+        (d * self.scale).round() / self.scale
+    }
+    /// How far the focus ring of an element has appeared, from 0 to 1.
+    pub fn ring(&mut self, id: Id, on: bool, reduce: bool) -> f32 {
+        let i = match self.rings.iter().position(|r| r.0 == id) {
+            Some(i) => i,
+            None if on => {
+                self.rings.push((id, Animated::new(0.0), true));
+                self.rings.len() - 1
+            }
+            None => return 0.0,
+        };
+        let mut a = std::mem::take(&mut self.rings[i].1);
+        let spring = if on { Spring::new(0.24, 1.0) } else { Spring::new(0.16, 1.0) };
+        self.frame |= self.animate(&mut a, on as u8 as f32, spring, reduce);
+        let t = a.value();
+        self.rings[i] = (id, a, on || t > 0.0);
+        t
     }
     pub fn set_focus(&mut self, id: Option<Id>, visible: bool) {
         if self.focus != id {

@@ -807,11 +807,36 @@ impl<S: 'static> PaintCx<'_, S> {
         }
         a.value()
     }
-    /// Draws the keyboard focus ring just outside `r` if this element should show one.
+    /// Like [`animate`](PaintCx::animate), for opacity and colours. With
+    /// [`reduce_motion`](crate::Theme::reduce_motion) they still change softly, since
+    /// nothing moves.
+    pub fn fade<T: Animatable>(&mut self, a: &mut Animated<T>, target: T, spring: Spring) -> T {
+        let spring = if self.reduces_motion() { Spring::FADE } else { spring };
+        if self.core.animate(a, target, spring, false) {
+            self.core.frame = true;
+        }
+        a.value()
+    }
+    /// How much press feedback may change the size of something.
+    pub(crate) fn swell(&self, press: f32) -> f32 {
+        if self.reduces_motion() { 0.0 } else { press }
+    }
+    /// See [`Core::to_pixels`].
+    pub(crate) fn to_pixels(&self, d: f32) -> f32 {
+        self.core.to_pixels(d)
+    }
+    pub(crate) fn reduces_motion(&self) -> bool {
+        self.node.env.theme.reduce_motion
+    }
+    /// Draws the keyboard focus ring just outside `r` if this element should show one. The
+    /// ring closes in on the element when focus arrives and fades when it leaves.
     pub fn focus_ring(&mut self, r: Rect, radius: f32) {
-        if self.is_focus_visible() {
+        let on = self.is_focus_visible();
+        let t = self.core.ring(self.node.id, on, self.reduces_motion());
+        if t > 0.0 {
             let c = self.node.env.tint;
-            self.scene.stroke(r.expand(4.0), radius + 4.0, 2.5, c.fade(0.65));
+            let away = 4.0 + if self.reduces_motion() { 0.0 } else { 5.0 * (1.0 - t) };
+            self.scene.stroke(r.expand(away), radius + away, 2.5, c.fade(0.65 * t));
         }
     }
 }

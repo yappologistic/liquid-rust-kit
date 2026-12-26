@@ -5,6 +5,7 @@ use std::rc::Rc;
 use accesskit::{Live, Role};
 
 use super::menu::on_new_surface;
+use super::scroll::{Trace, rubber, unrubber};
 use crate::words::tr;
 use crate::{
     AccessCx, Action, Align, Animated, BuildCx, Color, Constraints, ControlSize, Cx, Edge, El, Env, Event, EventCx,
@@ -216,6 +217,9 @@ impl<S: 'static> Widget<S> for ToastHost<S> {
     }
 }
 
+/// How far a toast can be pulled into the window.
+const INWARD: f32 = 30.0;
+
 /// The toasts on screen, newest next to the edge.
 struct Pile<S: 'static> {
     items: Vec<(ToastId, Rc<Toast<S>>)>,
@@ -224,7 +228,6 @@ struct Pile<S: 'static> {
 }
 struct PileState<S: 'static> {
     slots: Vec<Slot<S>>,
-    /// The toast being dragged, from where, and the last position and speed.
     drag: Option<Swipe>,
 }
 impl<S: 'static> Default for PileState<S> {
@@ -232,12 +235,13 @@ impl<S: 'static> Default for PileState<S> {
         PileState { slots: Vec::new(), drag: None }
     }
 }
+/// A toast being dragged.
 struct Swipe {
     slot: usize,
+    /// Where the finger would be if the toast were in its place.
     from: Point,
     at: Point,
-    time: f64,
-    velocity: Point,
+    trace: Trace,
 }
 struct Slot<S: 'static> {
     id: ToastId,
@@ -250,11 +254,19 @@ struct Slot<S: 'static> {
     /// Distance to the edge that toasts come from.
     target: f32,
     at: Animated<f32>,
-    /// 1 when fully visible.
+    /// From 0, beyond the edge, to 1 as it comes in.
+    rise: Animated<f32>,
+    /// From 1 to 0 as it leaves.
     show: Animated<f32>,
     pull: Animated<Point>,
-    /// Direction in which the user threw it away.
+    /// Where it goes after the user threw it away, relative to its place.
     thrown: Option<Point>,
+}
+
+impl<S: 'static> Slot<S> {
+    fn is_gone(&self) -> bool {
+        self.leaving && self.show.value() <= 0.0
+    }
 }
 
 impl<S: 'static> Pile<S> {
@@ -295,7 +307,7 @@ impl<S: 'static> Widget<S> for Pile<S> {
     type State = PileState<S>;
     fn build(&mut self, st: &mut PileState<S>, cx: &mut BuildCx<S>) {
         let dragged = st.drag.as_ref().and_then(|d| st.slots.get(d.slot)).map(|s| s.id);
-        st.slots.retain(|s| !(s.leaving && s.show.is_settled()));
+        st.slots.retain(|s| !s.is_gone());
         for s in &mut st.slots {
             let new = self.items.iter().find(|i| i.0 == s.id);
             s.leaving = new.is_none();
@@ -315,7 +327,8 @@ impl<S: 'static> Widget<S> for Pile<S> {
                     height: 0.0,
                     target: 0.0,
                     at: Animated::default(),
-                    show: Animated::new(0.0),
+                    rise: Animated::new(0.0),
+                    show: Animated::new(1.0),
                     pull: Animated::new(Point::ZERO),
                     thrown: None,
                 });
@@ -347,10 +360,11 @@ impl<S: 'static> Widget<S> for Pile<S> {
                 y += s.height + GAP;
             }
         }
-        let own = size(w, (y - GAP).max(0.0));
+        // An even width keeps the middle in place, whatever comes and goes.
+        let own = size((w / 2.0).ceil() * 2.0, (y - GAP).max(0.0));
         for (i, s) in st.slots.iter().enumerate() {
             let top = if self.edge == Edge::Top { s.target } else { own.h - s.target - s.height };
-            cx.place_child(i, pt((w - cx.child_size(i).w) / 2.0, top));
+            cx.place_child(i, pt(((own.w - cx.child_size(i).w) / 2.0).round(), top));
         }
         own
     }
@@ -359,30 +373,31 @@ impl<S: 'static> Widget<S> for Pile<S> {
         let own = cx.bounds();
         let (dragged, outward) = (st.drag.as_ref().map(|d| d.slot), if self.edge == Edge::Top { -1.0 } else { 1.0 });
         for (i, s) in st.slots.iter_mut().enumerate() {
+            let still = cx.reduces_motion();
             let at = cx.animate(&mut s.at, s.target, Spring::SNAPPY);
-            let goal = if s.leaving { 0.0 } else { 1.0 };
-            let show = cx.animate(&mut s.show, goal, if s.leaving { Spring::SMOOTH } else { Spring::new(0.44, 0.8) });
-            if dragged != Some(i) && s.thrown.is_none() {
-                cx.animate(&mut s.pull, Point::ZERO, Spring::SNAPPY);
+            let rise = cx.fade(&mut s.rise, 1.0, Spring::new(0.44, 0.8));
+            let show = cx.fade(&mut s.show, if s.leaving { 0.0 } else { 1.0 }, Spring::new(0.28, 1.0));
+            if dragged != Some(i) {
+                // It keeps the speed at which the finger let go, back or away.
+                let to = s.thrown.filter(|_| s.leaving).unwrap_or(Point::ZERO);
+                cx.animate(&mut s.pull, to, if s.leaving { Spring::SMOOTH } else { Spring::SNAPPY });
             }
-            if s.leaving && s.show.is_settled() {
+            if s.is_gone() {
                 // Drops the element for good.
                 cx.request_rebuild();
                 continue;
             }
             let card = cx.child_bounds(i).size();
+            let at = s.target + cx.to_pixels(at - s.target);
             let top = if outward < 0.0 { at } else { own.h - at - s.height };
-            let hidden = 1.0 - show;
-            // New ones rise from the edge. They leave in the direction they were
-            // thrown, or shrink away.
-            let (shift, scale) = match s.thrown {
-                _ if !s.leaving => (pt(0.0, outward * hidden * (s.height + MARGIN)), 1.0),
-                Some(d) => (d * (hidden * 260.0), 1.0),
-                None => (Point::ZERO, 0.8 + 0.2 * show),
-            };
-            cx.place_child(i, pt((own.w - card.w) / 2.0, top) + s.pull.value());
-            cx.scene.push_transform(scale, cx.child_bounds(i).center(), shift);
-            cx.scene.push_opacity(show.clamp(0.0, 1.0));
+            // New ones rise from the edge. They leave in the direction they were thrown, or
+            // shrink away.
+            let shift = if still { 0.0 } else { outward * (1.0 - rise) * (s.height + MARGIN) };
+            let scale = if still || s.thrown.is_some() { 1.0 } else { 0.8 + 0.2 * show };
+            let pull = pt(cx.to_pixels(s.pull.value().x), cx.to_pixels(s.pull.value().y));
+            cx.place_child(i, pt(((own.w - card.w) / 2.0).round(), top) + pull);
+            cx.scene.push_transform(scale, cx.child_bounds(i).center(), pt(0.0, cx.to_pixels(shift)));
+            cx.scene.push_opacity(show.clamp(0.0, 1.0) * rise.clamp(0.0, 1.0));
             cx.paint_child(i);
             cx.scene.pop_opacity();
             cx.scene.pop_transform();
@@ -395,19 +410,23 @@ impl<S: 'static> Widget<S> for Pile<S> {
                 cx.stop();
                 let slot = (0..cx.child_count()).find(|i| cx.child_bounds(*i).contains(p.pos));
                 if let Some(slot) = slot.filter(|_| p.button == PointerButton::Primary) {
-                    st.drag = Some(Swipe { slot, from: p.pos, at: p.pos, time: cx.now(), velocity: Point::ZERO });
+                    let mut pull = st.slots[slot].pull.value();
+                    if pull.y * outward < 0.0 {
+                        pull.y = unrubber(pull.y, INWARD);
+                    }
+                    let trace = Trace::new(p.pos, cx.now());
+                    st.drag = Some(Swipe { slot, from: p.pos - pull, at: p.pos, trace });
                     cx.lock_pointer();
                 }
             }
             Event::PointerMove(p) => {
-                let now = cx.now();
                 let Some(d) = &mut st.drag else { return };
-                let v = (p.pos - d.at) / (now - d.time).max(0.004) as f32;
-                (d.velocity, d.at, d.time) = (d.velocity.lerp(v, 0.5), p.pos, now);
+                d.at = p.pos;
+                d.trace.add(p.pos, cx.now());
                 let mut pull = p.pos - d.from;
                 // It resists being pulled into the window.
                 if pull.y * outward < 0.0 {
-                    pull.y *= 0.2;
+                    pull.y = rubber(pull.y, INWARD);
                 }
                 st.slots[d.slot].pull.snap(pull);
                 cx.request_frame();
@@ -415,11 +434,14 @@ impl<S: 'static> Widget<S> for Pile<S> {
             Event::PointerUp(_) | Event::PointerCancel => {
                 let Some(d) = st.drag.take() else { return };
                 cx.request_frame();
-                let to = d.at - d.from + d.velocity * 0.12;
+                let velocity = d.trace.velocity(cx.now());
+                let to = d.at - d.from + velocity * 0.12;
                 let sideways = to.x.abs() > 90.0;
+                let s = &mut st.slots[d.slot];
+                s.pull.set_velocity(velocity);
                 if matches!(e, Event::PointerUp(_)) && (sideways || to.y * outward > 34.0) {
-                    let s = &mut st.slots[d.slot];
-                    s.thrown = Some(if sideways { pt(to.x.signum(), 0.0) } else { pt(0.0, outward) });
+                    let way = if sideways { pt(to.x.signum(), 0.0) } else { pt(0.0, outward) };
+                    s.thrown = Some(s.pull.value() + way * 260.0);
                     let id = s.id;
                     cx.emit(&self.remover(id));
                 }

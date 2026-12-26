@@ -74,12 +74,22 @@ impl<S: 'static> Harness<S> {
         self.set_appearance(Appearance::Dark);
         self
     }
+    /// Changes to light or dark at once, without the transition users see.
     pub fn set_appearance(&mut self, a: Appearance) {
         self.input(Input::System(crate::SystemSettings { appearance: a, ..self.ui.core.system }));
+        self.finish_look();
     }
     pub fn settings(&mut self, s: Settings) {
         self.ui.apply_settings(s);
         self.frame();
+        self.finish_look();
+    }
+    fn finish_look(&mut self) {
+        self.ui.finish_look();
+        self.frame();
+    }
+    pub fn size(&self) -> Size {
+        self.size
     }
     pub fn resize(&mut self, w: f32, h: f32) {
         self.size = Size::new(w, h);
@@ -107,6 +117,12 @@ impl<S: 'static> Harness<S> {
             self.now += 1.0 / 60.0;
             self.frame();
         }
+    }
+    /// Lets `seconds` pass at once and draws one frame, for other frame rates than that of
+    /// [`Harness::run`].
+    pub fn step(&mut self, seconds: f64) {
+        self.now += seconds;
+        self.frame();
     }
     /// Runs until nothing moves any more. Returns the seconds it took.
     ///
@@ -340,6 +356,13 @@ impl<S: 'static> Harness<S> {
     }
 
     // ---- pixels --------------------------------------------------------------
+
+    /// What the current frame consists of, back to front, for following motion without
+    /// having to render it.
+    #[doc(hidden)]
+    pub fn drawn(&self) -> Vec<crate::Drawn> {
+        self.ui.scene().drawn()
+    }
 
     /// Renders the current frame. Needs a graphics adapter; software ones will do.
     pub fn render(&mut self) -> Pixels {

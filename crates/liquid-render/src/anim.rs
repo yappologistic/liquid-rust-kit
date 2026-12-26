@@ -25,6 +25,8 @@ impl Spring {
     pub const BOUNCY: Spring = Spring::new(0.45, 0.62);
     /// Hover and press feedback.
     pub const QUICK: Spring = Spring::new(0.18, 1.0);
+    /// Fading in and out in place of motion.
+    pub const FADE: Spring = Spring::new(0.2, 1.0);
     /// Tracks a moving finger or pointer.
     pub const INTERACTIVE: Spring = Spring::new(0.14, 0.86);
 
@@ -73,7 +75,8 @@ impl Animatable for f32 {
     fn from_components(c: [f32; 4]) -> Self {
         c[0]
     }
-    const EPSILON: f32 = 0.001;
+    // Many values go from 0 to 1 and stand for a distance of hundreds of pixels.
+    const EPSILON: f32 = 0.0002;
 }
 impl Animatable for Point {
     fn to_components(self) -> [f32; 4] {
@@ -164,6 +167,11 @@ impl<T: Animatable> Animated<T> {
     pub fn set_velocity(&mut self, v: T) {
         self.vel = v.to_components();
     }
+    /// Lets motion that begins with the next [`tick`](Animated::tick) count from `time`,
+    /// when its cause happened. A value that already moves keeps its own time.
+    pub fn begin_at(&mut self, time: f64) {
+        self.last = self.last.or(Some(time));
+    }
     /// Advances to the absolute time `now` in seconds. Returns `true` while moving.
     pub fn tick(&mut self, now: f64, spring: Spring) -> bool {
         let Some(target) = self.target else { return false };
@@ -207,6 +215,30 @@ impl<T: Animatable> Animated<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn motion_can_begin_before_the_frame_that_shows_it() {
+        let run = |from: Option<f64>| {
+            let mut a = Animated::new(0.0f32);
+            a.set_target(1.0);
+            if let Some(t) = from {
+                a.begin_at(t);
+            }
+            a.tick(1.0, Spring::QUICK);
+            a.value()
+        };
+        assert_eq!(run(None), 0.0);
+        assert!(run(Some(1.0 - 1.0 / 60.0)) > 0.02);
+        // What already moves keeps its own time.
+        let mut a = Animated::new(0.0f32);
+        a.set_target(1.0);
+        a.tick(1.0, Spring::QUICK);
+        a.tick(1.1, Spring::QUICK);
+        let before = a.value();
+        a.begin_at(1.0);
+        a.tick(1.1, Spring::QUICK);
+        assert_eq!(a.value(), before);
+    }
 
     #[test]
     fn springs_settle_and_do_not_depend_on_frame_rate() {

@@ -8,7 +8,8 @@ use crate::core::{Clipboard, Command, Core, Cx, Input, LocalJob, Proxy, TouchPha
 use crate::el::{Constraints, El, Id, Shared};
 use crate::event::*;
 use crate::overlay::{self, Entry, Placement, Transition};
-use crate::{Animated, Color, Edge, Env, Point, Rect, Scene, Settings, Size, TextSystem, Theme, pt, rect};
+use crate::widgets::scroll::Trace;
+use crate::{Animated, Color, Edge, Env, Point, Rect, Scene, Settings, Size, Spring, TextSystem, Theme, pt, rect};
 
 /// What a view function can know about its surroundings.
 pub struct ViewCx {
@@ -43,8 +44,7 @@ struct TouchState {
     id: u64,
     start: Point,
     last: Point,
-    last_time: f64,
-    velocity: Point,
+    trace: Trace,
     panning: bool,
     /// When resting the finger here becomes a long press.
     hold_at: Option<f64>,
@@ -81,6 +81,9 @@ pub(crate) struct Ui<S: 'static> {
     /// Alt is held and nothing else has been pressed since.
     alt_tap: bool,
     theme: Rc<Theme>,
+    /// What the window looked like before a change between light and dark, and how much of
+    /// it the new look covers.
+    old_look: Option<(Scene, Animated<f32>)>,
 }
 
 impl<S: 'static> Ui<S> {
@@ -102,6 +105,7 @@ impl<S: 'static> Ui<S> {
             gesture: None,
             alt_tap: false,
             theme: Rc::new(Theme::light()),
+            old_look: None,
         }
     }
     pub fn needs_frame(&self) -> bool {
@@ -125,6 +129,10 @@ impl<S: 'static> Ui<S> {
     pub fn invalidate(&mut self) {
         self.core.rebuild = true;
     }
+    /// Ends the change between light and dark at once.
+    pub fn finish_look(&mut self) {
+        self.old_look = None;
+    }
     /// The background behind everything the app draws.
     pub fn background(&self) -> Color {
         self.theme.colors.background
@@ -134,7 +142,7 @@ impl<S: 'static> Ui<S> {
     }
     /// Runs `f` at the time `now`, because the last frame may have been long ago.
     pub fn with_cx<R>(&mut self, now: f64, f: impl FnOnce(&mut Cx) -> R) -> R {
-        self.core.now = now;
+        (self.core.now, self.core.cause) = (now, now);
         f(&mut Cx { core: &mut self.core })
     }
 
@@ -143,8 +151,9 @@ impl<S: 'static> Ui<S> {
     /// Brings everything up to date and paints. `now` is in seconds.
     pub fn frame(&mut self, app: &mut S, now: f64) -> &Scene {
         self.core.now = now;
-        if self.core.wake_at.is_some_and(|w| w <= now) {
-            self.core.wake_at = None;
+        if let Some(due) = self.core.wake_at.take_if(|w| *w <= now) {
+            // What waited for this moment begins then, however late the frame is.
+            self.core.cause = self.core.cause.max(due);
         }
         self.core.relayout |= std::mem::take(&mut self.core.layout_moves);
         self.run_timers(app);
@@ -189,7 +198,8 @@ impl<S: 'static> Ui<S> {
             false
         });
         due.sort_by(|a, b| a.0.total_cmp(&b.0));
-        for (_, run) in due {
+        for (at, run) in due {
+            self.core.cause = self.core.cause.max(at);
             match run.downcast::<LocalJob<S>>() {
                 Ok(f) => {
                     f(app, &mut Cx { core: &mut self.core });
@@ -204,13 +214,21 @@ impl<S: 'static> Ui<S> {
     fn rebuild(&mut self, app: &S) {
         self.core.rebuild = false;
         self.core.relayout = true;
-        self.core.framed = false;
         self.core.tabs = 0.0;
         self.rebuilt = true;
         let theme = self.core.settings.theme(&self.core.system);
         if *self.theme != theme {
+            if self.theme.is_dark() != theme.is_dark() && self.root.is_some() {
+                let mut old = Scene::new();
+                if !self.core.framed {
+                    old.fill(Rect::from_origin_size(Point::ZERO, self.core.window), 0.0, self.background());
+                }
+                old.extend(&self.scene);
+                self.old_look = Some((old, Animated::new(0.0)));
+            }
             self.theme = Rc::new(theme);
         }
+        self.core.framed = false;
         if let Some(r) = &mut self.root {
             r.collect_states(&mut self.shared.states);
         }
@@ -299,6 +317,7 @@ impl<S: 'static> Ui<S> {
                 spec,
                 presence,
                 leaving: false,
+                shown: 1.0,
                 pivot: Point::ZERO,
                 restore_focus,
                 fresh,
@@ -326,6 +345,11 @@ impl<S: 'static> Ui<S> {
             o.spec.content.restore_states(&mut self.shared.states);
             if !o.leaving {
                 o.leaving = true;
+                let way = self.core.window.h - o.spec.content.node.pos.y;
+                let thrown = std::mem::take(&mut self.core.thrown);
+                if thrown > 0.0 && way > 0.0 {
+                    o.presence.set_velocity(-thrown / way);
+                }
                 if let Some(f) = o.restore_focus.take() {
                     self.core.set_focus(Some(f), self.core.focus_visible);
                 }
@@ -356,7 +380,9 @@ impl<S: 'static> Ui<S> {
             _ if o.spec.match_width => Size::new(anchor.w.min(max.w), 0.0),
             _ => Size::ZERO,
         };
+        self.core.overlay_shown = 1.0;
         let s = o.spec.content.do_layout(Constraints::new(min, max), app, &mut self.core, &mut self.shared);
+        o.shown = self.core.overlay_shown;
         let (r, pivot) = overlay::place(placement, anchor, s, win);
         o.pivot = turn(Rect::from_origin_size(o.spec.grow_from.unwrap_or(pivot), Size::ZERO)).origin();
         o.spec.content.node.pos = turn(r).origin();
@@ -408,17 +434,40 @@ impl<S: 'static> Ui<S> {
     fn paint(&mut self) {
         self.core.frame = false;
         self.scene.clear();
+        for r in &mut self.core.rings {
+            r.2 = false;
+        }
+        let win = Rect::from_origin_size(Point::ZERO, self.core.window);
+        // Light turns into dark softly: the new look appears on top of the old one.
+        if let Some((_, t)) = &mut self.old_look {
+            if self.core.animate(t, 1.0, Spring::new(0.35, 1.0), false) {
+                self.core.frame = true;
+            } else {
+                self.old_look = None;
+            }
+        }
+        if let Some((old, t)) = &self.old_look {
+            self.scene.extend(old);
+            self.scene.push_opacity(t.value());
+            if !self.core.framed {
+                self.scene.fill(win, 0.0, self.theme.colors.background);
+            }
+        }
         if let Some(r) = &mut self.root {
             r.do_paint(Point::ZERO, &mut self.core, &mut self.scene);
         }
-        let win = Rect::from_origin_size(Point::ZERO, self.core.window);
         let core = &mut self.core;
         let scene = &mut self.scene;
         let mut removed = false;
         for o in &mut self.overlays {
             let target = if o.leaving { 0.0 } else { 1.0 };
-            let spring = o.spec.transition.spring(o.leaving);
-            let moving = core.animate(&mut o.presence, target, spring, o.env.theme.reduce_motion);
+            // Without motion, everything fades where it is.
+            let transition = match o.spec.transition {
+                Transition::None => Transition::None,
+                _ if o.env.theme.reduce_motion => Transition::Fade,
+                t => t,
+            };
+            let moving = core.animate(&mut o.presence, target, transition.spring(o.leaving), false);
             let t = o.presence.value();
             if moving {
                 core.frame = true;
@@ -428,10 +477,10 @@ impl<S: 'static> Ui<S> {
             }
             let fade = t.clamp(0.0, 1.0);
             if o.spec.scrim > 0.0 {
-                scene.fill(win, 0.0, Color::black(o.spec.scrim * fade));
+                scene.fill(win, 0.0, Color::black(o.spec.scrim * fade * o.shown));
             }
             let r = o.spec.content.node.window_rect();
-            let (scale, pivot, offset, alpha) = match o.spec.transition {
+            let (scale, pivot, offset, alpha) = match transition {
                 Transition::Pop => (0.72 + 0.28 * t, o.pivot, Point::ZERO, (fade * 1.8).min(1.0)),
                 Transition::Zoom => (1.12 - 0.12 * t, r.center(), Point::ZERO, fade),
                 Transition::Fade => (1.0, Point::ZERO, Point::ZERO, fade),
@@ -444,7 +493,7 @@ impl<S: 'static> Ui<S> {
                         Edge::Left => pt(-r.right() * k, 0.0),
                         Edge::Right => pt((win.w - r.x) * k, 0.0),
                     };
-                    (1.0, Point::ZERO, d, 1.0)
+                    (1.0, Point::ZERO, pt(core.to_pixels(d.x), core.to_pixels(d.y)), 1.0)
                 }
             };
             let transformed = (scale - 1.0).abs() > 1.0e-4 || offset != Point::ZERO;
@@ -458,6 +507,11 @@ impl<S: 'static> Ui<S> {
                 scene.pop_transform();
             }
         }
+        if self.old_look.is_some() {
+            self.scene.pop_opacity();
+        }
+        self.core.rings.retain(|r| r.2);
+        self.core.thrown = 0.0;
         if removed {
             self.overlays.retain(|o| !o.leaving || !o.presence.is_settled());
         }
@@ -593,7 +647,7 @@ impl<S: 'static> Ui<S> {
     }
 
     pub fn input(&mut self, app: &mut S, now: f64, input: Input) {
-        self.core.now = now;
+        (self.core.now, self.core.cause) = (now, now);
         // Movement comes too often for this, and rarely does more than give feedback.
         let acts = match &input {
             Input::PointerButton { .. }
@@ -914,8 +968,7 @@ impl<S: 'static> Ui<S> {
                     id,
                     start: pos,
                     last: pos,
-                    last_time: now,
-                    velocity: Point::ZERO,
+                    trace: Trace::new(pos, now),
                     panning: false,
                     hold_at: Some(now + LONG_PRESS),
                     button: PointerButton::Primary,
@@ -926,9 +979,8 @@ impl<S: 'static> Ui<S> {
             TouchPhase::Move => {
                 let Some(t) = &mut self.touch else { return };
                 let delta = pos - t.last;
-                let dt = (now - t.last_time).max(0.001) as f32;
-                t.velocity = t.velocity.lerp(delta / dt, 0.4);
-                (t.last, t.last_time) = (pos, now);
+                t.last = pos;
+                t.trace.add(pos, now);
                 let far = t.start.distance(pos) > 9.0;
                 if far {
                     t.hold_at = None;
@@ -954,7 +1006,7 @@ impl<S: 'static> Ui<S> {
                 let Some(t) = self.touch.take() else { return };
                 if t.panning {
                     // A finger that rested before lifting does not fling.
-                    let v = if now - t.last_time > 0.08 { Point::ZERO } else { t.velocity };
+                    let v = t.trace.velocity(now);
                     self.wheel(app, wheel(v, WheelPhase::Ended, self.mods));
                 } else if phase == TouchPhase::Up {
                     self.pointer_button(app, t.button, false);

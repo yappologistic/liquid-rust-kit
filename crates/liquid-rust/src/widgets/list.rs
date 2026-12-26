@@ -1,16 +1,18 @@
 //! Lists: long ones that only create the rows on screen, and grouped cards for
 //! settings and forms.
 
+use std::any::Any;
 use std::cell::Cell;
 use std::hash::Hash;
 use std::ops::Range;
 use std::rc::Rc;
 
 use super::navigation::Lead;
+use super::scroll::{Trace, catch_up, rubber, unrubber};
 use crate::{
-    AccessCx, Action, Animated, Color, Constraints, Corners, Cx, El, Env, Event, EventCx, Icon, Id, Insets, KeyEvent,
-    LayoutCx, Modifiers, NamedKey, OnChange, PaintCx, Point, PointerButton, PointerEvent, Rect, ScrollState, Size,
-    Spring, TextOptions, View, WheelEvent, WheelPhase, Widget, key_of, pt, rect, size,
+    AccessCx, Action, Animated, BuildCx, Color, Constraints, Corners, Cx, El, Env, Event, EventCx, Icon, Id, Insets,
+    KeyEvent, LayoutCx, Modifiers, NamedKey, OnChange, PaintCx, Point, PointerButton, PointerEvent, Rect, ScrollState,
+    Size, Spring, TextOptions, View, WheelEvent, WheelPhase, Widget, key_of, pt, rect, size,
 };
 
 mod heights;
@@ -254,7 +256,10 @@ impl<S: 'static> LazyList<S> {
 }
 impl<S: 'static> View<S> for LazyList<S> {
     fn el(self) -> El<S> {
-        El::new(ListBox { list: self, ready: false, actions: Vec::new() })
+        let mut e = El::new(ListBox { list: self, ready: false, actions: Vec::new() });
+        // Rows that are removed stay for a moment to fade.
+        e.keep = true;
+        e
     }
 }
 
@@ -369,6 +374,12 @@ struct ListState {
     /// Keeps the feedback on the row while it fades out.
     last_glow: Option<u64>,
     drag: Option<Drag>,
+    /// Where the pointer that drags a row has been.
+    trace: Trace,
+    /// The elements from before a rebuild, and the ones among them that fade out because
+    /// their rows were removed. They are `El<S>`.
+    before: Option<Box<dyn Any>>,
+    gone: Vec<Gone>,
     /// The row that floats above the others, during a drag and just after.
     lifted: Option<u64>,
     lift: Animated<f32>,
@@ -394,13 +405,25 @@ struct Row {
     dy: Animated<f32>,
     fade: Animated<f32>,
 }
+/// A row that was removed and has not faded yet.
+struct Gone {
+    el: Box<dyn Any>,
+    /// Position in the content.
+    top: f64,
+    h: f32,
+    fade: Animated<f32>,
+    /// It had been swiped away, so that only its action was left to see.
+    swiped: Option<Option<Color>>,
+}
+/// How far a mouse has to move to pick a row up.
+const LIFT: f32 = 4.0;
 struct Press {
     index: usize,
     at: PointerEvent,
+    /// Where it began, from the top of the list.
+    start: f32,
     /// Where the pointer is now, from the top of the list.
     y: f32,
-    /// Distance from the top of the row to where it was pressed.
-    grab: f32,
     since: f64,
     /// Select only this row on release, because pressing might have started a drag.
     collapse: bool,
@@ -408,7 +431,11 @@ struct Press {
 struct Drag {
     from: usize,
     to: usize,
+    /// Where the pointer took hold of the row, from the top of the row and of the list.
     grab: f32,
+    start: f32,
+    /// How far it went before the row came along.
+    slack: f32,
     /// Where the pointer is, from the top of the list.
     y: f32,
 }
@@ -422,8 +449,12 @@ struct Swipe {
     last: f64,
     pressed: Option<usize>,
     full: Animated<f32>,
+    /// Colour of the first action.
+    color: Option<Color>,
 }
 impl Swipe {
+    /// How far a row can be pulled to the side without actions.
+    const SLACK: f32 = 36.0;
     const BUTTON: f32 = 74.0;
     /// Where the action buttons are, given the row's own rectangle.
     fn buttons(&self, row: Rect, n: usize) -> impl Iterator<Item = Rect> + use<> {
@@ -447,7 +478,9 @@ impl ListState {
         self.lifted = self.row(p.index).map(|r| r.key);
         self.lift.snap(0.0);
         self.glow = None;
-        self.drag = Some(Drag { from: p.index, to: p.index, grab: p.grab, y: p.y });
+        let grab = p.start - self.row(p.index).map_or(0.0, |r| r.drawn);
+        let slack = (p.y - p.start).clamp(-LIFT, LIFT);
+        self.drag = Some(Drag { from: p.index, to: p.index, grab, start: p.start, slack, y: p.y });
     }
     fn range(&self) -> Range<usize> {
         self.start..self.start + self.rows.len()
@@ -691,10 +724,63 @@ impl<S: 'static> ListBox<S> {
         (st.heights.total() + (self.list.inset.vertical() - view) as f64).max(0.0)
     }
 
+    /// Lets rows that are no longer in the data fade instead of vanishing.
+    fn see_off(
+        &self,
+        st: &mut ListState,
+        cx: &mut LayoutCx<S>,
+        old: &[Row],
+        old_start: usize,
+        matches: &[Option<usize>],
+    ) {
+        let before = st.before.take().and_then(|b| b.downcast::<Vec<El<S>>>().ok());
+        let (app, n) = (cx.app(), self.list.count);
+        let still_there = |j: usize, key: u64| {
+            let near = (old_start + j).saturating_sub(1000)..(old_start + j + 1000).min(n);
+            near.into_iter().any(|i| self.key(app, i) == key)
+        };
+        for mut el in before.into_iter().flat_map(|b| *b) {
+            let Some(j) = old.iter().position(|o| Some(o.key) == el.key) else { continue };
+            let o = &old[j];
+            let seen = o.drawn + o.h > 0.0 && o.drawn < st.scroll.viewport.h;
+            if !seen || matches.contains(&Some(j)) || still_there(j, o.key) {
+                continue;
+            }
+            el.restore_states(&mut cx.shared.states);
+            let swipe = st.swipe.as_ref().filter(|s| s.key == o.key && -s.raw >= cx.bounds().w);
+            st.gone.push(Gone {
+                el: Box::new(el),
+                top: (o.drawn - self.list.inset.top) as f64 + st.scroll.position(),
+                h: o.h,
+                fade: Animated::new(1.0),
+                swiped: swipe.map(|s| s.color),
+            });
+        }
+    }
+    fn paint_gone(&self, st: &mut ListState, cx: &mut PaintCx<S>, at: f64, x: f32) {
+        let r = cx.bounds();
+        for g in &mut st.gone {
+            let t = cx.fade(&mut g.fade, 0.0, Spring::new(0.22, 1.0));
+            let Some(el) = g.el.downcast_mut::<El<S>>().filter(|_| t > 0.0) else { continue };
+            let y = cx.to_pixels((g.top - at) as f32 + self.list.inset.top);
+            cx.scene.push_opacity(t);
+            if let Some(color) = g.swiped {
+                let b = rect(r.x + 4.0, r.y + y + 4.0, r.w - 8.0, ((g.h - 8.0) * t).max(0.0));
+                cx.scene.fill(b, (b.h / 2.0).min(16.0), color.unwrap_or(cx.env().tint));
+            } else {
+                el.node.pos = pt(x, y);
+                el.do_paint(cx.node.origin, cx.core, cx.scene);
+            }
+            cx.scene.pop_opacity();
+        }
+        st.gone.retain(|g| g.fade.value() > 0.0);
+    }
+
     /// Lets rows that are at another place than before move there, and new ones appear.
     fn animate_changes(
         &self,
         st: &mut ListState,
+        cx: &mut LayoutCx<S>,
         mut old: Vec<Row>,
         old_start: usize,
         old_count: usize,
@@ -719,6 +805,7 @@ impl<S: 'static> ListBox<S> {
         if !animate || old.iter().all(|o| o.drawn.is_nan()) {
             return;
         }
+        self.see_off(st, cx, &old, old_start, &matches);
         let last = matches.iter().rposition(Option::is_some);
         // Inserted rows unfold from below the row before them. Rows that come into view
         // because others were removed move together with their neighbours.
@@ -815,18 +902,19 @@ impl<S: 'static> ListBox<S> {
         }
         st.glow = st.row(i).filter(|_| p.touch || self.list.picker.is_none()).map(|r| r.key);
         let y = p.pos.y - r.y;
-        let grab = y - st.row(i).map_or(0.0, |r| r.drawn);
-        st.press = Some(Press { index: i, at: *p, y, grab, since: cx.now(), collapse });
+        st.trace = Trace::new(p.pos, cx.now());
+        st.press = Some(Press { index: i, at: *p, start: y, y, since: cx.now(), collapse });
     }
 
     fn pointer_move(&mut self, st: &mut ListState, cx: &mut EventCx<S>, p: &PointerEvent) {
         let y = p.pos.y - cx.bounds().y;
+        st.trace.add(p.pos, cx.now());
         if let Some(d) = &mut st.drag {
             d.y = y;
             cx.request_frame();
         } else if let Some(press) = &mut st.press {
             press.y = y;
-            if self.list.on_reorder.is_some() && !p.touch && press.at.pos.distance(p.pos) > 4.0 {
+            if self.list.on_reorder.is_some() && !p.touch && press.at.pos.distance(p.pos) > LIFT {
                 st.lift();
                 cx.lock_pointer();
                 cx.request_frame();
@@ -868,6 +956,7 @@ impl<S: 'static> ListBox<S> {
         let base = (st.first_top + self.list.inset.top as f64 - st.scroll.position()) as f32;
         if let Some(row) = from.checked_sub(st.start).and_then(|k| st.rows.get_mut(k)) {
             row.dy.snap(row.drawn - base - row.top);
+            row.dy.set_velocity(st.trace.velocity(cx.now()).y);
         }
         if from == to {
             return;
@@ -1045,9 +1134,12 @@ impl<S: 'static> ListBox<S> {
                     last: now,
                     pressed: None,
                     full: Animated::new(0.0),
+                    color: self.actions[0].color,
                 });
             }
             if let Some(s) = &mut st.swipe {
+                let x = s.x.value();
+                s.raw = if x > 0.0 { unrubber(x, Swipe::SLACK) } else { x };
                 (s.held, s.velocity, s.last) = (true, 0.0, now);
             }
             // The list had already been told that a gesture started.
@@ -1060,6 +1152,9 @@ impl<S: 'static> ListBox<S> {
             WheelPhase::Ended => {
                 s.held = false;
                 let v = if w.delta.x != 0.0 { w.delta.x } else { s.velocity };
+                if s.raw < 0.0 {
+                    s.x.set_velocity(v);
+                }
                 let open = Swipe::BUTTON * self.actions.len() as f32;
                 if -s.raw > width * 0.6 {
                     s.raw = -width;
@@ -1075,8 +1170,8 @@ impl<S: 'static> ListBox<S> {
             _ => {
                 let dt = (now - s.last).clamp(0.002, 0.1) as f32;
                 s.last = now;
-                s.velocity += (w.delta.x / dt - s.velocity) * 0.4;
-                s.raw = (s.raw + w.delta.x).clamp(-width, 60.0);
+                s.velocity += (w.delta.x / dt - s.velocity) * (1.0 - (-dt / 0.03).exp());
+                s.raw = (s.raw + w.delta.x).max(-width);
             }
         }
         true
@@ -1109,7 +1204,7 @@ impl<S: 'static> ListBox<S> {
         let view = st.scroll.viewport.h;
         let d = st.drag.as_mut()?;
         let h = st.rows.get(d.from.checked_sub(start)?)?.h;
-        let y = (d.y - d.grab).clamp(-h * 0.5, view - h * 0.5);
+        let y = (d.start + catch_up(d.y - d.start, d.slack) - d.grab).clamp(-h * 0.5, view - h * 0.5);
         d.to = d.from;
         for (k, r) in st.rows.iter().enumerate() {
             let (i, middle) = (start + k, base + r.top + r.h / 2.0);
@@ -1136,6 +1231,8 @@ impl<S: 'static> ListBox<S> {
         let slide = self.paint_swipe(st, cx, key, area);
         let mark = mark.translate(pt(slide, 0.0));
         let selected = self.is_selected(i);
+        // It has to cover other rows as soon as it can touch them.
+        let solid = (lift * 4.0).min(1.0);
         if lift > 0.0 {
             let dark = cx.theme().is_dark();
             cx.scene.push_transform(1.0 + 0.015 * lift, area.center(), Point::ZERO);
@@ -1147,17 +1244,17 @@ impl<S: 'static> ListBox<S> {
                 Color::black((if dark { 0.45 } else { 0.16 }) * lift),
                 true,
             );
-            cx.scene.fill(mark, RADIUS, if dark { c.raised } else { c.surface });
+            cx.scene.fill(mark, RADIUS, if dark { c.raised } else { c.surface }.fade(solid));
         }
         if selected {
             // Neighbouring selected rows form one shape.
             let (above, below) = (i > 0 && self.is_selected(i - 1), self.is_selected(i + 1));
-            let corner = |joined: bool| if joined && lift == 0.0 { 0.0 } else { RADIUS };
+            let corner = |joined: bool| if joined { RADIUS * solid } else { RADIUS };
             let (t, b) = (corner(above), corner(below));
             let color = if cx.is_focused() { cx.env().tint } else { c.fill };
             cx.scene.fill(mark, Corners::new(t, t, b, b), color);
-        } else if list.zebra && i % 2 == 1 && lift == 0.0 {
-            cx.scene.fill(mark, RADIUS, c.tertiary_fill.fade(0.6));
+        } else if list.zebra && i % 2 == 1 && solid < 1.0 {
+            cx.scene.fill(mark, RADIUS, c.tertiary_fill.fade(0.6 * (1.0 - solid)));
         }
         if st.glow == Some(key) || st.glow_alpha.value() > 0.0 && st.last_glow == Some(key) {
             cx.scene.fill(mark, RADIUS, c.fill.fade(0.7 * st.glow_alpha.value()));
@@ -1165,11 +1262,11 @@ impl<S: 'static> ListBox<S> {
         if st.cursor == Some(i) && !selected && cx.is_focus_visible() {
             cx.scene.stroke(mark.expand_xy(0.0, -1.0), RADIUS, 2.0, cx.env().tint.fade(0.65));
         }
-        if list.separators && i + 1 < list.count && !selected && !self.is_selected(i + 1) && lift == 0.0 {
+        if list.separators && i + 1 < list.count && !selected && !self.is_selected(i + 1) && solid < 1.0 {
             let px = 1.0 / cx.scale_factor();
             let inset = st.rows[k].text_inset.unwrap_or(14.0);
             let line = rect(area.x + inset + slide, area.bottom() - px, area.w - inset - 14.0, px);
-            cx.scene.fill(line, 0.0, c.separator);
+            cx.scene.fill(line, 0.0, c.separator.fade(1.0 - solid));
         }
         cx.place_child(k, pt(x + slide, y));
         cx.paint_child(k);
@@ -1183,14 +1280,14 @@ impl<S: 'static> ListBox<S> {
     /// has moved.
     fn paint_swipe(&self, st: &mut ListState, cx: &mut PaintCx<S>, key: u64, area: Rect) -> f32 {
         let Some(s) = st.swipe.as_mut().filter(|s| s.key == key) else { return 0.0 };
-        let target = if s.raw > 0.0 { s.raw * 0.2 } else { s.raw };
+        let target = if s.raw > 0.0 { rubber(s.raw, Swipe::SLACK) } else { s.raw };
         if s.held {
             s.x.snap(target);
         } else {
             cx.animate(&mut s.x, target, Spring::SNAPPY);
         }
         cx.animate(&mut s.full, (-s.raw > area.w * 0.6) as u8 as f32, Spring::SNAPPY);
-        let x = s.x.value();
+        let x = cx.to_pixels(s.x.value());
         let row = rect(area.x, area.y, cx.bounds().w, area.h);
         for (i, (b, a)) in s.buttons(row, self.actions.len()).zip(&self.actions).enumerate() {
             let shown = (b.w / 44.0).clamp(0.0, 1.0);
@@ -1219,6 +1316,9 @@ impl<S: 'static> ListBox<S> {
 impl<S: 'static> Widget<S> for ListBox<S> {
     type State = ListState;
 
+    fn build(&mut self, st: &mut ListState, cx: &mut BuildCx<S>) {
+        st.before = Some(Box::new(cx.take_previous()));
+    }
     fn layout(&mut self, st: &mut ListState, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         st.scroll.tick(cx.now());
         if let Some(l) = &self.list.lead {
@@ -1318,7 +1418,8 @@ impl<S: 'static> Widget<S> for ListBox<S> {
         }
         if let Some(old) = old {
             let moved = std::mem::take(&mut st.moved) || self.list.key.is_some();
-            self.animate_changes(st, old, old_start, old_count, moved);
+            self.animate_changes(st, cx, old, old_start, old_count, moved);
+            st.before = None;
             if let Some(s) = &st.swipe {
                 match st.rows.iter().position(|r| r.key == s.key) {
                     Some(k) => {
@@ -1387,6 +1488,7 @@ impl<S: 'static> Widget<S> for ListBox<S> {
         if let Some(l) = &self.list.lead {
             l.paint(cx, at);
         }
+        self.paint_gone(st, cx, at, x);
         let mut on_top = None;
         let (mut first, mut last) = (None, 0);
         for k in 0..st.rows.len() {
@@ -1398,10 +1500,10 @@ impl<S: 'static> Widget<S> for ListBox<S> {
                 _ => 0.0,
             };
             cx.animate(&mut row.dy, aside, Spring::SNAPPY);
-            cx.animate(&mut row.fade, 1.0, Spring::SMOOTH);
+            cx.fade(&mut row.fade, 1.0, Spring::SMOOTH);
             row.drawn = snap(base + row.top + row.dy.value());
             if let (Some(y), true) = (held, drag.is_some_and(|d| d.0 == i)) {
-                row.drawn = y;
+                row.drawn = snap(y);
             }
             let on_screen = row.drawn + row.h > 0.0 && row.drawn < r.h;
             if on_screen && row.drawn + row.h > inset.top {
@@ -1420,7 +1522,7 @@ impl<S: 'static> Widget<S> for ListBox<S> {
             }
         }
         if let Some(k) = on_top {
-            self.paint_row(st, cx, k, x, lift.max(0.001));
+            self.paint_row(st, cx, k, x, lift);
         }
         cx.scene.pop_clip();
 

@@ -10,6 +10,7 @@ use std::rc::Rc;
 use accesskit::Role;
 
 use super::menu::on_new_surface;
+use super::scroll::{Trace, rubber, unrubber};
 use crate::words::tr;
 use crate::{
     AccessCx, Action, AnchorAlign, Animated, BuildCx, Constraints, ControlSize, Corners, Cx, Edge, El, Env, Event,
@@ -174,6 +175,9 @@ impl<S: 'static> Sheet<S> {
     }
 }
 
+/// How far a sheet can be pulled beyond where it may go.
+const STRETCH: f32 = 40.0;
+
 /// The surface of a sheet. Its children are the content, the title and the close button.
 struct SheetPanel {
     compact: bool,
@@ -185,9 +189,9 @@ struct SheetPanel {
 
 #[derive(Default)]
 struct SheetState {
-    height: Animated<f32>,
-    /// How far the sheet has been pulled below its smallest or above its largest height.
-    shift: Animated<f32>,
+    /// How much of the sheet stands above its place. More than the largest height stretches
+    /// it, less than the smallest one moves it down.
+    extent: Animated<f32>,
     /// Possible heights in ascending order, and the current one.
     heights: Vec<f32>,
     detent: usize,
@@ -197,37 +201,59 @@ struct SheetState {
 struct Drag {
     from: f32,
     at: f32,
-    /// Height at the start.
+    /// Extent at the start, had nothing resisted.
     height: f32,
-    time: f64,
-    velocity: f32,
+    trace: Trace,
 }
 impl SheetState {
+    fn range(&self) -> (f32, f32) {
+        (self.heights.first().copied().unwrap_or(0.0), self.heights.last().copied().unwrap_or(0.0))
+    }
+    /// How far the sheet has moved down from its smallest height, or stretched beyond its
+    /// largest one if negative.
+    fn shift(&self) -> f32 {
+        let ((lo, hi), at) = (self.range(), self.extent.value());
+        (lo - at).max(0.0) - (at - hi).max(0.0)
+    }
+    /// The sheet follows a finger up to its largest height and then resists. One that has
+    /// to stay does so below its smallest height, too.
+    fn resist(&self, to: f32, stays: bool) -> f32 {
+        let (lo, hi) = self.range();
+        match to {
+            _ if to > hi => hi + rubber(to - hi, STRETCH),
+            _ if to < lo && stays => lo - rubber(lo - to, STRETCH),
+            _ => to,
+        }
+    }
     fn begin(&mut self, y: f32, now: f64) {
-        let height = self.height.value() - self.shift.value();
-        self.drag = Some(Drag { from: y, at: y, height, time: now, velocity: 0.0 });
+        let (at, (_, hi)) = (self.extent.value(), self.range());
+        let height = if at > hi { hi + unrubber(at - hi, STRETCH) } else { at };
+        self.drag = Some(Drag { from: y, at: y, height, trace: Trace::new(pt(0.0, y), now) });
     }
     fn move_to(&mut self, y: f32, now: f64) {
         if let Some(d) = &mut self.drag {
-            let v = (y - d.at) / (now - d.time).max(0.004) as f32;
-            d.velocity += (v - d.velocity) * 0.5;
-            (d.at, d.time) = (y, now);
+            d.at = y;
+            d.trace.add(pt(0.0, y), now);
         }
     }
-    /// Settles at the nearest height. Returns whether the sheet was thrown away.
-    fn end(&mut self, now: f64) -> bool {
-        let Some(d) = self.drag.take() else { return false };
-        if d.at == d.from && d.velocity == 0.0 {
+    /// Settles at the nearest height. Returns the speed at which the sheet was thrown away,
+    /// if it was.
+    fn end(&mut self, now: f64) -> Option<f32> {
+        let d = self.drag.take()?;
+        let v = d.trace.velocity(now).y;
+        if d.at == d.from && v == 0.0 {
             // A tap on the grabber goes to the next height.
             self.detent = (self.detent + 1) % self.heights.len().max(1);
-            return false;
+            return None;
         }
-        let v = if now - d.time > 0.08 { 0.0 } else { d.velocity };
         let to = d.height + d.from - d.at - v * 0.14;
         let distance = |h: &f32| (h - to).abs();
         let nearest = self.heights.iter().enumerate().min_by(|a, b| distance(a.1).total_cmp(&distance(b.1)));
         self.detent = nearest.map_or(0, |n| n.0);
-        self.heights.first().is_some_and(|h| to < h * 0.6)
+        if self.extent.value() <= self.range().1 {
+            self.extent.set_velocity(-v);
+        }
+        self.heights.first().is_some_and(|h| to < h * 0.6).then_some(v)
     }
 }
 
@@ -264,16 +290,16 @@ impl<S: 'static> Widget<S> for SheetPanel {
                 st.heights.push(h);
             }
             st.detent = st.detent.min(st.heights.len() - 1);
-            let (lo, hi) = (st.heights[0], st.heights[st.heights.len() - 1]);
-            h = match &st.drag {
-                Some(d) => {
-                    let to = d.height + d.from - d.at;
-                    st.height.snap(to.min(hi).max(lo));
-                    st.shift.snap(if to < lo { lo - to } else { -((to - hi).max(0.0) * 0.25).min(24.0) });
-                    st.height.value()
+            match &st.drag {
+                Some(d) => st.extent.snap(st.resist(d.height + d.from - d.at, !self.dismissable)),
+                None => {
+                    cx.animate(&mut st.extent, st.heights[st.detent], Spring::SNAPPY);
                 }
-                None => cx.animate(&mut st.height, st.heights[st.detent], Spring::SNAPPY).min(c.max.h),
-            };
+            }
+            let (lo, hi) = st.range();
+            h = st.extent.value().min(hi).max(lo);
+            // The window becomes lighter as the sheet is pulled down.
+            cx.core.overlay_shown = 1.0 - (st.shift() / lo.max(1.0)).clamp(0.0, 1.0);
             if !self.detents.is_empty() {
                 cx.layout_child(0, Constraints::tight(size(w, (h - head).max(0.0))));
             }
@@ -291,11 +317,10 @@ impl<S: 'static> Widget<S> for SheetPanel {
         c.clamp(size(w, h))
     }
     fn paint(&mut self, st: &mut SheetState, cx: &mut PaintCx<S>) {
-        let shift = match st.drag {
-            Some(_) => st.shift.value(),
-            None => cx.animate(&mut st.shift, 0.0, Spring::SNAPPY),
-        };
+        let shift = cx.to_pixels(if self.compact { st.shift() } else { 0.0 });
+        // The lower edge stays in place while the rest is pulled up.
         let r = cx.bounds();
+        let r = rect(r.x, r.y, r.w, r.h + (-shift).max(0.0));
         let radius = 28f32.min(r.h / 2.0);
         cx.scene.push_transform(1.0, Point::ZERO, pt(0.0, shift));
         let glass = cx.theme().glass_panel;
@@ -358,7 +383,11 @@ impl<S: 'static> Widget<S> for SheetPanel {
 }
 impl SheetPanel {
     fn release<S: 'static>(&self, st: &mut SheetState, cx: &mut EventCx<S>) {
-        if st.end(cx.now()) && self.dismissable {
+        if let Some(speed) = st.end(cx.now())
+            && self.dismissable
+        {
+            // It leaves as fast as it was thrown.
+            cx.core.thrown = speed.max(0.0);
             cx.dismiss_overlay();
         }
         cx.request_layout();

@@ -91,6 +91,117 @@ struct ScrollBox {
     offset: Option<Rc<Cell<Point>>>,
 }
 
+// ---- physics -----------------------------------------------------------------
+
+/// How far something follows a finger that has pulled it `d` beyond its end. It resists
+/// more and more, and never moves further than `most`.
+pub(crate) fn rubber(d: f32, most: f32) -> f32 {
+    d * SLACK * most / (most + SLACK * d.abs())
+}
+/// The pull that leads to a distance of `d`, the inverse of [`rubber`].
+pub(crate) fn unrubber(d: f32, most: f32) -> f32 {
+    let d = d.clamp(-0.99 * most, 0.99 * most);
+    d * most / (SLACK * (most - d.abs()))
+}
+/// How far something follows a finger that has moved `d`, if the first `slack` of it was
+/// needed to tell what the finger wants. It starts without a jump, and has caught up with
+/// the finger a little later.
+pub(crate) fn catch_up(d: f32, slack: f32) -> f32 {
+    let beyond = d * slack.signum() - slack.abs();
+    d - slack * (1.0 - beyond / 32.0).clamp(0.0, 1.0)
+}
+/// The share of a small pull that is followed.
+const SLACK: f32 = 0.55;
+
+/// Where a finger has pulled an offset, had nothing resisted.
+fn free(off: f32, max: f32, view: f32) -> f32 {
+    let end = off.clamp(0.0, max);
+    if off == end { off } else { end + unrubber(off - end, view.max(1.0)) }
+}
+/// Where an offset is after a pull to `to`.
+fn rest(to: f32, max: f32, view: f32) -> f32 {
+    let end = to.clamp(0.0, max);
+    if to == end { to } else { end + rubber(to - end, view.max(1.0)) }
+}
+
+/// The share of its speed that content loses in a short time, per second.
+const FRICTION: f32 = 2.0;
+/// Content that is slower than this stops, in pixels per second.
+const STOP: f32 = 12.0;
+/// Returns content from beyond an end.
+const BOUNCE: Spring = Spring::new(0.42, 1.0);
+
+/// Lets one axis coast for `t` seconds, off the ends at 0 and `max` if it gets there.
+/// Returns whether it still moves. Time is split exactly where it meets an end, so that the
+/// result does not depend on the frame rate.
+fn coast(off: &mut f32, v: &mut f32, max: f32, mut t: f32) -> bool {
+    for _ in 0..4 {
+        let end = if *off < 0.0 || *off == 0.0 && *v < 0.0 {
+            0.0
+        } else if *off > max || *off == max && *v > 0.0 {
+            max
+        } else if v.abs() <= STOP {
+            break;
+        } else {
+            let end = if *v > 0.0 { max } else { 0.0 };
+            let share = FRICTION * (end - *off) / *v;
+            let hit = if share < 1.0 { -(1.0 - share).ln() / FRICTION } else { f32::INFINITY };
+            if hit < t {
+                (*off, *v, t) = (end, *v * (-FRICTION * hit).exp(), t - hit);
+                continue;
+            }
+            let k = (-FRICTION * t).exp();
+            *off += *v * (1.0 - k) / FRICTION;
+            *v *= k;
+            return true;
+        };
+        let x = *off - end;
+        // Pushed back hard, it passes the end and coasts on.
+        let w = std::f32::consts::TAU / BOUNCE.response;
+        let b = *v + w * x;
+        let back = -x / b;
+        if x != 0.0 && back > 0.0 && back < t {
+            (*off, *v, t) = (end, b * (-w * back).exp(), t - back);
+            continue;
+        }
+        let (x, nv) = BOUNCE.step(x, *v, t);
+        if x.abs() < 0.1 && nv.abs() < 5.0 {
+            *off = end;
+            break;
+        }
+        (*off, *v) = (end + x, nv);
+        return true;
+    }
+    *v = 0.0;
+    false
+}
+
+/// Where a finger has been lately, for the speed at which it lets go.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Trace(Vec<(f64, Point)>);
+impl Trace {
+    /// Seconds that count. Shorter ones would follow every tremble.
+    const SPAN: f64 = 0.06;
+
+    pub fn new(at: Point, now: f64) -> Self {
+        Trace(vec![(now, at)])
+    }
+    pub fn add(&mut self, at: Point, now: f64) {
+        while self.0.len() > 1 && self.0[1].0 < now - Self::SPAN {
+            self.0.remove(0);
+        }
+        self.0.push((now, at));
+    }
+    /// Pixels per second, or none if the finger has rested since.
+    pub fn velocity(&self, now: f64) -> Point {
+        let (Some(a), Some(b)) = (self.0.first(), self.0.last()) else { return Point::ZERO };
+        if now - b.0 > 0.08 || b.0 <= a.0 {
+            return Point::ZERO;
+        }
+        (b.1 - a.1) / (b.0 - a.0).max(0.004) as f32
+    }
+}
+
 /// The physics of one scrollable area. Public so that custom scrolling containers can
 /// behave exactly like the built-in ones.
 ///
@@ -110,6 +221,8 @@ pub struct ScrollState {
     held: bool,
     /// The gesture in progress goes in a direction this area does not scroll.
     declined: bool,
+    /// Momentum from the system has led to an end and is of no more use.
+    spent: bool,
     last_time: Option<f64>,
     last_wheel: f64,
     active_until: f64,
@@ -217,7 +330,7 @@ impl ScrollState {
         match e.phase {
             WheelPhase::Began => {
                 (self.held, self.flinging, self.glide) = (true, false, None);
-                (self.velocity, self.last_wheel) = (Point::ZERO, now);
+                (self.velocity, self.last_wheel, self.spent) = (Point::ZERO, now, false);
                 true
             }
             WheelPhase::Ended => {
@@ -231,31 +344,57 @@ impl ScrollState {
                 } else {
                     self.velocity
                 };
-                self.velocity = v;
+                // Beyond an end the content is slower than the finger.
+                let slope = |over: f32, view: f32| {
+                    let left = 1.0 - (over.abs() / view.max(1.0)).min(1.0);
+                    if over == 0.0 { 1.0 } else { SLACK * left * left }
+                };
+                let over = self.offset - self.clamp(self.offset);
+                self.velocity = pt(v.x * slope(over.x, self.viewport.w), v.y * slope(over.y, self.viewport.h));
+                self.last_time = Some(now);
                 self.flinging = v.length() > 40.0 || self.clamp(self.offset) != self.offset;
                 true
             }
             WheelPhase::Moved if e.precise => {
-                let dt = (now - self.last_wheel).clamp(0.002, 0.1) as f32;
+                let pause = now - self.last_wheel;
+                let dt = pause.clamp(0.002, 0.1) as f32;
                 self.last_wheel = now;
-                self.velocity = self.velocity.lerp(d / dt, 0.35);
+                self.velocity = self.velocity.lerp(d / dt, 1.0 - (-dt / 0.03).exp());
                 self.glide = None;
                 if self.held {
-                    let resist = |off: f32, d: f32, max: f32, view: f32| {
-                        let over = if off < 0.0 { -off } else { (off - max).max(0.0) };
-                        let outward = (off <= 0.0 && d < 0.0) || (off >= max && d > 0.0);
-                        off + if outward { d * 0.5 / (1.0 + over / (view * 0.12).max(1.0)) } else { d }
-                    };
-                    self.offset.x = resist(self.offset.x, d.x, m.x, self.viewport.w);
-                    self.offset.y = resist(self.offset.y, d.y, m.y, self.viewport.h);
-                    true
-                } else {
-                    let to = self.clamp(self.offset + d);
-                    let used = to != self.offset;
-                    self.offset = to;
-                    self.flinging = false;
-                    used
+                    let pull = |off: f32, d: f32, max: f32, view: f32| rest(free(off, max, view) + d, max, view);
+                    self.offset.x = pull(self.offset.x, d.x, m.x, self.viewport.w);
+                    self.offset.y = pull(self.offset.y, d.y, m.y, self.viewport.h);
+                    return true;
                 }
+                // Momentum that macOS adds after the fingers have left. It has done its part
+                // once the content bounces off an end, or springs back from beyond it.
+                if self.spent && pause < 0.1 {
+                    return true;
+                }
+                self.spent = self.flinging && self.clamp(self.offset) != self.offset;
+                if self.spent {
+                    return true;
+                }
+                let to = self.clamp(self.offset + d);
+                let used = to != self.offset;
+                self.spent = used && to != self.offset + d;
+                self.offset = to;
+                self.flinging = self.spent;
+                if self.spent {
+                    let speed = |v: f32, off: f32, max: f32| {
+                        if off <= 0.0 {
+                            v.min(0.0)
+                        } else if off >= max {
+                            v.max(0.0)
+                        } else {
+                            0.0
+                        }
+                    };
+                    self.velocity = pt(speed(self.velocity.x, to.x, m.x), speed(self.velocity.y, to.y, m.y));
+                    self.last_time = Some(now);
+                }
+                used
             }
             WheelPhase::Moved => {
                 let from = self.glide.as_ref().and_then(Animated::target).unwrap_or(self.offset);
@@ -264,6 +403,9 @@ impl ScrollState {
                     return false;
                 }
                 self.scroll_to(to, false);
+                if let Some(g) = &mut self.glide {
+                    g.begin_at(now);
+                }
                 true
             }
         }
@@ -280,29 +422,9 @@ impl ScrollState {
             }
         } else if self.flinging && !self.held {
             let m = self.max_offset();
-            let mut busy = false;
-            let mut axis = |off: &mut f32, v: &mut f32, max: f32| {
-                let bound = off.clamp(0.0, max);
-                if *off != bound {
-                    let (x, nv) = Spring::new(0.42, 1.0).step(*off - bound, *v, dt);
-                    (*off, *v) = (bound + x, nv);
-                    if x.abs() < 0.3 && nv.abs() < 10.0 {
-                        (*off, *v) = (bound, 0.0);
-                    } else {
-                        busy = true;
-                    }
-                } else if v.abs() > 8.0 {
-                    let k = (-dt * 2.6).exp();
-                    *off += *v * (1.0 - k) / 2.6;
-                    *v *= k;
-                    busy = true;
-                } else {
-                    *v = 0.0;
-                }
-            };
-            axis(&mut self.offset.x, &mut self.velocity.x, m.x);
-            axis(&mut self.offset.y, &mut self.velocity.y, m.y);
-            self.flinging = busy;
+            let x = coast(&mut self.offset.x, &mut self.velocity.x, m.x, dt);
+            let y = coast(&mut self.offset.y, &mut self.velocity.y, m.y, dt);
+            self.flinging = x || y;
         }
         let moving = self.glide.is_some() || self.flinging;
         if moving {
@@ -360,7 +482,7 @@ impl ScrollState {
         }
         let mut alpha = std::mem::take(&mut self.bar_alpha);
         let mut width = std::mem::take(&mut self.bar_width);
-        let a = cx.animate(&mut alpha, if visible { 1.0 } else { 0.0 }, Spring::new(0.25, 1.0));
+        let a = cx.fade(&mut alpha, if visible { 1.0 } else { 0.0 }, Spring::new(0.25, 1.0));
         let w = cx.animate(&mut width, if self.drag.is_some() { 9.0 } else { 6.0 }, Spring::QUICK);
         (self.bar_alpha, self.bar_width) = (alpha, width);
         if a <= 0.01 {
@@ -527,6 +649,41 @@ impl<S: 'static> Widget<S> for ScrollBox {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn coasting_is_the_same_at_every_frame_rate() {
+        // In the middle, into an end, and back from beyond one.
+        for (off, v) in [(300.0, 900.0), (900.0, 2500.0), (-60.0, 0.0), (-10.0, 3000.0)] {
+            let run = |steps: &[f32]| {
+                let (mut x, mut speed, mut path) = (off, v, Vec::new());
+                for (i, dt) in steps.iter().cycle().take(steps.len() * 30).enumerate() {
+                    coast(&mut x, &mut speed, 1000.0, *dt);
+                    if (i + 1) % steps.len() == 0 {
+                        path.push(x);
+                    }
+                }
+                path
+            };
+            let fine = run(&[1.0 / 240.0; 8]);
+            for steps in [&[1.0 / 30.0][..], &[1.0 / 60.0; 2], &[1.0 / 120.0; 4], &[0.002, 0.013, 0.0183333]] {
+                let far = run(steps).iter().zip(&fine).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+                assert!(far < 0.2, "{off} {v}: {far} off with {steps:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn resistance_can_be_undone_and_followed_without_a_jump() {
+        for d in [-300.0, -5.0, 0.0, 12.0, 80.0] {
+            assert!((unrubber(rubber(d, 100.0), 100.0) - d).abs() < 0.01 * (1.0 + d.abs()));
+        }
+        for sign in [-1.0, 1.0] {
+            let at = |d: f32| catch_up(d * sign, 4.0 * sign) * sign;
+            assert_eq!((at(4.0), at(100.0)), (0.0, 100.0));
+            let steps = (-40..400).map(|i| at((i + 1) as f32 * 0.25) - at(i as f32 * 0.25));
+            assert!(steps.into_iter().all(|s| (0.2..0.3).contains(&s)));
+        }
+    }
     use crate::{Modifiers, WheelEvent};
 
     fn st() -> ScrollState {

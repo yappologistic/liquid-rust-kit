@@ -156,6 +156,12 @@ impl<S: 'static> View<S> for SplitView<S> {
 struct PanelState {
     /// 0 is hidden, 1 is in place.
     shown: Animated<f32>,
+    /// Opacity, which changes in place of `shown` if motion is reduced.
+    fade: Animated<f32>,
+    /// It makes room for the content instead of closing like a drawer.
+    yields: bool,
+    /// Where `shown` was when a finger caught it.
+    caught: f32,
     /// A finger controls `shown`.
     dragged: bool,
     /// What the user chose, if the app does not keep the width itself.
@@ -313,6 +319,7 @@ impl<S: 'static> Widget<S> for SplitBox<S> {
             if !s.dragged {
                 cx.animate(&mut s.shown, target, Spring::new(0.4, 1.0));
             }
+            s.yields &= !s.shown.is_settled() && !s.open;
             let wish = if p.width.set.is_some() { p.width.value } else { s.width.unwrap_or(p.width.value) };
             let wish = if wish.is_finite() { wish } else { p.limits.0 };
             let room = if drawer { own.w - 56.0 } else { own.w - taken - MIN_CONTENT - INSET };
@@ -333,9 +340,10 @@ impl<S: 'static> Widget<S> for SplitBox<S> {
             }
             let s = shared.borrow();
             let (t, drawer, w) = (s.shown.value(), s.drawer == Some(true), s.actual);
+            let visible = if cx.env().theme.reduce_motion && s.fade.value() > 0.0 { 1.0 } else { t };
             let leading = side == Side::Leading;
             // Hidden panels wait outside, far enough for their shadow.
-            let x = INSET - (1.0 - t) * (w + 60.0);
+            let x = INSET - cx.core.to_pixels((1.0 - visible) * (w + 60.0));
             let x = if leading { x } else { own.w - x - w };
             let top = if self.bar_above && !leading && !drawer { BAR_HEIGHT } else { INSET };
             let body = rect(x, top, w, (own.h - top - INSET).max(0.0));
@@ -349,8 +357,8 @@ impl<S: 'static> Widget<S> for SplitBox<S> {
             }
             at += PER_PANEL;
             covered |= drawer && s.open;
-            if !drawer {
-                *(if leading { &mut left } else { &mut right }) += (w + INSET) * t;
+            if !drawer || s.yields {
+                *(if leading { &mut left } else { &mut right }) += cx.core.to_pixels((w + INSET) * t);
             }
         }
         st.covered.set(covered);
@@ -373,18 +381,26 @@ impl<S: 'static> Widget<S> for SplitBox<S> {
             if panel.is_none() {
                 continue;
             }
-            let (t, drawer) = {
-                let s = shared.borrow();
-                (s.shown.value(), s.drawer == Some(true))
+            let (t, drawer, alpha) = {
+                let mut s = shared.borrow_mut();
+                let (t, open) = (s.shown.value(), s.open as u8 as f32);
+                if s.dragged {
+                    s.fade.snap(1.0);
+                }
+                let fade = cx.fade(&mut s.fade, open, Spring::FADE);
+                let drawer = s.drawer == Some(true) && !s.yields;
+                if cx.reduces_motion() && !s.dragged { (fade, drawer, fade) } else { (t, drawer, 1.0) }
             };
-            if t > 0.001 {
+            if t > 0.0 {
                 if drawer {
                     let dark = cx.theme().is_dark();
                     let r = cx.child_bounds(at + SCRIM);
                     cx.scene.fill(r, 0.0, Color::black(if dark { 0.45 } else { 0.22 } * t.min(1.0)));
                 }
+                cx.scene.push_opacity(alpha);
                 cx.paint_child(at + PANEL);
                 cx.paint_child(at + HANDLE);
+                cx.scene.pop_opacity();
             }
             at += PER_PANEL;
         }
@@ -403,10 +419,9 @@ fn adapt<S: 'static>(p: &Panel<S>, s: &mut PanelState, drawer: bool, cx: &mut La
     if drawer {
         // A drawer that opens by itself would only be in the way.
         if s.open {
-            (s.parked, s.hold, s.open) = (true, true, false);
+            (s.parked, s.hold, s.open, s.yields) = (true, true, false, true);
             set(cx, false);
         }
-        s.shown.snap(0.0);
     } else {
         if std::mem::take(&mut s.parked) && !p.shown.value {
             set(cx, true);
@@ -550,7 +565,8 @@ impl<S: 'static> Widget<S> for Grip<S> {
     }
     fn event(&mut self, st: &mut Swipe, cx: &mut EventCx<S>, e: &Event) {
         let Some(set) = &self.shown.set else { return };
-        let tap = matches!(e, Event::PointerUp(_)) && !st.is_active();
+        let was_active = st.is_active();
+        let tap = matches!(e, Event::PointerUp(_)) && !was_active;
         let step = st.event(cx, e);
         if self.scrim && (tap || matches!(e, Event::Activate)) {
             return cx.change(set, false);
@@ -560,7 +576,10 @@ impl<S: 'static> Widget<S> for Grip<S> {
             let mut s = self.shared.borrow_mut();
             let w = (s.actual + INSET).max(1.0);
             s.dragged = matches!(step, SwipeStep::Moved(_));
-            let start = if self.scrim { 1.0 } else { 0.0 };
+            if !was_active {
+                s.caught = s.shown.value();
+            }
+            let start = s.caught;
             match step {
                 SwipeStep::Moved(d) => {
                     s.shown.snap((start + d * self.side.sign() / w).clamp(0.0, 1.0));

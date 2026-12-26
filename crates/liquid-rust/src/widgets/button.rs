@@ -2,6 +2,7 @@
 
 use std::rc::Rc;
 
+use super::scroll::rubber;
 use crate::{
     AccessCx, Action, Animated, Color, Constraints, Corners, Cursor, Cx, Event, EventCx, Glass, GlassStyle, Icon,
     LayoutCx, PaintCx, Point, PointerButton, Size, Spring, TextOptions, TextStyle, Widget, impl_view, pt, rect, size,
@@ -28,7 +29,15 @@ pub struct PressState {
     pub at: Point,
     pub press: Animated<f32>,
     pub hover: Animated<f32>,
+    /// Shows the press for a moment longer, because it was too short to be seen or came
+    /// from the keyboard.
+    flash: bool,
+    /// Where the press began, and how far it has pulled the control along.
+    from: Point,
+    pull: Animated<Point>,
 }
+/// The part of the press feedback that has to be seen before it may go back.
+const SEEN: f32 = 0.6;
 impl PressState {
     /// Tracks a press. Returns `true` when the control was activated.
     pub fn event<S: 'static>(&mut self, cx: &mut EventCx<S>, e: &Event) -> bool {
@@ -39,18 +48,21 @@ impl PressState {
         match e {
             Event::PointerDown(p) if p.button == PointerButton::Primary => {
                 self.pressed = true;
-                self.at = p.pos;
+                (self.at, self.from) = (p.pos, p.pos);
                 cx.capture_pointer();
                 cx.stop();
                 cx.request_frame();
             }
             Event::PointerMove(p) if cx.has_pointer() => {
                 // Leaving the control releases it; coming back presses it again.
-                self.pressed = cx.bounds().expand(6.0).contains(p.pos);
+                // Fingers are less exact, and cover what they press.
+                let slack = if p.touch { 24.0 } else { 6.0 };
+                self.pressed = cx.bounds().expand(slack).contains(p.pos);
                 self.at = p.pos;
                 cx.request_frame();
             }
             Event::PointerUp(_) if std::mem::take(&mut self.pressed) => {
+                self.flash = self.press.value() < SEEN && !cx.theme().reduce_motion;
                 cx.request_frame();
                 return true;
             }
@@ -60,18 +72,44 @@ impl PressState {
             }
             Event::KeyDown(k) if k.is_activation() => {
                 cx.stop();
+                self.flash(cx, !k.repeat);
                 return !k.repeat;
             }
-            Event::Activate => return true,
+            Event::Activate => {
+                self.flash(cx, true);
+                return true;
+            }
             _ => {}
         }
         false
     }
+    /// Lights up the control as if it had been pressed, in the middle.
+    fn flash<S: 'static>(&mut self, cx: &mut EventCx<S>, on: bool) {
+        if on && !cx.theme().reduce_motion {
+            (self.flash, self.at) = (true, cx.bounds().center());
+            cx.request_frame();
+        }
+    }
+    /// How far the control follows a pointer that is dragged while it is pressed, in pixels.
+    pub(crate) fn pull<S: 'static>(&mut self, cx: &mut PaintCx<S>) -> Point {
+        let d = self.at - self.from;
+        let far = d.length();
+        if self.pressed && far > 0.0 {
+            cx.animate(&mut self.pull, d * (rubber(far * 0.4, 5.0) / far), Spring::INTERACTIVE)
+        } else {
+            cx.animate(&mut self.pull, Point::ZERO, Spring::BOUNCY)
+        }
+    }
     /// Advances the feedback animations: `(press, hover)`, each from 0 to 1.
     pub fn animate<S: 'static>(&mut self, cx: &mut PaintCx<S>) -> (f32, f32) {
         let hovered = cx.is_hovered();
-        let spring = if self.pressed { Spring::QUICK } else { Spring::BOUNCY };
-        let p = cx.animate(&mut self.press, self.pressed as u8 as f32, spring);
+        let down = self.pressed || self.flash;
+        let spring = if down { Spring::QUICK } else { Spring::BOUNCY };
+        let p = cx.animate(&mut self.press, down as u8 as f32, spring);
+        if self.flash && p >= SEEN {
+            self.flash = false;
+            cx.request_frame();
+        }
         let h = cx.animate(&mut self.hover, hovered as u8 as f32, Spring::QUICK);
         (p, h)
     }
@@ -215,12 +253,17 @@ impl<S: 'static> Widget<S> for Button<S> {
         let accent = if self.destructive { env.theme.colors.red } else { env.tint };
         let dim = if env.disabled { 0.42 } else { 1.0 };
 
-        // Glass swells under the finger and lights up from within.
-        let grow = 1.0 + press * (3.0 / r.w.max(r.h)).min(0.05);
-        cx.scene.push_transform(grow, r.center(), Point::ZERO);
+        // Glass swells under the finger, lights up from within, and stretches like a drop
+        // when it is pulled.
+        let pull = st.pull(cx);
+        let grow = 1.0 + cx.swell(press) * (3.0 / r.w.max(r.h)).min(0.05);
+        cx.scene.push_transform(grow, r.center(), pull * 0.4);
         cx.scene.push_opacity(dim);
+        let long = pull * 0.6;
+        let shape = rect(r.x + long.x.min(0.0), r.y + long.y.min(0.0), r.w + long.x.abs(), r.h + long.y.abs())
+            .expand_xy(-0.2 * long.y.abs(), -0.2 * long.x.abs());
         let glass = |s: GlassStyle| {
-            Glass::new(r, Corners::all(radius), s).glow(st.at, r.w.max(r.h) * 0.7, press * 0.28 + hover * 0.03)
+            Glass::new(shape, Corners::all(radius), s).glow(st.at, r.w.max(r.h) * 0.7, press * 0.28 + hover * 0.03)
         };
         // White on a pale accent would be next to invisible.
         let on_accent = if env.disabled { env.label() } else { accent.on_color() };
