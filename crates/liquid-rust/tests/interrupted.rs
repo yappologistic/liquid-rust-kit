@@ -759,6 +759,27 @@ fn what_was_half_typed_is_forgotten_when_that_becomes_impossible() {
 }
 
 #[test]
+fn a_disabled_list_notices_that_focus_has_left() {
+    let mut h = harness(|s, _| {
+        let one = Binding::new(Some(2), |_: &mut S, _: Option<usize>, _| {});
+        let rows = lazy_list(5, |_: &S, i| text(format!("row {i}"))).selection(one).size(200.0, 200.0);
+        column((button("Other"), rows.el().disabled(s.off))).el()
+    });
+    let row = |h: &Harness<S>| h.drawn().iter().filter(|d| d.kind == "text").nth(3).unwrap().color;
+    h.settle();
+    let rest = row(&h);
+    h.click_label("row 2");
+    h.settle();
+    assert_ne!(row(&h), rest);
+    change(&mut h, |s| s.off = true);
+    h.click_label("Other");
+    h.settle();
+    let before = row(&h);
+    change(&mut h, |_| {});
+    assert_eq!(row(&h), before);
+}
+
+#[test]
 fn what_is_in_use_when_another_tab_opens_has_been_let_go_on_return() {
     let mut h = harness(|s, _| {
         let field = text_field(bind!(s.text)).label("Name");

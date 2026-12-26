@@ -2140,6 +2140,8 @@ impl<S: 'static> Widget<S> for ListBox<S> {
                     self.show(st, cx, row);
                 }
             }
+            // Rows look different while the list has the focus.
+            Event::FocusIn | Event::FocusOut => cx.request_rebuild(),
             _ if cx.is_disabled() => {}
             _ if self.list.indicators && st.scroll.bar_event(cx, e, r, self.bar_inset()) => {
                 st.goal = None;
@@ -2170,8 +2172,6 @@ impl<S: 'static> Widget<S> for ListBox<S> {
                 cx.request_frame();
             }
             Event::KeyDown(k) => self.key_down(st, cx, k),
-            // Rows look different while the list has the focus.
-            Event::FocusIn | Event::FocusOut => cx.request_rebuild(),
             _ => {}
         }
         if st.needs_layout(self.list.count, inset, 0.0) {
