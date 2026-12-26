@@ -1279,7 +1279,7 @@ impl<S: 'static> Ui<S> {
         let mut order = Vec::new();
         for l in self.reachable().into_iter().rev() {
             if let Some(t) = self.tree(l) {
-                t.focus_order(&mut order);
+                t.focus_order_with(self.core.focus, &mut order);
             }
         }
         if order.is_empty() {

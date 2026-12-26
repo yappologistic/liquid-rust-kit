@@ -564,3 +564,20 @@ fn spoken_values_can_be_translated() {
     assert_eq!(h.get("Score").value.as_deref(), Some("5 yıldızdan 3.5"));
     assert!(h.exists("Price, en az") && h.exists("Price, maximum"));
 }
+
+#[test]
+fn tab_goes_on_from_a_button_that_its_own_press_has_disabled() {
+    let mut h = harness(|s, _| {
+        let send = button("Send").on_press(|s: &mut S, _| s.text.clear()).disabled(s.text.is_empty());
+        row((button("First"), send, button("Last"))).el()
+    });
+    change(&mut h, |s| s.text = "hello".into());
+    h.key(NamedKey::Tab);
+    h.key(NamedKey::Tab);
+    h.key(NamedKey::Enter);
+    assert!(h.state.text.is_empty());
+    h.key(NamedKey::Tab);
+    assert_eq!(h.focused().unwrap().label, "Last");
+    h.key_with(NamedKey::Tab, Modifiers::SHIFT);
+    assert_eq!(h.focused().unwrap().label, "First", "nobody can go to it again");
+}

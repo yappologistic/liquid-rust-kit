@@ -510,12 +510,17 @@ impl<S: 'static> El<S> {
     }
     /// Visits elements that can take focus, in reading order.
     pub(crate) fn focus_order(&self, out: &mut Vec<Id>) {
-        if self.w.focusable() && !self.node.env.disabled {
+        self.focus_order_with(None, out);
+    }
+    /// Includes `from`, where the focus is, even if Tab would not go there: it may have been
+    /// disabled by what the user just did with it, or be text that was clicked.
+    pub(crate) fn focus_order_with(&self, from: Option<Id>, out: &mut Vec<Id>) {
+        if self.w.focusable() && !self.node.env.disabled || from == Some(self.node.id) {
             out.push(self.node.id);
         }
         if !self.w.inert() {
             for c in self.reading_order() {
-                c.focus_order(out);
+                c.focus_order_with(from, out);
             }
         }
     }
