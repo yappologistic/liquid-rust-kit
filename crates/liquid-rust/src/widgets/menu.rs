@@ -699,6 +699,7 @@ pub(crate) fn on_new_surface(env: &mut Env) {
     env.font = None;
     env.on_glass = true;
     env.safe_area = Insets::ZERO;
+    (env.explained, env.sheet) = (false, false);
     env.area = None;
 }
 

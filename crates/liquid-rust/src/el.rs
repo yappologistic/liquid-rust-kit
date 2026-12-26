@@ -665,6 +665,8 @@ pub(crate) fn same_env(a: &Env, b: &Env) -> bool {
         && a.safe_area == b.safe_area
         && a.direction == b.direction
         && a.row == b.row
+        && a.explained == b.explained
+        && a.sheet == b.sheet
         && a.area.as_ref().map(Rc::as_ptr) == b.area.as_ref().map(Rc::as_ptr)
 }
 

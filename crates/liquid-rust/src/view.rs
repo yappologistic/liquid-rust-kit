@@ -346,9 +346,10 @@ pub trait View<S: 'static>: Sized {
     fn context_menu(self, m: Menu<S>) -> El<S> {
         wrap(self, ContextMenu { menu: m, touch: true })
     }
-    /// Explains the view when the pointer rests on it.
+    /// Explains the view when the pointer rests on it. Buttons without words show their label
+    /// by themselves.
     fn tooltip(self, t: impl Into<String>) -> El<S> {
-        wrap(self, Tooltip(t.into()))
+        wrap(self, Tooltip::new(t.into()))
     }
     /// Shows a sheet while `open` is true: a card in the middle of wide windows, and a
     /// panel at the bottom of narrow ones that can be dragged away.
@@ -614,7 +615,7 @@ macro_rules! only_child {
 }
 only_child! {
     [] El<S>, [] &str, [] String, [] &String, [V: View<S>] Option<V>,
-    [] AvatarStack, [] Card<S>, [] Chip<S>, [] ColorPanel<S>, [] ColorWell<S>, [] Disclosure<S>, [] Divider,
+    [] AvatarStack, [] Button<S>, [] Card<S>, [] Chip<S>, [] ColorPanel<S>, [] ColorWell<S>, [] Disclosure<S>, [] Divider,
     [] DurationWheel<S>, [] EmptyState<S>, [] Label, [] LazyList<S>, [] ListDetail<S>, [] ListRow<S>, [] PageView<S>,
     [] Scroll<S>, [] SplitView<S>, [] Stack<S>, [] Table<S>, [] Text, [] TextEditor<S>, [] TextField<S>, [] TimeWheel<S>,
     [] Toolbar<S>, [] WheelGroup<S>, [] WheelPicker<S>, [] WindowFrame<S>,

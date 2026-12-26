@@ -1669,6 +1669,10 @@ impl<S: 'static> Ui<S> {
             (Some(_), None) => false,
             (Some(m), Some(id)) => self.overlays[m..].iter().any(|o| o.id == *id),
         };
+        // An Enter that is still held down has opened the sheet, and is not the answer to it.
+        if e.repeat && e.is(NamedKey::Enter) {
+            return false;
+        }
         // Rows that were scrolled away are gone, and so are their shortcuts.
         let hit = self.shortcuts.iter().find(|(l, id, s, _)| allowed(l) && s.matches(e) && self.find(*id).is_some());
         let Some(a) = hit.map(|s| s.3.clone()) else { return false };

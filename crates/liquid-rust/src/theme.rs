@@ -405,6 +405,11 @@ pub struct Env {
     pub direction: LayoutDirection,
     /// Inside a row of a list.
     pub(crate) row: bool,
+    /// Inside of something with a tooltip, which takes the place of one that a control would
+    /// show by itself.
+    pub(crate) explained: bool,
+    /// In a sheet, where Enter presses the prominent button.
+    pub(crate) sheet: bool,
     /// Inside of what can be selected as a whole.
     pub(crate) area: Option<Rc<crate::widgets::selection_area::Area>>,
 }
@@ -421,6 +426,8 @@ impl Env {
             safe_area: Insets::ZERO,
             direction: LayoutDirection::LeftToRight,
             row: false,
+            explained: false,
+            sheet: false,
             area: None,
         }
     }

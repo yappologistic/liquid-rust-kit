@@ -803,6 +803,47 @@ fn tooltips_wait_once_and_never_get_in_the_way() {
     assert!(!h.exists("First"), "keys hide it, too");
 }
 
+#[test]
+fn buttons_without_words_say_what_they_do() {
+    let mut h = harness(|_, _| {
+        let b = |i, name: &'static str| icon_button(i, name).on_press(move |s: &mut S, _| s.add(name));
+        let look = segmented([(0, icons::LIST, "List"), (1, icons::GRID_2X2, "Grid")], 0).icons_only();
+        let words = button("Save").on_press(|s: &mut S, _| s.add("Save"));
+        row((
+            b(icons::PLUS, "Add"),
+            b(icons::REPLY, "Reply").hotkey("ctrl+r"),
+            b(icons::TRASH, "Delete").tooltip("Moves it to the bin"),
+            b(icons::X, "Off").hotkey("ctrl+o").disabled(true),
+            words.hotkey("ctrl+s"),
+            look,
+        ))
+        .el()
+    });
+    let tip = |h: &mut Harness<S>, at: &str| {
+        h.move_to(pt(490.0, 390.0));
+        h.run(1.0);
+        h.move_to(center(h, at));
+        h.run(0.8);
+        let all = h.nodes().into_iter().filter(|n| n.role == accesskit::Role::Tooltip);
+        let all: Vec<_> = all.map(|n| (n.label.clone(), n.node.keyboard_shortcut().unwrap_or("").to_owned())).collect();
+        assert!(all.len() < 2, "{all:?}");
+        all.into_iter().next().unwrap_or_default()
+    };
+    let is = |label: &str, keys: &str| (label.to_owned(), keys.to_owned());
+    assert_eq!(tip(&mut h, "Add"), is("Add", ""));
+    assert_eq!(tip(&mut h, "Reply").0, "Reply");
+    h.screenshot("tooltip-shortcut");
+    assert!(tip(&mut h, "Reply").1.contains('R'));
+    assert_eq!(tip(&mut h, "Delete"), is("Moves it to the bin", ""), "the app knows better");
+    assert!(tip(&mut h, "Save").1.contains('S'), "a visible label need not be repeated");
+    assert_eq!(tip(&mut h, "Grid"), is("Grid", ""));
+    for keys in ["ctrl+r", "ctrl+o", "ctrl+s"] {
+        h.shortcut(keys);
+    }
+    assert_eq!(h.state.log, ["Reply", "Save"]);
+    assert!(h.get("Reply").node.keyboard_shortcut().is_some());
+}
+
 // ---- toasts --------------------------------------------------------------------
 
 fn with_toasts(s: &S) -> El<S> {
