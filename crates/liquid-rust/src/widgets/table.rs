@@ -90,7 +90,8 @@ impl<S: 'static> TableColumn<S> {
         self.sortable = true;
         self
     }
-    /// Keeps the user from changing the width.
+    /// Keeps the user from changing the width. Otherwise the line after the title can be
+    /// dragged, and a double click on it makes the column as wide as its content.
     pub fn fixed(mut self) -> Self {
         self.resizable = false;
         self
@@ -212,6 +213,17 @@ struct Widths {
     /// `(position, width)` as laid out last.
     spans: RefCell<Vec<(f32, f32)>>,
     offset: Rc<Cell<Point>>,
+    fitting: Cell<Option<Fitting>>,
+}
+/// A column whose line was double clicked. It goes back to the width that the app has
+/// chosen, or becomes as wide as its content if it has that width already.
+#[derive(Clone, Copy)]
+struct Fitting {
+    index: usize,
+    /// Its width before.
+    before: f32,
+    /// The widest cell so far.
+    cell: f32,
 }
 impl Widths {
     fn span(&self, i: usize) -> (f32, f32) {
@@ -308,9 +320,23 @@ impl<S: 'static> Widget<S> for TableBox<S> {
         let header = Header { count: self.columns.len(), widths: st.clone(), grips: self.grips() };
         *cx.children = vec![list.el(), El::with_children(header, heads)];
     }
-    fn layout(&mut self, _: &mut Rc<Widths>, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
+    fn layout(&mut self, st: &mut Rc<Widths>, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         // The list goes first because it determines the column widths.
-        let s = cx.layout_child(0, c);
+        let mut s = cx.layout_child(0, c);
+        if let Some(Fitting { index: i, before, cell }) = st.fitting.take() {
+            let mut w = st.span(i).1;
+            if w == before {
+                let style = title_style(cx.theme());
+                let title = cx.text(&self.columns[i].title, &style, TextOptions::default()).size().w + ARROW;
+                // Never so wide that nothing else can be seen.
+                let content = (title.max(cell) + 2.0 * PAD).ceil().min(s.w - 2.0 * SIDE);
+                w = st.resize(&self.columns, i, content);
+                s = cx.layout_child(0, c);
+            }
+            if let Some(f) = self.on_resize.clone() {
+                cx.cx().after(0.0, move |app: &mut S, cx| f(app, (i, w), cx));
+            }
+        }
         cx.place_child(0, Point::ZERO);
         cx.layout_child(1, Constraints::tight(size(s.w, HEADER)));
         cx.place_child(1, pt(0.0, self.top));
@@ -339,6 +365,14 @@ impl<S: 'static> Widget<S> for Cells<S> {
     type State = ();
     fn layout(&mut self, _: &mut (), cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         let mut h = cx.env().size.height() - 2.0;
+        if let Some(mut fitting) = self.widths.fitting.get() {
+            let w = cx.layout_child(fitting.index, Constraints::UNBOUNDED).w;
+            // What fills any width does not ask for one.
+            if w < 4000.0 {
+                fitting.cell = fitting.cell.max(w);
+                self.widths.fitting.set(Some(fitting));
+            }
+        }
         for i in 0..cx.child_count() {
             let w = (self.widths.span(i).1 - 2.0 * PAD).max(0.0);
             h = h.max(cx.layout_child(i, Constraints::up_to(size(w, f32::INFINITY))).h + 8.0);
@@ -454,6 +488,12 @@ fn paint_bar<S: 'static>(cx: &mut PaintCx<S>, r: Rect, amount: f32) {
     cx.scene.glass(Glass::new(r, 0.0, flat).opacity(amount));
 }
 
+fn title_style(theme: &crate::Theme) -> TextStyle {
+    TextStyle { weight: 600.0, size: 11.5, ..theme.type_.caption.clone() }
+}
+/// Room for the arrow next to a title.
+const ARROW: f32 = 12.0;
+
 /// The title of a column. Clicking it sorts.
 struct Head<S: 'static> {
     index: usize,
@@ -494,9 +534,7 @@ impl<S: 'static> Widget<S> for Head<S> {
             let (press, hover) = st.press.animate(cx);
             cx.scene.fill(area, 6.0, c.fill.fade((hover * 0.35 + press * 0.5).clamp(0.0, 1.0)));
         }
-        let style = TextStyle { weight: 600.0, ..cx.theme().type_.caption.clone() };
-        let style = TextStyle { size: 11.5, ..style };
-        const ARROW: f32 = 12.0;
+        let style = title_style(cx.theme());
         let arrow = if self.sortable() { ARROW } else { 0.0 };
         let room = (r.w - 2.0 * PAD - arrow * shown).max(0.0);
         let t = cx.text(&self.column().title, &style, TextOptions::single_line(room));
@@ -575,8 +613,8 @@ impl<S: 'static> Grip<S> {
 }
 #[derive(Default)]
 struct GripState {
-    /// Distance from the pointer to the column's end while dragging.
-    grab: Option<f32>,
+    /// Distance from the pointer to the column's end while dragging, and the width before.
+    grab: Option<(f32, f32)>,
     glow: Animated<f32>,
 }
 impl<S: 'static> Widget<S> for Grip<S> {
@@ -594,28 +632,30 @@ impl<S: 'static> Widget<S> for Grip<S> {
             Event::PointerDown(p) if p.button == PointerButton::Primary && !cx.is_disabled() => {
                 cx.stop();
                 if p.clicks == 2 {
-                    // Back to the width the app has chosen.
-                    if let Some(w) = self.widths.custom.borrow_mut().get_mut(self.index) {
+                    let (index, before) = (self.index, self.widths.span(self.index).1);
+                    if let Some(w) = self.widths.custom.borrow_mut().get_mut(index) {
                         *w = None;
                     }
+                    self.widths.fitting.set(Some(Fitting { index, before, cell: 0.0 }));
                     return cx.request_layout();
                 }
                 let (x, w) = self.widths.span(self.index);
-                st.grab = Some(p.pos.x + self.widths.offset.get().x - x - w);
+                st.grab = Some((p.pos.x + self.widths.offset.get().x - x - w, w));
                 cx.lock_pointer();
             }
             Event::PointerMove(p) => {
-                if let Some(grab) = st.grab {
+                if let Some((grab, _)) = st.grab {
                     let x = p.pos.x + self.widths.offset.get().x - grab;
                     self.widths.resize(&self.columns, self.index, x - self.widths.span(self.index).0);
                     cx.request_layout();
                 }
             }
             Event::PointerUp(_) | Event::PointerCancel => {
-                if st.grab.take().is_some()
+                let w = self.widths.span(self.index).1;
+                if st.grab.take().is_some_and(|(_, before)| before != w)
                     && let Some(f) = &self.on_resize
                 {
-                    cx.change(f, (self.index, self.widths.span(self.index).1));
+                    cx.change(f, (self.index, w));
                 }
             }
             _ => {}

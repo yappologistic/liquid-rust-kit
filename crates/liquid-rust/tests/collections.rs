@@ -947,6 +947,30 @@ fn columns_are_resized_and_scroll_sideways_when_they_do_not_fit() {
 }
 
 #[test]
+fn a_double_click_makes_a_column_as_wide_as_its_content() {
+    let long = "a name that is much longer than its column";
+    let mut h = harness(items(500), move |s, _| {
+        let name = move |_: &S, i: usize| text(if i == 2 { long } else { "short" }).single_line();
+        let wide = |_: &S, _: usize| text("x").fill_width();
+        let columns = [table_column("Name", name).width(80.0), table_column("Fill", wide).width(100.0)];
+        table(columns, s.items.len()).on_resize(|s, (i, w), _| s.log.push(format!("{i} {w}"))).el()
+    });
+    let width = |h: &Harness<S>, l: &str| h.get(l).rect.w;
+    let edge = |h: &Harness<S>, l: &str| pt(h.get(l).rect.right(), 15.0);
+    h.double_click(edge(&h, "Name"));
+    let w = width(&h, "Name");
+    // On one line now, with all of its letters.
+    assert_eq!((h.get(long).rect.w, w > 200.0), (w - 16.0, true));
+    assert_eq!(h.state.log, [format!("0 {w}")]);
+    h.double_click(edge(&h, "Name"));
+    assert_eq!(width(&h, "Name"), 80.0, "and back");
+    assert_eq!(h.state.log.last().unwrap(), "0 80", "which the app is told as well");
+    h.double_click(edge(&h, "Fill"));
+    let w = width(&h, "Fill");
+    assert!((30.0..70.0).contains(&w), "no more than the title needs, not {w}");
+}
+
+#[test]
 fn odd_tables_do_not_panic() {
     let mut h = harness(items(5), |s, _| table(Vec::<TableColumn<S>>::new(), s.items.len()).el());
     h.resize(0.0, 0.0);
