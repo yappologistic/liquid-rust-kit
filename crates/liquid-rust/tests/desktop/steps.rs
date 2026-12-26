@@ -278,7 +278,7 @@ impl Test {
         let by = (80.0 * before.scale, 50.0 * before.scale);
         self.drag(from, (from.0 + by.0, from.1 + by.1))?;
         // The first few pixels only show that it is a drag, and the rest must not get lost.
-        let near = |a: f64, b: f64| b - a < 40.0 && a <= b;
+        let near = |a: f64, b: f64| b - a < 40.0 * before.scale && a <= b;
         let after = self.window("the window to move", |s| near(s.x - before.x, by.0) && near(s.y - before.y, by.1))?;
         self.settle()?;
         expect((after.w, after.h) == (before.w, before.h), || format!("its size became {after:?}"))?;
