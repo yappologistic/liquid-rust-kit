@@ -210,6 +210,7 @@ impl Theme {
             }
         }
         if increase_contrast {
+            let dark = self.is_dark();
             let c = &mut self.colors;
             c.label = c.label.alpha(1.0);
             c.secondary_label = c.secondary_label.alpha(0.85);
@@ -217,7 +218,8 @@ impl Theme {
             c.separator = c.separator.alpha(0.45);
             for g in [&mut self.glass, &mut self.glass_panel, &mut self.glass_clear] {
                 g.tint = g.tint.alpha(g.tint.a.max(0.85));
-                g.edge = 0.45;
+                // Light on the rim would hide the dark line where everything is light.
+                (g.edge, g.rim) = if dark { (0.45, g.rim.max(1.0)) } else { (0.75, 0.0) };
             }
         }
         self

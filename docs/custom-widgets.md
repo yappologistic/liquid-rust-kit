@@ -82,7 +82,7 @@ impl<S: 'static> Widget<S> for Dot<S> {
 | `layout` | Measure and place children, return your size. Always `c.clamp(..)` it. Maximums can be infinite (inside scroll views). |
 | `paint` | Draw into `cx.scene`, advance animations, call `cx.paint_children()`. Runs for every frame, so keep it cheap. |
 | `event` | React to input. Events go to the deepest hit element, then to its ancestors until one calls `cx.stop()`. |
-| `access` | Describe the element to screen readers and to tests. Return `None` for purely visual elements. |
+| `access` | Describe the element to screen readers and to tests. Return `None` for purely visual elements. `cx.child(..)` adds parts that are drawn but are not elements, such as the bars of a chart. |
 
 `hit_test` says whether the element receives pointer events, `focusable` whether Tab
 reaches it, `clips` whether children outside the bounds can be hit, `inert` whether the

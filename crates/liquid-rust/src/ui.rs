@@ -754,6 +754,7 @@ impl<S: 'static> Ui<S> {
                     self.core.capture = None;
                     self.core.capture_locked = false;
                     self.core.frame = true;
+                    self.pass_click(app);
                 }
                 None => {
                     if let Some(at) = self.hits(p).into_iter().next() {
@@ -788,6 +789,19 @@ impl<S: 'static> Ui<S> {
         let background = !handled && button == PointerButton::Primary;
         if background && self.core.focus.is_some() && self.modal().is_none() {
             self.core.set_focus(None, false);
+        }
+    }
+
+    /// Repeats a click for the elements around the one that did not want it.
+    fn pass_click(&mut self, app: &mut S) {
+        let Some((id, p)) = self.core.passed.take() else { return };
+        let Some((layer, mut path)) = self.locate(id) else { return };
+        if path.pop().is_some() {
+            self.dispatch(app, &(layer, path), &Event::PointerDown(p), true);
+            if let Some(c) = self.core.capture.take() {
+                self.send(app, c, &Event::PointerUp(p), false);
+            }
+            self.core.capture_locked = false;
         }
     }
 
@@ -1076,10 +1090,14 @@ impl<S: 'static> Ui<S> {
             (Action::Click | Action::Expand | Action::Collapse, _) => Event::Activate,
             (Action::Increment, _) => Event::Increment,
             (Action::Decrement, _) => Event::Decrement,
-            (Action::SetValue | Action::ReplaceSelectedText, Some(ActionData::Value(v))) => Event::SetValue(v.into()),
+            (Action::SetValue, Some(ActionData::Value(v))) => Event::SetValue(v.into()),
+            (Action::ReplaceSelectedText, Some(ActionData::Value(v))) => Event::ReplaceSelection(v.into()),
+            (Action::SetTextSelection, Some(ActionData::SetTextSelection(s))) => Event::SelectText(s),
             (Action::SetValue, Some(ActionData::NumericValue(v))) => Event::SetValue(v.to_string()),
             (Action::ScrollIntoView, _) => {
-                if let Some(r) = self.rect_of(id) {
+                // Screen readers also ask for a line of text, which is not an element.
+                let part = || self.part(r.target_node).map(|(id, r)| (Id(id.0 as _), r));
+                if let Some((id, r)) = self.rect_of(id).map(|r| (id, r)).or_else(part) {
                     self.send(app, id, &Event::ScrollIntoView(r), true);
                 }
                 return;
@@ -1089,6 +1107,16 @@ impl<S: 'static> Ui<S> {
         self.send(app, id, &e, false);
     }
 
+    /// The owner and the window rectangle of a node that only exists for assistive
+    /// technology.
+    fn part(&self, id: accesskit::NodeId) -> Option<(accesskit::NodeId, Rect)> {
+        let nodes = self.access_tree("").nodes;
+        let b = nodes.iter().find(|n| n.0 == id)?.1.bounds()?;
+        let owner = nodes.iter().find(|n| n.1.children().contains(&id))?.0;
+        let v = |v: f64| (v / self.core.scale as f64) as f32;
+        Some((owner, Rect::from_points(pt(v(b.x0), v(b.y0)), pt(v(b.x1), v(b.y1)))))
+    }
+
     /// Describes the whole window to assistive technology.
     pub fn access_tree(&self, title: &str) -> accesskit::TreeUpdate {
         use accesskit::{Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
@@ -1096,7 +1124,7 @@ impl<S: 'static> Ui<S> {
         let mut top = Vec::new();
         for l in self.reachable().into_iter().rev() {
             if let Some(t) = self.tree(l) {
-                access_nodes(t, self.core.scale, &mut nodes, &mut top);
+                access_nodes(t, &self.core, &mut nodes, &mut top);
             }
         }
         let mut root = Node::new(Role::Window);
@@ -1116,29 +1144,27 @@ impl<S: 'static> Ui<S> {
 
 fn access_nodes<S: 'static>(
     el: &El<S>,
-    scale: f32,
+    core: &Core,
     nodes: &mut Vec<(accesskit::NodeId, accesskit::Node)>,
     parent: &mut Vec<accesskit::NodeId>,
 ) {
     use accesskit::Role;
-    let cx = crate::el::AccessCx { env: &el.node.env };
+    let cx = crate::el::AccessCx::new(core, &el.node);
     let own = el.w.access(&cx);
+    let (parts, description) = (cx.parts.into_inner(), cx.description.into_inner());
     let mut kids = Vec::new();
-    let first = nodes.len();
+    let (first, before) = (nodes.len(), parent.len());
+    if own.is_some() {
+        kids.extend(parts.iter().map(|p| p.0));
+        nodes.extend(parts);
+    }
     if !el.w.inert() {
         for c in el.reading_order() {
-            access_nodes(c, scale, nodes, if own.is_some() { &mut kids } else { &mut *parent });
+            access_nodes(c, core, nodes, if own.is_some() { &mut kids } else { &mut *parent });
         }
     }
     if let Some(mut n) = own {
-        let r = el.node.window_rect();
-        let k = scale as f64;
-        n.set_bounds(accesskit::Rect {
-            x0: r.x as f64 * k,
-            y0: r.y as f64 * k,
-            x1: r.right() as f64 * k,
-            y1: r.bottom() as f64 * k,
-        });
+        n.set_bounds(access_rect(el.node.window_rect(), core.scale));
         if n.label().is_none() && matches!(n.role(), Role::ListItem | Role::TreeItem | Role::Row | Role::Cell) {
             // Rows are announced as a whole, but only know their content as children.
             let parts: Vec<_> = nodes[first..]
@@ -1159,6 +1185,30 @@ fn access_nodes<S: 'static>(
         nodes.push((id, n));
         parent.push(id);
     }
+    let Some(t) = description.filter(|t| !t.is_empty()) else { return };
+    let inside = parent.get(before).and_then(|id| nodes[first..].iter_mut().find(|n| n.0 == *id));
+    if let Some((_, n)) = inside {
+        // Hearing the same words twice helps nobody.
+        if n.label() != Some(t.as_str()) && n.value() != Some(t.as_str()) {
+            let all = n.description().map_or_else(|| t.clone(), |d| format!("{d} {t}"));
+            n.set_description(all);
+            n.set_tooltip(t);
+        }
+    } else {
+        // Nothing else says what this is, as with a lone icon.
+        let mut n = accesskit::Node::new(Role::Group);
+        n.set_label(t);
+        n.set_bounds(access_rect(el.node.window_rect(), core.scale));
+        let id = accesskit::NodeId(el.node.id.0 as _);
+        nodes.push((id, n));
+        parent.push(id);
+    }
+}
+
+/// Assistive technology counts in device pixels.
+pub(crate) fn access_rect(r: Rect, scale: f32) -> accesskit::Rect {
+    let k = scale as f64;
+    accesskit::Rect { x0: r.x as f64 * k, y0: r.y as f64 * k, x1: r.right() as f64 * k, y1: r.bottom() as f64 * k }
 }
 
 fn find_key<S: 'static>(el: &El<S>, k: u64) -> Option<Id> {

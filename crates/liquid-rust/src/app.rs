@@ -878,9 +878,13 @@ fn shortcut_key(key: Key, plain: Key, physical: PhysicalKey, mods: Modifiers) ->
     }
 }
 
-/// `t` is in seconds after `epoch`. Timers may be set to a time that never comes.
+/// `t` is in seconds after `epoch`. Timers may be set to a time that never comes, which
+/// here is anything beyond a century. How far clocks reach depends on the system.
 fn wait_until(epoch: Instant, t: f64) -> ControlFlow {
-    let at = Duration::try_from_secs_f64(t.max(0.0)).ok().and_then(|d| epoch.checked_add(d));
+    if t.is_nan() || t > 3.2e9 {
+        return ControlFlow::Wait;
+    }
+    let at = epoch.checked_add(Duration::from_secs_f64(t.max(0.0)));
     at.map_or(ControlFlow::Wait, ControlFlow::WaitUntil)
 }
 
@@ -1012,7 +1016,7 @@ mod tests {
     fn distant_timers_do_not_crash() {
         let now = Instant::now();
         assert_eq!(wait_until(now, 2.0), ControlFlow::WaitUntil(now + Duration::from_secs(2)));
-        for t in [1.0e19, f64::MAX, f64::INFINITY] {
+        for t in [1.0e10, 1.0e19, f64::MAX, f64::INFINITY, f64::NAN] {
             assert_eq!(wait_until(now, t), ControlFlow::Wait);
         }
     }

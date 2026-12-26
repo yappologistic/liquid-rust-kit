@@ -851,6 +851,11 @@ impl<S: 'static> EventCx<'_, S> {
     pub fn capture_pointer(&mut self) {
         self.core.capture = Some(self.node.id);
     }
+    /// Offers a click to the elements around this one, as if it had not been in the way.
+    /// Called on [`Event::PointerUp`].
+    pub(crate) fn pass_click(&mut self, p: &crate::PointerEvent) {
+        self.core.passed = Some((self.node.id, *p));
+    }
     /// Keeps a touch from turning into scrolling, for sliders and the like.
     pub fn lock_pointer(&mut self) {
         self.core.capture = Some(self.node.id);
@@ -898,6 +903,12 @@ impl<S: 'static> EventCx<'_, S> {
     pub fn dismiss_overlay_chain(&mut self) {
         self.core.dismiss = Some((self.node.id, true));
     }
+    /// Whether `r` is all of this element, up to what turning it round and back may cost.
+    pub(crate) fn is_own_place(&self, r: Rect) -> bool {
+        let own = self.node.rect();
+        let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+        near(r.x, own.x) && near(r.w, own.w) && (r.y, r.h) == (own.y, own.h)
+    }
     /// Asks scrollable ancestors to show `r`, given relative to this element, once the
     /// interface is up to date again.
     pub fn scroll_into_view(&mut self, r: Rect) {
@@ -915,11 +926,48 @@ impl<S: 'static> EventCx<'_, S> {
 
 /// Passed to [`Widget::access`].
 pub struct AccessCx<'a> {
-    pub(crate) env: &'a Env,
+    pub(crate) core: &'a Core,
+    pub(crate) node: &'a Node,
+    /// Parts of the widget that are not elements themselves.
+    pub(crate) parts: RefCell<Vec<(accesskit::NodeId, accesskit::Node)>>,
+    pub(crate) description: RefCell<Option<String>>,
 }
-impl AccessCx<'_> {
+impl<'a> AccessCx<'a> {
+    pub(crate) fn new(core: &'a Core, node: &'a Node) -> Self {
+        AccessCx { core, node, parts: Default::default(), description: Default::default() }
+    }
     pub fn env(&self) -> &Env {
-        self.env
+        &self.node.env
+    }
+    /// The element's rectangle in window coordinates, which count from the right edge in a
+    /// right-to-left interface as everywhere else.
+    pub fn bounds(&self) -> Rect {
+        self.node.rect()
+    }
+    /// Device pixels per logical pixel. Positions in nodes are in device pixels.
+    pub fn scale_factor(&self) -> f32 {
+        self.core.scale
+    }
+    /// Adds a node below the one that is returned, for something that is drawn but has no
+    /// element of its own, such as a bar in a chart. The key tells it apart from others.
+    ///
+    /// Its bounds are in the same coordinates as [`bounds`](AccessCx::bounds), times the
+    /// scale factor.
+    pub fn child(&self, key: impl Hash, mut node: accesskit::Node) -> accesskit::NodeId {
+        if let (Some(w), Some(b)) = (self.node.mirror, node.bounds()) {
+            let w = (w * self.core.scale) as f64;
+            node.set_bounds(accesskit::Rect { x0: w - b.x1, x1: w - b.x0, ..b });
+        }
+        let id = self.child_id(key);
+        self.parts.borrow_mut().push((id, node));
+        id
+    }
+    pub(crate) fn child_id(&self, key: impl Hash) -> accesskit::NodeId {
+        accesskit::NodeId(self.node.id.child(key).0 as _)
+    }
+    /// Describes the element inside this one, for wrappers without a node of their own.
+    pub(crate) fn describe(&self, t: &str) {
+        *self.description.borrow_mut() = Some(t.to_owned());
     }
     /// Starts a node with a role and a spoken label.
     pub fn node(&self, role: accesskit::Role, label: impl Into<String>) -> accesskit::Node {
@@ -928,7 +976,7 @@ impl AccessCx<'_> {
         if !label.is_empty() {
             n.set_label(label);
         }
-        if self.env.disabled {
+        if self.node.env.disabled {
             n.set_disabled();
         }
         n

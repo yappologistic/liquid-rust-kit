@@ -98,6 +98,8 @@ pub(crate) struct Core {
     pub changed: bool,
     pub wake_at: Option<f64>,
     pub dismiss: Option<(Id, bool)>,
+    /// A click that an element leaves to the ones around it.
+    pub passed: Option<(Id, crate::PointerEvent)>,
     pub ime_area: Option<Rect>,
     /// Part of an element, relative to it, that should be scrolled into view.
     pub reveal: Option<(Id, Rect)>,
@@ -141,6 +143,7 @@ impl Core {
             changed: false,
             wake_at: None,
             dismiss: None,
+            passed: None,
             ime_area: None,
             reveal: None,
             last_press: f64::NEG_INFINITY,
@@ -175,13 +178,25 @@ impl Core {
 #[derive(Clone)]
 pub(crate) struct Clipboard(Rc<RefCell<ClipboardKind>>);
 enum ClipboardKind {
-    Local(String),
+    Local {
+        text: String,
+        primary: String,
+    },
     /// Opened on first use, because connecting can be slow.
     System(Option<arboard::Clipboard>),
 }
+impl ClipboardKind {
+    fn empty() -> Self {
+        ClipboardKind::Local { text: String::new(), primary: String::new() }
+    }
+}
 impl Clipboard {
+    /// Whether the system has a primary selection: what was selected last in any window,
+    /// for pasting with the middle mouse button.
+    pub const PRIMARY: bool = cfg!(not(any(windows, target_os = "macos")));
+
     pub fn local() -> Self {
-        Clipboard(Rc::new(RefCell::new(ClipboardKind::Local(String::new()))))
+        Clipboard(Rc::new(RefCell::new(ClipboardKind::empty())))
     }
     pub fn system() -> Self {
         Clipboard(Rc::new(RefCell::new(ClipboardKind::System(None))))
@@ -192,7 +207,7 @@ impl Clipboard {
                 Ok(n) => *c = Some(n),
                 Err(e) => {
                     log::warn!("system clipboard unavailable: {e}");
-                    *k = ClipboardKind::Local(String::new());
+                    *k = ClipboardKind::empty();
                 }
             }
         }
@@ -201,7 +216,7 @@ impl Clipboard {
         let mut k = self.0.borrow_mut();
         Self::open(&mut k);
         match &mut *k {
-            ClipboardKind::Local(s) => Some(s.clone()).filter(|s| !s.is_empty()),
+            ClipboardKind::Local { text, .. } => Some(text.clone()).filter(|s| !s.is_empty()),
             ClipboardKind::System(c) => c.as_mut()?.get_text().ok(),
         }
     }
@@ -209,12 +224,53 @@ impl Clipboard {
         let mut k = self.0.borrow_mut();
         Self::open(&mut k);
         match &mut *k {
-            ClipboardKind::Local(s) => *s = t,
+            ClipboardKind::Local { text, .. } => *text = t,
             ClipboardKind::System(c) => {
                 if let Some(Err(e)) = c.as_mut().map(|c| c.set_text(t)) {
                     log::warn!("could not write to the clipboard: {e}");
                 }
             }
+        }
+    }
+    /// The primary selection. Always `None` where there is no such thing.
+    pub fn primary(&self) -> Option<String> {
+        if !Self::PRIMARY {
+            return None;
+        }
+        let mut k = self.0.borrow_mut();
+        Self::open(&mut k);
+        let text = match &mut *k {
+            ClipboardKind::Local { primary, .. } => Some(primary.clone()),
+            #[cfg(not(any(windows, target_os = "macos")))]
+            ClipboardKind::System(c) => {
+                use arboard::{GetExtLinux, LinuxClipboardKind};
+                c.as_mut()?.get().clipboard(LinuxClipboardKind::Primary).text().ok()
+            }
+            #[cfg(any(windows, target_os = "macos"))]
+            ClipboardKind::System(_) => None,
+        };
+        text.filter(|s| !s.is_empty())
+    }
+    pub fn set_primary(&self, t: &str) {
+        if !Self::PRIMARY {
+            return;
+        }
+        let mut k = self.0.borrow_mut();
+        Self::open(&mut k);
+        match &mut *k {
+            ClipboardKind::Local { primary, .. } => *primary = t.to_owned(),
+            #[cfg(not(any(windows, target_os = "macos")))]
+            ClipboardKind::System(c) => {
+                use arboard::{LinuxClipboardKind, SetExtLinux};
+                // Not every Wayland desktop lets apps do this, so failing is nothing unusual.
+                if let Some(Err(e)) =
+                    c.as_mut().map(|c| c.set().clipboard(LinuxClipboardKind::Primary).text(t.to_owned()))
+                {
+                    log::debug!("could not set the primary selection: {e}");
+                }
+            }
+            #[cfg(any(windows, target_os = "macos"))]
+            ClipboardKind::System(_) => {}
         }
     }
 }

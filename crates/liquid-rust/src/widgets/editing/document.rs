@@ -5,9 +5,12 @@
 //! soon as something needs to know.
 
 use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Arc;
 
+use super::runs::{Run, runs};
 use crate::parley::editing::{Cursor, Selection};
 use crate::parley::layout::{Affinity, Cluster};
 use crate::{
@@ -15,11 +18,13 @@ use crate::{
     rect,
 };
 
-type Parley = crate::parley::Layout<TextBrush>;
+pub(crate) type Parley = crate::parley::Layout<TextBrush>;
 
 /// Layouts to keep around. Scrolling through a huge text must not hold on to all of it.
 const KEEP: usize = 512;
 const BULLET: char = '•';
+/// Bytes of the character that stands for text that was cut off.
+const ELLIPSIS: usize = '…'.len_utf8();
 
 /// A place between two characters.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -49,6 +54,12 @@ pub(crate) struct Look {
     pub masked: bool,
     /// Shows everything on one line, including line breaks.
     pub single_line: bool,
+    /// Lays out the whole text in one piece and without any changes, exactly like a
+    /// [`Text`](crate::Text) does.
+    pub verbatim: bool,
+    /// Only for verbatim text.
+    pub spans: Vec<TextSpan>,
+    pub max_lines: Option<usize>,
 }
 
 /// Text from an input method that is not part of the document yet.
@@ -61,6 +72,8 @@ pub(crate) struct Preedit {
 }
 
 struct Para {
+    /// Stays the same while the text is edited.
+    serial: u64,
     start: usize,
     /// Without the line break.
     len: usize,
@@ -70,8 +83,14 @@ struct Para {
     h: f32,
     exact: bool,
     layout: Option<Arc<TextLayout>>,
+    /// Made when assistive technology asks.
+    runs: OnceCell<Rc<[Run]>>,
 }
 impl Para {
+    fn new(start: usize, len: usize, brk: usize) -> Self {
+        let runs = OnceCell::new();
+        Para { serial: 0, start, len, brk, y: 0.0, h: 0.0, exact: false, layout: None, runs }
+    }
     fn end(&self) -> usize {
         self.start + self.len
     }
@@ -83,14 +102,23 @@ pub(crate) struct Document {
     look: Look,
     preedit: Option<Preedit>,
     /// Offsets between the user-perceived characters of a masked text.
-    mask: Vec<usize>,
+    mask: OnceCell<Vec<usize>>,
     /// Number of layouts held.
     live: usize,
+    /// The serial number for the next paragraph.
+    next: u64,
 }
 impl Default for Document {
     fn default() -> Self {
-        let para = Para { start: 0, len: 0, brk: 0, y: 0.0, h: 0.0, exact: false, layout: None };
-        Document { text: String::new(), paras: vec![para], look: Look::default(), preedit: None, mask: vec![], live: 0 }
+        Document {
+            text: String::new(),
+            paras: vec![Para::new(0, 0, 0)],
+            look: Look::default(),
+            preedit: None,
+            mask: OnceCell::new(),
+            live: 0,
+            next: 1,
+        }
     }
 }
 
@@ -135,12 +163,14 @@ impl Document {
         if self.look.single_line != look.single_line {
             self.paras.clear();
             split(&self.text, 0, look.single_line, &mut self.paras);
+            number(&mut self.paras, &mut self.next);
         }
         self.look = look;
         for p in &mut self.paras {
             (p.layout, p.h, p.exact) = (None, 0.0, false);
+            p.runs.take();
         }
-        self.mask.clear();
+        self.mask.take();
         self.live = 0;
         self.stack_from(0);
     }
@@ -158,15 +188,16 @@ impl Document {
             fresh.pop();
         }
         // Keep the old height until layout, which stops what follows from jumping.
+        number(&mut fresh, &mut self.next);
         if let Some(p) = fresh.first_mut() {
-            p.h = self.paras[a].h;
+            (p.h, p.serial) = (self.paras[a].h, self.paras[a].serial);
         }
         let n = fresh.len();
         self.paras.splice(a..=b, fresh);
         for p in &mut self.paras[a + n..] {
             p.start = p.start - r.len() + new.len();
         }
-        self.mask.clear();
+        self.mask.take();
         self.stack_from(a);
     }
 
@@ -178,6 +209,7 @@ impl Document {
             for at in [&self.preedit, &p].into_iter().flatten().map(|p| p.at).collect::<Vec<_>>() {
                 let i = self.para_at(at);
                 (self.paras[i].layout, self.paras[i].exact) = (None, false);
+                self.paras[i].runs.take();
             }
             self.preedit = p;
         }
@@ -245,33 +277,35 @@ impl Document {
                     self.live += p.layout.is_some() as usize;
                 } else {
                     p.layout = None;
+                    p.runs.take();
                 }
             }
         }
     }
 
-    fn shape(&mut self, sys: &mut TextSystem, i: usize) -> Arc<TextLayout> {
+    fn shape(&self, sys: &mut TextSystem, i: usize) -> Arc<TextLayout> {
         let r = self.para_range(i);
         let style = &self.look.style;
+        let look = &self.look;
         let opts = TextOptions {
-            max_width: self.look.wrap,
-            align: self.look.align,
-            max_lines: None,
-            direction: self.look.wrap.map(|_| self.look.direction),
-            natural: true,
+            max_width: look.wrap,
+            align: look.align,
+            max_lines: look.max_lines,
+            direction: look.wrap.map(|_| look.direction),
+            natural: !look.verbatim,
         };
+        if self.look.verbatim {
+            return sys.layout_rich(&self.text, style, &self.look.spans, opts);
+        }
         if self.look.masked {
-            if self.mask.is_empty() {
-                self.mask = characters(sys, &self.text);
-            }
-            let bullets: String = std::iter::repeat_n(BULLET, self.mask.len() - 1).collect();
+            let mask = self.mask.get_or_init(|| characters(sys, &self.text));
+            let bullets: String = std::iter::repeat_n(BULLET, mask.len() - 1).collect();
             return sys.layout(&bullets, style, opts);
         }
-        let mut shown = Cow::Borrowed(&self.text[r.clone()]);
+        let mut shown = self.shown(i);
         let mut spans = Vec::new();
         if let Some(p) = self.preedit.as_ref().filter(|p| r.start <= p.at && p.at <= r.end) {
             let at = p.at - r.start;
-            shown.to_mut().insert_str(at, &p.text);
             let style = TextStyle { underline: true, ..style.clone() };
             spans.push(TextSpan { range: at..at + p.text.len(), style, color: None });
         }
@@ -287,11 +321,31 @@ impl Document {
         sys.layout_rich(&shown, style, &spans, opts)
     }
 
+    /// The text of a paragraph together with what is being composed in it.
+    fn shown(&self, i: usize) -> Cow<'_, str> {
+        let r = self.para_range(i);
+        let mut shown = Cow::Borrowed(&self.text[r.clone()]);
+        if let Some(p) = self.preedit.as_ref().filter(|p| r.start <= p.at && p.at <= r.end) {
+            shown.to_mut().insert_str(p.at - r.start, &p.text);
+        }
+        shown
+    }
+    fn mask(&self) -> &[usize] {
+        self.mask.get().map_or(&[], |m| m)
+    }
+    /// Where the text goes on behind an ellipsis.
+    fn cut(&self) -> Option<usize> {
+        let l = self.paras[0].layout.as_ref().filter(|l| self.look.verbatim && l.is_truncated())?;
+        l.parley().text_len().checked_sub(ELLIPSIS)
+    }
     /// Converts an offset in the text to one in the layout of its paragraph.
-    fn to_layout(&self, i: usize, at: usize) -> usize {
+    pub fn to_layout(&self, i: usize, at: usize) -> usize {
         let k = at - self.paras[i].start;
         if self.look.masked {
-            return self.mask.partition_point(|m| *m < at) * BULLET.len_utf8();
+            return self.mask().partition_point(|m| *m < at) * BULLET.len_utf8();
+        }
+        if let Some(cut) = self.cut().filter(|c| k > *c) {
+            return cut + ELLIPSIS;
         }
         match &self.preedit {
             Some(p) if p.at == at => k + p.active.end,
@@ -299,10 +353,14 @@ impl Document {
             _ => k,
         }
     }
-    fn position_in_text(&self, i: usize, k: usize) -> usize {
+    pub fn position_in_text(&self, i: usize, k: usize) -> usize {
         let start = self.paras[i].start;
         if self.look.masked {
-            return self.mask.get(k / BULLET.len_utf8()).copied().unwrap_or(self.text.len());
+            return self.mask().get(k / BULLET.len_utf8()).copied().unwrap_or(self.text.len());
+        }
+        if self.cut().is_some_and(|c| k > c) {
+            // Whoever selects the ellipsis wants what it stands for.
+            return self.text.len();
         }
         match &self.preedit {
             Some(p) if self.para_at(p.at) == i => {
@@ -318,6 +376,37 @@ impl Document {
     }
     fn caret(&self, i: usize, c: Cursor) -> Caret {
         Caret { at: self.position_in_text(i, c.index()), upstream: c.affinity() == Affinity::Upstream }
+    }
+
+    // ---- accessibility ---------------------------------------------------------
+
+    /// What identifies a paragraph while others come and go.
+    pub fn serial(&self, i: usize) -> u64 {
+        self.paras[i].serial
+    }
+    /// The paragraph as assistive technology reads it. Costs nothing for paragraphs that
+    /// did not change since the last time. A `secret` gives away only its length.
+    pub fn runs(&self, sys: &mut TextSystem, i: usize, secret: bool) -> Rc<[Run]> {
+        let p = &self.paras[i];
+        let make = || {
+            let l = p.layout.clone().unwrap_or_else(|| self.shape(sys, i));
+            let end = &self.text[p.end()..p.end() + p.brk];
+            let mut shown = self.shown(i);
+            if l.is_truncated() {
+                let cut = l.parley().text_len().saturating_sub(ELLIPSIS).min(shown.len());
+                shown = format!("{}…", &shown[..cut]).into();
+            }
+            runs(l.parley(), &shown, end, secret).into()
+        };
+        p.runs.get_or_init(make).clone()
+    }
+    /// The run that `is` recognises by its paragraph and place, among those made so far.
+    pub fn find_run(&self, is: impl Fn(u64, usize) -> bool) -> Option<(usize, Rc<[Run]>, usize)> {
+        self.paras.iter().enumerate().find_map(|(i, p)| {
+            let runs = p.runs.get()?;
+            let k = (0..runs.len()).find(|k| is(p.serial, *k))?;
+            Some((i, runs.clone(), k))
+        })
     }
 
     // ---- geometry ------------------------------------------------------------
@@ -358,9 +447,18 @@ impl Document {
         if self.look.masked {
             return 0..self.end();
         }
-        let Some((hit, _)) = Cluster::from_point(l.parley(), p.x, p.y) else {
+        let Some((mut hit, _)) = Cluster::from_point(l.parley(), p.x, p.y) else {
             return self.para_range(i);
         };
+        if hit.is_hard_line_break() {
+            // Behind the end of a line, which only verbatim text can contain.
+            let before = hit.previous_logical().filter(|c| !c.is_hard_line_break());
+            let Some(c) = before else {
+                let at = self.position_in_text(i, hit.text_range().start);
+                return at..at;
+            };
+            hit = c;
+        }
         let mut from = hit;
         while let Some(c) = from.previous_logical().filter(|_| !from.is_word_boundary()) {
             from = c;
@@ -370,6 +468,16 @@ impl Document {
             to = c;
         }
         self.position_in_text(i, from.text_range().start)..self.position_in_text(i, to.text_range().end)
+    }
+
+    /// The paragraph at a point, with its line break.
+    pub fn paragraph_at(&mut self, sys: &mut TextSystem, p: Point) -> Range<usize> {
+        if !self.look.verbatim {
+            return self.full_para_range(self.para_at_y(p.y));
+        }
+        let at = self.hit(sys, p).at;
+        let start = self.text[..at].rfind('\n').map_or(0, |i| i + 1);
+        start..self.text[at..].find('\n').map_or(self.end(), |i| at + i + 1)
     }
 
     /// Calls `f` with the rectangles of the part of a selection in paragraph `i`. Lines
@@ -390,7 +498,7 @@ impl Document {
         let p = l.parley();
         let y = self.paras[i].y;
         // Right-to-left lines can stick out by a fraction of a pixel.
-        let limit = if self.look.single_line { f32::INFINITY } else { width };
+        let limit = if self.look.single_line && !self.look.verbatim { f32::INFINITY } else { width };
         let part = sel.start.max(own.start)..sel.end.min(own.end);
         let (a, b) = (self.to_layout(i, part.start), self.to_layout(i, part.end));
         let at = |k| Cursor::from_byte_index(p, k, Affinity::Downstream);
@@ -594,7 +702,7 @@ impl Document {
 /// Splits into paragraphs. There is always one after a final line break.
 fn split(text: &str, base: usize, single: bool, out: &mut Vec<Para>) {
     let mut push = |start: usize, len, brk| {
-        out.push(Para { start: base + start, len, brk, y: 0.0, h: 0.0, exact: false, layout: None });
+        out.push(Para::new(base + start, len, brk));
     };
     let mut start = 0;
     if !single {
@@ -605,6 +713,13 @@ fn split(text: &str, base: usize, single: bool, out: &mut Vec<Para>) {
         }
     }
     push(start, text.len() - start, 0);
+}
+
+fn number(paras: &mut [Para], next: &mut u64) {
+    for p in paras {
+        p.serial = *next;
+        *next += 1;
+    }
 }
 
 fn is_break_or_control(c: char) -> bool {

@@ -1,8 +1,9 @@
 //! Text and icons.
 
+use super::editing::{EditState, Editable};
 use crate::{
-    AccessCx, Color, Constraints, Env, Icon, LayoutCx, PaintCx, Size, TextAlign, TextOptions, TextSpan, TextStyle,
-    Theme, Widget, impl_view, size,
+    AccessCx, Binding, BuildCx, Color, Constraints, Cursor, El, Env, Event, EventCx, Icon, LayoutCx, PaintCx, Size,
+    TextAlign, TextOptions, TextSpan, TextStyle, Theme, View, Widget, impl_view, size,
 };
 
 /// A step in the type scale.
@@ -85,6 +86,7 @@ pub struct Text {
     align: TextAlign,
     max_lines: Option<usize>,
     spans: Vec<TextSpan>,
+    selectable: bool,
 }
 
 /// Text that wraps to the width it is offered. Without a role such as
@@ -114,6 +116,7 @@ pub fn text(t: impl Into<String>) -> Text {
         align: TextAlign::Start,
         max_lines: None,
         spans: Vec::new(),
+        selectable: false,
     }
 }
 
@@ -199,6 +202,13 @@ impl Text {
         self.spans = s;
         self
     }
+    /// Lets people select the text and copy it. It looks the same, and the Tab key does
+    /// not stop at it. Clicks and taps still reach what is around it, such as the row of a
+    /// list.
+    pub fn selectable(mut self) -> Self {
+        self.selectable = true;
+        self
+    }
 
     fn resolve(&self, env: &Env) -> TextStyle {
         let mut s = match (&self.style, self.role, &env.font) {
@@ -219,8 +229,16 @@ impl Text {
         s.strikethrough |= self.strikethrough;
         s
     }
+    fn ink(&self, env: &Env) -> Color {
+        let c = self.color.unwrap_or_else(|| self.emphasis.color(env));
+        if env.disabled { c.fade(0.45) } else { c }
+    }
 }
-impl_view!(Text);
+impl<S: 'static> View<S> for Text {
+    fn el(self) -> El<S> {
+        if self.selectable { El::new(Selectable::new(self)) } else { El::new(self) }
+    }
+}
 
 /// The width text was last wrapped at.
 #[derive(Default)]
@@ -251,11 +269,8 @@ impl<S: 'static> Widget<S> for Text {
         let (max_lines, direction) = (self.max_lines, Some(cx.env().direction));
         let opts = TextOptions { max_width: st.0, align: self.align, max_lines, direction, ..Default::default() };
         let l = cx.text_system().borrow_mut().layout_rich(&self.text, &style, &self.spans, opts);
-        let mut color = self.color.unwrap_or_else(|| self.emphasis.color(cx.env()));
-        if cx.is_disabled() {
-            color = color.fade(0.45);
-        }
         let at = cx.bounds().origin();
+        let color = self.ink(cx.env());
         cx.scene.text(&l, at, color);
     }
     fn access(&self, _: &Wrapped, _: &AccessCx) -> Option<accesskit::Node> {
@@ -265,6 +280,60 @@ impl<S: 'static> Widget<S> for Text {
         let mut n = accesskit::Node::new(accesskit::Role::Label);
         n.set_value(self.text.clone());
         Some(n)
+    }
+}
+
+/// Behind [`Text::selectable`]: a document that can only be read, laid out by the text it
+/// stands for.
+struct Selectable<S: 'static> {
+    text: Text,
+    ed: Editable<S>,
+}
+impl<S: 'static> Selectable<S> {
+    fn new(text: Text) -> Self {
+        let value = Binding { value: String::new(), set: None };
+        Selectable { text, ed: Editable { display: true, ..Editable::new(value, true) } }
+    }
+}
+#[derive(Default)]
+struct SelectableState {
+    wrapped: Wrapped,
+    edit: EditState,
+}
+impl<S: 'static> Widget<S> for Selectable<S> {
+    type State = SelectableState;
+    fn build(&mut self, st: &mut SelectableState, cx: &mut BuildCx<S>) {
+        st.edit.sync(&self.text.text, false, cx.now());
+        st.edit.show_overlays(cx, &self.ed);
+    }
+    fn layout(&mut self, st: &mut SelectableState, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
+        let t = &mut self.text;
+        let s = Widget::<S>::layout(t, &mut st.wrapped, cx, c);
+        let direction = Some(cx.env().direction);
+        let (max_width, align, max_lines) = (st.wrapped.0, t.align, t.max_lines);
+        let opts = TextOptions { max_width, align, max_lines, direction, ..Default::default() };
+        st.edit.display(t.resolve(cx.env()), &t.spans, opts);
+        s
+    }
+    fn paint(&mut self, st: &mut SelectableState, cx: &mut PaintCx<S>) {
+        let color = self.text.ink(cx.env());
+        st.edit.paint_display(cx, &self.ed, color);
+    }
+    fn event(&mut self, st: &mut SelectableState, cx: &mut EventCx<S>, e: &Event) {
+        st.edit.event(cx, e, &self.ed);
+    }
+    fn access(&self, st: &SelectableState, cx: &AccessCx) -> Option<accesskit::Node> {
+        let mut n = Widget::<S>::access(&self.text, &st.wrapped, cx)?;
+        st.edit.access(cx, &self.ed, &mut n);
+        // With what an ellipsis stands for.
+        n.set_value(self.text.text.clone());
+        Some(n)
+    }
+    fn hit_test(&self) -> bool {
+        true
+    }
+    fn cursor(&self, _: &SelectableState) -> Option<Cursor> {
+        Some(Cursor::Text)
     }
 }
 

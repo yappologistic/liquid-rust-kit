@@ -138,6 +138,11 @@ pub enum Event {
     Decrement,
     /// Assistive technology set a value directly.
     SetValue(String),
+    /// Assistive technology typed or dictated something in place of the selection.
+    ReplaceSelection(String),
+    /// Assistive technology moved the caret or selected text. The positions are in the
+    /// text runs that the widget described.
+    SelectText(accesskit::TextSelection),
     /// Bubbles up from a widget that should become visible.
     ScrollIntoView(Rect),
     /// Sent to the widget that owns an overlay when it should close.

@@ -21,7 +21,7 @@ take a binding (`bind!(app.field)`), or a plain value together with `.on_change(
 
 | Component | Options worth knowing |
 | --- | --- |
-| `text(..)` | `.large_title()` to `.caption()`, `.bold()`, `.secondary()`, `.max_lines(..)`, `.spans(..)` |
+| `text(..)` | `.large_title()` to `.caption()`, `.bold()`, `.secondary()`, `.max_lines(..)`, `.spans(..)`, `.selectable()` to let people copy it |
 | `icon(icons::HEART)`, `label(icon, text)` | `.size(..)`, `.weight(..)`, `.filled()`, `.color(..)` |
 | `text_field(value)`, `secure_field(..)`, `search_field(..)` | `.placeholder(..)`, `.on_submit(..)`, `.error(..)`, `.max_length(..)` |
 | `text_editor(value)` | `.min_lines(..)`, `.max_lines(..)` |
@@ -51,7 +51,7 @@ take a binding (`bind!(app.field)`), or a plain value together with `.on_change(
 | `.sheet(open, dismissed, ..)`, `.popover(..)` | Sheets rise from the bottom in narrow windows. `.detents(..)` |
 | `.alert(..)`, `.action_sheet(..)` | Built with `dialog(title)` |
 | `toast(title)`, `toasts(..)` | `.action(..)`, `.seconds(..)`, `.persistent()` |
-| `.tooltip(text)` | For any view |
+| `.tooltip(text)` | For any view. Screen readers read it as the description |
 
 ## Navigation and windows
 

@@ -7,7 +7,7 @@ Its glass bends, blurs and tints whatever is behind it, live.
 
 - **Complete.** Around 80 components, from buttons to tables with a million rows, sheets,
   date pickers and charts. 2,212 icons and a typeface are built in.
-- **Native.** One small binary. No browser, no JavaScript, no C++ toolkit to install.
+- **Native.** One file of about 20 MB. No browser, no JavaScript, no C++ toolkit to install.
 - **Fast.** Laying out and drawing a screen of 180 elements takes the processor about
   0.04 ms. An idle window uses no CPU at all.
 - **For everyone.** Keyboard, touch, screen readers, input methods, light and dark,
@@ -59,6 +59,11 @@ runs again after every change. There are no signals, observers or lifetimes to t
 - [Platforms](docs/platforms.md): what differs between systems, and how to ship
 - [Custom widgets](docs/custom-widgets.md): your own drawing, layout and input
 - `cargo doc --open -p liquid-rust`: the full reference
+
+![A mail app in a wide window and on a narrow one](docs/images/mail.webp)
+
+This is [one file of about 400 lines](crates/liquid-rust/examples/mail.rs), for wide and narrow
+windows alike: `cargo run --release -p liquid-rust --example mail`.
 
 ![Controls, menus and dialogs](docs/images/controls.webp)
 ![Lists and indicators in dark mode](docs/images/dark.webp)

@@ -190,8 +190,10 @@ fn three_columns_become_two_and_then_one() {
     h.screenshot("mail-narrow-detail");
     assert_eq!(h.state.selected, Some(3));
     assert!(h.exists("Delete"));
-    let back = h.nodes().into_iter().find(|n| n.rect.x < 40.0 && n.rect.y < 40.0 && n.role == accesskit::Role::Button);
-    h.click(back.expect("a button back").rect.center());
+    // The first one in the bar, wherever the system's window buttons leave room for it.
+    let bar = h.nodes().into_iter().filter(|n| n.rect.y < 40.0 && n.role == accesskit::Role::Button);
+    let back = bar.min_by(|a, b| a.rect.x.total_cmp(&b.rect.x)).expect("a button back");
+    h.click(back.rect.center());
     h.settle();
     assert_eq!(h.state.selected, None);
     assert!(!h.exists("Delete"));

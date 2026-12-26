@@ -177,6 +177,14 @@ impl<S: 'static> Harness<S> {
         self.input(Input::PointerButton { button: PointerButton::Secondary, pressed: false });
         self.settle();
     }
+    /// Clicks with the wheel, which pastes the primary selection on Linux.
+    pub fn middle_click(&mut self, p: Point) {
+        self.now += 1.0;
+        self.move_to(p);
+        self.input(Input::PointerButton { button: PointerButton::Middle, pressed: true });
+        self.input(Input::PointerButton { button: PointerButton::Middle, pressed: false });
+        self.settle();
+    }
     /// Drags in ten steps and lets things settle.
     pub fn drag(&mut self, from: Point, to: Point) {
         self.now += 1.0;
@@ -255,15 +263,31 @@ impl<S: 'static> Harness<S> {
     pub fn set_clipboard(&mut self, t: &str) {
         self.ui.with_cx(self.now, |cx| cx.set_clipboard(t));
     }
+    /// What a middle click would paste. Always `None` on Windows and macOS, which have no
+    /// primary selection.
+    pub fn primary_selection(&self) -> Option<String> {
+        self.ui.core.clipboard.primary()
+    }
+    /// Pretends that text was selected in another window.
+    pub fn set_primary_selection(&mut self, t: &str) {
+        self.ui.core.clipboard.set_primary(t);
+    }
 
     // ---- queries -------------------------------------------------------------
 
+    /// Everything that assistive technology is told, including the runs of text inside
+    /// fields.
+    pub fn access_tree(&self) -> accesskit::TreeUpdate {
+        self.ui.access_tree("")
+    }
     /// All elements visible to assistive technology, in reading order.
     pub fn nodes(&self) -> Vec<Found> {
-        let tree = self.ui.access_tree("");
+        let tree = self.access_tree();
         let k = self.scale as f64;
         tree.nodes
             .into_iter()
+            // Pieces of the text of an element, rather than elements.
+            .filter(|(_, n)| n.role() != accesskit::Role::TextRun)
             .map(|(id, n)| {
                 let b = n.bounds().unwrap_or_default();
                 Found {

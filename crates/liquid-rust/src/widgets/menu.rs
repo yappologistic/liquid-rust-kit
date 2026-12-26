@@ -985,6 +985,19 @@ impl ContextMenuState {
     pub fn is_open(&self) -> bool {
         self.0.is_some()
     }
+    pub fn close(&mut self) {
+        self.0 = None;
+    }
+    /// Opens the menu clear of a finger at `at`, from the next build on.
+    pub fn open_for_touch<S: 'static>(&mut self, cx: &PaintCx<S>, at: Rect) {
+        self.0 = Some(Opened { how: How::Touch, window: cx.window_size(), active: cx.is_window_active(), at });
+    }
+    /// Moves a menu that opened for a finger, to keep clear of `at`.
+    pub fn stay_clear_of(&mut self, at: Rect) {
+        if let Some(o) = self.0.as_mut().filter(|o| matches!(o.how, How::Touch)) {
+            o.at = at.union(&o.at);
+        }
+    }
     pub fn show<S: 'static>(&mut self, cx: &mut BuildCx<S>, menu: &Menu<S>) {
         self.0 = self.0.filter(|o| o.holds(cx));
         let Some(o) = self.0 else { return };
