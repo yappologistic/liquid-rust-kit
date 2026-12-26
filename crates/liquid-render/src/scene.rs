@@ -228,18 +228,32 @@ pub struct Glass {
     pub merge: f32,
     /// A soft light inside the glass, used for touch feedback: position, radius, intensity.
     pub glow: Option<(Point, f32, f32)>,
+    /// How large what is behind it looks, seen from its middle, where 1 is natural size.
+    pub magnify: f32,
     pub opacity: f32,
 }
 
 impl Glass {
     pub fn new(rect: Rect, radii: impl Into<Corners>, style: GlassStyle) -> Self {
-        Glass { shapes: vec![GlassShape { rect, radii: radii.into() }], style, merge: 0.0, glow: None, opacity: 1.0 }
+        Glass {
+            shapes: vec![GlassShape { rect, radii: radii.into() }],
+            style,
+            merge: 0.0,
+            glow: None,
+            magnify: 1.0,
+            opacity: 1.0,
+        }
     }
     pub fn merged(shapes: Vec<GlassShape>, merge: f32, style: GlassStyle) -> Self {
-        Glass { shapes, style, merge, glow: None, opacity: 1.0 }
+        Glass { shapes, style, merge, glow: None, magnify: 1.0, opacity: 1.0 }
     }
     pub fn glow(mut self, at: Point, radius: f32, intensity: f32) -> Self {
         self.glow = Some((at, radius, intensity));
+        self
+    }
+    /// Makes what is behind it look this much larger, or smaller below 1, as a lens does.
+    pub fn magnify(mut self, k: f32) -> Self {
+        self.magnify = k;
         self
     }
     pub fn opacity(mut self, o: f32) -> Self {

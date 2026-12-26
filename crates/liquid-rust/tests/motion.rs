@@ -548,6 +548,42 @@ fn a_menu_flows_out_of_its_button_and_back() {
     assert!(!glass(&h)[1].intersects(&button));
 }
 
+/// The largest picture of a label or icon that can be seen.
+fn largest(h: &H, kind: &str, rest: Rect) -> f32 {
+    let same = |d: &&Drawn| d.kind == kind && d.alpha > 0.9 && (d.rect.w / d.rect.h - rest.w / rest.h).abs() < 0.01;
+    h.drawn().iter().filter(same).map(|d| d.rect.w).fold(0.0, f32::max)
+}
+
+#[test]
+fn a_selection_that_moves_is_a_lens() {
+    let mut h = harness(400.0, 200.0, |s, _| {
+        let tabs = [tab(0, icons::HOUSE, "Home"), tab(1, icons::HEART, "Saved"), tab(2, icons::USER, "Me")];
+        column((segmented([(0, "One"), (1, "Two"), (2, "Three")], bind!(s.choice)), tab_bar(tabs, bind!(s.choice))))
+            .center()
+    });
+    let drawn = h.drawn();
+    let text = drawn.iter().rfind(|d| d.kind == "text" && d.rect.y < 100.0).unwrap().rect;
+    let icon = drawn.iter().rfind(|d| d.kind == "icon").unwrap().rect;
+    // While it is held, on its way by itself, and not any more once it has arrived.
+    for (label, kind, rest) in [("One", "text", text), ("Home", "icon", icon)] {
+        let p = mid(&h, label);
+        press(&mut h, p);
+        h.run(0.4);
+        let held = largest(&h, kind, rest);
+        assert!(held > rest.w * 1.1 && held < rest.w * 1.2, "{label}: {held} instead of {}", rest.w);
+        h.release();
+        h.settle();
+        assert_eq!(largest(&h, kind, rest), rest.w, "{label}");
+    }
+    let glass = |h: &H| h.drawn().iter().filter(|d| d.kind == "glass").count();
+    let resting = glass(&h);
+    h.update(|s| s.choice = 2);
+    h.run(0.15);
+    assert_eq!(glass(&h), resting + 2);
+    h.settle();
+    assert_eq!(glass(&h), resting);
+}
+
 /// The widest glass and the brightest light of the frames that follow.
 fn swell(h: &mut H, frames: usize) -> f32 {
     let glass = |h: &H| h.drawn().iter().filter(|d| d.kind == "glass").map(|d| d.rect.w).fold(0.0, f32::max);

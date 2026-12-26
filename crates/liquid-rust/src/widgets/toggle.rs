@@ -108,7 +108,13 @@ pub(crate) struct Knob {
     /// How strongly the glass bends what is beneath, relative to its height. Text needs
     /// less than a plain track, or pieces of it would show up at the rim.
     pub bend: f32,
+    /// How large what is beneath looks through the glass.
+    pub magnify: f32,
 }
+/// How much larger labels look through a selection that is held or on its way.
+pub(crate) const LENS: f32 = 1.14;
+/// How wide the curved rim of a knob is, relative to its height.
+const KNOB_RIM: f32 = 0.40;
 /// Blur and offset of the shadow below a knob at rest.
 const KNOB_SHADOW: (f32, f32) = (3.0, 1.4);
 impl Knob {
@@ -119,6 +125,22 @@ impl Knob {
         let (w, h) = (self.rect.w + self.grow.w * self.lift, self.rect.h + self.grow.h * self.lift);
         let s = if self.vertical { size(w * across, h * along) } else { size(w * along, h * across) };
         Rect::from_center_size(self.rect.center(), s)
+    }
+    /// Draws `content` as it looks through the knob, where that is flat. On glass it is there
+    /// already, but sharper and brighter this way.
+    pub fn show_through<S: 'static>(&self, cx: &mut PaintCx<S>, content: impl FnOnce(&mut PaintCx<S>)) {
+        let (r, lift) = (self.shape(), self.lift.min(1.0));
+        let clear = !cx.theme().reduce_transparency;
+        let (rim, scale) = if clear { (KNOB_RIM * 0.4, self.magnified()) } else { (0.0, 1.0) };
+        let flat = r.expand(-r.w.min(r.h) * rim * lift);
+        cx.scene.push_clip(flat, flat.w.min(flat.h) / 2.0);
+        cx.scene.push_transform(scale, r.center(), Point::ZERO);
+        content(cx);
+        cx.scene.pop_transform();
+        cx.scene.pop_clip();
+    }
+    fn magnified(&self) -> f32 {
+        1.0 + (self.magnify - 1.0) * self.lift.min(1.0)
     }
     pub fn paint<S: 'static>(&self, cx: &mut PaintCx<S>) {
         let env = cx.env().clone();
@@ -148,7 +170,7 @@ impl Knob {
         let clear = t.glass_clear;
         let style = GlassStyle {
             blur: 0.35 * lift,
-            bezel: short * 0.40,
+            bezel: short * KNOB_RIM,
             thickness: short * self.bend,
             dispersion: 0.3,
             tint: self.color.alpha(self.color.a + (clear.tint.a.max(0.24) - self.color.a) * lift),
@@ -160,7 +182,7 @@ impl Knob {
             shadow_y: down,
             ..clear
         };
-        cx.scene.glass(Glass::new(r, radius, style));
+        cx.scene.glass(Glass::new(r, radius, style).magnify(self.magnified()));
     }
 }
 
@@ -299,6 +321,8 @@ impl<S: 'static> Widget<S> for Toggle<S> {
             speed: st.slide.speed(path),
             vertical: false,
             bend: 0.5,
+            // All of the track fits into the glass, with some of what is around it.
+            magnify: 0.8,
         }
         .paint(cx);
         cx.focus_ring(track, track.h / 2.0);

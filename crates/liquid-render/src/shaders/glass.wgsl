@@ -6,7 +6,7 @@ struct Glass {
     c: vec4f, // shadow sigma, shadow y, merge, opacity
     d: vec4f, // glow x, y, radius, intensity
     e: vec4u, // first shape, shape count, mode, edge or the number of blurred levels
-    f: vec4f, // edge blur rectangle
+    f: vec4f, // edge blur rectangle, or middle and scale of what is seen through a lens
     plain: vec4f, // the colour behind it, if there is only one and the lod is negative
 }
 @group(0) @binding(1) var<storage, read> glasses: array<Glass>;
@@ -143,7 +143,7 @@ fn bend(u: f32) -> f32 {
         let thickness = G.a.z * min(glen, 1.0);
         let shift = bend(u) * thickness;
 
-        let at = in.p - n * shift;
+        let at = G.f.xy + (in.p - n * shift - G.f.xy) * G.f.z;
         var lod = G.a.x;
         if lod >= 0.0 && shift > 0.5 {
             // Where the rim squeezes much of the backdrop into a pixel, a single point of it

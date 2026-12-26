@@ -507,6 +507,7 @@ impl<S: 'static> Widget<S> for Track<S> {
                 speed: slide.speed(rail.path()),
                 vertical: rail.vertical,
                 bend: 0.5,
+                magnify: 1.0,
             });
         }
         let (from, to) = if n == 2 { (at[0].min(at[1]), at[0].max(at[1])) } else { (0.0, at[0]) };

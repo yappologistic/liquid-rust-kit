@@ -9,7 +9,7 @@ use crate::view::wrap;
 use crate::widgets::badge::also;
 use crate::widgets::modifiers::{Cover, EnvMod, Padding};
 use crate::widgets::scroll::{Refresh, Trace, catch_up};
-use crate::widgets::toggle::INERTIA;
+use crate::widgets::toggle::{INERTIA, LENS};
 use crate::widgets::window::controls_lead;
 use crate::words::tr;
 use crate::{
@@ -1564,7 +1564,11 @@ impl<S: 'static> Widget<S> for TabBox<S> {
         let action = cx.children.get(self.tabs.len()).map(|c| c.node.id);
         let held = st.drag.is_some() || (action.is_some() && cx.core.capture == action);
         let merge = cx.animate(&mut st.merge, if held { 24.0 } else { 14.0 }, Spring::SNAPPY);
-        let lift = cx.animate(&mut st.lift, st.drag.is_some() as u8 as f32, Spring::SNAPPY);
+        // It is also lifted on its way to another tab, until it is nearly there.
+        let away = |t: &Rect| st.blob.target().is_some() && (st.blob.value().x - t.x).abs() > t.w * 0.1;
+        let folds = st.fold.value() > 0.0;
+        let lifted = st.drag.is_some() || !folds && self.selected.and_then(|i| st.tiles.get(i)).is_some_and(away);
+        let lift = cx.animate(&mut st.lift, lifted as u8 as f32, Spring::SNAPPY).max(0.0);
         if let Some(x) = st.drag {
             st.light = x.clamp(0.0, st.body.w);
         }
@@ -1607,33 +1611,51 @@ impl<S: 'static> Widget<S> for TabBox<S> {
             cx.scene.fill(st.tiles[i].translate(o), Corners::CAPSULE, colors.label.alpha(0.045));
         }
         if let Some(b) = blob {
-            cx.scene.fill(b, Corners::CAPSULE, colors.secondary_fill.fade((1.0 - lift) * (1.0 - fold)));
+            cx.scene.fill(b, Corners::CAPSULE, colors.secondary_fill.fade((1.0 - lift).max(0.0) * (1.0 - fold)));
         }
+        let clear = !env.on_glass;
+        let lens = blob.map(|b| if clear { b.expand_xy(7.0 * lift, 6.0 * lift) } else { b });
+        let lift = lift.min(1.0);
         let font = TabBox::<S>::font(&env, st.compact);
-        for (i, t) in self.tabs.iter().enumerate() {
-            let r = st.tiles[i].translate(o);
-            let lit = blob.map_or(0.0, |b| b.intersect(&r).w / r.w.max(1.0));
-            let color = env.label().mix(env.tint_ink(), lit);
+        let tab = |cx: &mut PaintCx<S>, i: usize, color: Color, shown: f32| {
             let current = self.selected.unwrap_or(0) == i;
-            cx.scene.push_opacity(if current { 1.0 } else { 1.0 - fold * 2.5 });
-            paint_tab(cx, t, r, st.widths[i], &font, st.compact, fold, color);
+            cx.scene.push_opacity(shown * if current { 1.0 } else { 1.0 - fold * 2.5 });
+            paint_tab(cx, &self.tabs[i], st.tiles[i].translate(o), st.widths[i], &font, st.compact, fold, color);
             cx.scene.pop_opacity();
+        };
+        // Tabs lie beneath the lens, which bends them at its rim, and once more on it, where
+        // they are sharp and have the colour of the selection.
+        let lit = |i: usize| {
+            let r = st.tiles[i].translate(o);
+            lens.map_or(0.0, |b| b.intersect(&r).w.max(0.0) / r.w.max(1.0))
+        };
+        for i in 0..self.tabs.len() {
+            // Twice in the same place would look bold, unless there is glass in between.
+            let inside = (lit(i) * 2.0 - 1.0).max(0.0);
+            tab(cx, i, env.label().mix(env.tint_ink(), inside), 1.0 - inside * (1.0 - lift * 4.0).max(0.0));
         }
-        if let Some(b) = blob.filter(|_| lift > 0.01) {
-            let dark = env.theme.is_dark();
-            let style = GlassStyle {
-                // Gentler than other clear glass, so that labels stay readable.
-                blur: 0.0,
-                thickness: 12.0,
-                bezel: 9.0,
-                tint: Color::white(if dark { 0.06 } else { 0.18 }),
-                shadow: Color::black(if dark { 0.35 } else { 0.18 }),
-                ..env.theme.glass_clear
-            };
-            let lens = b.expand_xy(7.0 * lift, 6.0 * lift);
-            if !env.on_glass {
-                cx.scene.glass(Glass::new(lens, Corners::CAPSULE, style).opacity(lift.min(1.0)));
+        if let Some(b) = lens {
+            let scale = if clear { 1.0 + (LENS - 1.0) * lift } else { 1.0 };
+            if clear && lift > 0.01 {
+                let (dark, solid) = (env.theme.is_dark(), env.theme.reduce_transparency);
+                let style = GlassStyle {
+                    blur: 0.0,
+                    thickness: 12.0,
+                    bezel: 9.0,
+                    tint: if solid { colors.surface.alpha(0.9) } else { Color::white(if dark { 0.06 } else { 0.18 }) },
+                    shadow: Color::black(if dark { 0.35 } else { 0.18 }),
+                    ..env.theme.glass_clear
+                };
+                cx.scene.glass(Glass::new(b, Corners::CAPSULE, style).magnify(scale).opacity(lift));
             }
+            let flat = b.expand(-4.0 * lift);
+            cx.scene.push_clip(flat, flat.h.min(flat.w) / 2.0);
+            cx.scene.push_transform(scale, b.center(), Point::ZERO);
+            for i in (0..self.tabs.len()).filter(|i| lit(*i) > 0.0) {
+                tab(cx, i, env.tint_ink(), 1.0);
+            }
+            cx.scene.pop_transform();
+            cx.scene.pop_clip();
         }
         cx.paint_children();
         cx.scene.pop_opacity();
