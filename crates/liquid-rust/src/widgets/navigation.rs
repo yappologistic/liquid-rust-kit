@@ -914,6 +914,8 @@ impl<S: 'static> Widget<S> for NavBox<S> {
         if let Some((prev, prev_depth)) = before
             && prev != top
         {
+            // What followed a finger goes on by itself: the strip that did is another one now.
+            layers.iter_mut().for_each(|l| l.dragged = false);
             let mut at = layers.iter().position(|l| l.page == top);
             if depth < prev_depth {
                 if at.is_none() {

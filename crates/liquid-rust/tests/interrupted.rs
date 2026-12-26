@@ -232,6 +232,32 @@ fn a_scroll_bar_that_was_disabled_while_dragged_lets_go() {
     assert_eq!(h.get("row 30").rect.y, y);
 }
 
+#[test]
+fn a_page_that_is_left_while_a_finger_drags_it_goes_away() {
+    let mut h = harness(|s, _| {
+        navigation_stack(bind!(s.path), fixed_page("Root", text("root body")), |i| {
+            fixed_page(format!("Page {i}"), text("page body"))
+        })
+        .el()
+    });
+    change(&mut h, |s| s.path = vec![1]);
+    h.settle();
+    let gone = {
+        let mut h = harness(|_, _| fixed_page("Root", text("root body")).el());
+        h.settle();
+        h.render()
+    };
+    touch(&mut h, TouchPhase::Down, pt(4.0, 200.0));
+    for x in [20.0, 60.0, 120.0] {
+        h.run(0.02);
+        touch(&mut h, TouchPhase::Move, pt(x, 200.0));
+    }
+    change(&mut h, |s| s.path.clear());
+    touch(&mut h, TouchPhase::Up, pt(120.0, 200.0));
+    h.settle();
+    assert!(h.render().data == gone.data, "only the first page is left");
+}
+
 /// Shows an overlay, and logs when it should close.
 struct Shows(fn() -> Overlay<S>, &'static str);
 impl_view!(Shows for S);
