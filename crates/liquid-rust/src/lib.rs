@@ -31,6 +31,7 @@ mod core;
 mod el;
 mod event;
 mod harness;
+mod history;
 pub mod icons;
 mod overlay;
 mod places;
@@ -62,6 +63,7 @@ pub use event::{
     WheelPhase,
 };
 pub use harness::{Found, Harness};
+pub use history::History;
 pub use overlay::{AnchorAlign, Overlay, Placement, Transition, key_of};
 pub use places::data_folder;
 pub use system::SystemSettings;
