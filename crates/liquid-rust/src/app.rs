@@ -1445,8 +1445,8 @@ mod tests {
 
     #[test]
     fn an_error_from_main_can_be_read() {
-        let e: Result<(), _> = Err(AppError::Window("the screen is full".into()));
-        assert_eq!(format!("{:?}", e.unwrap_err()), "could not open a window: the screen is full");
+        let e = AppError::Window("the screen is full".into());
+        assert_eq!(format!("{e:?}"), "could not open a window: the screen is full");
         let e = AppError::EventLoop(winit::error::EventLoopError::ExitFailure(3));
         assert!(format!("{e:?}").starts_with("could not connect to the window system: "));
     }
