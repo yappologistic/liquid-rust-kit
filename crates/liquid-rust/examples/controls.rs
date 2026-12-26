@@ -62,15 +62,16 @@ pub fn view(app: &Home, cx: &ViewCx) -> El<Home> {
         (Room::Kitchen, icons::COOKING_POT, "Kitchen"),
         (Room::Bedroom, icons::BED, "Bedroom"),
     ];
-    let left = column((lights(app, cx), climate(app, cx))).gap(16.0).items(Align::Stretch);
-    let right = column((sound(app, cx), evening(app, cx))).gap(16.0).items(Align::Stretch);
     let page = column((
         segmented(rooms, bind!(app.room)).label("Room").align(Align::Center),
-        row((left.flex(1.0), right.flex(1.0))).gap(16.0).items(Align::Start),
+        // Two columns, or one in a narrow window.
+        masonry(320.0, 16.0, [lights(app, cx), sound(app, cx), climate(app, cx), evening(app, cx)]),
     ))
     .gap(20.0)
     .items(Align::Stretch)
-    .padding(24.0);
+    .max_width(960.0)
+    .padding(24.0)
+    .position_in(Align::Center, Align::Start);
     scroll(page).el()
 }
 
@@ -88,8 +89,9 @@ fn lights(app: &Home, cx: &ViewCx) -> El<Home> {
         column((
             setting("Ceiling lamp", toggle("Ceiling lamp", bind!(app.lights)).hide_label()),
             column((
+                setting("Brightness", percent(app.saved_brightness)),
                 brightness,
-                setting("Saved level", percent(app.saved_brightness)),
+                setting("Warmth", percent(app.warmth as f32 / 100.0)),
                 warmth.tint(cx.theme.colors.orange),
                 setting("Night mode", toggle("Night mode", bind!(app.night_mode)).hide_label()),
             ))
