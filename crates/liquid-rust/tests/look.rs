@@ -460,6 +460,40 @@ fn the_focus_ring_can_be_seen_on_every_colour() {
     }
 }
 
+/// Where the red of a badge is.
+fn badge_of_a_tab(h: &mut Harness<S>) -> Rect {
+    let p = h.render();
+    let red = |c: &[u8; 4]| c[0] > 180 && c[1] < 90 && c[2] < 90;
+    let found = p.data.as_chunks::<4>().0.iter().enumerate().filter(|(_, c)| red(c));
+    let at = |i: usize| pt((i as u32 % p.width) as f32 / K, (i as u32 / p.width) as f32 / K);
+    let pixel = |i| Rect::from_origin_size(at(i), Size::square(1.0 / K));
+    found.map(|(i, _)| pixel(i)).reduce(|a, b| a.union(&b)).expect("there is a badge")
+}
+
+#[test]
+fn the_badge_of_a_tab_stays_whole_and_on_its_tab() {
+    for (w, text) in [(390.0, "3"), (390.0, "12"), (390.0, "99+"), (800.0, "3"), (800.0, "128")] {
+        let mut h = harness(move |s, _| {
+            let tabs = [tab(0, icons::INBOX, "Inbox").badge(text), tab(1, icons::SEND, "Sent")];
+            on_white(tab_bar(tabs, bind!(s.pick)))
+        });
+        h.resize(w, 200.0);
+        h.settle();
+        let badge = badge_of_a_tab(&mut h);
+        let tab = h.get("Inbox").rect;
+        // Its round end is within the round end of the tab.
+        let end = |r: Rect| (pt(r.right() - r.h / 2.0, r.center().y), r.h / 2.0);
+        let ((own, small), (around, large)) = (end(badge), end(tab));
+        let away = if own.x < around.x { (own.y - around.y).abs() } else { own.distance(around) };
+        assert!(away + small <= large, "{text} at {w}: {badge:?} on {tab:?}");
+        // The ring around the tab goes past it.
+        h.key(NamedKey::Tab);
+        h.settle();
+        assert_eq!(h.focused().unwrap().label, "Inbox");
+        assert_eq!(badge_of_a_tab(&mut h), badge, "{text} at {w}");
+    }
+}
+
 #[test]
 fn the_selected_part_of_a_time_leaves_the_colon_visible() {
     let mut h = harness(|_, _| on_white(time_picker(Binding::new(Time::hm(9, 41), |_, _, _| {})).label("Time")));
