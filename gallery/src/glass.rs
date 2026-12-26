@@ -77,7 +77,7 @@ pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
     let stage = layers((
         Lenses { style: s.style(cx), merge: s.merge },
         safe_area(
-            column((spacer(), s.show_panel.then(|| optics(s, cx)), player(s)))
+            column((spacer(), s.show_panel.then(|| optics(s, cx)), player(s, cx)))
                 .gap(12.0)
                 .items(Align::Center)
                 .padding(16.0)
@@ -129,7 +129,7 @@ fn optics(s: &State, cx: &ViewCx) -> El<Gallery> {
 }
 
 /// Controls on glass, as in a media player.
-fn player(s: &State) -> El<Gallery> {
+fn player(s: &State, cx: &ViewCx) -> El<Gallery> {
     let play = if s.playing { (icons::PAUSE, "Pause") } else { (icons::PLAY, "Play") };
     // These buttons look the same everywhere, whichever way the interface runs.
     let transport = row((
@@ -144,6 +144,7 @@ fn player(s: &State) -> El<Gallery> {
         icon_button(icons::HEART, "Like").plain(),
     ))
     .gap(6.0)
+    .foreground(cx.theme.colors.label)
     .padding((14.0, 8.0))
     .glass(Corners::CAPSULE)
 }

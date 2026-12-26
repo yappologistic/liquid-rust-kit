@@ -451,7 +451,8 @@ impl<S: 'static> Widget<S> for Section {
         let mut y = 0.0;
         let header = cx.layout_child(0, text);
         cx.place_child(0, pt(SIDE, 0.0));
-        if header.h > 0.0 {
+        // An empty string is as high as a line, but has no width.
+        if header.h > 0.0 && header.w > 0.0 {
             y += header.h + 7.0;
         }
         self.card = rect(0.0, y, w, 0.0);
@@ -477,7 +478,7 @@ impl<S: 'static> Widget<S> for Section {
         self.card.h = y - self.card.y;
         let footer = cx.layout_child(1, text);
         cx.place_child(1, pt(SIDE, y + 7.0));
-        if footer.h > 0.0 {
+        if footer.h > 0.0 && footer.w > 0.0 {
             y += footer.h + 7.0;
         }
         c.clamp(size(w, y))

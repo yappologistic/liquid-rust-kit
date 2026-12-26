@@ -468,8 +468,12 @@ impl<S: 'static> Wheel<S> {
                 let l = cx.text(&(self.w.text)(i), &font, TextOptions::single_line(text_w));
                 let s = l.size();
                 let x = if self.w.unit.is_some() { left + text_w - s.w } else { at.x - s.w / 2.0 };
-                cx.scene.push_transform((0.5 + 0.5 * cos) * zoom, at, pt(0.0, 0.0));
-                cx.scene.text(&l, pt(x, at.y - s.h / 2.0), color.fade(if zoom > 1.0 { 1.0 } else { cos.powf(1.3) }));
+                let k = (0.5 + 0.5 * cos) * zoom;
+                // Rows are gone before the edge of the drum would cut through them.
+                let room = (r.h / 2.0 - (at.y - r.center().y).abs()) / (s.h * k * 0.5).max(0.01);
+                let light = if zoom > 1.0 { 1.0 } else { cos.powf(1.3) * (room * 2.0 - 1.0).clamp(0.0, 1.0) };
+                cx.scene.push_transform(k, at, pt(0.0, 0.0));
+                cx.scene.text(&l, pt(x, at.y - s.h / 2.0), color.fade(light));
                 cx.scene.pop_transform();
             }
             row += 1.0;

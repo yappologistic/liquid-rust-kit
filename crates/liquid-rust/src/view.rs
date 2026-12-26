@@ -19,6 +19,12 @@ use crate::{
 /// Implemented by [`El`], all built-in components, strings (as body text), `Option`
 /// (nothing if `None`) and `()`. Modifiers wrap the view, so their order matters:
 /// `.padding(8.0).background(c, 6.0)` pads inside the background.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` cannot be shown in an interface with the state `{S}`",
+    label = "not a view of `{S}`",
+    note = "numbers become text with `text(n.to_string())`",
+    note = "branches of different types become one with `.el()`"
+)]
 pub trait View<S: 'static>: Sized {
     fn el(self) -> El<S>;
 
@@ -406,6 +412,12 @@ macro_rules! impl_view {
 
 /// A list of views: a tuple of up to sixteen, a `Vec`, an array, what `map` and
 /// `filter_map` of an iterator return, or a single view in a one-element tuple.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a list of views",
+    label = "expected several views",
+    note = "a single child needs a comma to become a list: `(child,)`",
+    note = "more than sixteen children go into nested tuples or a `Vec`: `vec![a.el(), b.el()]`"
+)]
 pub trait Children<S: 'static> {
     fn into_children(self) -> Vec<El<S>>;
 }
