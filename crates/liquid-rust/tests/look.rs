@@ -392,6 +392,26 @@ fn a_label_that_is_cut_off_keeps_clear_of_the_ends_of_its_button() {
     assert!((9..20).any(|x| has_ink(x as f32)));
 }
 
+#[test]
+fn a_title_can_be_read_whatever_scrolls_beneath_it() {
+    for (dark, behind) in [(false, Color::BLACK), (true, Color::WHITE)] {
+        let view = move |_: &(), _: &ViewCx| scroll_page("Songs", ().height(900.0).background(behind, 0.0)).el();
+        let mut h = Harness::with_size((), 400.0, 300.0, view).scale(K);
+        let ink = if dark { Theme::dark() } else { Theme::light() }.colors.label;
+        if dark {
+            h = h.dark();
+        }
+        h.wheel(pt(200.0, 150.0), -200.0);
+        h.settle();
+        let title = h.drawn().into_iter().rfind(|d| d.kind == "text" && d.rect.y < 40.0).unwrap().rect;
+        let p = h.screenshot(if dark { "title-dark" } else { "title" });
+        for y in [title.y, title.center().y, title.bottom() - 6.0] {
+            let there = color(&p, pt(title.x - 8.0, y));
+            assert!(there.contrast(ink) > 4.5, "{:.2} at {y}", there.contrast(ink));
+        }
+    }
+}
+
 /// Told by what screen readers hear about the parts, which come from the widths of the text.
 #[test]
 fn the_parts_of_a_narrow_date_field_end_before_its_button() {

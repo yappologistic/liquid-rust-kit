@@ -329,7 +329,7 @@ impl<S: 'static> Widget<S> for SplitBox<S> {
             }
             let target = if s.open { 1.0 } else { 0.0 };
             if !s.dragged {
-                cx.animate(&mut s.shown, target, Spring::new(0.4, 1.0));
+                cx.animate(&mut s.shown, target, Spring::PAGE);
             }
             s.yields &= !s.shown.is_settled() && !s.open;
             let wish = if p.width.set.is_some() { p.width.value } else { s.width.unwrap_or(p.width.value) };

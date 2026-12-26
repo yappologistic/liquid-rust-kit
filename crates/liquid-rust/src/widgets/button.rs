@@ -119,6 +119,16 @@ impl PressState {
         let h = cx.animate(&mut self.hover, hovered as u8 as f32, Spring::QUICK);
         (p, h)
     }
+    /// Glass swells under the finger, and stretches like a drop when it is pulled. Returns the
+    /// shape it has now, to be drawn with a transform that the caller takes back.
+    pub(crate) fn push_drop<S: 'static>(&mut self, cx: &mut PaintCx<S>, r: Rect, press: f32) -> Rect {
+        let pull = self.pull(cx);
+        let grow = 1.0 + cx.swell(press) * (3.0 / r.w.max(r.h)).min(0.05);
+        cx.scene.push_transform(grow, r.center(), pull * 0.4);
+        let long = pull * 0.6;
+        rect(r.x + long.x.min(0.0), r.y + long.y.min(0.0), r.w + long.x.abs(), r.h + long.y.abs())
+            .expand_xy(-0.2 * long.y.abs(), -0.2 * long.x.abs())
+    }
 }
 
 /// The quiet fill behind controls that can be pressed, such as bordered buttons and pickers.
@@ -284,15 +294,8 @@ impl<S: 'static> Widget<S> for Button<S> {
         let accent = if self.destructive { k.red } else { env.tint };
         let dim = if env.disabled { 0.42 } else { 1.0 };
 
-        // Glass swells under the finger, lights up from within, and stretches like a drop
-        // when it is pulled.
-        let pull = st.pull(cx);
-        let grow = 1.0 + cx.swell(press) * (3.0 / r.w.max(r.h)).min(0.05);
-        cx.scene.push_transform(grow, r.center(), pull * 0.4);
+        let shape = st.push_drop(cx, r, press);
         cx.scene.push_opacity(dim);
-        let long = pull * 0.6;
-        let shape = rect(r.x + long.x.min(0.0), r.y + long.y.min(0.0), r.w + long.x.abs(), r.h + long.y.abs())
-            .expand_xy(-0.2 * long.y.abs(), -0.2 * long.x.abs());
         let glass = |s: GlassStyle, light: f32| {
             Glass::new(shape, Corners::all(radius), s).glow(st.at, r.w.max(r.h) * 0.7, light)
         };
@@ -302,11 +305,7 @@ impl<S: 'static> Widget<S> for Button<S> {
         let ink = if self.destructive { t.text_color(accent) } else { env.label() };
         let label = match self.style {
             ButtonStyle::Glass if !env.on_glass => {
-                cx.scene.glass(glass(t.glass, press * 0.28 + hover * 0.03));
-                if !t.is_dark() {
-                    // No light can be seen in white glass on white, so it also darkens a little.
-                    cx.scene.fill(shape, radius, Color::black(press * 0.07 + hover * 0.025));
-                }
+                cx.scene.glass(glass(t.glass, press * 0.28 + hover * if t.is_dark() { 0.03 } else { 0.08 }));
                 ink
             }
             ButtonStyle::Prominent if !env.on_glass => {

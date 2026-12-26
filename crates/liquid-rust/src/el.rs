@@ -484,6 +484,7 @@ impl<S: 'static> El<S> {
         let before = self.node.origin;
         self.node.place(parent);
         let outside = self.node.turn.map(|_| scene.set_mirror(self.node.mirror));
+        let from = scene.len();
         let at = scene.in_window(self.node.rect());
         let still = self.node.still.filter(|_| !core.repaint).zip(at).map(|(s, at)| s.translate(at.origin()));
         if still.is_some_and(|s| scene.hides(&s)) {
@@ -505,6 +506,9 @@ impl<S: 'static> El<S> {
         }
         if let Some(m) = outside {
             scene.set_mirror(m);
+        }
+        if let Some(m) = core.marks.iter_mut().find(|m| m.0 == self.node.id) {
+            m.1 = from..scene.len();
         }
     }
     /// Draws it into a scene of its own, without moving it.
