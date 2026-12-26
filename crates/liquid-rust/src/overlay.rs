@@ -162,6 +162,8 @@ pub(crate) struct Entry<S: 'static> {
     pub spec: Overlay<S>,
     pub presence: Animated<f32>,
     pub leaving: bool,
+    /// How much of it the user has left in view while dragging it away.
+    pub shown: f32,
     /// The point the pop transition grows from.
     pub pivot: Point,
     pub restore_focus: Option<Id>,

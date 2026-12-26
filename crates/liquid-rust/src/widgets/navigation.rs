@@ -8,6 +8,8 @@ use std::rc::Rc;
 use crate::view::wrap;
 use crate::widgets::badge::also;
 use crate::widgets::modifiers::{Cover, EnvMod, Padding};
+use crate::widgets::scroll::{Trace, catch_up};
+use crate::widgets::toggle::INERTIA;
 use crate::words::tr;
 use crate::{
     AccessCx, Action, Align, Animated, BadgeContent, Binding, BuildCx, Button, Children, Color, Constraints, Corners,
@@ -283,7 +285,7 @@ impl<S: 'static> Widget<S> for Group {
         own
     }
     fn paint(&mut self, st: &mut GroupState, cx: &mut PaintCx<S>) {
-        bar_glass(cx, vec![GlassShape { rect: cx.bounds(), radii: Corners::CAPSULE }], 0.0);
+        bar_glass(cx, vec![GlassShape { rect: cx.bounds(), radii: Corners::CAPSULE }], 0.0, (Point::ZERO, 0.0));
         for (i, hidden) in st.hidden.iter().enumerate() {
             if !hidden.get() {
                 cx.paint_child(i);
@@ -302,7 +304,9 @@ impl<S: 'static> Widget<S> for Group {
 }
 
 /// Everyday glass, or a quiet fill where there is glass beneath already.
-fn bar_glass<S: 'static>(cx: &mut PaintCx<S>, shapes: Vec<GlassShape>, merge: f32) {
+///
+/// `light` is where the pointer touches it and how strongly.
+fn bar_glass<S: 'static>(cx: &mut PaintCx<S>, shapes: Vec<GlassShape>, merge: f32, light: (Point, f32)) {
     if cx.env().on_glass {
         let fill = cx.theme().colors.tertiary_fill;
         for s in shapes {
@@ -310,7 +314,7 @@ fn bar_glass<S: 'static>(cx: &mut PaintCx<S>, shapes: Vec<GlassShape>, merge: f3
         }
     } else {
         let style = cx.theme().glass;
-        cx.scene.glass(Glass::merged(shapes, merge, style));
+        cx.scene.glass(Glass::merged(shapes, merge, style).glow(light.0, 60.0, light.1));
     }
 }
 
@@ -357,9 +361,9 @@ impl<S: 'static> Widget<S> for BackButton<S> {
     fn paint(&mut self, st: &mut PressState, cx: &mut PaintCx<S>) {
         let (press, hover) = st.animate(cx);
         let r = cx.bounds();
-        cx.scene.push_transform(1.0 + press * (3.0 / r.w.max(r.h)).min(0.05), r.center(), Point::ZERO);
+        cx.scene.push_transform(1.0 + cx.swell(press) * (3.0 / r.w.max(r.h)).min(0.05), r.center(), Point::ZERO);
         let color = cx.env().label();
-        bar_glass(cx, vec![GlassShape { rect: r, radii: Corners::CAPSULE }], 0.0);
+        bar_glass(cx, vec![GlassShape { rect: r, radii: Corners::CAPSULE }], 0.0, (st.at, press * 0.28));
         cx.scene.fill(r, Corners::CAPSULE, color.alpha(hover * 0.05 + press * 0.07));
         let x = if r.w > ITEM { r.x + 9.0 } else { r.center().x - Self::ICON / 2.0 - 1.0 };
         let icon = rect(x, r.center().y - Self::ICON / 2.0, Self::ICON, Self::ICON);
@@ -813,34 +817,39 @@ struct NavBox<S: 'static> {
     back: Option<Action<S>>,
 }
 
-/// One page moving over another.
-struct Slide {
-    over: u64,
-    under: u64,
-    /// How far the upper page is out of view: 0 covers the lower page, 1 is gone.
+/// A page that can be seen, at rest or on its way in or out.
+struct Layer {
+    page: u64,
+    /// How far it is out of view: 0 is in place, 1 is gone.
     out: Animated<f32>,
-    target: f32,
+    leaves: bool,
     dragged: bool,
+}
+impl Layer {
+    fn new(page: u64, out: f32) -> Self {
+        Layer { page, out: Animated::new(out), leaves: false, dragged: false }
+    }
 }
 /// What the stack shares with the strip that follows swipes.
 #[derive(Default)]
 struct Track {
-    slide: RefCell<Option<Slide>>,
+    /// From the bottom to the top. There is only one while nothing moves.
+    layers: RefCell<Vec<Layer>>,
     width: Cell<f32>,
 }
 struct NavState<S: 'static> {
     /// The visible page and how deep it is.
     top: Option<(u64, usize)>,
     track: Rc<Track>,
-    /// A page that is no longer in the path but has not left the screen yet.
-    gone: Option<El<S>>,
+    /// Pages that are no longer in the path but have not left the screen yet.
+    gone: Vec<El<S>>,
     /// What had keyboard focus in each covered page.
     focus: Vec<Option<Id>>,
     moved: bool,
 }
 impl<S: 'static> Default for NavState<S> {
     fn default() -> Self {
-        NavState { top: None, track: Default::default(), gone: None, focus: Vec::new(), moved: false }
+        NavState { top: None, track: Default::default(), gone: Vec::new(), focus: Vec::new(), moved: false }
     }
 }
 
@@ -855,32 +864,47 @@ impl<S: 'static> Widget<S> for NavBox<S> {
         let in_path = |k: Option<u64>| pages.iter().any(|p| Some(p.0) == k);
 
         // Coming back to a page that is still leaving continues where it was.
-        if let Some(mut g) = st.gone.take_if(|g| in_path(g.key)) {
-            g.collect_states(&mut cx.shared.states);
+        for mut g in std::mem::take(&mut st.gone) {
+            if in_path(g.key) {
+                g.collect_states(&mut cx.shared.states);
+            } else {
+                st.gone.push(g);
+            }
         }
-        if let Some((prev, prev_depth)) = st.top.replace((top, depth))
+        let before = st.top.replace((top, depth));
+        let mut layers = st.track.layers.borrow_mut();
+        if layers.is_empty() {
+            layers.push(Layer::new(top, 0.0));
+        }
+        if let Some((prev, prev_depth)) = before
             && prev != top
         {
-            let back = depth < prev_depth;
-            let (over, under) = if back { (prev, top) } else { (top, prev) };
-            let mut slide = st.track.slide.borrow_mut();
-            let mut s = slide.take().filter(|s| s.over == over && s.under == under).unwrap_or_else(|| Slide {
-                over,
-                under,
-                out: Animated::new(if back { 0.0 } else { 1.0 }),
-                target: 0.0,
-                dragged: false,
-            });
-            s.target = if back { 1.0 } else { 0.0 };
-            *slide = Some(s);
-            if !in_path(Some(prev)) {
-                st.gone = old.into_iter().find(|e| e.key == Some(prev));
-                if let Some(g) = &mut st.gone {
-                    g.restore_states(&mut cx.shared.states);
+            let mut at = layers.iter().position(|l| l.page == top);
+            if depth < prev_depth {
+                if at.is_none() {
+                    layers.insert(0, Layer::new(top, 0.0));
+                    at = Some(0);
+                }
+                // Everything above moves out of the way.
+                for l in layers.iter_mut().skip(at.map_or(0, |i| i + 1)) {
+                    l.leaves = true;
+                }
+            } else if at.is_none() {
+                at = Some(layers.len());
+                layers.push(Layer::new(top, 1.0));
+            }
+            if let Some(l) = at.and_then(|i| layers.get_mut(i)) {
+                l.leaves = false;
+            }
+            for mut e in old {
+                if !in_path(e.key) && layers.iter().any(|l| Some(l.page) == e.key) {
+                    e.restore_states(&mut cx.shared.states);
+                    st.gone.push(e);
                 }
             }
             st.moved = true;
         }
+        drop(layers);
 
         let mut title = String::new();
         for (i, (key, mut page)) in pages.into_iter().enumerate() {
@@ -918,36 +942,56 @@ impl<S: 'static> Widget<S> for NavBox<S> {
     }
 
     fn paint(&mut self, st: &mut NavState<S>, cx: &mut PaintCx<S>) {
-        let Some((top, _)) = st.top else { return };
-        let mut slide = st.track.slide.borrow_mut();
-        if let Some(s) = &mut *slide
-            && !s.dragged
-        {
-            cx.animate(&mut s.out, s.target, Spring::new(0.44, 1.0));
-            if s.out.is_settled() {
-                *slide = None;
-            }
-        }
-        let Some(s) = &*slide else {
-            st.gone = None;
-            paint_page(cx, &mut st.gone, top, 0.0);
+        if st.top.is_none() {
             return;
-        };
-        let (r, out) = (cx.bounds(), s.out.value());
-        let (at, covered) = (out * r.w, 1.0 - out);
-        let see_through = cx.env().on_glass;
-        cx.scene.push_clip(r, 0.0);
-        // Pages without a background of their own must not overlap.
-        paint_page(cx, &mut st.gone, s.under, if see_through { at - r.w } else { -covered * 0.3 * r.w });
-        if !see_through {
-            let k = if cx.theme().is_dark() { 2.6 } else { 1.0 };
-            let over = r.translate(pt(at, 0.0));
-            cx.scene.fill(rect(r.x, r.y, at, r.h), 0.0, Color::black(0.10 * k * covered));
-            cx.scene.shadow(over, 0.0, 22.0, Point::ZERO, Color::black(0.16 * k * covered), true);
-            let bg = cx.theme().colors.background;
-            cx.scene.fill(over, 0.0, bg);
         }
-        paint_page(cx, &mut st.gone, s.over, at);
+        let mut layers = st.track.layers.borrow_mut();
+        for l in layers.iter_mut().filter(|l| !l.dragged) {
+            cx.fade(&mut l.out, l.leaves as u8 as f32, Spring::new(0.44, 1.0));
+        }
+        layers.retain(|l| l.dragged || !(l.leaves && l.out.is_settled()));
+        // What lies beneath a page at rest cannot be seen.
+        let resting = |l: &Layer| !l.dragged && !l.leaves && l.out.is_settled();
+        if let Some(base) = layers.iter().rposition(resting) {
+            layers.drain(..base);
+        }
+        st.gone.retain(|g| layers.iter().any(|l| Some(l.page) == g.key));
+        if let [only] = &layers[..]
+            && resting(only)
+        {
+            paint_page(cx, &mut st.gone, only.page, 0.0);
+            return;
+        }
+
+        let r = cx.bounds();
+        // Pages without a background of their own must not overlap.
+        let see_through = cx.env().on_glass;
+        let bg = cx.theme().colors.background;
+        let k = if cx.theme().is_dark() { 2.6 } else { 1.0 };
+        cx.scene.push_clip(r, 0.0);
+        for (i, l) in layers.iter().enumerate() {
+            let out = l.out.value();
+            let covered = 1.0 - layers[i + 1..].iter().map(|l| l.out.value()).product::<f32>();
+            if cx.reduces_motion() {
+                let shown = if i == 0 { 1.0 } else { 1.0 - out };
+                cx.scene.push_opacity(if see_through { shown * (1.0 - covered) } else { shown });
+                if i > 0 && !see_through {
+                    cx.scene.fill(r, 0.0, bg);
+                }
+                paint_page(cx, &mut st.gone, l.page, 0.0);
+                cx.scene.pop_opacity();
+                continue;
+            }
+            let at = cx.to_pixels((out - covered * if see_through { 1.0 } else { 0.3 }) * r.w);
+            if i > 0 && !see_through {
+                let over = r.translate(pt(at, 0.0));
+                let shown = 1.0 - out;
+                cx.scene.fill(rect(r.x, r.y, at.max(0.0), r.h), 0.0, Color::black(0.10 * k * shown));
+                cx.scene.shadow(over, 0.0, 22.0, Point::ZERO, Color::black(0.16 * k * shown), true);
+                cx.scene.fill(over, 0.0, bg);
+            }
+            paint_page(cx, &mut st.gone, l.page, at);
+        }
         cx.scene.pop_clip();
     }
 
@@ -965,11 +1009,11 @@ impl<S: 'static> Widget<S> for NavBox<S> {
 }
 
 /// Paints a page of the stack moved sideways, whether it is in the path or leaving.
-fn paint_page<S: 'static>(cx: &mut PaintCx<S>, gone: &mut Option<El<S>>, key: u64, x: f32) {
+fn paint_page<S: 'static>(cx: &mut PaintCx<S>, gone: &mut [El<S>], key: u64, x: f32) {
     if let Some(i) = cx.children.iter().position(|c| c.key == Some(key)) {
         cx.place_child(i, pt(x, 0.0));
         cx.paint_child(i);
-    } else if let Some(g) = gone.as_mut().filter(|g| g.key == Some(key)) {
+    } else if let Some(g) = gone.iter_mut().find(|g| g.key == Some(key)) {
         g.node.pos = pt(x, 0.0);
         g.do_paint(cx.node.origin, cx.core, cx.scene);
     }
@@ -996,7 +1040,7 @@ impl<S: 'static> NavBox<S> {
             }
         } else if let Some(saved) = st.focus.get(depth).copied() {
             st.focus.truncate(depth);
-            let lost = focus.is_none_or(|f| st.gone.as_ref().is_some_and(|g| g.find(f).is_some()));
+            let lost = focus.is_none_or(|f| st.gone.iter().any(|g| g.find(f).is_some()));
             let known = saved.filter(|f| cx.children[depth].find(*f).is_some());
             if cx.core.focus_visible && lost && known.is_some() {
                 cx.core.set_focus(known, true);
@@ -1030,9 +1074,12 @@ struct SwipeBack<S: 'static> {
 pub(crate) struct Swipe {
     start: Option<Point>,
     active: bool,
-    last: (f64, f32),
-    velocity: f32,
+    /// How far it went before it was recognised.
+    slack: f32,
+    trace: Trace,
 }
+/// How far a finger moves before it is clear what it wants.
+const SLOP: f32 = 4.0;
 pub(crate) enum SwipeStep {
     /// Total distance so far.
     Moved(f32),
@@ -1045,28 +1092,24 @@ impl Swipe {
     pub fn event<S: 'static>(&mut self, cx: &mut EventCx<S>, e: &Event) -> Option<SwipeStep> {
         match e {
             Event::PointerDown(p) if p.button == PointerButton::Primary => {
-                *self = Swipe { start: Some(p.pos), last: (cx.now(), p.pos.x), ..Default::default() };
+                *self = Swipe { start: Some(p.pos), trace: Trace::new(p.pos, cx.now()), ..Swipe::default() };
                 cx.capture_pointer();
                 cx.stop();
                 None
             }
             Event::PointerMove(p) => {
+                self.trace.add(p.pos, cx.now());
                 let d = p.pos - self.start?;
-                if !self.active && d.x.abs() > 4.0 && d.x.abs() > d.y.abs() {
+                if !self.active && d.x.abs() > SLOP && d.x.abs() > d.y.abs() {
                     self.active = true;
                     cx.lock_pointer();
+                    self.slack = SLOP.copysign(d.x);
                 }
-                let dt = (cx.now() - self.last.0) as f32;
-                if dt > 0.0 {
-                    self.velocity += ((p.pos.x - self.last.1) / dt.max(0.001) - self.velocity) * 0.4;
-                    self.last = (cx.now(), p.pos.x);
-                }
-                self.active.then_some(SwipeStep::Moved(d.x))
+                self.active.then_some(SwipeStep::Moved(catch_up(d.x, self.slack)))
             }
             Event::PointerUp(_) => {
-                let rested = cx.now() - self.last.0 > 0.08;
                 let s = std::mem::take(self);
-                s.active.then_some(SwipeStep::Ended(if rested { 0.0 } else { s.velocity }))
+                s.active.then(|| SwipeStep::Ended(s.trace.velocity(cx.now()).x))
             }
             Event::PointerCancel => std::mem::take(self).active.then_some(SwipeStep::Cancelled),
             _ => None,
@@ -1090,34 +1133,32 @@ impl<S: 'static> Widget<S> for SwipeBack<S> {
     fn event(&mut self, st: &mut SwipeState, cx: &mut EventCx<S>, e: &Event) {
         let was_active = st.swipe.is_active();
         let Some(step) = st.swipe.event(cx, e) else { return };
-        let mut slide = self.track.slide.borrow_mut();
-        let current = slide.take().filter(|s| s.over == self.over && s.under == self.under);
-        let mut s = current.unwrap_or_else(|| Slide {
-            over: self.over,
-            under: self.under,
-            out: Animated::new(0.0),
-            target: 0.0,
-            dragged: true,
-        });
+        let mut layers = self.track.layers.borrow_mut();
+        if !layers.iter().any(|l| l.page == self.over) {
+            layers.push(Layer::new(self.over, 0.0));
+        }
+        if layers[0].page == self.over {
+            layers.insert(0, Layer::new(self.under, 0.0));
+        }
+        let Some(l) = layers.iter_mut().find(|l| l.page == self.over) else { return };
         if !was_active {
-            st.from = s.out.value();
+            st.from = l.out.value();
         }
         let w = self.track.width.get().max(1.0);
         let mut go = false;
-        s.dragged = false;
+        l.dragged = false;
         match step {
             SwipeStep::Moved(d) => {
-                s.dragged = true;
-                s.out.snap((st.from + d / w).clamp(0.0, 1.0));
+                l.dragged = true;
+                l.out.snap((st.from + d / w).clamp(0.0, 1.0));
             }
             SwipeStep::Ended(v) => {
-                s.out.set_velocity(v / w);
-                go = v > 300.0 || (v > -300.0 && s.out.value() > 0.5);
+                l.out.set_velocity(v / w);
+                go = v > 300.0 || (v > -300.0 && l.out.value() > 0.5);
             }
             SwipeStep::Cancelled => {}
         }
-        *slide = Some(s);
-        drop(slide);
+        drop(layers);
         cx.request_frame();
         if go {
             // The app changes the path, and the slide goes on from here.
@@ -1237,6 +1278,10 @@ struct TabState {
     /// 1 while the selection is lifted off the bar by a finger.
     lift: Animated<f32>,
     merge: Animated<f32>,
+    /// Speed of the selection, smoothed and in hundreds of pixels per second.
+    speed: Animated<f32>,
+    /// Where a finger was last, for the light inside the glass.
+    light: f32,
     /// Where the pointer drags the selection to, relative to the bar.
     drag: Option<f32>,
     hover: Option<f32>,
@@ -1331,9 +1376,11 @@ impl<S: 'static> Widget<S> for TabBox<S> {
         let action = cx.children.get(self.tabs.len()).map(|c| c.node.id);
         let held = st.drag.is_some() || (action.is_some() && cx.core.capture == action);
         let merge = cx.animate(&mut st.merge, if held { 24.0 } else { 14.0 }, Spring::SNAPPY);
-        bar_glass(cx, shapes, merge.max(0.0));
-
         let lift = cx.animate(&mut st.lift, st.drag.is_some() as u8 as f32, Spring::SNAPPY);
+        if let Some(x) = st.drag {
+            st.light = x.clamp(0.0, st.body.w);
+        }
+        bar_glass(cx, shapes, merge.max(0.0), (o + pt(st.light, st.body.h / 2.0), lift.clamp(0.0, 1.0) * 0.16));
         let target = match (st.drag, self.selected) {
             (Some(x), _) => st.tile_at(x).map(|i| {
                 let t = st.tiles[i];
@@ -1344,10 +1391,17 @@ impl<S: 'static> Widget<S> for TabBox<S> {
         };
         let mut blob = None;
         if let Some(t) = target {
-            let spring = if st.drag.is_some() { Spring::INTERACTIVE } else { Spring::new(0.36, 0.78) };
+            // It catches up with a finger before it sticks to it.
+            let far = (st.blob.value().x - t.x).abs() > t.w * 0.4;
+            let spring = match st.drag {
+                Some(_) if !far => Spring::INTERACTIVE,
+                Some(_) => Spring::new(0.26, 0.86),
+                None => Spring::new(0.36, 0.78),
+            };
             let r = cx.animate(&mut st.blob, t, spring);
             // Fast movement stretches it like a drop.
-            let stretch = (st.blob.velocity().x.abs() / 5000.0).min(0.22);
+            let speed = cx.animate(&mut st.speed, st.blob.velocity().x.abs() / 100.0, INERTIA) * 100.0;
+            let stretch = (speed / 5000.0).clamp(0.0, 0.22);
             blob = Some(r.scale_centered(1.0 + stretch, 1.0 - stretch * 0.6).translate(o));
         }
 
@@ -1537,8 +1591,10 @@ impl<S: 'static> Widget<S> for TabAction<S> {
         let (press, hover) = st.animate(cx);
         let (r, color) = (cx.bounds(), cx.env().label());
         cx.scene.fill(r.expand(-TAB_PAD), Corners::CAPSULE, color.alpha(hover * 0.045 + press * 0.07));
-        let side = if r.h > TAB_HEIGHT.1 { 22.0 } else { 17.0 } * (1.0 + press * 0.12);
+        let side = if r.h > TAB_HEIGHT.1 { 22.0 } else { 17.0 };
+        cx.scene.push_transform(1.0 + cx.swell(press) * 0.12, r.center(), Point::ZERO);
         cx.scene.icon(self.icon, Rect::from_center_size(r.center(), Size::square(side)), 2.2, color);
+        cx.scene.pop_transform();
         cx.focus_ring(r.expand(-3.0), r.h / 2.0);
     }
     fn event(&mut self, st: &mut PressState, cx: &mut EventCx<S>, e: &Event) {

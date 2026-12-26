@@ -25,6 +25,8 @@ impl Spring {
     pub const BOUNCY: Spring = Spring::new(0.45, 0.62);
     /// Hover and press feedback.
     pub const QUICK: Spring = Spring::new(0.18, 1.0);
+    /// Fading in and out in place of motion.
+    pub const FADE: Spring = Spring::new(0.2, 1.0);
     /// Tracks a moving finger or pointer.
     pub const INTERACTIVE: Spring = Spring::new(0.14, 0.86);
 
@@ -73,7 +75,8 @@ impl Animatable for f32 {
     fn from_components(c: [f32; 4]) -> Self {
         c[0]
     }
-    const EPSILON: f32 = 0.001;
+    // Many values go from 0 to 1 and stand for a distance of hundreds of pixels.
+    const EPSILON: f32 = 0.0002;
 }
 impl Animatable for Point {
     fn to_components(self) -> [f32; 4] {
@@ -163,6 +166,11 @@ impl<T: Animatable> Animated<T> {
     /// Gives the value a push, for example a fling velocity in units per second.
     pub fn set_velocity(&mut self, v: T) {
         self.vel = v.to_components();
+    }
+    /// Lets motion that begins with the next [`tick`](Animated::tick) count from `time`,
+    /// when its cause happened. A value that already moves keeps its own time.
+    pub fn begin_at(&mut self, time: f64) {
+        self.last = self.last.or(Some(time));
     }
     /// Advances to the absolute time `now` in seconds. Returns `true` while moving.
     pub fn tick(&mut self, now: f64, spring: Spring) -> bool {

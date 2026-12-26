@@ -406,20 +406,29 @@ impl<S: 'static> View<S> for Disclosure<S> {
 }
 
 struct DisclosureBox<S: 'static>(Disclosure<S>);
-impl<S: 'static> Widget<S> for DisclosureBox<S> {
+#[derive(Default)]
+struct DisclosureState {
     /// How much of the content is visible, from 0 to 1.
-    type State = Animated<f32>;
+    shown: Animated<f32>,
+    /// Its opacity, which is all that changes softly if motion is reduced.
+    fade: Animated<f32>,
+}
+impl<S: 'static> Widget<S> for DisclosureBox<S> {
+    type State = DisclosureState;
 
-    fn build(&mut self, shown: &mut Animated<f32>, cx: &mut BuildCx<S>) {
+    fn build(&mut self, st: &mut DisclosureState, cx: &mut BuildCx<S>) {
         let d = &mut self.0;
         cx.children.push(El::new(DisclosureHead { title: std::mem::take(&mut d.title), open: d.open.clone() }));
-        shown.set_target(d.open.value as u8 as f32);
+        st.shown.set_target(d.open.value as u8 as f32);
         // Neither Tab nor screen readers may find closed content.
-        if d.open.value || !shown.is_settled() {
+        if d.open.value || !st.shown.is_settled() {
             cx.children.extend(d.content.take());
+        } else {
+            st.fade.snap(0.0);
         }
     }
-    fn layout(&mut self, shown: &mut Animated<f32>, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
+    fn layout(&mut self, st: &mut DisclosureState, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
+        let shown = &mut st.shown;
         let c = Constraints::new(size(c.min.w, 0.0), c.max);
         let mut s = cx.layout_child(0, c);
         cx.place_child(0, Point::ZERO);
@@ -428,18 +437,26 @@ impl<S: 'static> Widget<S> for DisclosureBox<S> {
             let k = cx.animate(shown, self.0.open.value as u8 as f32, Spring::SMOOTH).clamp(0.0, 1.0);
             let content = cx.layout_child(1, c.shrink(0.0, s.h));
             cx.place_child(1, pt(0.0, s.h));
-            s = size(s.w.max(content.w), s.h + (content.h * k).round());
+            s = size(s.w.max(content.w), s.h + cx.core.to_pixels(content.h * k));
             if !self.0.open.value && shown.is_settled() {
                 cx.request_rebuild();
             }
         }
         c.clamp(s)
     }
-    fn paint(&mut self, shown: &mut Animated<f32>, cx: &mut PaintCx<S>) {
+    fn paint(&mut self, st: &mut DisclosureState, cx: &mut PaintCx<S>) {
         cx.paint_child(0);
         if cx.child_count() < 2 {
             return;
         }
+        let shown = &st.shown;
+        if cx.reduces_motion() {
+            let fade = cx.fade(&mut st.fade, self.0.open.value as u8 as f32, Spring::FADE);
+            cx.scene.push_opacity(fade);
+            cx.paint_child(1);
+            return cx.scene.pop_opacity();
+        }
+        st.fade.snap(1.0);
         if shown.is_settled() {
             return cx.paint_child(1);
         }

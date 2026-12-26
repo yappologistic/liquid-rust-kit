@@ -279,17 +279,72 @@ pub(crate) struct Clip {
 
 #[derive(Clone, Debug)]
 pub(crate) enum PrimKind {
-    Fill { rect: Rect, radii: Corners, paint: Paint },
-    Stroke { rect: Rect, radii: Corners, width: f32, paint: Paint },
-    Shadow { rect: Rect, radii: Corners, sigma: f32, offset: Vec2, color: Color, knockout: bool },
-    Arc { center: Point, radius: f32, width: f32, start: f32, sweep: f32, paint: Paint },
-    Line { a: Point, b: Point, width: f32, color: Color },
-    Mesh { rect: Rect, radii: Corners, paint: Paint, time: f32 },
-    Text { layout: Arc<TextLayout>, origin: Point, scale: f32, color: Color },
-    Icon { data: IconData, rect: Rect, color: Color },
-    Image { image: Image, rect: Rect, radii: Corners, uv: Rect },
+    Fill {
+        rect: Rect,
+        radii: Corners,
+        paint: Paint,
+    },
+    Stroke {
+        rect: Rect,
+        radii: Corners,
+        width: f32,
+        paint: Paint,
+    },
+    Shadow {
+        rect: Rect,
+        radii: Corners,
+        sigma: f32,
+        offset: Vec2,
+        color: Color,
+        knockout: bool,
+    },
+    Arc {
+        center: Point,
+        radius: f32,
+        width: f32,
+        start: f32,
+        sweep: f32,
+        paint: Paint,
+    },
+    Line {
+        a: Point,
+        b: Point,
+        width: f32,
+        color: Color,
+    },
+    Mesh {
+        rect: Rect,
+        radii: Corners,
+        paint: Paint,
+        time: f32,
+    },
+    /// `rest` is where text or an icon would be without any transform.
+    Text {
+        layout: Arc<TextLayout>,
+        origin: Point,
+        rest: Point,
+        scale: f32,
+        color: Color,
+    },
+    Icon {
+        data: IconData,
+        rect: Rect,
+        rest: Rect,
+        color: Color,
+    },
+    Image {
+        image: Image,
+        rect: Rect,
+        radii: Corners,
+        uv: Rect,
+    },
     Glass(Glass),
-    EdgeBlur { rect: Rect, edge: Edge, sigma: f32, tint: Color },
+    EdgeBlur {
+        rect: Rect,
+        edge: Edge,
+        sigma: f32,
+        tint: Color,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -362,6 +417,11 @@ impl Scene {
     }
     pub fn is_empty(&self) -> bool {
         self.prims.is_empty()
+    }
+
+    /// Draws everything that `other` consists of, as it is.
+    pub fn extend(&mut self, other: &Scene) {
+        self.prims.extend(other.prims.iter().cloned());
     }
 
     fn t(&self) -> Transform {
@@ -487,10 +547,10 @@ impl Scene {
     /// all spans that do not have a colour of their own.
     pub fn text(&mut self, layout: &Arc<TextLayout>, origin: Point, color: Color) {
         let t = self.t();
-        let origin = t.p(origin);
+        let (rest, origin) = (origin, t.p(origin));
         let s = layout.size();
         let b = rect(origin.x, origin.y, s.w * t.scale, s.h * t.scale).expand(8.0 * t.scale);
-        self.push(b, PrimKind::Text { layout: layout.clone(), origin, scale: t.scale, color });
+        self.push(b, PrimKind::Text { layout: layout.clone(), origin, rest, scale: t.scale, color });
     }
     /// Draws an icon centred in `r`. `weight` is the stroke width on the icon's
     /// 24-unit grid, where 2.0 is regular.
@@ -509,10 +569,11 @@ impl Scene {
     }
     fn path(&mut self, path: PathData, view_box: f32, r: Rect, stroke: f32, color: Color) {
         let side = r.w.min(r.h);
-        let r = self.t().r(Rect::from_center_size(r.center(), Size::square(side)));
+        let rest = Rect::from_center_size(r.center(), Size::square(side));
+        let r = self.t().r(rest);
         if color.a > 0.0 && !r.is_empty() && view_box > 0.0 && stroke.is_finite() {
             let data = IconData { path, view_box, stroke };
-            self.push(r.expand(2.0), PrimKind::Icon { data, rect: r, color });
+            self.push(r.expand(2.0), PrimKind::Icon { data, rect: r, rest, color });
         }
     }
     pub fn image(&mut self, image: &Image, r: Rect, radii: impl Into<Corners>, mode: ContentMode) {
@@ -564,6 +625,60 @@ impl Scene {
         if !r.is_empty() {
             self.push(r, PrimKind::EdgeBlur { rect: r, edge, sigma: blur * t.scale, tint });
         }
+    }
+}
+
+/// One item of a [`Scene`] as it appears on screen, for tests that follow motion from
+/// frame to frame.
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct Drawn {
+    pub kind: &'static str,
+    /// The same for the same icon, or text of the same size, in another frame.
+    pub id: u64,
+    pub rect: Rect,
+    pub radius: f32,
+    /// How visible it is, from its colour and the opacity around it.
+    pub alpha: f32,
+    pub color: Color,
+    pub clip: Option<Rect>,
+}
+impl Scene {
+    /// Everything that will be drawn, back to front.
+    #[doc(hidden)]
+    pub fn drawn(&self) -> Vec<Drawn> {
+        let solid = |p: &Paint| match p {
+            Paint::Solid(c) => *c,
+            Paint::Gradient(g) => g.stops.first().map_or(Color::TRANSPARENT, |s| s.1),
+        };
+        let one = |p: &Prim| {
+            let (kind, id, rect, radius, color) = match &p.kind {
+                PrimKind::Fill { rect, radii, paint } => ("fill", 0, *rect, radii.tl, solid(paint)),
+                PrimKind::Stroke { rect, radii, paint, .. } => ("stroke", 0, *rect, radii.tl, solid(paint)),
+                PrimKind::Shadow { rect, radii, color, .. } => ("shadow", 0, *rect, radii.tl, *color),
+                PrimKind::Arc { center, radius, sweep, paint, .. } => {
+                    ("arc", 0, Rect::from_center_size(*center, Size::square(radius * 2.0)), *sweep, solid(paint))
+                }
+                PrimKind::Line { a, b, color, .. } => ("line", 0, Rect::from_points(*a, *b), 0.0, *color),
+                PrimKind::Mesh { rect, radii, paint, .. } => ("mesh", 0, *rect, radii.tl, solid(paint)),
+                PrimKind::Text { layout, origin, scale, color, .. } => {
+                    let s = layout.size();
+                    let r = rect(origin.x, origin.y, s.w * scale, s.h * scale);
+                    ("text", (s.w.to_bits() as u64) << 32 | s.h.to_bits() as u64, r, 0.0, *color)
+                }
+                PrimKind::Icon { data, rect, color, .. } => {
+                    ("icon", data.path.as_str().as_ptr() as usize as u64, *rect, 0.0, *color)
+                }
+                PrimKind::Image { image, rect, radii, .. } => ("image", image.0.id, *rect, radii.tl, Color::BLACK),
+                PrimKind::Glass(g) => {
+                    let first = &g.shapes[0];
+                    ("glass", g.shapes.len() as u64, g.bounds(), first.radii.tl, Color::BLACK.fade(g.opacity))
+                }
+                PrimKind::EdgeBlur { rect, tint, .. } => ("blur", 0, *rect, 0.0, *tint),
+            };
+            Drawn { kind, id, rect, radius, alpha: color.a * p.opacity, color, clip: p.clip.map(|c| c.rect) }
+        };
+        self.prims.iter().map(one).collect()
     }
 }
 

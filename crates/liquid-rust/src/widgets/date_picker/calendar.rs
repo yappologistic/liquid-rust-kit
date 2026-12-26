@@ -290,7 +290,7 @@ impl Nav {
             // Long jumps look like a single page turn. The speed is kept, so that
             // quick clicks run together.
             let speed = self.slide.velocity();
-            self.slide.snap((self.slide.value() + by.signum() as f32).clamp(-2.0, 2.0));
+            self.slide.snap(self.slide.value() + by.signum() as f32);
             self.slide.set_velocity(speed);
             self.slide.set_target(0.0);
             self.dot = Animated::default();
@@ -758,10 +758,15 @@ impl<S: 'static, V: DateValue> Widget<S> for Grid<S, V> {
         let nav = self.nav.clone();
         let n = &mut *nav.borrow_mut();
         let cells = Cells::new(r, n.level, heading(&env));
+        if cx.reduces_motion() && n.slide.value() != 0.0 {
+            // The other page appears in place.
+            n.slide.snap(0.0);
+            n.appear = Animated::new(0.0);
+        }
         let slide = cx.animate(&mut n.slide, 0.0, Spring::new(0.36, 0.95));
-        let appear = cx.animate(&mut n.appear, 1.0, Spring::new(0.3, 0.9));
+        let appear = cx.fade(&mut n.appear, 1.0, Spring::new(0.3, 0.9));
         cx.scene.push_opacity(if env.disabled { 0.42 } else { 1.0 } * appear.clamp(0.0, 1.0));
-        cx.scene.push_transform(0.92 + 0.08 * appear, r.center(), Point::ZERO);
+        cx.scene.push_transform(1.0 - 0.08 * cx.swell(1.0 - appear), r.center(), Point::ZERO);
         if n.level == Level::Days {
             let start = self.cal.week_start.unwrap_or(self.cal.locale.week_start).index();
             let font = env.theme.type_.caption.clone().size(env.size.font_size() * 0.8).weight(560.0);
@@ -777,7 +782,7 @@ impl<S: 'static, V: DateValue> Widget<S> for Grid<S, V> {
         cx.scene.push_clip(cells.area.expand(4.0), 0.0);
         let from = (-slide).floor() as i32;
         for delta in from..=from + 1 {
-            let dx = (delta as f32 + slide) * (r.w + 8.0);
+            let dx = cx.to_pixels((delta as f32 + slide) * (r.w + 8.0));
             if dx.abs() < r.w + 8.0 {
                 self.paint_page(n, cx, cells, delta, dx);
             }

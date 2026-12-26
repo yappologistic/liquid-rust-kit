@@ -30,7 +30,11 @@ pub(crate) fn also<S: 'static, T: Clone + 'static>(b: &mut Binding<S, T>, f: imp
 pub(crate) struct Slide {
     pub pos: Animated<f32>,
     pub lift: Animated<f32>,
+    /// Speed, smoothed, so that a knob takes a moment to stretch.
+    speed: Animated<f32>,
 }
+/// How quickly glass takes on the shape that its speed gives it.
+pub(crate) const INERTIA: Spring = Spring::new(0.16, 1.0);
 impl Slide {
     /// Moves towards `target` and returns the position, both from 0 to 1, and how far the
     /// knob has turned into glass.
@@ -42,6 +46,8 @@ impl Slide {
         spring: Spring,
     ) -> (f32, f32) {
         let pos = cx.animate(&mut self.pos, target * 100.0, spring) / 100.0;
+        // Hundredths of the path are far finer than it can show.
+        cx.animate(&mut self.speed, self.pos.velocity() / 100.0, INERTIA);
         let spring = if lifted { Spring::SNAPPY } else { Spring::new(0.4, 0.9) };
         let lift = cx.animate(&mut self.lift, lifted as u8 as f32, spring);
         (pos, lift.max(0.0))
@@ -50,9 +56,9 @@ impl Slide {
     pub fn is_away(&self, target: f32) -> bool {
         self.pos.target().is_some() && (self.pos.value() / 100.0 - target).abs() > 0.03
     }
-    /// Current speed in pixels per second on a path of `path` pixels.
+    /// Smoothed speed in pixels per second on a path of `path` pixels.
     pub fn speed(&self, path: f32) -> f32 {
-        self.pos.velocity() / 100.0 * path
+        self.speed.value() * path
     }
 }
 
@@ -468,7 +474,7 @@ impl<S: 'static> Widget<S> for Checkbox<S> {
 
         cx.scene.push_opacity(dim(cx.env()));
         let r = paint_marked(cx, self.label());
-        cx.scene.push_transform(1.0 - press * 0.08, r.center(), Point::ZERO);
+        cx.scene.push_transform(1.0 - cx.swell(press) * 0.08, r.center(), Point::ZERO);
         let radius = r.w * 0.31;
         paint_well(cx, r, radius, fill.max(0.0), press, hover);
         let ink = cx.env().tint.on_color();
@@ -607,7 +613,7 @@ impl<S: 'static> Widget<S> for Radio<S> {
 
         cx.scene.push_opacity(dim(cx.env()));
         let r = paint_marked(cx, &self.choices.items[self.index].0);
-        cx.scene.push_transform(1.0 - press * 0.08, r.center(), Point::ZERO);
+        cx.scene.push_transform(1.0 - cx.swell(press) * 0.08, r.center(), Point::ZERO);
         paint_well(cx, r, r.w / 2.0, fill.max(0.0), press, hover);
         if dot > 0.0 {
             let ink = cx.env().tint.on_color();

@@ -1091,16 +1091,22 @@ impl Renderer {
                 q.params[0] = (texels.log2() - 0.35).clamp(0.0, img.levels as f32 - 1.0);
                 self.frame.push_quad(q, Some(image.0.id));
             }
-            PrimKind::Icon { data, rect: r, color } => {
-                let size = (r.w * k * 4.0).round() / 4.0;
+            PrimKind::Icon { data, rect: r, rest, color } => {
+                // While an icon is being scaled, its bitmap is stretched.
+                let near = is_near(r.w / rest.w);
+                let (drawn, scale) = if near { (rest.w, r.w / rest.w) } else { (r.w, 1.0) };
+                let size = (drawn * k * 4.0).round() / 4.0;
                 if let Some(e) = self.atlas.icon(&self.gpu.queue, data, size)? {
-                    let x = (r.x * k).round() + e.left as f32;
-                    let y = (r.y * k).round() + e.top as f32;
-                    self.push_entry(base, e, rect(x, y, e.w as f32, e.h as f32), *color);
+                    let snap = |v: f32, rest: f32| {
+                        if near { v * k + sharpen(rest * k, 1.0, scale) } else { (v * k).round() }
+                    };
+                    let x = snap(r.x, rest.x) + e.left as f32 * scale;
+                    let y = snap(r.y, rest.y) + e.top as f32 * scale;
+                    self.push_entry(base, e, rect(x, y, e.w as f32 * scale, e.h as f32 * scale), *color);
                 }
             }
-            PrimKind::Text { layout, origin, scale, color } => {
-                self.push_text(base, layout.parley(), *origin, *scale, *color, k, clip.rect)?
+            PrimKind::Text { layout, origin, rest, scale, color } => {
+                self.push_text(base, layout.parley(), (*origin, *rest), *scale, *color, k, clip.rect)?
             }
             PrimKind::Glass(_) | PrimKind::EdgeBlur { .. } => {}
         }
@@ -1124,7 +1130,7 @@ impl Renderer {
         &mut self,
         base: Quad,
         layout: &parley::Layout<crate::TextBrush>,
-        origin: Point,
+        (origin, rest): (Point, Point),
         scale: f32,
         color: Color,
         k: f32,
@@ -1132,8 +1138,8 @@ impl Renderer {
     ) -> Result<(), AtlasFull> {
         let total = scale * k;
         // While text is being scaled, reuse bitmaps of a nearby size and stretch them.
-        let near = (scale - 1.0).abs() < 0.12;
-        let raster = if near { k } else { k * 2f32.powf((scale.log2() * 4.0).round() / 4.0) };
+        let near = is_near(scale);
+        let raster = if near || scale == 1.0 { k } else { k * 2f32.powf((scale.log2() * 4.0).round() / 4.0) };
         let stretch = total / raster;
         let still = (stretch - 1.0).abs() < 1.0e-4;
         for line in layout.lines() {
@@ -1163,6 +1169,13 @@ impl Renderer {
                         ix = q.floor();
                         sub = ((q - ix) * 4.0) as u8;
                         y = y.round();
+                    } else if near {
+                        // The same bitmap in the same place as at rest, once it gets there.
+                        let at = (rest.x + g.x) * k;
+                        let q = (at * 4.0).round() / 4.0;
+                        sub = ((q - q.floor()) * 4.0) as u8;
+                        ix += sharpen(at, 0.25, scale) - sub as f32 * 0.25 * stretch;
+                        y += sharpen((rest.y + g.y) * k, 1.0, scale);
                     }
                     let key = GlyphKey {
                         font: font.data.id(),
@@ -1455,6 +1468,16 @@ fn plan_capture(prims: &[Prim], first: Rect, k: f32, window: Rect) -> Vec<Rect> 
     }
     regions.retain(|r| !r.is_empty());
     regions
+}
+
+/// Whether something is being scaled so little that its bitmap at rest will do.
+fn is_near(scale: f32) -> bool {
+    scale != 1.0 && (scale - 1.0).abs() < 0.3
+}
+/// How far to move something at `rest`, in device pixels, to where it is sharp. That takes
+/// hold bit by bit as a scale approaches 1, so that nothing jumps at the end.
+fn sharpen(rest: f32, step: f32, scale: f32) -> f32 {
+    ((rest / step).round() * step - rest) * (1.0 - (scale - 1.0).abs() / 0.03).max(0.0)
 }
 
 #[cfg(test)]

@@ -5,6 +5,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use super::badge::also;
+use super::scroll::{rubber, unrubber};
 use crate::{
     AccessCx, Animated, Binding, Color, Constraints, Corners, Cx, DateLocale, El, Event, EventCx, Glass, KeyEvent,
     LayoutCx, NamedKey, PaintCx, PointerButton, Rect, Size, Spring, TextOptions, TextStyle, Time, View, WheelEvent,
@@ -207,6 +208,11 @@ enum Motion {
     Glide(Animated<f32>),
 }
 
+/// Brings a row to the middle.
+const GLIDE: Spring = Spring::new(0.36, 0.92);
+/// How many rows a drum can be turned beyond its ends.
+const BEYOND: f32 = 2.0;
+
 /// Positions count rows; a looping drum may be any number of turns away from the
 /// first row.
 #[derive(Default)]
@@ -315,12 +321,16 @@ impl<S: 'static> Wheel<S> {
     }
     /// Turns by hand, with resistance beyond the ends.
     fn turn(&mut self, st: &mut WheelState, cx: &mut EventCx<S>, rows: f32) {
-        let beyond = !self.w.looping && !(0.0..=self.max()).contains(&(st.pos + rows));
-        let rows = if beyond { rows * 0.35 } else { rows };
+        let mut to = st.pos + rows;
+        if !self.w.looping {
+            let end = |p: f32| p.clamp(0.0, self.max());
+            let free = end(st.pos) + unrubber(st.pos - end(st.pos), BEYOND) + rows;
+            to = end(free) + rubber(free - end(free), BEYOND);
+        }
         let dt = (cx.now() - st.last).clamp(0.002, 0.1) as f32;
-        st.velocity += (rows / dt - st.velocity) * 0.4;
+        st.velocity += ((to - st.pos) / dt - st.velocity) * (1.0 - (-dt / 0.03).exp());
         st.last = cx.now();
-        st.pos += rows;
+        st.pos = to;
         self.commit(st, cx, st.pos);
         cx.request_frame();
     }
@@ -423,17 +433,25 @@ impl<S: 'static> Wheel<S> {
                 }
             }
             Motion::Coast { to, rate } => {
-                let left = (*to - st.pos) * (-*rate * (now - st.last).clamp(0.0, 0.05) as f32).exp();
-                (st.pos, st.velocity, st.last) = (*to - left, *rate * left, now);
-                if left.abs() < 0.5 || cx.theme().reduce_motion {
-                    let to = *to;
+                let (to, rate, before) = (*to, *rate, *to - st.pos);
+                let dt = (now - st.last).clamp(0.0, 0.064) as f32;
+                // A spring takes over for the last half row, at the moment it begins.
+                let until = ((before.abs() / 0.5).ln() / rate).max(0.0);
+                let left = before * (-rate * dt.min(until)).exp();
+                (st.pos, st.velocity) = (to - left, rate * left);
+                if dt >= until || cx.theme().reduce_motion {
                     self.glide(st, to);
+                    if let Motion::Glide(a) = &mut st.motion {
+                        a.begin_at(now - (dt - until).max(0.0) as f64);
+                        st.pos = cx.animate(a, to, GLIDE);
+                    }
                 }
+                st.last = now;
                 cx.request_frame();
             }
             Motion::Glide(a) => {
                 let to = a.target().unwrap_or(st.pos);
-                st.pos = cx.animate(a, to, Spring::new(0.36, 0.92));
+                st.pos = cx.animate(a, to, GLIDE);
                 if a.is_settled() {
                     // Turning on and on must not wear out the precision.
                     st.pos = if self.w.looping { to.rem_euclid(self.w.count as f32) } else { to };

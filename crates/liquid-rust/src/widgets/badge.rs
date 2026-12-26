@@ -334,7 +334,7 @@ impl<S: 'static> Widget<S> for Chip<S> {
         let env = cx.env().clone();
         let (r, k) = (cx.bounds(), &env.theme.colors);
         cx.scene.push_opacity(if env.disabled { 0.42 } else { 1.0 });
-        cx.scene.push_transform(1.0 - press * 0.04, r.center(), Point::ZERO);
+        cx.scene.push_transform(1.0 - cx.swell(press) * 0.04, r.center(), Point::ZERO);
         let rest = k.tertiary_fill.mix(k.fill, hover * 0.5 + press * 0.5);
         // Fading each fill keeps the way between them clean.
         cx.scene.fill(r, Corners::CAPSULE, rest.fade(1.0 - on));
@@ -718,7 +718,7 @@ impl<S: 'static> Widget<S> for CardBox<S> {
         let env = cx.env().clone();
         let (r, dark) = (cx.bounds(), env.theme.is_dark());
         let lift = (hover - press).max(0.0);
-        cx.scene.push_transform(1.0 - press * 0.012, r.center(), pt(0.0, -2.0 * lift));
+        cx.scene.push_transform(1.0 - cx.swell(press) * 0.012, r.center(), pt(0.0, -2.0 * lift));
         if env.on_glass {
             cx.scene.fill(r, self.radius, self.color.unwrap_or(env.theme.colors.tertiary_fill));
         } else {
@@ -892,36 +892,44 @@ impl<S: 'static> PageDots<S> {
 }
 impl_view!(PageDots<S>);
 impl<S: 'static> Widget<S> for PageDots<S> {
-    type State = Animated<f32>;
-    fn layout(&mut self, _: &mut Animated<f32>, _: &mut LayoutCx<S>, c: Constraints) -> Size {
+    /// The current page and the first dot that shows.
+    type State = (Animated<f32>, Animated<f32>);
+    fn layout(&mut self, _: &mut (Animated<f32>, Animated<f32>), _: &mut LayoutCx<S>, c: Constraints) -> Size {
         c.clamp(if self.count == 0 { Size::ZERO } else { size(self.extent(), 22.0) })
     }
-    fn paint(&mut self, st: &mut Animated<f32>, cx: &mut PaintCx<S>) {
+    fn paint(&mut self, st: &mut (Animated<f32>, Animated<f32>), cx: &mut PaintCx<S>) {
         if self.count == 0 {
             return;
         }
-        let at = cx.animate(st, self.current() as f32, Spring::SNAPPY);
+        let page = self.current() as f32;
+        let at = cx.animate(&mut st.0, page, Spring::SNAPPY);
+        let first = cx.animate(&mut st.1, self.first(page), Spring::SNAPPY).max(0.0);
         let env = cx.env().clone();
         let r = cx.bounds();
-        let first = self.first(at);
         let left = r.center().x - self.extent() / 2.0;
         let k = if env.disabled { 0.42 } else { 1.0 };
+        let ease = |t: f32| {
+            let t = t.clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
         for i in (first.floor() as usize)..((first + MAX_DOTS as f32).ceil() as usize).min(self.count) {
             // The current page is a longer dot, so it does not rely on colour alone.
-            let near = (1.0 - (i as f32 - at).abs()).max(0.0);
+            let away = i as f32 - at;
+            let near = ease(1.0 - away.abs());
             let slot = i as f32 - first;
-            let x = left + (slot + 1.0 + ((i as f32 - at).clamp(-1.0, 1.0)) * 0.22) * DOT_STEP;
-            // Dots shrink towards an end behind which there are more.
-            let edge = |more: bool, d: f32| if more { ((d + 1.0) / 2.0).clamp(0.0, 1.0) } else { 1.0 };
-            let more_after = first + (MAX_DOTS as f32) < self.count as f32 - 0.01;
-            let s = edge(first > 0.01, slot).min(edge(more_after, MAX_DOTS as f32 - 1.0 - slot));
+            let x = left + (slot + 1.0 + ease(away.abs()).copysign(away) * 0.22) * DOT_STEP;
+            // Dots shrink towards an end behind which there are more, bit by bit as those
+            // begin to move out of view.
+            let edge = |more: f32, d: f32| 1.0 - more.clamp(0.0, 1.0) * (1.0 - ((d + 1.0) / 2.0).clamp(0.0, 1.0));
+            let after = self.count as f32 - first - MAX_DOTS as f32;
+            let s = edge(first, slot).min(edge(after, MAX_DOTS as f32 - 1.0 - slot));
             let dot = Rect::from_center_size(pt(x, r.center().y), size((DOT + near * 10.0) * s, DOT * s));
             let color = env.theme.colors.quaternary_label.mix(env.label(), near);
             cx.scene.fill(dot, Corners::CAPSULE, color.fade(k));
         }
         cx.focus_ring(r, r.h / 2.0);
     }
-    fn event(&mut self, st: &mut Animated<f32>, cx: &mut EventCx<S>, e: &Event) {
+    fn event(&mut self, st: &mut (Animated<f32>, Animated<f32>), cx: &mut EventCx<S>, e: &Event) {
         if cx.is_disabled() || self.count == 0 {
             return;
         }
@@ -929,7 +937,7 @@ impl<S: 'static> Widget<S> for PageDots<S> {
         match e {
             Event::PointerDown(p) if p.button == PointerButton::Primary => {
                 let x = p.pos.x - cx.bounds().center().x + self.extent() / 2.0;
-                let i = (x / DOT_STEP - 1.0 + self.first(st.value())).round().max(0.0);
+                let i = (x / DOT_STEP - 1.0 + st.1.value()).round().max(0.0);
                 cx.stop();
                 self.go(cx, i as usize);
             }
@@ -949,7 +957,7 @@ impl<S: 'static> Widget<S> for PageDots<S> {
             _ => {}
         }
     }
-    fn access(&self, _: &Animated<f32>, cx: &AccessCx) -> Option<accesskit::Node> {
+    fn access(&self, _: &(Animated<f32>, Animated<f32>), cx: &AccessCx) -> Option<accesskit::Node> {
         if self.count == 0 {
             return None;
         }
