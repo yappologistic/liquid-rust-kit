@@ -526,6 +526,10 @@ fn tab_moves_focus_unless_it_indents() {
     h.key(NamedKey::Escape);
     h.key(NamedKey::Tab);
     assert_eq!(h.focused().unwrap().label, "other");
+    shift(&mut h, NamedKey::Tab);
+    h.key(NamedKey::Escape);
+    shift(&mut h, NamedKey::Tab);
+    assert_ne!(h.focused().unwrap().label, "editor");
 }
 
 #[test]

@@ -246,9 +246,20 @@ impl<S: 'static> Harness<S> {
         self.key_with(k, Modifiers::NONE);
     }
     fn send_key(&mut self, e: KeyEvent) {
+        // The keys that are held with it are keys as well.
+        let Modifiers { shift, ctrl, alt, meta } = e.mods;
+        let all = [(ctrl, NamedKey::Control), (alt, NamedKey::Alt), (shift, NamedKey::Shift), (meta, NamedKey::Super)];
+        let held = |k| KeyEvent { key: Key::Named(k), text: None, mods: Modifiers::NONE, repeat: false };
+        let held: Vec<_> = all.into_iter().filter(|(on, _)| *on).map(|(_, k)| held(k)).collect();
+        for k in &held {
+            self.input(Input::Key { event: k.clone(), pressed: true });
+        }
         self.input(Input::Modifiers(e.mods));
         self.input(Input::Key { event: e.clone(), pressed: true });
         self.input(Input::Key { event: e, pressed: false });
+        for event in held {
+            self.input(Input::Key { event, pressed: false });
+        }
         self.input(Input::Modifiers(Modifiers::NONE));
     }
     /// Presses a combination such as `"cmd+a"`.

@@ -1358,6 +1358,10 @@ impl EditState {
             }
             return;
         }
+        if k.is(NamedKey::Shift) {
+            // Only the start of Shift+Tab.
+            return;
+        }
         self.tab_free = false;
         match binding(k, mac) {
             Some(Do::Command(c)) => {
