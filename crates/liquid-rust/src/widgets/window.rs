@@ -417,7 +417,8 @@ impl<S: 'static> Widget<S> for ResizeGrip {
     }
 }
 
-#[cfg(test)]
+// macOS draws frames itself.
+#[cfg(all(test, not(target_os = "macos")))]
 mod tests {
     use super::*;
     use crate::core::Input;
