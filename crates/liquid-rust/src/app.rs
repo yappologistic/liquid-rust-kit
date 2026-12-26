@@ -61,13 +61,17 @@ pub enum Backdrop {
 /// ```
 #[derive(Clone, Debug)]
 pub struct WindowOptions {
+    /// What the title bar and the taskbar show.
     pub title: String,
     /// In logical pixels, without the system's title bar. 960 by 640 unless you say so.
     pub size: Size,
     /// The user cannot make it smaller than this.
     pub min_size: Size,
+    /// Whether the user can change the size.
     pub resizable: bool,
+    /// Who draws the title bar.
     pub title_bar: TitleBar,
+    /// What shows through where the app draws nothing.
     pub backdrop: Backdrop,
 }
 impl Default for WindowOptions {
@@ -151,7 +155,9 @@ pub struct App<S: 'static> {
 pub enum AppError {
     /// The window system is not available.
     EventLoop(winit::error::EventLoopError),
+    /// A window could not be opened.
     Window(String),
+    /// Nothing can be drawn on this computer.
     Gpu(GpuError),
 }
 /// The same as `Display`, because this is what people see when `main` returns the error.
@@ -176,6 +182,7 @@ impl std::fmt::Display for AppError {
 impl std::error::Error for AppError {}
 
 impl<S: 'static> App<S> {
+    /// An app with its state, and the function that describes the interface for it.
     pub fn new<V: View<S>>(state: S, view: impl Fn(&S, &ViewCx) -> V + 'static) -> Self {
         App {
             state,
@@ -190,6 +197,7 @@ impl<S: 'static> App<S> {
             places: None,
         }
     }
+    /// What the title bar and the taskbar show.
     pub fn title(mut self, t: impl Into<String>) -> Self {
         self.main.1.title = t.into();
         self
@@ -206,10 +214,12 @@ impl<S: 'static> App<S> {
         self.identity.id = Some(id.into());
         self
     }
+    /// How large the window is at first, in logical pixels.
     pub fn size(mut self, w: f32, h: f32) -> Self {
         self.main.1.size = Size::new(w, h);
         self
     }
+    /// The user cannot make the window smaller than this.
     pub fn min_size(mut self, w: f32, h: f32) -> Self {
         self.main.1.min_size = Size::new(w, h);
         self
@@ -219,6 +229,7 @@ impl<S: 'static> App<S> {
         self.main.1.title_bar = TitleBar::Integrated;
         self
     }
+    /// What shows through where the app draws nothing, such as the blurred desktop.
     pub fn backdrop(mut self, b: Backdrop) -> Self {
         self.main.1.backdrop = b;
         self
@@ -251,10 +262,13 @@ impl<S: 'static> App<S> {
         self.others.insert(name.into(), (ui::erase(view), options));
         self
     }
+    /// What the app starts out with. See [`Cx::update_settings`](crate::Cx::update_settings)
+    /// to change it later.
     pub fn settings(mut self, s: Settings) -> Self {
         self.settings = s;
         self
     }
+    /// The colour of prominent controls and of what is selected, in place of blue.
     pub fn accent(mut self, c: Color) -> Self {
         self.settings.accent = Some(c);
         self

@@ -13,13 +13,17 @@ pub use winit::window::CursorIcon as Cursor;
 /// Held modifier keys.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Modifiers {
+    /// Either Shift key.
     pub shift: bool,
+    /// Either Control key.
     pub ctrl: bool,
+    /// Either Alt key, which is Option on macOS.
     pub alt: bool,
     /// Command on macOS, the Windows key or Super elsewhere.
     pub meta: bool,
 }
 impl Modifiers {
+    /// No key held.
     pub const NONE: Modifiers = Modifiers { shift: false, ctrl: false, alt: false, meta: false };
     /// The platform's main shortcut key: Command on macOS, Control elsewhere.
     pub fn command(&self) -> bool {
@@ -31,6 +35,7 @@ impl Modifiers {
     } else {
         Modifiers { ctrl: true, ..Modifiers::NONE }
     };
+    /// Only Shift held.
     pub const SHIFT: Modifiers = Modifiers { shift: true, ..Modifiers::NONE };
     /// Moves by word in text: Option on macOS, Control elsewhere.
     pub fn word(&self) -> bool {
@@ -38,6 +43,8 @@ impl Modifiers {
     }
 }
 
+/// A button of the mouse. Touching counts as the primary one.
+#[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum PointerButton {
     #[default]
@@ -48,18 +55,25 @@ pub enum PointerButton {
     Forward,
 }
 
+/// Where the pointer is and what it does.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PointerEvent {
+    /// In window coordinates.
     pub pos: Point,
+    /// The button that was pressed or released.
     pub button: PointerButton,
     /// 1 for a click, 2 for a double click and so on.
     pub clicks: u32,
+    /// The modifier keys held at the time.
     pub mods: Modifiers,
+    /// Whether it is a finger.
     pub touch: bool,
 }
 
+/// A turn of the wheel, or fingers that move on a trackpad or screen.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct WheelEvent {
+    /// Where the pointer is, in window coordinates.
     pub pos: Point,
     /// How far the content should move, in logical pixels.
     pub delta: Point,
@@ -67,10 +81,13 @@ pub struct WheelEvent {
     pub precise: bool,
     /// Always [`WheelPhase::Moved`] for a notched wheel.
     pub phase: WheelPhase,
+    /// The modifier keys held at the time.
     pub mods: Modifiers,
 }
+/// Where a [`WheelEvent`] is within a gesture.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum WheelPhase {
+    /// Fingers have touched the trackpad.
     Began,
     /// On macOS and Windows, some of these come after `Ended`, while the system lets the
     /// content coast.
@@ -81,12 +98,16 @@ pub enum WheelPhase {
     Ended,
 }
 
+/// A key that was pressed or released.
 #[derive(Clone, Debug, PartialEq)]
 pub struct KeyEvent {
+    /// Which key.
     pub key: Key,
     /// Text the key press produces, if any.
     pub text: Option<String>,
+    /// The modifier keys held at the time.
     pub mods: Modifiers,
+    /// Whether the key is held down and repeats itself.
     pub repeat: bool,
 }
 impl KeyEvent {
@@ -99,6 +120,7 @@ impl KeyEvent {
         };
         KeyEvent { key, ..self.clone() }
     }
+    /// Whether it is this key, whatever is held along with it.
     pub fn is(&self, k: NamedKey) -> bool {
         self.key == Key::Named(k)
     }
@@ -117,10 +139,12 @@ impl KeyEvent {
 pub enum ImeEvent {
     /// Text being composed and the selected byte range within it.
     Preedit(String, Option<(usize, usize)>),
+    /// Text that is finished and replaces what was being composed.
     Commit(String),
 }
 
 /// How far a key scrolls.
+#[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScrollStep {
     Up,
@@ -165,14 +189,19 @@ impl ScrollStep {
 /// Something a widget may react to.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
+    /// A button was pressed or a finger put down.
     PointerDown(PointerEvent),
+    /// The pointer moved over the widget, or anywhere while it is captured.
     PointerMove(PointerEvent),
+    /// A button was released or a finger lifted.
     PointerUp(PointerEvent),
     /// The press was taken over, for example because a touch turned into scrolling.
     PointerCancel,
     /// Sent to every widget under the pointer; does not bubble.
     PointerEnter,
+    /// The pointer has left the widget.
     PointerLeave,
+    /// The wheel was turned, or fingers moved on a trackpad.
     Wheel(WheelEvent),
     /// A key such as Page Down or Space that neither the focused widget, nor those around it,
     /// nor any shortcut wanted. What scrolls calls [`ScrollState::step`](crate::ScrollState::step).
@@ -180,15 +209,21 @@ pub enum Event {
     /// Relative zoom from a pinch, or from the wheel while Control is held on Windows and
     /// Linux. 0.1 means 10 percent larger. The wheel scrolls if nothing stops this event.
     Pinch(Point, f32),
+    /// A key was pressed, or repeats itself.
     KeyDown(KeyEvent),
+    /// A key was released.
     KeyUp(KeyEvent),
+    /// An input method composes text.
     Ime(ImeEvent),
+    /// The widget has received keyboard focus.
     FocusIn,
+    /// The widget has lost keyboard focus.
     FocusOut,
     /// Assistive technology asked to press the widget.
     Activate,
     /// Assistive technology asked for one step up or down.
     Increment,
+    /// Assistive technology asked for one step down.
     Decrement,
     /// Assistive technology set a value directly.
     SetValue(String),
@@ -233,7 +268,9 @@ impl Event {
 /// A key combination such as Command-S.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Shortcut {
+    /// The key that comes last.
     pub key: Key,
+    /// The keys to hold.
     pub mods: Modifiers,
 }
 impl Shortcut {
@@ -262,6 +299,7 @@ impl Shortcut {
         }
         Some(Shortcut { key: key?, mods })
     }
+    /// Whether the key event is this combination.
     pub fn matches(&self, e: &KeyEvent) -> bool {
         let mut mods = e.mods;
         let same = match (&self.key, &e.key) {

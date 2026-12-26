@@ -160,8 +160,11 @@ pub(crate) enum Op {
 /// What one frame cost. Useful for tests and performance overlays.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FrameStats {
+    /// Shapes, letters, icons and pictures that were drawn.
     pub quads: usize,
+    /// Bodies of glass that were drawn.
     pub glasses: usize,
+    /// Calls to the graphics card.
     pub draw_calls: usize,
     /// How many times the backdrop had to be blurred.
     pub captures: usize,

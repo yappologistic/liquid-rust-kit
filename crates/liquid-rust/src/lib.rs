@@ -26,6 +26,8 @@
 //! }
 //! ```
 
+#![warn(missing_docs)]
+
 mod app;
 #[cfg(not(any(windows, target_os = "macos")))]
 mod at_spi;
@@ -35,6 +37,7 @@ mod event;
 mod fold;
 mod harness;
 mod history;
+#[allow(missing_docs)]
 pub mod icons;
 mod locale;
 mod overlay;
@@ -57,9 +60,9 @@ mod x11;
 pub use accesskit;
 pub use liquid_render::{
     Animatable, Animated, Color, ContentMode, Corners, Edge, FontFace, FrameStats, Glass, GlassShape, GlassStyle, Gpu,
-    GpuError, Gradient, GradientKind, Icon, Image, Insets, LayoutDirection, Paint, Pixels, Point, Rect, Renderer,
-    Scene, Size, Spring, TextAlign, TextBrush, TextLayout, TextOptions, TextSpan, TextStyle, TextSystem, Vec2,
-    WindowSurface, parley, pt, rect, size,
+    GpuError, Gradient, GradientKind, Icon, Image, ImageError, Insets, LayoutDirection, Paint, Pixels, Point, Rect,
+    Renderer, Scene, Size, Spring, TextAlign, TextBrush, TextLayout, TextOptions, TextSpan, TextStyle, TextSystem,
+    Vec2, WindowSurface, parley, pt, rect, size,
 };
 
 #[doc(hidden)]

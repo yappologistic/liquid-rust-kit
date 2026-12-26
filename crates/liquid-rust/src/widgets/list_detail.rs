@@ -57,6 +57,7 @@ impl<S: 'static> ListDetail<S> {
         self.empty = Some(v.el());
         self
     }
+    /// Width of the list where both fit. The default is 320.
     pub fn list_width(mut self, w: f32) -> Self {
         self.list_width = w;
         self

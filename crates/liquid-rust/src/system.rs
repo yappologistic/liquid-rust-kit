@@ -11,9 +11,13 @@ use crate::{Appearance, Weekday};
 /// machine that runs the tests.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SystemSettings {
+    /// Light or dark.
     pub appearance: Appearance,
+    /// Replaces movement with changes that are instant or fade.
     pub reduce_motion: bool,
+    /// Replaces glass with solid surfaces.
     pub reduce_transparency: bool,
+    /// Makes text and lines stand out more.
     pub increase_contrast: bool,
     /// The languages that the user reads, dearest first, such as `de-AT`.
     pub languages: Vec<String>,

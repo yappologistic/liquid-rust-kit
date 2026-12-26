@@ -8,9 +8,12 @@ use crate::{
 /// How children are spread along a row or column.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Justify {
+    /// At the leading or top end.
     #[default]
     Start,
+    /// In the middle.
     Center,
+    /// At the trailing or bottom end.
     End,
     /// The first and last child touch the ends.
     SpaceBetween,
@@ -76,10 +79,12 @@ impl<S: 'static> Stack<S> {
         self.justify = j;
         self
     }
+    /// Adds a view after the others.
     pub fn child(mut self, v: impl View<S>) -> Self {
         self.children.push(v.el());
         self
     }
+    /// Adds several views after the others.
     pub fn children(mut self, v: impl Children<S>) -> Self {
         self.children.extend(v.into_children());
         self
@@ -354,7 +359,9 @@ pub fn grid_columns<S: 'static>(columns: usize, gap: impl Into<Gaps>, children: 
 /// The space between the cells of a grid, or in a flow: the same in both directions, or `(columns, lines)`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Gaps {
+    /// Between columns.
     pub columns: f32,
+    /// Between lines.
     pub lines: f32,
 }
 impl From<f32> for Gaps {
@@ -499,6 +506,7 @@ impl<S: 'static> Widget<S> for Masonry {
 pub fn divider() -> Divider {
     Divider { vertical: false, inset: Insets::ZERO, color: None }
 }
+/// A thin line. Create one with [`divider`].
 #[must_use]
 pub struct Divider {
     vertical: bool,
@@ -516,6 +524,7 @@ impl Divider {
         self.inset.left = i;
         self
     }
+    /// Overrides the colour of the theme.
     pub fn color(mut self, c: Color) -> Self {
         self.color = Some(c);
         self

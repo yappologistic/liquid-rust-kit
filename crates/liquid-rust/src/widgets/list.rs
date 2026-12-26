@@ -449,6 +449,7 @@ impl<S: 'static> LazyList<S> {
         self.fades = (top, bottom);
         self
     }
+    /// Hides the scroll bar. The list can still be scrolled.
     pub fn hide_indicators(mut self) -> Self {
         self.indicators = false;
         self
@@ -564,6 +565,7 @@ impl<S: 'static> SwipeAction<S> {
         self.color = SwipeColor::Destructive;
         self
     }
+    /// Runs `f` when the action is chosen.
     pub fn on_press(mut self, f: impl Fn(&mut S, &mut Cx) + 'static) -> Self {
         self.action = Some(Rc::new(f));
         self

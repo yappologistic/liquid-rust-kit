@@ -567,10 +567,12 @@ pub fn dialog<S: 'static>(title: impl Into<String>) -> Dialog<S> {
     Dialog { title: title.into(), message: String::new(), icon: None, content: None, buttons: Vec::new() }
 }
 impl<S: 'static> Dialog<S> {
+    /// Smaller text below the title.
     pub fn message(mut self, m: impl Into<String>) -> Self {
         self.message = m.into();
         self
     }
+    /// An icon above the title.
     pub fn icon(mut self, i: Icon) -> Self {
         self.icon = Some(i);
         self
@@ -584,6 +586,7 @@ impl<S: 'static> Dialog<S> {
         self.buttons.push((l.into(), role, a));
         self
     }
+    /// A button that runs `f`.
     pub fn action(self, label: impl Into<String>, f: impl Fn(&mut S, &mut Cx) + 'static) -> Self {
         self.button(label, DialogRole::Normal, Some(Rc::new(f)))
     }

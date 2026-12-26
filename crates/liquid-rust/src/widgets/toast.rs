@@ -21,6 +21,7 @@ const GAP: f32 = 8.0;
 const MARGIN: f32 = 16.0;
 
 /// What a toast is about, which decides its icon and how urgently it is announced.
+#[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ToastKind {
     #[default]
@@ -93,6 +94,7 @@ impl<S: 'static> Toast<S> {
         self.message = m.into();
         self
     }
+    /// What the toast is about, which decides its icon.
     pub fn kind(mut self, k: ToastKind) -> Self {
         self.kind = k;
         self
@@ -169,15 +171,19 @@ impl<S: 'static> Toasts<S> {
             None => self.list.push((id, t)),
         }
     }
+    /// Takes a toast away, if it is still there.
     pub fn dismiss(&mut self, id: ToastId) {
         self.list.retain(|t| t.0 != id);
     }
+    /// Takes all toasts away.
     pub fn clear(&mut self) {
         self.list.clear();
     }
+    /// How many toasts there are, with those that wait for their turn.
     pub fn len(&self) -> usize {
         self.list.len()
     }
+    /// Whether there are none.
     pub fn is_empty(&self) -> bool {
         self.list.is_empty()
     }

@@ -129,6 +129,7 @@ impl<S: 'static> MenuItem<S> {
         self.action = Some(Rc::new(f));
         self
     }
+    /// An icon before the label.
     pub fn icon(mut self, i: Icon) -> Self {
         self.icon = Some(i);
         self
@@ -159,6 +160,7 @@ impl<S: 'static> MenuItem<S> {
         self.destructive = true;
         self
     }
+    /// Pales the item and keeps it from being chosen, also with its shortcut.
     pub fn disabled(mut self, d: bool) -> Self {
         self.disabled = d;
         self
@@ -1194,6 +1196,7 @@ pub fn menu_bar<S: 'static, T: Into<String>>(menus: impl IntoIterator<Item = (T,
 }
 impl_view!(MenuBar<S>);
 
+#[doc(hidden)]
 #[derive(Default)]
 pub struct MenuBarState {
     link: Rc<BarLink>,

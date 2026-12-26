@@ -24,10 +24,14 @@ const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const LEVELS: u32 = 6;
 const RIM_LEVELS: u32 = 2;
 
+/// Why nothing can be drawn. Each comes with what the driver said.
 #[derive(Debug)]
 pub enum GpuError {
+    /// There is no graphics card or software in its place that can be used.
     NoAdapter(String),
+    /// There is one, but it could not be opened.
     NoDevice(String),
+    /// It cannot draw to this window.
     Surface(String),
 }
 impl std::fmt::Display for GpuError {
@@ -41,7 +45,9 @@ impl std::fmt::Display for GpuError {
 }
 impl std::error::Error for GpuError {}
 
-/// The graphics device, shared by all windows. Cloning is cheap.
+/// The graphics device, shared by all windows. Cloning is cheap. The fields are called as in
+/// [`wgpu`].
+#[allow(missing_docs)]
 #[derive(Clone)]
 pub struct Gpu {
     pub instance: wgpu::Instance,
@@ -234,15 +240,20 @@ struct CachedImage {
 /// Pixels read back from the GPU: tightly packed, premultiplied RGBA.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pixels {
+    /// Width in device pixels.
     pub width: u32,
+    /// Height in device pixels.
     pub height: u32,
+    /// The rows from top to bottom, four bytes for each pixel.
     pub data: Vec<u8>,
 }
 impl Pixels {
+    /// Red, green, blue and alpha of one pixel.
     pub fn get(&self, x: u32, y: u32) -> [u8; 4] {
         let i = ((y * self.width + x) * 4) as usize;
         self.data[i..i + 4].try_into().unwrap_or_default()
     }
+    /// Writes the pixels to a PNG file.
     pub fn save_png(&self, path: impl AsRef<std::path::Path>) -> Result<(), image::ImageError> {
         if let Some(dir) = path.as_ref().parent() {
             std::fs::create_dir_all(dir).map_err(image::ImageError::IoError)?;
@@ -296,6 +307,7 @@ struct ShadowData {
 }
 
 impl WindowSurface {
+    /// Prepares a window for drawing. Its size is in device pixels.
     pub fn new(
         gpu: &Gpu,
         renderer: &Renderer,
@@ -347,6 +359,7 @@ impl WindowSurface {
             kept: false,
         })
     }
+    /// Follows the size of the window, in device pixels.
     pub fn resize(&mut self, width: u32, height: u32) {
         let (width, height) = (width.min(self.max), height.min(self.max));
         if width > 0 && height > 0 && (width, height) != (self.config.width, self.config.height) {
@@ -691,6 +704,7 @@ struct Look {
 }
 
 impl Renderer {
+    /// Compiles the shaders and creates empty caches.
     pub fn new(gpu: &Gpu) -> Self {
         let device = &gpu.device;
         let pipes = gpu.pipes();
@@ -733,6 +747,7 @@ impl Renderer {
             gpu: gpu.clone(),
         }
     }
+    /// The device it draws with.
     pub fn gpu(&self) -> &Gpu {
         &self.gpu
     }

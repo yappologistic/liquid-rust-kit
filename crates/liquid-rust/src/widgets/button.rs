@@ -9,6 +9,7 @@ use crate::{
     size,
 };
 
+/// How much a button stands out.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ButtonStyle {
     /// Clear glass with a label. Falls back to a plain fill when already on glass.
@@ -25,10 +26,13 @@ pub enum ButtonStyle {
 /// Press feedback shared by everything that behaves like a button.
 #[derive(Default)]
 pub struct PressState {
+    /// Whether the pointer or a key holds it down.
     pub pressed: bool,
     /// Where the pointer is while pressed, for the light inside the glass.
     pub at: Point,
+    /// Follows `pressed`, from 0 to 1.
     pub press: Animated<f32>,
+    /// Follows the pointer being over it, from 0 to 1.
     pub hover: Animated<f32>,
     /// Shows the press for a moment longer, because it was too short to be seen or came
     /// from the keyboard.
@@ -185,6 +189,7 @@ pub fn icon_button<S: 'static>(icon: Icon, label: impl Into<String>) -> Button<S
 }
 
 impl<S: 'static> Button<S> {
+    /// Runs `f` when the button is clicked, tapped or pressed with Space or Enter.
     pub fn on_press(mut self, f: impl Fn(&mut S, &mut Cx) + 'static) -> Self {
         self.action = Some(Rc::new(f));
         self
@@ -192,6 +197,7 @@ impl<S: 'static> Button<S> {
     pub(crate) fn name(&self) -> &str {
         &self.label
     }
+    /// An icon before the label.
     pub fn icon(mut self, i: Icon) -> Self {
         self.icon = Some(i);
         self
@@ -201,16 +207,20 @@ impl<S: 'static> Button<S> {
         self.trailing = Some(i);
         self
     }
+    /// How much the button stands out.
     pub fn style(mut self, s: ButtonStyle) -> Self {
         self.style = s;
         self
     }
+    /// Tinted glass, for the main action. Have one of these at a time.
     pub fn prominent(self) -> Self {
         self.style(ButtonStyle::Prominent)
     }
+    /// A quiet fill, for use on solid surfaces.
     pub fn bordered(self) -> Self {
         self.style(ButtonStyle::Bordered)
     }
+    /// Only the label, in the tint colour.
     pub fn plain(self) -> Self {
         self.style(ButtonStyle::Plain)
     }

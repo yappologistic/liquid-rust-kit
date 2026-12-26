@@ -52,6 +52,8 @@ type Jobs<S> = Receiver<Box<dyn FnOnce(&mut S, &mut Cx) + Send>>;
 /// assert!(h.exists("Guests: 1"));
 /// ```
 pub struct Harness<S: 'static> {
+    /// The state of the app. Change it with [`update`](Harness::update), so that the change
+    /// shows.
     pub state: S,
     pub(crate) ui: Ui<S>,
     jobs: Jobs<S>,
@@ -71,13 +73,19 @@ thread_local! {
 /// An element as assistive technology sees it.
 #[derive(Clone, Debug)]
 pub struct Found {
+    /// Identifies the element for [`accesskit`].
     pub id: accesskit::NodeId,
+    /// What it is called.
     pub label: String,
+    /// What it shows, such as the text in a field.
     pub value: Option<String>,
+    /// What kind of control it is.
     pub role: accesskit::Role,
     /// In logical window coordinates.
     pub rect: Rect,
+    /// Everything else that screen readers are told.
     pub node: accesskit::Node,
+    /// Whether it has keyboard focus.
     pub focused: bool,
 }
 
@@ -86,6 +94,7 @@ impl<S: 'static> Harness<S> {
     pub fn new<V: View<S>>(state: S, view: impl Fn(&S, &ViewCx) -> V + 'static) -> Self {
         Self::with_size(state, 800.0, 600.0, view)
     }
+    /// Creates a window of this size, for example a narrow one.
     pub fn with_size<V: View<S>>(state: S, w: f32, h: f32, view: impl Fn(&S, &ViewCx) -> V + 'static) -> Self {
         let (proxy, jobs) = Proxy::new(Arc::new(|| {}));
         let ui = Ui::new(ui::erase(view), TEXT.with(Rc::clone), proxy, Clipboard::local());
@@ -99,6 +108,7 @@ impl<S: 'static> Harness<S> {
         self.resize(self.size.w, self.size.h);
         self
     }
+    /// Starts in dark mode.
     pub fn dark(mut self) -> Self {
         self.set_appearance(Appearance::Dark);
         self
@@ -108,6 +118,7 @@ impl<S: 'static> Harness<S> {
         self.input(Input::System(crate::SystemSettings { appearance: a, ..self.ui.core.system.clone() }));
         self.finish_look();
     }
+    /// Replaces all settings.
     pub fn settings(&mut self, s: Settings) {
         self.ui.apply_settings(s);
         self.frame();
@@ -117,9 +128,11 @@ impl<S: 'static> Harness<S> {
         self.ui.finish_look();
         self.frame();
     }
+    /// The size of the window.
     pub fn size(&self) -> Size {
         self.size
     }
+    /// Changes the size of the window.
     pub fn resize(&mut self, w: f32, h: f32) {
         self.size = Size::new(w, h);
         self.input(Input::Resized { size: self.size, scale: self.scale });
@@ -203,18 +216,22 @@ impl<S: 'static> Harness<S> {
             self.with_cx(j);
         }
     }
+    /// The time in the test in seconds, which only moves when told to.
     pub fn now(&self) -> f64 {
         self.now
     }
 
     // ---- pointer -------------------------------------------------------------
 
+    /// Moves the pointer.
     pub fn move_to(&mut self, p: Point) {
         self.input(Input::PointerMoved(p));
     }
+    /// Presses the primary button where the pointer is.
     pub fn press(&mut self) {
         self.input(Input::PointerButton { button: PointerButton::Primary, pressed: true });
     }
+    /// Releases the primary button.
     pub fn release(&mut self) {
         self.input(Input::PointerButton { button: PointerButton::Primary, pressed: false });
     }
@@ -228,6 +245,7 @@ impl<S: 'static> Harness<S> {
         self.release();
         self.settle();
     }
+    /// Clicks twice and lets things settle.
     pub fn double_click(&mut self, p: Point) {
         self.now += 1.0;
         self.move_to(p);
@@ -238,6 +256,7 @@ impl<S: 'static> Harness<S> {
         }
         self.settle();
     }
+    /// Clicks with the secondary button and lets things settle.
     pub fn right_click(&mut self, p: Point) {
         self.now += 1.0;
         self.move_to(p);
@@ -284,6 +303,7 @@ impl<S: 'static> Harness<S> {
 
     // ---- keyboard ------------------------------------------------------------
 
+    /// Presses and releases a key while others are held.
     pub fn key_with(&mut self, k: NamedKey, mods: Modifiers) {
         let text = match k {
             NamedKey::Space => Some(" ".to_owned()),
@@ -291,6 +311,7 @@ impl<S: 'static> Harness<S> {
         };
         self.send_key(KeyEvent { key: Key::Named(k), text, mods, repeat: false });
     }
+    /// Presses and releases a key.
     pub fn key(&mut self, k: NamedKey) {
         self.key_with(k, Modifiers::NONE);
     }
@@ -329,6 +350,7 @@ impl<S: 'static> Harness<S> {
             self.input(Input::Key { event: e, pressed: false });
         }
     }
+    /// Sends what an input method would.
     pub fn ime(&mut self, e: ImeEvent) {
         self.input(Input::Ime(e));
     }
@@ -336,9 +358,11 @@ impl<S: 'static> Harness<S> {
     pub fn ime_area(&self) -> Option<Rect> {
         self.ui.core.ime_area
     }
+    /// The text in the clipboard, which belongs to the test alone.
     pub fn clipboard(&mut self) -> Option<String> {
         self.ui.with_cx(self.now, |cx| cx.clipboard())
     }
+    /// Puts a text into the clipboard of the test.
     pub fn set_clipboard(&mut self, t: &str) {
         self.ui.with_cx(self.now, |cx| cx.set_clipboard(t));
     }
@@ -398,6 +422,7 @@ impl<S: 'static> Harness<S> {
             panic!("nothing is labelled {label:?}; found:\n{}", all.join("\n"))
         })
     }
+    /// Whether something has this label or text.
     pub fn exists(&self, label: &str) -> bool {
         self.find(label).is_some()
     }

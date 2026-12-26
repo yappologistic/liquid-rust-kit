@@ -19,6 +19,7 @@ use crate::{
 pub trait NumericValue: Copy + PartialEq + 'static {
     /// The step of a control that is not given one. Zero moves freely.
     const STEP: f64;
+    /// The number as an `f64`.
     fn to_f64(self) -> f64;
     /// Rounds and limits `v` to what the type can hold.
     fn from_f64(v: f64) -> Self;
@@ -709,6 +710,7 @@ pub fn stepper<S: 'static, T: NumericValue>(
     Stepper { range, value: value.into(), step: None, format: None, label: String::new(), show_value: false }
 }
 impl<S: 'static, T: NumericValue> Stepper<S, T> {
+    /// Runs after every step, also while a button is held.
     pub fn on_change(mut self, f: impl Fn(&mut S, T, &mut Cx) + 'static) -> Self {
         also(&mut self.value, f);
         self

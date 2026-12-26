@@ -5,6 +5,8 @@ use std::rc::Rc;
 
 use crate::{Color, GlassStyle, Insets, LayoutDirection, TextStyle};
 
+/// Light or dark.
+#[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Appearance {
     #[default]
@@ -14,9 +16,12 @@ pub enum Appearance {
 
 /// Colours named after their purpose. Pick these over fixed values so that an
 /// interface works in light, dark and high-contrast modes.
+#[allow(missing_docs)]
 #[derive(Clone, Debug, PartialEq)]
 pub struct Colors {
+    /// Text and icons.
     pub label: Color,
+    /// Text that matters less.
     pub secondary_label: Color,
     /// For what can be missed without harm, outlines and small icons. Too pale for text that
     /// has to be read.
@@ -31,9 +36,13 @@ pub struct Colors {
     pub raised: Color,
     /// Translucent fills for controls, from strongest to faintest.
     pub fill: Color,
+    /// Tracks of progress bars and of segmented controls, and rows that are selected.
     pub secondary_fill: Color,
+    /// Buttons, text fields and other controls at rest.
     pub tertiary_fill: Color,
+    /// Thin lines between things.
     pub separator: Color,
+    /// Prominent controls and what is selected.
     pub accent: Color,
     pub red: Color,
     pub orange: Color,
@@ -51,6 +60,7 @@ pub struct Colors {
 }
 
 /// The type scale.
+#[allow(missing_docs)]
 #[derive(Clone, Debug, PartialEq)]
 pub struct Typography {
     pub large_title: TextStyle,
@@ -77,8 +87,11 @@ pub struct Typography {
 /// ```
 #[derive(Clone, Debug, PartialEq)]
 pub struct Theme {
+    /// Light or dark.
     pub appearance: Appearance,
+    /// Colours by their purpose.
     pub colors: Colors,
+    /// Text styles by their purpose.
     pub typography: Typography,
     /// Everyday glass for bars, menus and controls.
     pub glass: GlassStyle,
@@ -90,16 +103,19 @@ pub struct Theme {
     pub reduce_motion: bool,
     /// Replaces glass with solid surfaces.
     pub reduce_transparency: bool,
+    /// Text and lines stand out more.
     pub increase_contrast: bool,
 }
 
 impl Theme {
+    /// The usual theme for light or dark.
     pub fn new(appearance: Appearance) -> Self {
         match appearance {
             Appearance::Light => Self::light(),
             Appearance::Dark => Self::dark(),
         }
     }
+    /// Whether text is light on a dark background.
     pub fn is_dark(&self) -> bool {
         self.appearance == Appearance::Dark
     }
@@ -180,6 +196,7 @@ impl Theme {
     pub(crate) fn text_contrast(&self) -> f32 {
         if self.increase_contrast { 7.0 } else { 4.5 }
     }
+    /// The usual theme for light.
     pub fn light() -> Self {
         let ink = |a| Color::rgba(0.09, 0.09, 0.11, a);
         let fill = |a| Color::rgba(0.45, 0.45, 0.50, a);
@@ -229,6 +246,7 @@ impl Theme {
             increase_contrast: false,
         }
     }
+    /// The usual theme for dark.
     pub fn dark() -> Self {
         let ink = |a| Color::rgba(0.96, 0.96, 0.98, a);
         let fill = |a| Color::rgba(0.50, 0.50, 0.55, a);
@@ -345,10 +363,14 @@ impl Default for Typography {
 /// How large controls are.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ControlSize {
+    /// 24 pixels high, for dense lists and toolbars.
     Small,
+    /// 32 pixels high.
     #[default]
     Regular,
+    /// 40 pixels high.
     Large,
+    /// 50 pixels high, for the main action of a page.
     ExtraLarge,
 }
 impl ControlSize {
@@ -361,6 +383,7 @@ impl ControlSize {
             ControlSize::ExtraLarge => 50.0,
         }
     }
+    /// Size of the text in them.
     pub fn font_size(self) -> f32 {
         match self {
             ControlSize::Small => 12.0,
@@ -369,6 +392,7 @@ impl ControlSize {
             ControlSize::ExtraLarge => 17.0,
         }
     }
+    /// Size of the icons in them.
     pub fn icon_size(self) -> f32 {
         match self {
             ControlSize::Small => 13.0,
@@ -391,6 +415,7 @@ impl ControlSize {
 /// Values that elements inherit from their ancestors.
 #[derive(Clone, Debug)]
 pub struct Env {
+    /// Colours, text styles and materials.
     pub theme: Rc<Theme>,
     /// Colour of prominent controls, normally the accent colour. It is already in the shade
     /// that [`Theme::fill_color`] gives it, so text can be put on it. Lines and text of this
@@ -400,7 +425,9 @@ pub struct Env {
     pub foreground: Option<Color>,
     /// Overrides the default text style.
     pub font: Option<TextStyle>,
+    /// How large controls are.
     pub size: ControlSize,
+    /// Whether controls cannot be used.
     pub disabled: bool,
     /// Set inside glass containers. Controls use this to avoid stacking glass on glass.
     pub on_glass: bool,
@@ -416,6 +443,7 @@ pub struct Env {
     pub(crate) area: Option<Rc<crate::widgets::selection_area::Area>>,
 }
 impl Env {
+    /// What the outermost element inherits.
     pub fn new(theme: Rc<Theme>) -> Self {
         Env {
             tint: theme.colors.accent,
@@ -441,6 +469,7 @@ impl Env {
             self.foreground = None;
         }
     }
+    /// The colour for text: [`foreground`](Env::foreground), or that of the theme.
     pub fn label(&self) -> Color {
         self.foreground.unwrap_or(self.theme.colors.label)
     }

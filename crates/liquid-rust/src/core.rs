@@ -21,6 +21,7 @@ use crate::{
 pub struct Settings {
     /// `None` follows the system.
     pub appearance: Option<Appearance>,
+    /// The colour of prominent controls and of what is selected. `None` is blue.
     pub accent: Option<Color>,
     /// The languages in which the app has its own text, the one for everybody else first.
     /// Only English if there are none. See [`App::languages`](crate::App::languages).
@@ -37,8 +38,11 @@ pub struct Settings {
     /// [`Harness`](crate::Harness) leaves it alone, since a larger zoom is the same as a
     /// smaller window.
     pub zoom: Option<f32>,
+    /// Replaces movement with changes that are instant or fade.
     pub reduce_motion: bool,
+    /// Replaces glass with solid surfaces.
     pub reduce_transparency: bool,
+    /// Makes text and lines stand out more.
     pub increase_contrast: bool,
 }
 impl Settings {
@@ -66,9 +70,13 @@ impl Settings {
 /// Requests to whatever hosts the interface: the window shell or a test harness.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
+    /// Closes the window. See [`Cx::close_window`].
     CloseWindow,
+    /// Hides the window in the taskbar or Dock.
     Minimize,
+    /// Fills the screen, or goes back to the size before.
     ToggleMaximize,
+    /// Hides everything but the window, or goes back.
     ToggleFullscreen,
     /// Lets the user move the window; valid while the primary button is pressed.
     DragWindow,
@@ -76,10 +84,13 @@ pub enum Command {
     ShowWindowMenu,
     /// Lets the user resize the window from an edge or corner.
     ResizeWindow(Option<Edge>, Option<Edge>),
+    /// Changes what the title bar says.
     SetTitle(String),
     /// Opens, or brings to the front, a window registered with the app.
     OpenWindow(String),
+    /// Changes the settings of the app in all windows.
     Settings(Settings),
+    /// Ends the app.
     Quit,
 }
 
@@ -530,9 +541,11 @@ impl Cx<'_> {
     pub fn open_window(&mut self, name: impl Into<String>) {
         self.command(Command::OpenWindow(name.into()));
     }
+    /// Changes what the title bar and the taskbar show for this window.
     pub fn set_title(&mut self, t: impl Into<String>) {
         self.command(Command::SetTitle(t.into()));
     }
+    /// What the app has chosen, on top of what the system says.
     pub fn settings(&self) -> &Settings {
         &self.core.settings
     }
@@ -583,9 +596,11 @@ impl Cx<'_> {
     pub fn set_language<'a>(&mut self, tag: impl Into<Option<&'a str>>) {
         self.update_settings(|s| s.language = tag.into().map(str::to_owned));
     }
+    /// The text in the clipboard, if there is any.
     pub fn clipboard(&mut self) -> Option<String> {
         self.core.clipboard.get()
     }
+    /// Puts a text into the clipboard.
     pub fn set_clipboard(&mut self, t: impl Into<String>) {
         self.core.clipboard.set(t.into());
     }
@@ -708,7 +723,9 @@ impl<S> Proxy<S> {
     }
 }
 
-/// Raw input from the host.
+/// Raw input from the host, for [`Harness::input`](crate::Harness::input). Positions are in
+/// window coordinates.
+#[allow(missing_docs)]
 #[derive(Clone, Debug)]
 pub enum Input {
     PointerMoved(crate::Point),
@@ -728,6 +745,8 @@ pub enum Input {
     FilesDropped(Vec<PathBuf>),
     Access(accesskit::ActionRequest),
 }
+/// What a finger does. `Cancel` means that the system has taken it over.
+#[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TouchPhase {
     Down,

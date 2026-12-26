@@ -12,6 +12,7 @@ use crate::{
 };
 
 /// A step in the type scale.
+#[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TextRole {
     LargeTitle,
@@ -27,6 +28,7 @@ pub enum TextRole {
     Caption,
 }
 impl TextRole {
+    /// The size, weight and line height that belong to it.
     pub fn style(self, t: &Theme) -> &TextStyle {
         let t = &t.typography;
         match self {
@@ -45,6 +47,7 @@ impl TextRole {
 }
 
 /// How prominent text and icons are.
+#[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Emphasis {
     #[default]
@@ -54,6 +57,7 @@ pub enum Emphasis {
     Quaternary,
 }
 impl Emphasis {
+    /// The colour that belongs to it, on what is in `env`.
     pub fn color(self, env: &Env) -> Color {
         if let Some(c) = env.foreground {
             // Usually on a colour, where faint text is harder to read than on the background.
@@ -136,10 +140,12 @@ pub fn text(t: impl Into<String>) -> Text {
 
 macro_rules! roles {
     ($($f:ident $r:ident),+) => {
-        $(pub fn $f(self) -> Self { self.role(TextRole::$r) })+
+        $(#[doc = concat!("The size and weight of [`TextRole::", stringify!($r), "`].")]
+        pub fn $f(self) -> Self { self.role(TextRole::$r) })+
     };
 }
 impl Text {
+    /// The step in the type scale. The methods below are shorter.
     pub fn role(mut self, r: TextRole) -> Self {
         self.role = Some(r);
         self
@@ -151,23 +157,29 @@ impl Text {
         self.style = Some(s);
         self
     }
+    /// How thick the letters are, from 100 to 900. Regular is 400.
     pub fn weight(mut self, w: f32) -> Self {
         self.weight = Some(w);
         self
     }
+    /// Thick letters, a weight of 700.
     pub fn bold(self) -> Self {
         self.weight(700.0)
     }
+    /// Slightly thicker letters than usual, a weight of 500.
     pub fn medium(self) -> Self {
         self.weight(500.0)
     }
+    /// A weight of 600, between medium and bold.
     pub fn semibold(self) -> Self {
         self.weight(600.0)
     }
+    /// Slanted letters.
     pub fn italic(mut self) -> Self {
         self.italic = true;
         self
     }
+    /// Letters of equal width, as for code.
     pub fn mono(mut self) -> Self {
         self.mono = true;
         self
@@ -177,28 +189,35 @@ impl Text {
         self.tabular = true;
         self
     }
+    /// Draws a line below the text.
     pub fn underline(mut self) -> Self {
         self.underline = true;
         self
     }
+    /// Draws a line through the text.
     pub fn strikethrough(mut self) -> Self {
         self.strikethrough = true;
         self
     }
+    /// Overrides the colour, which otherwise comes from around the text.
     pub fn color(mut self, c: Color) -> Self {
         self.color = Some(c);
         self
     }
+    /// How much the text stands out.
     pub fn emphasis(mut self, e: Emphasis) -> Self {
         self.emphasis = e;
         self
     }
+    /// For text that matters less.
     pub fn secondary(self) -> Self {
         self.emphasis(Emphasis::Secondary)
     }
+    /// For text that can be missed without harm.
     pub fn tertiary(self) -> Self {
         self.emphasis(Emphasis::Tertiary)
     }
+    /// Where lines go when the text has more space than it needs.
     pub fn text_align(mut self, a: TextAlign) -> Self {
         self.align = a;
         self
@@ -208,6 +227,7 @@ impl Text {
         self.max_lines = Some(n);
         self
     }
+    /// Cuts the text with an ellipsis instead of wrapping it.
     pub fn single_line(self) -> Self {
         self.max_lines(1)
     }
@@ -414,6 +434,7 @@ impl<S: 'static> LinkedText<S> {
         self
     }
 }
+#[doc(hidden)]
 #[derive(Default)]
 pub struct LinkedState {
     wrapped: Wrapped,
@@ -638,6 +659,7 @@ pub fn icon(i: Icon) -> IconView {
     IconView { icon: i, size: None, weight: 2.0, filled: false, color: None, emphasis: Emphasis::Primary }
 }
 impl IconView {
+    /// Width and height. The default follows the control size.
     pub fn size(mut self, s: f32) -> Self {
         self.size = Some(s);
         self
@@ -652,14 +674,17 @@ impl IconView {
         self.filled = true;
         self
     }
+    /// Overrides the colour, which otherwise is that of the text around it.
     pub fn color(mut self, c: Color) -> Self {
         self.color = Some(c);
         self
     }
+    /// How much the icon stands out.
     pub fn emphasis(mut self, e: Emphasis) -> Self {
         self.emphasis = e;
         self
     }
+    /// For icons that matter less.
     pub fn secondary(self) -> Self {
         self.emphasis(Emphasis::Secondary)
     }

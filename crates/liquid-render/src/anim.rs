@@ -14,6 +14,7 @@ pub struct Spring {
 }
 
 impl Spring {
+    /// A spring from its duration in seconds and its damping. See the fields.
     pub const fn new(response: f32, damping: f32) -> Self {
         Spring { response, damping }
     }
@@ -63,7 +64,9 @@ impl Default for Spring {
 
 /// A value that can be animated component by component.
 pub trait Animatable: Copy + PartialEq {
+    /// The parts of the value. Unused ones are 0.
     fn to_components(self) -> [f32; 4];
+    /// The value with these parts.
     fn from_components(c: [f32; 4]) -> Self;
     /// Differences below this are treated as settled.
     const EPSILON: f32;
@@ -133,6 +136,7 @@ impl<T> Default for Animated<T> {
 }
 
 impl<T: Animatable> Animated<T> {
+    /// A value at rest.
     pub fn new(v: T) -> Self {
         Animated { target: Some(v), pos: v.to_components(), vel: [0.0; 4], last: None }
     }
@@ -154,12 +158,15 @@ impl<T: Animatable> Animated<T> {
         self.target = to.map(|t| T::from_components(std::array::from_fn(|i| t[i] + d[i])));
         self.pos = std::array::from_fn(|i| self.pos[i] + d[i]);
     }
+    /// Where it is going, or `None` before the first target.
     pub fn target(&self) -> Option<T> {
         self.target
     }
+    /// Where it is now.
     pub fn value(&self) -> T {
         T::from_components(self.pos)
     }
+    /// How fast it moves, in units per second.
     pub fn velocity(&self) -> T {
         T::from_components(self.vel)
     }
@@ -199,6 +206,7 @@ impl<T: Animatable> Animated<T> {
         }
         true
     }
+    /// Whether it has arrived and stopped.
     pub fn is_settled(&self) -> bool {
         let Some(target) = self.target else { return true };
         let t = target.to_components();

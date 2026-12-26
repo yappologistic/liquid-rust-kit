@@ -22,6 +22,7 @@ use crate::{
 /// clone it, or only `cx.theme`, into their closures if they need it.
 #[derive(Clone, Debug)]
 pub struct ViewCx {
+    /// Colours, text styles and materials for the appearance that is on.
     pub theme: Rc<Theme>,
     /// What the app has chosen, for showing it in the app's own preferences. See
     /// [`Cx::update_settings`](crate::Cx::update_settings).
@@ -32,7 +33,9 @@ pub struct ViewCx {
     pub direction: LayoutDirection,
     /// Size of the window in logical pixels.
     pub size: Size,
+    /// Whether the window fills the screen.
     pub maximized: bool,
+    /// Whether the window is the one that the user works in.
     pub active: bool,
 }
 impl ViewCx {

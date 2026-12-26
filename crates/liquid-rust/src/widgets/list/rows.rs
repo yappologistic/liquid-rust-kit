@@ -102,6 +102,7 @@ impl<S: 'static> ListRow<S> {
         self.leading = Some(Leading::Icon(i, None));
         self
     }
+    /// An icon before the title, in a colour of its own.
     pub fn icon_colored(mut self, i: Icon, c: Color) -> Self {
         self.leading = Some(Leading::Icon(i, Some(c)));
         self

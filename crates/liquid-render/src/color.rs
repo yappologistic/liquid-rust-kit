@@ -1,5 +1,8 @@
 //! Colours are non-premultiplied sRGB with components in `0..=1`.
 
+/// A colour in sRGB. All parts go from 0 to 1, and the alpha is not multiplied into the
+/// others.
+#[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Color {
     pub r: f32,
@@ -9,13 +12,18 @@ pub struct Color {
 }
 
 impl Color {
+    /// Nothing at all.
     pub const TRANSPARENT: Color = Color::rgba(0.0, 0.0, 0.0, 0.0);
+    /// Pure black.
     pub const BLACK: Color = Color::rgb(0.0, 0.0, 0.0);
+    /// Pure white.
     pub const WHITE: Color = Color::rgb(1.0, 1.0, 1.0);
 
+    /// An opaque colour from red, green and blue, each from 0 to 1. See also [`Color::hex`].
     pub const fn rgb(r: f32, g: f32, b: f32) -> Self {
         Color { r, g, b, a: 1.0 }
     }
+    /// A colour from red, green, blue and alpha, each from 0 to 1.
     pub const fn rgba(r: f32, g: f32, b: f32, a: f32) -> Self {
         Color { r, g, b, a }
     }
@@ -23,12 +31,15 @@ impl Color {
     pub const fn hex(v: u32) -> Self {
         Color::rgb(((v >> 16) & 255) as f32 / 255.0, ((v >> 8) & 255) as f32 / 255.0, (v & 255) as f32 / 255.0)
     }
+    /// White with this alpha, for light on dark.
     pub const fn white(a: f32) -> Self {
         Color::rgba(1.0, 1.0, 1.0, a)
     }
+    /// Black with this alpha, for shadows and lines.
     pub const fn black(a: f32) -> Self {
         Color::rgba(0.0, 0.0, 0.0, a)
     }
+    /// An opaque grey, from 0 for black to 1 for white.
     pub const fn gray(v: f32) -> Self {
         Color::rgb(v, v, v)
     }
@@ -40,13 +51,16 @@ impl Color {
     pub fn fade(self, k: f32) -> Self {
         Color { a: self.a * k, ..self }
     }
+    /// A blend of both: `self` at `t = 0`, `o` at `t = 1`.
     pub fn mix(self, o: Color, t: f32) -> Self {
         let l = |a: f32, b: f32| a + (b - a) * t;
         Color::rgba(l(self.r, o.r), l(self.g, o.g), l(self.b, o.b), l(self.a, o.a))
     }
+    /// Mixes in white. The alpha stays.
     pub fn lighten(self, t: f32) -> Self {
         self.mix(Color::WHITE.alpha(self.a), t)
     }
+    /// Mixes in black. The alpha stays.
     pub fn darken(self, t: f32) -> Self {
         self.mix(Color::BLACK.alpha(self.a), t)
     }
@@ -111,6 +125,7 @@ impl Color {
         let m = v - c;
         Color::rgb(r + m, g + m, b + m)
     }
+    /// Hue in degrees, saturation and value in `0..=1`.
     pub fn to_hsv(self) -> (f32, f32, f32) {
         let max = self.r.max(self.g).max(self.b);
         let min = self.r.min(self.g).min(self.b);
@@ -148,6 +163,7 @@ impl Color {
         let b = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
         format!("#{:02X}{:02X}{:02X}", b(self.r), b(self.g), b(self.b))
     }
+    /// Red, green, blue and alpha.
     pub fn to_array(self) -> [f32; 4] {
         [self.r, self.g, self.b, self.a]
     }

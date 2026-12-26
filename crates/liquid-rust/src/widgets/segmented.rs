@@ -18,7 +18,9 @@ use crate::{
 ///
 /// Usually written as a tuple: `(value, "Label")` or `(value, icons::MAP, "Label")`.
 pub struct Choice<T> {
+    /// What the binding receives when the option is chosen.
     pub value: T,
+    /// What the option is called.
     pub label: String,
     /// Not shown by radio groups.
     pub icon: Option<Icon>,
@@ -162,6 +164,7 @@ pub fn segmented<S: 'static, T: Clone + PartialEq + 'static>(
 }
 
 impl<S: 'static, T: Clone + PartialEq + 'static> Segmented<S, T> {
+    /// Runs after the user chose another option.
     pub fn on_change(mut self, f: impl Fn(&mut S, T, &mut Cx) + 'static) -> Self {
         also(&mut self.selected, f);
         self
@@ -454,14 +457,17 @@ pub fn rating<S: 'static>(value: impl Into<Binding<S, f32>>) -> Rating<S> {
 impl_view!(Rating<S>);
 
 impl<S: 'static> Rating<S> {
+    /// Runs after the user gave another score.
     pub fn on_change(mut self, f: impl Fn(&mut S, f32, &mut Cx) + 'static) -> Self {
         also(&mut self.value, f);
         self
     }
+    /// How many stars there are. The default is 5.
     pub fn stars(mut self, n: usize) -> Self {
         self.stars = n;
         self
     }
+    /// Lets the user give half a star.
     pub fn half_steps(mut self) -> Self {
         self.half = true;
         self

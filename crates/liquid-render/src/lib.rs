@@ -4,6 +4,8 @@
 //! [`Renderer`]. It draws to a window surface or, for tests and exports, straight to
 //! pixels with [`Renderer::render_to_image`].
 
+#![warn(missing_docs)]
+
 mod anim;
 mod atlas;
 mod color;
@@ -24,5 +26,7 @@ pub use scene::Drawn;
 pub use scene::{ContentMode, Edge, Glass, GlassShape, GlassStyle, Gradient, GradientKind, Icon, Image, Paint, Scene};
 pub use text::{FontFace, TextAlign, TextBrush, TextLayout, TextOptions, TextSpan, TextStyle, TextSystem};
 
+/// What [`Image::decode`] and [`Pixels::save_png`] return if they fail.
+pub use image::ImageError;
 pub use parley;
 pub use wgpu;

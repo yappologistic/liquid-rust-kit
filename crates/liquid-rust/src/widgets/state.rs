@@ -15,20 +15,25 @@ impl<T> Clone for Local<T> {
     }
 }
 impl<T> Local<T> {
+    /// A handle to a new value. [`with_state`] creates one by itself.
     pub fn new(v: T) -> Self {
         Local(Rc::new(RefCell::new(v)))
     }
+    /// Reads the value. Panics while [`borrow_mut`](Self::borrow_mut) is in use.
     pub fn borrow(&self) -> Ref<'_, T> {
         self.0.borrow()
     }
+    /// Changes the value in place. Panics while another borrow is in use, so do not keep it.
     pub fn borrow_mut(&self) -> RefMut<'_, T> {
         self.0.borrow_mut()
     }
+    /// Replaces the value.
     pub fn set(&self, v: T) {
         *self.0.borrow_mut() = v;
     }
 }
 impl<T: Clone> Local<T> {
+    /// A copy of the value.
     pub fn get(&self) -> T {
         self.0.borrow().clone()
     }
@@ -65,6 +70,7 @@ struct WithState<S: 'static, T> {
     init: Option<Box<dyn FnOnce() -> T>>,
     build: Option<Build<S, T>>,
 }
+#[doc(hidden)]
 pub struct Slot<T>(Option<Local<T>>);
 impl<T> Default for Slot<T> {
     fn default() -> Self {

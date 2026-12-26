@@ -19,7 +19,9 @@ const SIDE: f32 = 6.0;
 /// The column a table is sorted by.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct TableSort {
+    /// The index of the column, as it was when the table was created.
     pub column: usize,
+    /// Whether the largest come first.
     pub descending: bool,
 }
 

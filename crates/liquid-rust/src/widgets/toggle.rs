@@ -204,6 +204,7 @@ pub fn toggle<S: 'static>(label: impl Into<String>, on: impl Into<Binding<S, boo
 impl_view!(Toggle<S>);
 
 impl<S: 'static> Toggle<S> {
+    /// Runs after the user turned it on or off.
     pub fn on_change(mut self, f: impl Fn(&mut S, bool, &mut Cx) + 'static) -> Self {
         also(&mut self.on, f);
         self
@@ -444,6 +445,7 @@ pub fn checkbox<S: 'static>(label: impl Into<String>, on: impl Into<Binding<S, b
 impl_view!(Checkbox<S>);
 
 impl<S: 'static> Checkbox<S> {
+    /// Runs after the user checked or cleared it.
     pub fn on_change(mut self, f: impl Fn(&mut S, bool, &mut Cx) + 'static) -> Self {
         also(&mut self.on, f);
         self
@@ -566,6 +568,7 @@ pub fn radio_group<S: 'static, T: Clone + PartialEq + 'static>(
 }
 
 impl<S: 'static, T: Clone + PartialEq + 'static> RadioGroup<S, T> {
+    /// Runs after the user chose another option.
     pub fn on_change(mut self, f: impl Fn(&mut S, T, &mut Cx) + 'static) -> Self {
         also(&mut self.selected, f);
         self

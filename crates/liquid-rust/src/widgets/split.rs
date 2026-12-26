@@ -679,6 +679,7 @@ pub fn sidebar_item<T>(value: T, label: impl Into<String>) -> SidebarItem<T> {
     SidebarItem { value, face: RowFace { label: label.into(), icon: None, badge: None } }
 }
 impl<T> SidebarItem<T> {
+    /// An icon before the label.
     pub fn icon(mut self, i: Icon) -> Self {
         self.face.icon = Some(i);
         self

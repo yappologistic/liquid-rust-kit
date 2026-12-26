@@ -109,6 +109,7 @@ impl<S: 'static> Scroll<S> {
         self.label = l.into();
         self
     }
+    /// Hides the scroll bars. The content can still be scrolled.
     pub fn hide_indicators(mut self) -> Self {
         self.indicators = false;
         self
@@ -260,8 +261,11 @@ impl Trace {
 /// Offsets grow as content moves up and to the left.
 #[derive(Default)]
 pub struct ScrollState {
+    /// The point of the content that is at the top left of the viewport.
     pub offset: Point,
+    /// The size of what is visible.
     pub viewport: Size,
+    /// The size of everything.
     pub content: Size,
     /// Height of the content above and below the part described by `content`.
     beyond: (f64, f64),
@@ -345,13 +349,16 @@ impl Lock {
 }
 
 impl ScrollState {
+    /// The largest offset, which shows the end of the content.
     pub fn max_offset(&self) -> Point {
         pt((self.content.w - self.viewport.w).max(0.0), (self.content.h - self.viewport.h).max(0.0))
     }
+    /// The offset closest to `p` that does not go beyond the content.
     pub fn clamp(&self, p: Point) -> Point {
         let m = self.max_offset();
         pt(p.x.clamp(0.0, m.x), p.y.clamp(0.0, m.y))
     }
+    /// Whether it scrolls by itself or is held.
     pub fn is_moving(&self) -> bool {
         self.glide.is_some() || self.flinging || self.held
     }
