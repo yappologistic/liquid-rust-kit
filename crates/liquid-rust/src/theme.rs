@@ -235,6 +235,7 @@ impl Theme {
             glass_panel: GlassStyle {
                 blur: 12.0,
                 bezel: 18.0,
+                adapt: 0.68,
                 tint: Color::rgba(0.985, 0.985, 0.99, 0.70),
                 shadow: Color::black(0.18),
                 shadow_blur: 26.0,
@@ -284,6 +285,7 @@ impl Theme {
             glass_panel: GlassStyle {
                 blur: 12.0,
                 bezel: 18.0,
+                adapt: 0.7,
                 tint: Color::rgba(0.15, 0.15, 0.165, 0.70),
                 shadow: Color::black(0.42),
                 shadow_blur: 26.0,
@@ -519,6 +521,19 @@ impl Env {
     /// The tint for icons and text, which has to be lighter in dark mode than that of fills.
     pub(crate) fn tint_ink(&self) -> Color {
         self.on_own_tint().unwrap_or_else(|| self.theme.text_color(self.tint))
+    }
+    /// `c` for text and marks, also on the tint and on large glass, whatever is behind that.
+    pub(crate) fn ink(&self, c: Color) -> Color {
+        if self.on_own_tint().is_some() {
+            return c.legible_on(self.theme.fill_color(self.tint).0, self.theme.text_contrast());
+        }
+        let c = self.theme.text_color(c);
+        if !self.on_glass {
+            return c;
+        }
+        // On what works against the glass the most.
+        let hardest = self.theme.glass_panel.seen_over(if self.theme.is_dark() { Color::WHITE } else { Color::BLACK });
+        c.legible_on(hardest, self.theme.text_contrast() * 1.1)
     }
     /// The colour of the ring around what has the keyboard focus.
     pub(crate) fn ring(&self) -> Color {

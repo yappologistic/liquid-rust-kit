@@ -357,11 +357,11 @@ impl<S: 'static> Widget<S> for Button<S> {
         let (fill, on_fill) = t.fill_color(accent);
         // White on a pale accent would be next to invisible.
         let on_fill = if env.disabled { env.label() } else { on_fill };
-        let ink = if self.destructive { t.text_color(accent) } else { env.label() };
+        let ink = |cx: &PaintCx<S>| if self.destructive { cx.ink(accent, r) } else { env.label() };
         let label = match self.style {
             ButtonStyle::Glass if !env.on_glass => {
                 cx.scene.glass(glass(t.glass, press * 0.28 + hover * if t.is_dark() { 0.03 } else { 0.08 }));
-                if self.destructive { ink } else { env.label_on(k.raised) }
+                if self.destructive { cx.ink_over(accent, r) } else { env.label_on(k.raised) }
             }
             ButtonStyle::Prominent if !env.on_glass => {
                 // Glass brightens its colour, and too much light would swallow a white label.
@@ -374,10 +374,10 @@ impl<S: 'static> Widget<S> for Button<S> {
             }
             ButtonStyle::Glass | ButtonStyle::Bordered => {
                 paint_quiet(cx, r, radius, press, hover);
-                ink
+                ink(cx)
             }
             ButtonStyle::Plain => {
-                let c = if env.foreground.is_some() && !self.destructive { ink } else { t.text_color(accent) };
+                let c = if env.foreground.is_some() && !self.destructive { env.label() } else { cx.ink(accent, r) };
                 cx.scene.fill(r, radius, c.alpha(hover * 0.09 + press * 0.1));
                 c
             }

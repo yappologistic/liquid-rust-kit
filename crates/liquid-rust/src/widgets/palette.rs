@@ -629,9 +629,8 @@ impl<S: 'static> Row<S> {
         let (r, env) = (cx.bounds(), cx.env().clone());
         let item = c.item();
         let (t, k, mid) = (&env.theme, &env.theme.colors, r.center().y);
-        let (mut label, mut quiet) =
-            (if item.destructive { t.text_color(k.red) } else { env.label() }, k.secondary_label);
-        let mut found = if item.destructive { label } else { t.text_color(env.tint) };
+        let (mut label, mut quiet) = (if item.destructive { cx.ink(k.red, r) } else { env.label() }, k.secondary_label);
+        let mut found = if item.destructive { label } else { cx.ink(env.tint, r) };
         if active {
             let (fill, ink) = t.fill_color(if item.destructive { k.red } else { env.tint });
             cx.scene.fill(r, RADIUS - INSET - 2.0, fill);

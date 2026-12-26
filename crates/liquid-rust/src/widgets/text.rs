@@ -458,7 +458,7 @@ impl<S: 'static> Widget<S> for LinkedText<S> {
     fn build(&mut self, _: &mut LinkedState, cx: &mut BuildCx<S>) {
         let env = &cx.env().clone();
         // On a colour, only the line tells it apart.
-        let color = env.foreground.is_none().then(|| env.theme.text_color(env.tint));
+        let color = env.foreground.is_none().then(|| env.ink(env.tint));
         for (range, action) in &self.links {
             // Bold words stay bold, so every style in it gets a line of its own.
             let inside = |at: &usize| range.start < *at && *at < range.end;

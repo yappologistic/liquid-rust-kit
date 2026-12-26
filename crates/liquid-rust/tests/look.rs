@@ -712,3 +712,21 @@ fn the_focus_ring_stays_on_the_glass_of_a_toolbar_group() {
         assert!(glass.contains_rect(&ring), "{ring:?} passes {glass:?}");
     }
 }
+
+#[test]
+fn an_error_on_the_accent_colour_can_be_read() {
+    for (dark, tint) in [false, true].into_iter().flat_map(|d| [0x0A6CF0, 0xC81E3A, 0x2FB34A].map(|c| (d, c))) {
+        let mut h = harness(move |s, cx| {
+            let (tint, ink) = cx.theme.fill_color(Color::hex(tint));
+            let field = text_field(bind!(s.text)).label("Field").error(Some("Wrong")).width(200.0).padding(20.0);
+            field.foreground(ink).tint(tint).fill().background(tint, 0.0)
+        });
+        h = if dark { h.dark() } else { h };
+        h.settle();
+        let drawn = h.drawn();
+        let behind = drawn.iter().find(|d| d.kind == "fill").unwrap().color;
+        let words = drawn.iter().filter(|d| d.kind == "text").map(|d| d.color.contrast(behind));
+        let error = words.reduce(f32::min).expect("the message");
+        assert!(error >= 4.4, "{error} on {behind:?}, dark {dark}");
+    }
+}

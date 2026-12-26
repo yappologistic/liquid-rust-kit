@@ -1080,6 +1080,19 @@ impl<S: 'static> PaintCx<'_, S> {
     pub(crate) fn reduces_motion(&self) -> bool {
         self.node.env.theme.reduce_motion
     }
+    /// `c` for text and marks at `r`, where everything beneath has been drawn. On glass it gets
+    /// lighter or darker, but only as much as it takes to read it over what is behind right now.
+    pub(crate) fn ink(&self, c: Color, r: Rect) -> Color {
+        let env = self.env();
+        if !env.on_glass || env.on_own_tint().is_some() { env.ink(c) } else { self.ink_over(c, r) }
+    }
+    /// The same for something that is glass itself.
+    pub(crate) fn ink_over(&self, c: Color, r: Rect) -> Color {
+        let t = &self.env().theme;
+        let ground = self.scene.mean_color(r, t.colors.background);
+        // A little more than enough, as it is not equally bright everywhere.
+        t.text_color(c).legible_on(ground, t.text_contrast() * 1.1)
+    }
     /// Draws the keyboard focus ring just outside `r` if this element should show one. The
     /// ring closes in on the element when focus arrives and fades when it leaves.
     pub fn focus_ring(&mut self, r: Rect, radius: f32) {

@@ -2081,7 +2081,8 @@ pub(crate) fn paint_surface<S: 'static>(
     let env = cx.env().clone();
     let k = &env.theme.colors;
     let ring = env.ring();
-    let ring = ring.mix(k.red, error);
+    let red = if env.on_own_tint().is_some() { env.ink(k.red) } else { k.red };
+    let ring = ring.mix(red, error);
     match surface {
         TextFieldStyle::Plain => return,
         TextFieldStyle::Glass if !env.on_glass => {
@@ -2098,7 +2099,7 @@ pub(crate) fn paint_surface<S: 'static>(
             }
         }
     }
-    cx.scene.stroke(r, radius, 1.5, k.red.fade(error * (1.0 - focus) * 0.9));
+    cx.scene.stroke(r, radius, 1.5, red.fade(error * (1.0 - focus) * 0.9));
     // The ring closes in on the field as it appears.
     let gap = 3.0 + 3.0 * (1.0 - focus);
     stroke_ring(cx.scene, &env.theme, r.expand(gap), radius + gap, 3.0, ring.fade(focus));

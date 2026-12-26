@@ -1764,10 +1764,15 @@ impl<S: 'static> Widget<S> for TabBox<S> {
         // Readable on the tile, which is darker than the bar in light mode and lighter in dark
         // mode. Dark glass is a little lighter than any background.
         let bar = if env.theme.is_dark() { colors.raised.lighten(0.05) } else { colors.background };
+        let seen = cx.scene.mean_color(blob.unwrap_or(cx.bounds()), bar);
+        let least = env.theme.text_contrast();
+        let harder = seen.contrast(colors.label) < bar.contrast(colors.label);
+        // A little more than enough, as it is not equally bright everywhere.
+        let (bar, least) = if harder { (seen, least * 1.1) } else { (bar, least) };
         let chosen = match env.on_own_tint() {
             // The glass has the colour of the tint already.
             Some(_) => label,
-            None => env.tint.legible_on(colors.secondary_fill.over(bar), env.theme.text_contrast()),
+            None => env.tint.legible_on(colors.secondary_fill.over(bar), least),
         };
         // Tabs lie beneath the lens, which bends them at its rim, and once more on it, where
         // they are sharp and have the colour of the selection.
