@@ -698,6 +698,23 @@ fn nothing_leaves_a_page_that_is_disabled() {
 }
 
 #[test]
+fn a_sheet_forgets_the_finger_when_the_window_becomes_wide() {
+    let mut h = harness(|_, _| {
+        text("Page").sheet(true, |_: &mut S, _| {}, || sheet(text("Body")).title("Sheet").detents([0.4, 0.9]))
+    });
+    h.settle();
+    let place = h.get("Body").rect;
+    touch(&mut h, TouchPhase::Down, place.center());
+    touch(&mut h, TouchPhase::Move, place.center() - pt(0.0, 20.0));
+    touch(&mut h, TouchPhase::Move, place.center() - pt(0.0, 50.0));
+    h.resize(900.0, 700.0);
+    touch(&mut h, TouchPhase::Up, place.center() - pt(0.0, 50.0));
+    h.resize(400.0, 400.0);
+    h.settle();
+    assert_eq!(h.get("Body").rect, place);
+}
+
+#[test]
 fn what_is_in_use_when_another_tab_opens_has_been_let_go_on_return() {
     let mut h = harness(|s, _| {
         let field = text_field(bind!(s.text)).label("Name");
@@ -761,7 +778,8 @@ fn a_swipe_ends_when_a_click_stops_something_else() {
     h.move_to(place.center());
     wheel(&mut h, 40.0, 0.0, WheelPhase::Began);
     wheel(&mut h, 60.0, 0.0, WheelPhase::Moved);
-    h.click(list);
+    // The list has come along.
+    h.click(list + pt(100.0, 0.0));
     h.settle();
     assert_eq!((h.state.path.len(), h.get("Detail").rect), (1, place));
 }
