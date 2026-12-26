@@ -95,7 +95,7 @@ impl<S: 'static> Harness<S> {
     pub fn frame(&mut self) {
         while let Ok(j) = self.jobs.try_recv() {
             let state = &mut self.state;
-            self.ui.with_cx(|cx| j(state, cx));
+            self.ui.with_cx(self.now, |cx| j(state, cx));
             self.ui.invalidate();
         }
         self.ui.frame(&mut self.state, self.now);
@@ -130,7 +130,7 @@ impl<S: 'static> Harness<S> {
     pub fn wait_for_job(&mut self) {
         if let Ok(j) = self.jobs.recv_timeout(std::time::Duration::from_secs(10)) {
             let state = &mut self.state;
-            self.ui.with_cx(|cx| j(state, cx));
+            self.ui.with_cx(self.now, |cx| j(state, cx));
             self.ui.invalidate();
             self.frame();
         }
@@ -250,10 +250,10 @@ impl<S: 'static> Harness<S> {
         self.ui.core.ime_area
     }
     pub fn clipboard(&mut self) -> Option<String> {
-        self.ui.with_cx(|cx| cx.clipboard())
+        self.ui.with_cx(self.now, |cx| cx.clipboard())
     }
     pub fn set_clipboard(&mut self, t: &str) {
-        self.ui.with_cx(|cx| cx.set_clipboard(t));
+        self.ui.with_cx(self.now, |cx| cx.set_clipboard(t));
     }
 
     // ---- queries -------------------------------------------------------------
@@ -349,5 +349,86 @@ impl<S: 'static> Harness<S> {
             eprintln!("could not save {}: {e}", file.display());
         }
         p
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{View, button, column, lazy_list, text};
+
+    type Names = Vec<&'static str>;
+    type ViewOf<S> = crate::ui::ViewFn<S>;
+
+    #[test]
+    fn inputs_that_arrive_together_see_the_result_of_the_one_before() {
+        let delete = |names: &Names, i: usize| {
+            let remove = move |n: &mut Names, _: &mut Cx| {
+                n.remove(i);
+            };
+            button(names[i]).on_press(remove).el()
+        };
+        let rows = move |n: &Names, _: &ViewCx| column((0..n.len()).map(|i| delete(n, i)).collect::<Vec<_>>()).el();
+        let lazy = move |n: &Names, _: &ViewCx| lazy_list(n.len(), move |n: &Names, i| delete(n, i)).el();
+        let views: [ViewOf<Names>; 2] = [Rc::new(rows), Rc::new(lazy)];
+        let enter = KeyEvent { key: Key::Named(NamedKey::Enter), text: None, mods: Modifiers::NONE, repeat: false };
+        for view in views {
+            let mut h = Harness::with_size(vec!["a", "b", "c"], 200.0, 300.0, move |s, cx| view(s, cx));
+            // Handled one after the other, before the window gets to draw.
+            let send = |h: &mut Harness<Names>, inputs: &[Input]| {
+                for i in inputs {
+                    h.ui.input(&mut h.state, h.now, i.clone());
+                }
+                assert!(h.is_animating(), "the last result has yet to be shown");
+                h.settle();
+            };
+            let mouse = |pressed| Input::PointerButton { button: PointerButton::Primary, pressed };
+            let p = h.get("c").rect.center();
+            h.move_to(p);
+            send(&mut h, &[mouse(true), mouse(false), mouse(true), mouse(false)]);
+            assert_eq!(h.state, ["a", "b"], "nothing is left at the second click");
+            let pos = h.get("b").rect.center();
+            let touch = |phase| Input::Touch { id: 1, phase, pos };
+            use TouchPhase::{Down, Up};
+            send(&mut h, &[touch(Down), touch(Up), touch(Down), touch(Up)]);
+            assert_eq!(h.state, ["a"]);
+            let target_node = h.get("a").id;
+            let press = accesskit::ActionRequest {
+                action: accesskit::Action::Click,
+                target_tree: accesskit::TreeId::ROOT,
+                target_node,
+                data: None,
+            };
+            send(&mut h, &[Input::Access(press.clone()), Input::Access(press)]);
+            assert!(h.state.is_empty());
+        }
+        let last = move |n: &Names, _: &ViewCx| match n.len() {
+            0 => text("empty").el(),
+            i => delete(n, i - 1).key("last"),
+        };
+        let mut h = Harness::new(vec!["a", "b"], last);
+        h.key(NamedKey::Tab);
+        for _ in 0..3 {
+            h.ui.input(&mut h.state, h.now, Input::Key { event: enter.clone(), pressed: true });
+        }
+        assert!(h.state.is_empty());
+        h.settle();
+        assert!(h.exists("empty"));
+    }
+
+    #[test]
+    fn work_that_arrives_after_a_long_pause_starts_timers_from_now() {
+        let mut h = Harness::with_size(0, 300.0, 200.0, |_, _| text("x").el());
+        h.settle();
+        let p = h.ui.with_cx(0.0, |cx| cx.proxy::<i32>()).unwrap();
+        h.now += 3600.0;
+        p.update(|_, cx| cx.after(5.0, |n: &mut i32, _| *n = 1));
+        h.frame();
+        h.run(4.0);
+        assert_eq!(h.state, 0);
+        h.ui.core.changed = false;
+        h.run(1.1);
+        assert_eq!(h.state, 1);
+        assert!(h.ui.core.changed, "other windows hear about it");
     }
 }

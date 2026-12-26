@@ -912,6 +912,7 @@ impl<S: 'static> ListBox<S> {
             match hook(cx.app, i, k, &mut Cx { core: cx.core }) {
                 KeyReply::Ignored => {}
                 KeyReply::Handled => {
+                    cx.core.changed = true;
                     cx.request_rebuild();
                     return cx.stop();
                 }

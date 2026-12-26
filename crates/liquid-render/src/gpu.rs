@@ -58,7 +58,7 @@ impl Gpu {
     /// Opens the default adapter. Pass a surface to make sure it can present to it.
     pub fn new(instance: wgpu::Instance, surface: Option<&wgpu::Surface<'_>>) -> Result<Self, GpuError> {
         pollster::block_on(async {
-            let mut last = String::new();
+            let mut last = GpuError::NoAdapter(String::new());
             // A software adapter is better than no window at all.
             for fallback in [false, true] {
                 let adapter = instance
@@ -72,20 +72,29 @@ impl Gpu {
                 let adapter = match adapter {
                     Ok(a) => a,
                     Err(e) => {
-                        last = e.to_string();
+                        if !matches!(last, GpuError::NoDevice(_)) {
+                            last = GpuError::NoAdapter(e.to_string());
+                        }
                         continue;
                     }
                 };
                 log::info!("graphics adapter: {:?}", adapter.get_info());
-                let (device, queue) = adapter
+                let device = adapter
                     .request_device(&wgpu::DeviceDescriptor {
                         label: Some("liquid-render"),
                         required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
                         memory_hints: wgpu::MemoryHints::MemoryUsage,
                         ..Default::default()
                     })
-                    .await
-                    .map_err(|e| GpuError::NoDevice(e.to_string()))?;
+                    .await;
+                let (device, queue) = match device {
+                    Ok(d) => d,
+                    // For example a driver that is too old.
+                    Err(e) => {
+                        last = GpuError::NoDevice(e.to_string());
+                        continue;
+                    }
+                };
                 let lost = Arc::new(AtomicBool::new(false));
                 device.set_device_lost_callback({
                     let lost = lost.clone();
@@ -104,7 +113,7 @@ impl Gpu {
                 }
                 return Ok(Gpu { instance, adapter, device, queue, lost });
             }
-            Err(GpuError::NoAdapter(last))
+            Err(last)
         })
     }
     /// Opens a device without a window, for tests and image export.
@@ -295,6 +304,8 @@ pub struct WindowSurface {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     blit: wgpu::RenderPipeline,
+    /// The longest side the device can draw to.
+    max: u32,
     dirty: bool,
 }
 
@@ -316,8 +327,9 @@ impl WindowSurface {
             .find(|f| matches!(f, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm))
             .or_else(|| caps.formats.first().map(|f| f.remove_srgb_suffix()))
             .ok_or_else(|| GpuError::Surface("no supported format".into()))?;
+        let max = gpu.device.limits().max_texture_dimension_2d;
         let mut config = surface
-            .get_default_config(&gpu.adapter, width.max(1), height.max(1))
+            .get_default_config(&gpu.adapter, width.clamp(1, max), height.clamp(1, max))
             .ok_or_else(|| GpuError::Surface("not supported by this adapter".into()))?;
         if !caps.formats.contains(&format) {
             config.view_formats = vec![format];
@@ -333,9 +345,10 @@ impl WindowSurface {
         }
         surface.configure(&gpu.device, &config);
         let blit = renderer.pipes.blit_pipeline(&gpu.device, format);
-        Ok(WindowSurface { surface, config, blit, dirty: false })
+        Ok(WindowSurface { surface, config, blit, max, dirty: false })
     }
     pub fn resize(&mut self, width: u32, height: u32) {
+        let (width, height) = (width.min(self.max), height.min(self.max));
         if width > 0 && height > 0 && (width, height) != (self.config.width, self.config.height) {
             (self.config.width, self.config.height) = (width, height);
             self.dirty = true;
@@ -647,9 +660,14 @@ impl Renderer {
         clear: Color,
     ) -> Result<Pixels, GpuError> {
         let (width, height) = (width.max(1), height.max(1));
+        let limits = self.gpu.device.limits();
+        let row = (width.saturating_mul(4) as u64).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as u64);
+        if width.max(height) > limits.max_texture_dimension_2d || row * height as u64 > limits.max_buffer_size {
+            return Err(GpuError::Surface(format!("{width} by {height} pixels are too many")));
+        }
+        let row = row as u32;
         let mut enc = self.gpu.device.create_command_encoder(&Default::default());
         self.draw(&mut enc, scene, width, height, scale, clear);
-        let row = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let buffer = self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("readback"),
             size: row as u64 * height as u64,
@@ -674,7 +692,7 @@ impl Renderer {
             .poll(wgpu::PollType::Wait { submission_index: None, timeout: None })
             .map_err(|e| GpuError::Surface(e.to_string()))?;
         let mapped = slice.get_mapped_range().map_err(|e| GpuError::Surface(e.to_string()))?;
-        let mut data = Vec::with_capacity((width * height * 4) as usize);
+        let mut data = Vec::with_capacity(width as usize * height as usize * 4);
         for y in 0..height as usize {
             let at = y * row as usize;
             data.extend_from_slice(&mapped[at..at + width as usize * 4]);
@@ -696,15 +714,15 @@ impl Renderer {
                 self.images.insert(image.0.id, upload_image(&gpu, &self.pipes, &image.0));
             }
         }
-        // Growing the atlas moves every glyph, so start over with the larger one. Two
-        // attempts at the largest size guard against a frame that can never fit.
-        for _ in 0..6 {
+        // Making room in the atlas moves glyphs, so start over afterwards.
+        loop {
             self.frame.clear();
             match self.encode(scene, w, h, scale) {
-                Ok(()) => break,
-                Err(AtlasFull) => self.atlas.grow(&gpu.device),
+                Err(full) if self.atlas.make_room(&gpu.device, full) => {}
+                _ => break,
             }
         }
+        self.atlas.end_frame();
 
         let f = &self.frame;
         self.quads.write(&gpu, &f.quads);
@@ -1442,6 +1460,38 @@ fn plan_capture(prims: &[Prim], first: Rect, k: f32, window: Rect) -> Vec<Rect> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn glyphs_that_are_no_longer_used_make_room_for_new_ones() {
+        let mut r = Renderer::new(&Gpu::headless().unwrap());
+        let mut t = crate::TextSystem::new();
+        let mut draw = |r: &mut Renderer, lines: std::ops::Range<usize>| {
+            let mut s = Scene::new();
+            for i in lines {
+                let style = crate::TextStyle::new(20.0 + i as f32 * 0.1, 400.0);
+                let l = t.layout("The quick brown fox jumps over the lazy dog", &style, Default::default());
+                s.text(&l, pt(0.0, 0.0), Color::BLACK);
+            }
+            r.render_to_image(&s, 1200, 100, 1.0, Color::WHITE).unwrap();
+        };
+        let sizes = |r: &Renderer| (r.atlas.mask.size, r.atlas.color.size);
+        for i in 0..300 {
+            draw(&mut r, i..i + 1);
+        }
+        assert_eq!(sizes(&r), (1024, 512));
+        draw(&mut r, 0..300);
+        assert!(sizes(&r).0 > 1024, "one frame needs more");
+        assert_eq!(sizes(&r).1, 512, "none of the glyphs has colours");
+    }
+
+    #[test]
+    fn images_that_are_too_large_are_an_error() {
+        let gpu = Gpu::headless().unwrap();
+        let mut r = Renderer::new(&gpu);
+        let max = gpu.device.limits().max_texture_dimension_2d;
+        assert!(r.render_to_image(&Scene::new(), max + 1, 1, 1.0, Color::WHITE).is_err());
+        assert!(r.render_to_image(&Scene::new(), max, 1, 1.0, Color::WHITE).is_ok());
+    }
 
     #[test]
     fn notices_a_lost_device() {

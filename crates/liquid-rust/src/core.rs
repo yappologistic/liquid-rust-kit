@@ -76,6 +76,8 @@ pub(crate) struct Core {
     pub hover: Vec<Id>,
     pub capture: Option<Id>,
     pub capture_locked: bool,
+    /// The button whose release ends the capture.
+    pub capture_button: crate::PointerButton,
     pub focus: Option<Id>,
     pub focus_visible: bool,
     pub focus_changes: Vec<(Option<Id>, Option<Id>)>,
@@ -83,7 +85,11 @@ pub(crate) struct Core {
     pub focus_key: Option<u64>,
     pub frame: bool,
     pub relayout: bool,
+    /// Something animates in layout, which has to run again in the next frame.
+    pub layout_moves: bool,
     pub rebuild: bool,
+    /// The app's state may have changed, which other windows need to know.
+    pub changed: bool,
     pub wake_at: Option<f64>,
     pub dismiss: Option<(Id, bool)>,
     pub ime_area: Option<Rect>,
@@ -116,6 +122,7 @@ impl Core {
             hover: Vec::new(),
             capture: None,
             capture_locked: false,
+            capture_button: Default::default(),
             focus: None,
             focus_visible: false,
             focus_changes: Vec::new(),
@@ -123,7 +130,9 @@ impl Core {
             tabs: 0.0,
             frame: true,
             relayout: true,
+            layout_moves: false,
             rebuild: true,
+            changed: false,
             wake_at: None,
             dismiss: None,
             ime_area: None,

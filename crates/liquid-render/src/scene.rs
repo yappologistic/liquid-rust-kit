@@ -510,7 +510,7 @@ impl Scene {
     fn path(&mut self, path: PathData, view_box: f32, r: Rect, stroke: f32, color: Color) {
         let side = r.w.min(r.h);
         let r = self.t().r(Rect::from_center_size(r.center(), Size::square(side)));
-        if color.a > 0.0 && !r.is_empty() && view_box > 0.0 {
+        if color.a > 0.0 && !r.is_empty() && view_box > 0.0 && stroke.is_finite() {
             let data = IconData { path, view_box, stroke };
             self.push(r.expand(2.0), PrimKind::Icon { data, rect: r, color });
         }

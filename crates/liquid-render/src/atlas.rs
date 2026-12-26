@@ -66,9 +66,12 @@ struct IconKey {
     view_box: u32,
 }
 
-/// The atlas ran out of room; it must be grown and the frame encoded again.
-#[derive(Debug)]
-pub(crate) struct AtlasFull;
+/// A page of the atlas ran out of room. After [`Atlas::make_room`] the frame has to be
+/// encoded again.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct AtlasFull {
+    color: bool,
+}
 
 /// Packs rectangles into rows of similar height.
 struct Shelves {
@@ -110,6 +113,8 @@ pub(crate) struct Page {
     shelves: Shelves,
     pub size: u32,
     bpp: u32,
+    /// How much of the height one frame filled when the page was empty.
+    needed: Option<u32>,
 }
 impl Page {
     fn new(device: &wgpu::Device, size: u32, bpp: u32) -> Self {
@@ -126,10 +131,10 @@ impl Page {
             view_formats: &[],
         });
         let view = texture.create_view(&Default::default());
-        Page { texture, view, shelves: Shelves::new(size), size, bpp }
+        Page { texture, view, shelves: Shelves::new(size), size, bpp, needed: None }
     }
     fn upload(&mut self, queue: &wgpu::Queue, w: u32, h: u32, data: &[u8]) -> Result<(u32, u32), AtlasFull> {
-        let (x, y) = self.shelves.alloc(w, h).ok_or(AtlasFull)?;
+        let (x, y) = self.shelves.alloc(w, h).ok_or(AtlasFull { color: self.bpp == 4 })?;
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &self.texture,
@@ -171,13 +176,27 @@ impl Atlas {
             generation: 0,
         }
     }
-    /// Empties the atlas and doubles both textures up to the device limit.
-    pub fn grow(&mut self, device: &wgpu::Device) {
-        self.mask = Page::new(device, (self.mask.size * 2).min(self.max), 1);
-        self.color = Page::new(device, (self.color.size * 2).min(self.max), 4);
-        self.glyphs.clear();
-        self.icons.clear();
+    /// Empties the page that is full, which gets rid of what is no longer shown. It only
+    /// becomes larger if a single frame needs most of it. Returns `false` if it cannot.
+    pub fn make_room(&mut self, device: &wgpu::Device, full: AtlasFull) -> bool {
+        let page = if full.color { &mut self.color } else { &mut self.mask };
+        let size = if page.needed.is_some_and(|n| n <= page.size / 2) { page.size } else { page.size * 2 };
+        if page.size == self.max && page.needed.is_none() {
+            return false;
+        }
+        *page = Page::new(device, size.min(self.max), page.bpp);
+        self.glyphs.retain(|_, e| e.is_some_and(|e| e.color != full.color));
+        if !full.color {
+            self.icons.clear();
+        }
         self.generation += 1;
+        true
+    }
+    /// Call when a frame is complete.
+    pub fn end_frame(&mut self) {
+        for p in [&mut self.mask, &mut self.color] {
+            p.needed.get_or_insert(p.shelves.bottom);
+        }
     }
 
     pub fn glyph(&mut self, queue: &wgpu::Queue, key: GlyphKey, data: &[u8]) -> Result<Option<Entry>, AtlasFull> {
@@ -197,6 +216,9 @@ impl Atlas {
         let (Some((offset, ck)), Ok(glyph)) = (*font, u16::try_from(k.glyph)) else { return Ok(None) };
         let font = swash::FontRef { data, offset, key: ck };
         let size = f32::from_bits(k.size);
+        if !(size > 0.0 && size < self.max as f32) {
+            return Ok(None);
+        }
         let mut scaler = self.scale.builder(font).size(size).hint(false).normalized_coords(k.coords.as_slice()).build();
         let sources = [Source::ColorOutline(0), Source::ColorBitmap(StrikeWith::BestFit), Source::Outline];
         let mut r = Render::new(&sources);
@@ -231,19 +253,18 @@ impl Atlas {
         }
         let k = size / d.view_box;
         let path = crate::svg::parse(d.path.as_str());
-        let mut m = zeno::Mask::new(&path);
         let mut stroke = zeno::Stroke::new(d.stroke);
         stroke.join(zeno::Join::Round).cap(zeno::Cap::Round);
-        if d.stroke > 0.0 {
-            m.style(stroke);
-        } else {
-            m.style(zeno::Fill::NonZero);
-        }
-        m.transform(Some(zeno::Transform::scale(k, k))).origin(zeno::Origin::TopLeft);
-        let (data, p) = m.render();
-        let e = if p.width == 0 || p.height == 0 || p.width >= self.max || p.height >= self.max {
+        let style: zeno::Style = if d.stroke > 0.0 { stroke.into() } else { zeno::Fill::NonZero.into() };
+        let transform = Some(zeno::Transform::scale(k, k));
+        // Checked before drawing, which would need memory for all of it.
+        let b = zeno::bounds(&path, style, transform);
+        let fits = |v: f32| v > 0.0 && v < self.max as f32 - 2.0;
+        let e = if !(fits(b.width()) && fits(b.height())) {
             None
         } else {
+            let mut m = zeno::Mask::new(&path);
+            let (data, p) = m.style(style).transform(transform).origin(zeno::Origin::TopLeft).render();
             let (x, y) = self.mask.upload(queue, p.width, p.height, &data)?;
             Some(Entry { x, y, w: p.width, h: p.height, left: p.left, top: p.top, color: false })
         };

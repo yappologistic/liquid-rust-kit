@@ -51,6 +51,14 @@ struct TouchState {
     /// Secondary once it has been a long press.
     button: PointerButton,
 }
+/// A trackpad or touch gesture that scrolls. It stays with the elements where it began,
+/// even when they move away from under the pointer.
+struct Gesture {
+    /// Everything that was hit, topmost first, each from the root of its tree inwards.
+    over: Vec<Vec<Id>>,
+    /// Whether the direction is known.
+    aimed: bool,
+}
 /// Seconds until a resting finger counts as a long press.
 const LONG_PRESS: f64 = 0.5;
 
@@ -69,9 +77,7 @@ pub(crate) struct Ui<S: 'static> {
     mods: Modifiers,
     last_click: Option<(f64, Point, PointerButton, u32)>,
     touch: Option<TouchState>,
-    /// What was under the pointer when a pan began, topmost first, each from the root
-    /// of its tree inwards. It gets the rest of the pan, wherever that leads.
-    pan: Vec<Vec<Id>>,
+    gesture: Option<Gesture>,
     /// Alt is held and nothing else has been pressed since.
     alt_tap: bool,
     theme: Rc<Theme>,
@@ -93,13 +99,13 @@ impl<S: 'static> Ui<S> {
             mods: Modifiers::NONE,
             last_click: None,
             touch: None,
-            pan: Vec::new(),
+            gesture: None,
             alt_tap: false,
             theme: Rc::new(Theme::light()),
         }
     }
     pub fn needs_frame(&self) -> bool {
-        self.core.frame || self.core.rebuild || self.core.relayout
+        self.core.frame || self.core.rebuild || self.core.relayout || self.core.layout_moves
     }
     /// When the next frame is due if nothing else happens.
     pub fn next_wake(&self) -> Option<f64> {
@@ -126,7 +132,9 @@ impl<S: 'static> Ui<S> {
     pub fn scene(&self) -> &Scene {
         &self.scene
     }
-    pub fn with_cx<R>(&mut self, f: impl FnOnce(&mut Cx) -> R) -> R {
+    /// Runs `f` at the time `now`, because the last frame may have been long ago.
+    pub fn with_cx<R>(&mut self, now: f64, f: impl FnOnce(&mut Cx) -> R) -> R {
+        self.core.now = now;
         f(&mut Cx { core: &mut self.core })
     }
 
@@ -138,6 +146,7 @@ impl<S: 'static> Ui<S> {
         if self.core.wake_at.is_some_and(|w| w <= now) {
             self.core.wake_at = None;
         }
+        self.core.relayout |= std::mem::take(&mut self.core.layout_moves);
         self.run_timers(app);
         self.long_press(app);
         // Reacting to the new layout can ask for another pass, for example when
@@ -159,6 +168,11 @@ impl<S: 'static> Ui<S> {
             self.send(app, id, &Event::ScrollIntoView(r.translate(o.origin())), true);
         }
         self.paint();
+        // Scrolling moves content under the pointer without a new layout.
+        if self.pointer.is_some() {
+            self.update_hover(app);
+            self.flush(app);
+        }
         self.core.text.borrow_mut().end_frame();
         &self.scene
     }
@@ -178,6 +192,7 @@ impl<S: 'static> Ui<S> {
             match run.downcast::<LocalJob<S>>() {
                 Ok(f) => {
                     f(app, &mut Cx { core: &mut self.core });
+                    self.core.changed = true;
                     self.core.rebuild = true;
                 }
                 Err(_) => log::error!("a timer was started for a type other than the app's state"),
@@ -559,8 +574,35 @@ impl<S: 'static> Ui<S> {
         }
     }
 
+    /// Shows the result of earlier input, whose callbacks may have changed the app's state.
+    /// Elements made for the old state could act on rows that no longer exist.
+    fn catch_up(&mut self, app: &mut S) {
+        for _ in 0..4 {
+            if !self.core.rebuild {
+                break;
+            }
+            // Lists place their rows while painting, so nothing less than a frame will do.
+            self.frame(app, self.core.now);
+            // It still has to reach the screen.
+            self.core.frame = true;
+        }
+    }
+
     pub fn input(&mut self, app: &mut S, now: f64, input: Input) {
         self.core.now = now;
+        // Movement comes too often for this, and rarely does more than give feedback.
+        let acts = match &input {
+            Input::PointerButton { .. }
+            | Input::Key { .. }
+            | Input::Ime(_)
+            | Input::FilesDropped(_)
+            | Input::Access(_) => true,
+            Input::Touch { phase, .. } => *phase != TouchPhase::Move,
+            _ => false,
+        };
+        if acts {
+            self.catch_up(app);
+        }
         match input {
             Input::PointerMoved(p) => {
                 self.pointer = Some(p);
@@ -702,6 +744,7 @@ impl<S: 'static> Ui<S> {
             let clicks = self.last_click.map_or(1, |c| c.3);
             let e = Event::PointerUp(self.pointer_event(button, clicks));
             match self.core.capture {
+                Some(_) if button != self.core.capture_button => return,
                 Some(c) => {
                     self.send(app, c, &e, false);
                     self.core.capture = None;
@@ -727,6 +770,7 @@ impl<S: 'static> Ui<S> {
             _ => 1,
         };
         self.last_click = Some((now, p, button, clicks));
+        self.core.capture_button = button;
         self.core.last_press = now;
         self.alt_tap = false;
         let hit = self.hits(p).into_iter().next();
@@ -788,26 +832,44 @@ impl<S: 'static> Ui<S> {
     }
 
     fn wheel(&mut self, app: &mut S, e: WheelEvent) {
-        // Bars floating over a list let the list scroll.
-        let hits = match e.phase {
-            WheelPhase::Moved | WheelPhase::Ended if e.precise && !self.pan.is_empty() => {
+        if !e.precise {
+            self.scroll(app, e);
+        } else if e.phase == WheelPhase::Began {
+            let over = self.hits(e.pos).iter().map(|at| self.ids_along(at)).collect();
+            self.gesture = Some(Gesture { over, aimed: e.delta != Point::ZERO });
+            self.scroll(app, e);
+        } else {
+            if e.delta != Point::ZERO
+                && e.phase == WheelPhase::Moved
+                && let Some(g) = &mut self.gesture
+                && !std::mem::replace(&mut g.aimed, true)
+            {
+                // Only now can areas tell whether they scroll in this direction.
+                self.scroll(app, WheelEvent { phase: WheelPhase::Began, ..e });
+            }
+            self.scroll(app, e);
+            if e.phase == WheelPhase::Ended {
+                self.gesture = None;
+            }
+        }
+        self.update_hover(app);
+    }
+
+    fn scroll(&mut self, app: &mut S, e: WheelEvent) {
+        let over: Vec<_> = match &self.gesture {
+            Some(g) if e.precise => {
                 // Rows may have been recycled since, but not the list they were in.
                 let last = |ids: &Vec<Id>| ids.iter().rev().find_map(|id| self.locate(*id));
-                self.pan.iter().filter_map(last).collect()
+                g.over.iter().filter_map(last).collect()
             }
-            _ => self.hits(e.pos),
+            _ => Vec::new(),
         };
-        match e.phase {
-            WheelPhase::Began => self.pan = hits.iter().map(|at| self.ids_along(at)).collect(),
-            WheelPhase::Ended => self.pan.clear(),
-            WheelPhase::Moved => {}
-        }
-        for at in hits {
+        // Bars floating over a list let the list scroll.
+        for at in if over.is_empty() { self.hits(e.pos) } else { over } {
             if self.dispatch(app, &at, &Event::Wheel(e), true) {
                 break;
             }
         }
-        self.update_hover(app);
     }
     fn ids_along(&self, (layer, path): &(Layer, Vec<usize>)) -> Vec<Id> {
         let mut ids = Vec::new();
@@ -895,6 +957,7 @@ impl<S: 'static> Ui<S> {
         if self.touch.as_mut().and_then(|t| t.hold_at.take_if(|at| *at <= now)).is_none() || self.core.capture_locked {
             return;
         }
+        self.catch_up(app);
         let Some(at) = self.pointer.and_then(|p| self.hits(p).into_iter().next()) else { return };
         let press = self.core.capture.take();
         let rebuild = std::mem::take(&mut self.core.rebuild);
@@ -907,6 +970,7 @@ impl<S: 'static> Ui<S> {
             if let Some(t) = &mut self.touch {
                 t.button = PointerButton::Secondary;
             }
+            self.core.capture_button = PointerButton::Secondary;
             if let Some(c) = press {
                 self.send(app, c, &Event::PointerCancel, false);
             }
@@ -966,6 +1030,7 @@ impl<S: 'static> Ui<S> {
         let hit = self.shortcuts.iter().find(|(l, s, _)| allowed(l) && s.matches(e)).map(|s| s.2.clone());
         if let Some(a) = hit {
             a(app, &mut Cx { core: &mut self.core });
+            self.core.changed = true;
             self.core.rebuild = true;
         }
     }

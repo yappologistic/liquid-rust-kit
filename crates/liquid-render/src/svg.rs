@@ -45,7 +45,8 @@ impl Reader<'_> {
         }
         let n = std::str::from_utf8(&self.b[start..i]).ok()?.parse::<f32>().ok()?;
         self.i = i;
-        n.is_finite().then_some(n)
+        // Larger ones would overflow while drawing.
+        (n.abs() <= 1.0e9).then_some(n)
     }
     /// Arc flags are single digits that may run into the next number.
     fn flag(&mut self) -> Option<bool> {
@@ -201,7 +202,8 @@ mod tests {
 
     #[test]
     fn mistakes_end_the_path() {
-        for d in ["", "x", "10 10", "M", "M1", "Mé", "M0 0L", "M0 0a1 1 0 2 0 1 1", "M0 0z5 5", "M1e999 0"] {
+        for d in ["", "x", "10 10", "M", "M1", "Mé", "M0 0L", "M0 0a1 1 0 2 0 1 1", "M0 0z5 5", "M1e999 0", "M0 0H1e30"]
+        {
             assert!(parse(d).len() <= 2, "{d}");
         }
         assert_eq!(parse("M0 0L1 1L2").len(), 2);
