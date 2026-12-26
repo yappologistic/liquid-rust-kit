@@ -605,6 +605,8 @@ struct ListState {
     cursor: Option<usize>,
     pivot: Option<usize>,
     cursor_key: Option<u64>,
+    /// The key of row `pivot`, as long as that is this index.
+    pivot_key: Option<(usize, u64)>,
     /// The current row has been moved without selecting it.
     roams: bool,
     /// What took the place of the current row when that was removed. The keyboard goes on
@@ -616,6 +618,8 @@ struct ListState {
     /// The pointer selects all rows that it passes. This is where it is, from the top of the
     /// list.
     sweep: Option<f32>,
+    /// The row it has reached.
+    reached: Option<usize>,
     /// The row that shows press feedback.
     glow: Option<u64>,
     glow_alpha: Animated<f32>,
@@ -897,7 +901,9 @@ impl<S: 'static> ListBox<S> {
         if let Some((i, key)) = st.cursor.zip(st.cursor_key) {
             let new = find(i, &|i| self.key(app, i) == key);
             if new != st.cursor {
-                (st.cursor, st.pivot) = (new, new);
+                let pivot = st.pivot_key.filter(|p| st.pivot == Some(p.0));
+                let pivot = pivot.and_then(|(i, key)| find(i, &|i| self.key(app, i) == key));
+                (st.cursor, st.pivot) = (new, new.and(pivot).or(new));
             }
             if new.is_none() {
                 let after = st.rows.iter().skip((i + 1).saturating_sub(st.start));
@@ -1225,14 +1231,6 @@ impl<S: 'static> ListBox<S> {
         let below = st.rows.iter().rposition(|r| shown(r) && r.drawn <= y);
         Some((st.start + below.unwrap_or(first)).min(last))
     }
-    /// Goes on selecting while the list scrolls beneath the pointer.
-    fn sweep(&self, st: &mut ListState, cx: &mut PaintCx<S>) {
-        let Some(i) = self.swept(st).filter(|i| st.cursor != Some(*i)) else { return };
-        let Some(set) = self.list.picker.as_ref().and_then(|p| p.set.clone()) else { return };
-        (st.cursor, st.cursor_key) = (Some(i), None);
-        let from = *st.pivot.get_or_insert(i);
-        cx.cx().after(0.0, move |s: &mut S, cx| set(s, Pick::Rows((from.min(i)..from.max(i) + 1).into()), cx));
-    }
     fn activate(&self, cx: &mut EventCx<S>, i: usize) {
         if let Some(f) = &self.list.on_activate {
             cx.change(f, i);
@@ -1294,7 +1292,7 @@ impl<S: 'static> ListBox<S> {
             cx.request_frame();
         } else if let Some(press) = &mut st.press {
             press.y = y;
-            if p.touch || press.at.pos.distance(p.pos) <= LIFT {
+            if p.touch || st.sweep.is_none() && press.at.pos.distance(p.pos) <= LIFT {
                 return;
             }
             if self.list.on_reorder.is_some() {
@@ -1306,7 +1304,8 @@ impl<S: 'static> ListBox<S> {
                     st.pivot = Some(press.index);
                 }
                 press.collapse = false;
-                if let Some(i) = self.swept(st) {
+                st.reached = self.swept(st);
+                if let Some(i) = st.reached {
                     self.go_to(st, cx, i, true);
                 }
                 cx.request_frame();
@@ -1942,6 +1941,7 @@ impl<S: 'static> Widget<S> for ListBox<S> {
             st.pivot = st.cursor;
         }
         st.cursor_key = st.cursor.map(|i| self.key(cx.app(), i));
+        st.pivot_key = st.pivot.map(|i| (i, self.key(cx.app(), i)));
         st.active = st.cursor.filter(|i| st.range().contains(i)).map(|i| cx.children[i - st.start].node.id);
         // Drawing places the rows again, but the pointer looks for them before that.
         let base = (st.first_top + inset.top as f64 - st.scroll.position()) as f32;
@@ -2058,7 +2058,10 @@ impl<S: 'static> Widget<S> for ListBox<S> {
             self.paint_row(st, cx, k, x, lift);
         }
         self.paint_titles(st, cx, base, x);
-        self.sweep(st, cx);
+        if st.sweep.is_some() && self.swept(st) != st.reached {
+            // The rows have moved beneath the pointer that selects them.
+            cx.core.point_again = Some(cx.node.id);
+        }
         cx.scene.pop_clip();
 
         if let Some(f) = &self.list.on_end

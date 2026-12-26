@@ -660,6 +660,44 @@ fn a_field_that_a_drawer_covers_notices_that_focus_has_left() {
     h.settle();
     assert_eq!((h.state.log.join(" ").as_str(), h.state.text.as_str()), ("true false", "abc"));
 }
+
+/// Rows of which several can be selected, by what they stand for.
+fn picked(s: &S, _: &ViewCx) -> El<S> {
+    let selected: std::collections::HashSet<u32> = s.path.iter().copied().collect();
+    let selected = Binding::new(selected, |s: &mut S, rows, _| {
+        s.path = rows.into_iter().collect();
+        s.path.sort();
+    });
+    lazy_list(s.rows.len(), |s: &S, i| text(format!("row {}", s.rows[i])).height(30.0))
+        .row_key(|s: &S, i| s.rows[i])
+        .selection_by_key(|s: &S, i| s.rows[i], selected)
+        .el()
+}
+#[test]
+fn rows_may_go_while_the_pointer_selects_them() {
+    let mut h = harness(picked);
+    change(&mut h, |s| s.rows = (0..60).collect());
+    h.move_to(center(&h, "row 3"));
+    h.press();
+    h.move_to(center(&h, "row 5"));
+    assert_eq!(h.state.path, [3, 4, 5]);
+    // Rows arrive above, and the selection goes on from where it began.
+    change(&mut h, |s| s.rows = [100].into_iter().chain(0..60).collect());
+    let below = center(&h, "row 5");
+    h.move_to(below);
+    assert_eq!(h.state.path, [3, 4, 5]);
+    // Held at the edge, it scrolls, and then everything goes.
+    h.move_to(pt(200.0, 399.0));
+    h.run(0.5);
+    assert!(h.state.path.len() > 12 && h.state.path[0] == 3, "{:?}", h.state.path);
+    for _ in 0..5 {
+        h.step(0.016);
+        h.update(|s| s.rows.truncate(4));
+        h.update(|s| s.rows = (0..60).collect());
+        h.update(|s| s.rows.clear());
+    }
+    h.release();
+}
 #[test]
 fn hovered_rows_stay_hovered_when_the_view_is_built_again() {
     let mut h = harness(|s, _| {

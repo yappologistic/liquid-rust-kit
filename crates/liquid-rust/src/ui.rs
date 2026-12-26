@@ -215,7 +215,12 @@ impl<S: 'static> Ui<S> {
         self.paint();
         // Scrolling moves content under the pointer without a new layout.
         if self.pointer.is_some() {
-            self.update_hover(app);
+            let again = self.core.point_again.take().filter(|id| self.core.capture == Some(*id));
+            if again.is_some() {
+                self.pointer_moved(app)
+            } else {
+                self.update_hover(app)
+            }
             self.flush(app);
         }
         self.core.text.borrow_mut().end_frame();

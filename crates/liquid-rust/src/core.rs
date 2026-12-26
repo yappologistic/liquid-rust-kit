@@ -153,6 +153,8 @@ pub(crate) struct Core {
     pub ime_restart: bool,
     /// Part of an element, relative to it, that should be scrolled into view.
     pub reveal: Option<(Id, Rect)>,
+    /// The element that has the pointer wants to hear of it again after its content moved.
+    pub point_again: Option<Id>,
     /// When a button or key was last pressed.
     pub last_press: f64,
     pub cursor: Cursor,
@@ -215,6 +217,7 @@ impl Core {
             ime_area: None,
             ime_restart: false,
             reveal: None,
+            point_again: None,
             last_press: f64::NEG_INFINITY,
             cursor: Cursor::Default,
             commands: Vec::new(),
