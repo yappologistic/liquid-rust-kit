@@ -967,6 +967,20 @@ impl<S: 'static> Ui<S> {
 
     // ---- for tests -----------------------------------------------------------
 
+    /// Why a click at `p` would not reach the element there yet, if it is a matter of time.
+    pub fn obstacle(&self, id: accesskit::NodeId, p: Point) -> Option<&'static str> {
+        let layer = |id: accesskit::NodeId| self.locate(Id(id.0 as _)).map(|at| at.0);
+        // It may be a part of an element, such as the month in a date.
+        let on = layer(id).or_else(|| layer(self.part(id)?.0));
+        if on.is_some_and(|l| self.flight(l).is_some()) {
+            Some("the panel it is on is still opening")
+        } else if self.is_covered(p) {
+            Some("a panel that is closing is still in front of it")
+        } else {
+            None
+        }
+    }
+
     pub fn view(&self) -> ViewFn<S> {
         self.view.clone()
     }
