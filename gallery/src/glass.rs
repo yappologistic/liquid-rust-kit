@@ -3,7 +3,7 @@
 use liquid_rust::*;
 
 use crate::Gallery;
-use crate::wallpaper::{Backdrop, Wallpaper};
+use crate::wallpaper::{Wallpaper, backdrop};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Material {
@@ -19,9 +19,11 @@ pub struct State {
     thickness: f32,
     bezel: f32,
     dispersion: f32,
+    rim: f32,
     merge: f32,
     show_panel: bool,
     playing: bool,
+    liked: bool,
 }
 impl Default for State {
     fn default() -> Self {
@@ -30,12 +32,14 @@ impl Default for State {
             wallpaper: Wallpaper::Dunes,
             material: Material::Clear,
             blur: g.blur,
-            thickness: 40.0,
-            bezel: 26.0,
-            dispersion: 0.5,
+            thickness: 58.0,
+            bezel: 34.0,
+            dispersion: 0.6,
+            rim: g.rim,
             merge: 44.0,
             show_panel: true,
-            playing: true,
+            playing: false,
+            liked: true,
         }
     }
 }
@@ -51,6 +55,7 @@ impl State {
             thickness: self.thickness,
             bezel: self.bezel,
             dispersion: self.dispersion,
+            rim: self.rim,
             ..base
         }
     }
@@ -58,7 +63,7 @@ impl State {
 
 /// Fills the whole window, so that the sidebar is glass over it as well.
 pub fn behind(app: &Gallery) -> El<Gallery> {
-    Backdrop(app.glass.wallpaper).el()
+    backdrop(app.glass.wallpaper)
 }
 
 pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
@@ -75,7 +80,8 @@ pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
             .on_press(|app: &mut Gallery, _| app.glass.show_panel = !app.glass.show_panel),
     )));
     let stage = layers((
-        Lenses { style: s.style(cx), merge: s.merge },
+        Lettering(if s.wallpaper == Wallpaper::Print { Color::hex(0x1B2A41) } else { Color::WHITE }),
+        Lenses { style: s.style(cx), merge: s.merge, drift: s.playing },
         safe_area(
             column((spacer(), s.show_panel.then(|| optics(s, cx)), player(s, cx)))
                 .gap(12.0)
@@ -88,30 +94,17 @@ pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
 }
 
 fn optics(s: &State, cx: &ViewCx) -> El<Gallery> {
-    let line = |label: &'static str, control: El<Gallery>| {
-        row((text(label).footnote().medium().width(74.0), control.flex(1.0))).gap(8.0)
+    let line = |label: &'static str, range, value, set: fn(&mut State, f32)| {
+        let control = slider(range, value).label(label).on_change(move |a: &mut Gallery, v, _| set(&mut a.glass, v));
+        row((text(label).footnote().medium().width(66.0), control.flex(1.0))).gap(8.0)
     };
     let sliders = [
-        line("Blur", slider(0.0..=24.0, s.blur).label("Blur").on_change(|a: &mut Gallery, v, _| a.glass.blur = v).el()),
-        line(
-            "Thickness",
-            slider(0.0..=90.0, s.thickness)
-                .label("Thickness")
-                .on_change(|a: &mut Gallery, v, _| a.glass.thickness = v)
-                .el(),
-        ),
-        line("Rim", slider(4.0..=60.0, s.bezel).label("Rim").on_change(|a: &mut Gallery, v, _| a.glass.bezel = v).el()),
-        line(
-            "Rainbow",
-            slider(0.0..=1.0, s.dispersion)
-                .label("Rainbow")
-                .on_change(|a: &mut Gallery, v, _| a.glass.dispersion = v)
-                .el(),
-        ),
-        line(
-            "Merging",
-            slider(0.0..=90.0, s.merge).label("Merging").on_change(|a: &mut Gallery, v, _| a.glass.merge = v).el(),
-        ),
+        line("Blur", 0.0..=24.0, s.blur, |s, v| s.blur = v),
+        line("Thickness", 0.0..=90.0, s.thickness, |s, v| s.thickness = v),
+        line("Edge", 4.0..=60.0, s.bezel, |s, v| s.bezel = v),
+        line("Rainbow", 0.0..=1.0, s.dispersion, |s, v| s.dispersion = v),
+        line("Light", 0.0..=1.5, s.rim, |s, v| s.rim = v),
+        line("Merging", 0.0..=90.0, s.merge, |s, v| s.merge = v),
     ];
     let materials = [(Material::Clear, "Clear"), (Material::Regular, "Regular"), (Material::Tinted, "Tinted")];
     let material = segmented(materials, s.material).label("Material").on_change(|a: &mut Gallery, m, _| {
@@ -125,7 +118,8 @@ fn optics(s: &State, cx: &ViewCx) -> El<Gallery> {
         .control_size(ControlSize::Small)
         .padding(16.0)
         .max_width(560.0)
-        .glass(26.0)
+        // The glass of panels hides more of what is behind small text and thin lines.
+        .glass_style(26.0, cx.theme.glass_panel)
 }
 
 /// Controls on glass, as in a media player.
@@ -137,22 +131,45 @@ fn player(s: &State, cx: &ViewCx) -> El<Gallery> {
         icon_button(play.0, play.1).plain().on_press(|a: &mut Gallery, _| a.glass.playing = !a.glass.playing),
         icon_button(icons::SKIP_FORWARD, "Next").plain(),
     ));
+    let cover = backdrop(s.wallpaper).size(34.0, 34.0).clip(8.0);
+    let like = icon_button(icons::HEART, "Like").plain().on_press(|a: &mut Gallery, _| a.glass.liked = !a.glass.liked);
     row((
-        transport.gap(6.0).direction(LayoutDirection::LeftToRight),
-        divider().vertical(),
-        column((text("Refraction").footnote().semibold(), text("Drag the lenses").caption().secondary())).gap(0.0),
-        icon_button(icons::HEART, "Like").plain(),
+        cover,
+        column((text("Slow light").footnote().semibold(), text("The Dunes").caption().secondary())).gap(0.0),
+        divider().vertical().height(26.0),
+        transport.gap(2.0).direction(LayoutDirection::LeftToRight),
+        like.foreground(if s.liked { cx.theme.colors.pink } else { cx.theme.colors.label }),
     ))
-    .gap(6.0)
+    .gap(10.0)
     .foreground(cx.theme.colors.label)
-    .padding((14.0, 8.0))
+    .padding((8.0, 8.0))
     .glass(Corners::CAPSULE)
+}
+
+/// Large words, since nothing shows better what glass does to light.
+struct Lettering(Color);
+impl_view!(Lettering);
+
+impl<S: 'static> Widget<S> for Lettering {
+    type State = ();
+    fn layout(&mut self, _: &mut (), _: &mut LayoutCx<S>, c: Constraints) -> Size {
+        c.max
+    }
+    fn paint(&mut self, _: &mut (), cx: &mut PaintCx<S>) {
+        let r = cx.bounds();
+        let style = TextStyle::new((r.w * 0.15).clamp(54.0, 200.0), 800.0).line_height(0.98).tracking(-2.0);
+        let words = cx.text("Drag\nthe glass", &style, TextOptions { align: TextAlign::Center, ..Default::default() });
+        let at = pt(r.center().x - words.size().w / 2.0, r.y + r.h * 0.29 - words.size().h / 2.0);
+        cx.scene.text(&words, at, self.0);
+    }
 }
 
 /// Two pieces of glass that can be dragged and flow into each other.
 struct Lenses {
     style: GlassStyle,
     merge: f32,
+    /// Whether they float about by themselves.
+    drift: bool,
 }
 impl_view!(Lenses);
 
@@ -160,26 +177,25 @@ pub struct LensState {
     /// Centres, relative to the size of the stage.
     at: [Point; 2],
     shown: [Animated<Point>; 2],
+    /// Where they were last drawn.
+    rects: [Rect; 2],
     lift: Animated<f32>,
+    drift: [Animated<f32>; 2],
     held: Option<(usize, Point)>,
 }
 impl Default for LensState {
     fn default() -> Self {
         LensState {
-            at: [pt(0.44, 0.34), pt(0.62, 0.40)],
+            at: [pt(0.35, 0.31), pt(0.65, 0.42)],
             shown: Default::default(),
+            rects: [Rect::ZERO; 2],
             lift: Default::default(),
+            drift: Default::default(),
             held: None,
         }
     }
 }
-const LENSES: [Size; 2] = [Size { w: 210.0, h: 150.0 }, Size { w: 130.0, h: 130.0 }];
 
-impl LensState {
-    fn rect(&self, i: usize, r: Rect) -> Rect {
-        Rect::from_center_size(pt(r.x + self.at[i].x * r.w, r.y + self.at[i].y * r.h), LENSES[i])
-    }
-}
 impl<S: 'static> Widget<S> for Lenses {
     type State = LensState;
     fn layout(&mut self, _: &mut LensState, _: &mut LayoutCx<S>, c: Constraints) -> Size {
@@ -188,25 +204,39 @@ impl<S: 'static> Widget<S> for Lenses {
     fn paint(&mut self, st: &mut LensState, cx: &mut PaintCx<S>) {
         let r = cx.bounds();
         let lift = cx.animate(&mut st.lift, st.held.is_some() as u8 as f32, Spring::BOUNCY);
-        let shapes = [0, 1].map(|i| {
+        let drifts = self.drift && !cx.theme().reduce_motion;
+        if drifts {
+            cx.request_frame();
+        }
+        let scale = (r.w / 800.0).clamp(0.7, 1.6);
+        for (i, wanted) in [size(250.0, 170.0), size(150.0, 150.0)].into_iter().enumerate() {
             let held = st.held.is_some_and(|h| h.0 == i);
             // The stage may be resized at any time, so positions are animated relative to it.
             let spring = if held { Spring::INTERACTIVE } else { Spring::SMOOTH };
-            let at = st.at[i];
-            let c = cx.animate(&mut st.shown[i], at, spring);
-            let grow = if held { 1.0 + 0.06 * lift } else { 1.0 };
-            let s = LENSES[i];
-            let rect = Rect::from_center_size(pt(r.x + c.x * r.w, r.y + c.y * r.h), size(s.w * grow, s.h * grow));
-            GlassShape { rect, radii: if i == 0 { Corners::all(44.0) } else { Corners::CAPSULE } }
-        });
-        cx.scene.glass(Glass::merged(shapes.to_vec(), self.merge, self.style));
+            let c = cx.animate(&mut st.shown[i], st.at[i], spring);
+            let way = cx.animate(&mut st.drift[i], (drifts && !held) as u8 as f32, Spring::new(0.8, 1.0));
+            let t = cx.now() as f32 * 0.8 + i as f32 * 2.0;
+            let c = pt(c.x + t.cos() * 0.09 * way, c.y + (t * 1.3).sin() * 0.07 * way);
+            let grow = scale * if held { 1.0 + 0.06 * lift } else { 1.0 };
+            let size = size(wanted.w * grow, wanted.h * grow);
+            st.rects[i] = Rect::from_center_size(pt(r.x + c.x * r.w, r.y + c.y * r.h), size);
+        }
+        let shapes = [(0, Corners::all(52.0 * scale)), (1, Corners::CAPSULE)];
+        let shapes = shapes.map(|(i, radii)| GlassShape { rect: st.rects[i], radii });
+        // Small pieces are thinner too, or nothing could be read through them.
+        let style = GlassStyle {
+            bezel: self.style.bezel * scale.min(1.0),
+            thickness: self.style.thickness * scale.min(1.0),
+            ..self.style
+        };
+        cx.scene.glass(Glass::merged(shapes.to_vec(), self.merge, style));
     }
     fn event(&mut self, st: &mut LensState, cx: &mut EventCx<S>, e: &Event) {
         let r = cx.bounds();
         match e {
             Event::PointerDown(p) if p.button == PointerButton::Primary => {
-                if let Some(i) = [1, 0].into_iter().find(|i| st.rect(*i, r).contains(p.pos)) {
-                    st.held = Some((i, p.pos - st.rect(i, r).center()));
+                if let Some(i) = [1, 0].into_iter().find(|i| st.rects[*i].contains(p.pos)) {
+                    st.held = Some((i, p.pos - st.rects[i].center()));
                     cx.lock_pointer();
                     cx.stop();
                     cx.request_frame();
