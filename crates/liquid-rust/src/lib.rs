@@ -41,7 +41,10 @@ mod ui;
 mod view;
 #[cfg(not(any(windows, target_os = "macos")))]
 mod wayland;
+mod wheel;
 pub mod widgets;
+#[cfg(windows)]
+mod windows;
 mod words;
 #[cfg(not(any(windows, target_os = "macos")))]
 mod x11;

@@ -168,6 +168,8 @@ impl<S: 'static> Widget<S> for WindowControls {
     }
     fn layout(&mut self, _: &mut (), cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         let (each, gap) = match self.style {
+            // They come with the menu bar when the window fills the screen.
+            WindowControlsStyle::Native if cx.core.fullscreen => return c.clamp(size(0.0, NATIVE.h)),
             WindowControlsStyle::Native => return c.clamp(NATIVE),
             WindowControlsStyle::Flush => (size(46.0, 32.0), 0.0),
             WindowControlsStyle::Round => (size(24.0, 24.0), 10.0),
@@ -246,6 +248,9 @@ impl<S: 'static> Widget<S> for WindowButton {
             color = color.mix(Color::WHITE, hover);
         } else {
             cx.scene.fill(r, 0.0, label.alpha(hover * 0.07 + press * 0.05));
+            if self.action == Command::ToggleMaximize {
+                cx.core.maximize_button = Some(r);
+            }
         }
         let half = if self.round { 4.5 } else { 5.0 };
         let w = if self.round { 1.4 } else { 1.0 };

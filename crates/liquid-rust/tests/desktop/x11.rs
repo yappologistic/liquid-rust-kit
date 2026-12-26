@@ -13,7 +13,7 @@ use x11rb::protocol::xproto::{
 use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
 
-use crate::running::{Key, Running, Seen};
+use crate::running::{Key, Running, Seen, until};
 
 x11rb::atom_manager! {
     Atoms: AtomsCookie {
@@ -22,6 +22,7 @@ x11rb::atom_manager! {
         _NET_ACTIVE_WINDOW,
         _NET_CLIENT_LIST,
         _NET_SUPPORTED,
+        _NET_SUPPORTING_WM_CHECK,
         _NET_WM_NAME,
         _NET_WM_STATE,
         _NET_WM_STATE_FULLSCREEN,
@@ -46,7 +47,10 @@ impl Desktop {
         let root = conn.setup().roots[screen].root;
         let atoms = Atoms::new(&conn).unwrap().reply().unwrap();
         conn.xtest_get_version(2, 2).unwrap().reply().expect("the XTEST extension");
-        Desktop { conn, root, atoms, held: Vec::new() }
+        let desk = Desktop { conn, root, atoms, held: Vec::new() };
+        let manager = || desk.property(root, desk.atoms._NET_SUPPORTING_WM_CHECK).first().copied();
+        until("a window manager", manager).unwrap();
+        desk
     }
 
     // ---- input ---------------------------------------------------------------

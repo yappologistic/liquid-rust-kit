@@ -169,7 +169,8 @@ pub enum Event {
     /// A key such as Page Down or Space that neither the focused widget, nor those around it,
     /// nor any shortcut wanted. What scrolls calls [`ScrollState::step`](crate::ScrollState::step).
     Scroll(ScrollStep),
-    /// Relative zoom from a pinch, where 0.1 means 10 percent larger.
+    /// Relative zoom from a pinch, or from the wheel while Control is held on Windows and
+    /// Linux. 0.1 means 10 percent larger. The wheel scrolls if nothing stops this event.
     Pinch(Point, f32),
     KeyDown(KeyEvent),
     KeyUp(KeyEvent),

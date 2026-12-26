@@ -82,6 +82,8 @@ impl Desktop {
     /// Turns the wheel. Positive notches show what is above or to the left.
     pub fn wheel(&mut self, x: f64, y: f64) {
         let e = CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Line, 2, y as i32, x as i32, 0);
+        // It would be where the pointer was before the events that are still on their way.
+        CGEvent::set_location(e.as_deref(), self.at);
         CGEvent::post(CGEventTapLocation::HIDEventTap, e.as_deref());
     }
 

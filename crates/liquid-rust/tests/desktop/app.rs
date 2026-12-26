@@ -45,9 +45,11 @@ impl<S: 'static> Widget<S> for Spot {
         cx.paint_children();
     }
     fn event(&mut self, _: &mut (), _: &mut EventCx<S>, e: &Event) {
-        // Sent up from an element that gets the focus.
-        if let Event::ScrollIntoView(_) = e {
-            tell("focus", self.0);
+        match e {
+            // Sent up from an element that gets the focus.
+            Event::ScrollIntoView(_) => tell("focus", self.0),
+            Event::PointerEnter => tell("pointer", self.0),
+            _ => {}
         }
     }
 }
