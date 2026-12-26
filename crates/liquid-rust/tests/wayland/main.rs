@@ -57,7 +57,8 @@ fn operate(app: &mut running::Running) -> running::Result {
     app.tell("full screen");
     let screen = app.wait_for("size", "larger", |s| (s != "720 480").then(|| s.to_owned()))?;
     let screen = screen.split_once(' ').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)));
-    let mut hand = virtual_input::Hand::new(screen.ok_or("no size")?, &format!("{TEXT}k"));
+    let screen: (f64, f64) = screen.ok_or("no size")?;
+    let mut hand = virtual_input::Hand::new(screen, &format!("{TEXT}k"));
     let middle = |app: &running::Running, name| app.numbers(name).map(|[x, y, w, h]| (x + w / 2.0, y + h / 2.0));
 
     // The app has to notice first that there is a pointer now.
@@ -110,6 +111,27 @@ fn operate(app: &mut running::Running) -> running::Result {
 
     app.tell("full screen");
     app.wait("size", "720 480")?;
+
+    // Desktops put new windows in the middle.
+    app.draw()?;
+    let corner = ((screen.0 - 720.0) / 2.0, (screen.1 - 480.0) / 2.0);
+    let on_screen = |(x, y): (f64, f64)| (corner.0 + x, corner.1 + y);
+    hand.drag(on_screen((717.0, 477.0)), (60.0, 40.0));
+    // Counted from where the pointer is when the desktop begins.
+    app.wait_for("size", "about 780 by 520", |s| {
+        let (w, h) = s.split_once(' ')?;
+        let (w, h): (f64, f64) = (w.parse().ok()?, h.parse().ok()?);
+        ((750.0..=780.0).contains(&w) && (500.0..=520.0).contains(&h)).then_some(())
+    })?;
+    app.draw()?;
+    hand.drag(on_screen(middle(app, "title")?), (-90.0, -30.0));
+    let (x, y) = on_screen(middle(app, "button")?);
+    // The first few pixels only show that it is a drag.
+    until("the window to follow the pointer", || {
+        hand.point_at((x - 80.0, y - 25.0));
+        hand.click();
+        app.get("clicks").filter(|c| c != "1")
+    })?;
     app.tell("quit");
     let content = app.wait_for_end()?;
     expect(content, || "it did not end well".into())
