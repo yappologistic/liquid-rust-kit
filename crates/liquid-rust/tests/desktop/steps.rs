@@ -40,6 +40,7 @@ pub fn run() -> bool {
     t.step("maximises the window", Test::maximises);
     t.step("opens the menu of the window", Test::window_menu);
     t.step("rests while minimised", Test::minimises);
+    t.step("listens while threads send updates", Test::hurry);
     t.step("fills the screen", Test::full_screen);
     t.step("follows light and dark", Test::dark);
     t.step("opens a second window", Test::second_window);
@@ -426,6 +427,19 @@ impl Test {
         until("it to draw again", || (frames(self) > last + 5).then_some(()))?;
         self.app.tell("rest");
         self.click_works()
+    }
+
+    fn hurry(&mut self) -> Result {
+        self.point_at("button", 0.5, 0.5)?;
+        self.app.tell("hurry");
+        std::thread::sleep(Duration::from_millis(300));
+        let start = Instant::now();
+        let before = self.app.get("clicks");
+        self.desk.click(Primary);
+        until("a click to arrive", || (self.app.get("clicks") != before).then_some(()))?;
+        println!("        a click took {} ms", start.elapsed().as_millis());
+        expect(self.app.get("calm").is_none(), || "it only arrived when the updates ended".into())?;
+        self.app.wait("calm", "true")
     }
 
     fn full_screen(&mut self) -> Result {

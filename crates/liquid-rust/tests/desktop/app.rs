@@ -6,6 +6,9 @@ use std::collections::HashMap;
 use std::fmt::Display;
 use std::io::BufRead;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 use liquid_rust::*;
 
@@ -191,6 +194,23 @@ fn obey(app: &mut State, cx: &mut Cx, line: &str) {
         "open" => cx.open_window("other"),
         "full screen" => cx.command(Command::ToggleFullscreen),
         "quit" => cx.quit(),
+        "hurry" => {
+            // For a while, there is always one more update than are done.
+            let app = cx.proxy::<State>();
+            std::thread::spawn(move || {
+                let (waiting, start) = (Arc::new(AtomicU32::new(0)), Instant::now());
+                while start.elapsed() < Duration::from_secs(8) {
+                    if waiting.load(Ordering::Relaxed) < 1000 {
+                        waiting.fetch_add(1, Ordering::Relaxed);
+                        let done = waiting.clone();
+                        app.update(move |_, _| {
+                            done.fetch_sub(1, Ordering::Relaxed);
+                        });
+                    }
+                }
+                app.update(|_, _| tell("calm", true));
+            });
+        }
         #[cfg(target_os = "macos")]
         "look" => crate::system::tell_windows(),
         #[cfg(target_os = "macos")]
