@@ -7,6 +7,7 @@ use super::super::button::paint_quiet;
 use super::super::menu::on_new_surface;
 use super::super::modifiers::EnvMod;
 use super::super::text_field::FieldButton;
+use super::locale::latin_digits;
 use super::{Date, DateLocale, DateOrder, DateTime, Time, calendar, days_in_month};
 use crate::words::tr;
 use crate::{
@@ -351,6 +352,10 @@ struct FieldState {
     /// The pointer went down on the button, or a finger anywhere.
     pressed: bool,
     hover: Animated<f32>,
+    /// The size of the text. It is smaller in a field that is too narrow for it.
+    font_size: f32,
+    /// How wide the button is. With very little room it gives way to the text.
+    button: f32,
     /// Horizontal extent of every part, relative to the field.
     spans: Vec<(f32, f32)>,
 }
@@ -587,16 +592,16 @@ impl<S: 'static> Field<S> {
             Kind::Time { .. } => self.value.time.to_string(),
         }
     }
-    fn set_iso(&mut self, st: &mut FieldState, cx: &mut EventCx<S>, t: &str) {
+    fn set_text(&mut self, st: &mut FieldState, cx: &mut EventCx<S>, t: &str) {
         if t.is_empty() && self.optional {
             return self.clear(st, cx);
         }
         let DateTime { date, time } = self.value;
         let v = match self.kind {
-            Kind::Date { .. } => t.parse().map(|d: Date| d.at(time)),
-            Kind::Time { .. } => t.parse().map(|t: Time| date.at(t)),
+            Kind::Date { .. } => t.parse().ok().or_else(|| self.locale.read_date(t)).map(|d: Date| d.at(time)),
+            Kind::Time { .. } => t.parse().ok().or_else(|| self.locale.read_time(t)).map(|t: Time| date.at(t)),
         };
-        if let Ok(v) = v {
+        if let Some(v) = v {
             st.typed.clear();
             self.change(cx, v);
         }
@@ -612,7 +617,7 @@ impl<S: 'static> Field<S> {
                 }
                 Key::Character(c) if c.eq_ignore_ascii_case("v") => {
                     if let Some(t) = cx.cx().clipboard().filter(|t| !t.is_empty()) {
-                        self.set_iso(st, cx, &t);
+                        self.set_text(st, cx, &t);
                     }
                 }
                 _ => return false,
@@ -645,7 +650,7 @@ impl<S: 'static> Field<S> {
                 }
             },
             Key::Character(c) => {
-                for c in c.chars() {
+                for c in latin_digits(c).chars() {
                     if c.is_alphanumeric() {
                         self.type_char(st, cx, c);
                     } else if !st.typed.is_empty() {
@@ -666,8 +671,8 @@ impl<S: 'static> Field<S> {
         if matches!(self.kind, Kind::Date { .. }) { icons::CALENDAR } else { icons::CLOCK }
     }
     /// The space of the button at the end.
-    fn button(&self, r: Rect) -> Rect {
-        rect(r.right() - r.h, r.y, r.h.min(r.w), r.h)
+    fn button(&self, st: &FieldState, r: Rect) -> Rect {
+        rect(r.right() - st.button, r.y, st.button, r.h)
     }
     /// Index of the part next to the active one on screen, or of the active one at the ends.
     fn beside(&self, st: &FieldState, after: bool) -> usize {
@@ -679,6 +684,37 @@ impl<S: 'static> Field<S> {
         order.sort_by(|a, b| st.spans[*a].0.total_cmp(&st.spans[*b].0));
         let at = order.iter().position(|i| *i == st.active).unwrap_or(0);
         order[if after { (at + 1).min(n - 1) } else { at.saturating_sub(1) }]
+    }
+    /// What screen readers say about a part while the arrow keys go through them.
+    fn describe(&self, u: Unit, st: &FieldState, i: usize, cx: &AccessCx) -> accesskit::Node {
+        let l = &self.locale;
+        let name = match u {
+            Unit::Year => &l.year,
+            Unit::Month => &l.month,
+            Unit::Day => &l.day,
+            Unit::Hour => &l.hour,
+            Unit::Minute => &l.minute,
+            Unit::Second => &l.second,
+            Unit::Half => &l.period,
+        };
+        let mut n = cx.node(accesskit::Role::SpinButton, name.clone());
+        let (lo, hi) = self.range(u);
+        n.set_numeric_value(self.get(u) as f64);
+        n.set_min_numeric_value(lo as f64);
+        n.set_max_numeric_value(hi as f64);
+        n.set_value(match u {
+            Unit::Month if self.named_months() => l.month(self.value.date).to_owned(),
+            _ => self.text(u, (i == st.active).then_some(st.typed.as_str())),
+        });
+        if i == st.active {
+            n.add_action(accesskit::Action::Increment);
+            n.add_action(accesskit::Action::Decrement);
+        }
+        if let Some((a, b)) = st.spans.get(i) {
+            let r = cx.bounds();
+            n.set_bounds(crate::ui::access_rect(rect(r.x + a, r.y, b - a, r.h), cx.scale_factor()));
+        }
+        n
     }
     /// Index of the part at `x`, relative to the field.
     fn part_at(&self, st: &FieldState, x: f32) -> usize {
@@ -720,7 +756,7 @@ impl<S: 'static> Widget<S> for Field<S> {
         }
     }
 
-    fn layout(&mut self, _: &mut FieldState, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
+    fn layout(&mut self, st: &mut FieldState, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         let env = cx.env().clone();
         let font = self.font(&env);
         let mut width = |t: &str| cx.text(t, &font, TextOptions::default()).size().w;
@@ -745,8 +781,14 @@ impl<S: 'static> Widget<S> for Field<S> {
         cx.set_baseline(Some(((h - text.size().h) / 2.0).round() + text.baseline()));
         let clear = if self.optional { cx.layout_child(0, Constraints::up_to(size(f32::INFINITY, h))).w } else { 0.0 };
         let s = c.clamp(size((env.size.padding() + w + clear + h).ceil(), h));
+        let room = s.w - env.size.padding() - clear;
+        // Where not even smaller text fits, the button leaves only a margin.
+        let least = env.size.padding() * 0.6;
+        st.button = if room - h < w * 0.7 { least } else { h };
+        let room = room - st.button;
+        st.font_size = font.size * (room / w).clamp(0.7, 1.0);
         if self.optional {
-            cx.place_child(0, pt(self.button(Rect::from_origin_size(Point::ZERO, s)).x - clear, 0.0));
+            cx.place_child(0, pt(self.button(st, Rect::from_origin_size(Point::ZERO, s)).x - clear, 0.0));
         }
         s
     }
@@ -758,10 +800,14 @@ impl<S: 'static> Widget<S> for Field<S> {
         let hover = cx.animate(&mut st.hover, hovered as u8 as f32, Spring::QUICK);
         let focused = cx.is_focused();
         cx.scene.push_opacity(if env.disabled { 0.42 } else { 1.0 });
+        if env.disabled {
+            // Nobody is going to finish it.
+            st.typed.clear();
+        }
         paint_quiet(cx, r, r.h / 2.0, 0.0, hover);
 
-        let font = self.font(&env);
-        let button = self.button(r);
+        let font = self.font(&env).size(st.font_size);
+        let button = self.button(st, r);
         let end = if self.optional { cx.child_bounds(0).x } else { button.x };
         cx.scene.push_clip(rect(r.x, r.y, (end - r.x).max(0.0), r.h), 0.0);
         let mut x = r.x + env.size.padding();
@@ -834,9 +880,11 @@ impl<S: 'static> Widget<S> for Field<S> {
         cx.scene.pop_clip();
 
         let i = env.size.icon_size();
-        let at = Rect::from_center_size(button.center() - pt(2.0, 0.0), Size::square(i));
-        let color: Color = if st.open { env.tint } else { k.secondary_label };
-        cx.scene.icon(self.icon(), at, 2.0, color);
+        if button.w > i {
+            let at = Rect::from_center_size(button.center() - pt(2.0, 0.0), Size::square(i));
+            let color: Color = if st.open { env.tint_ink() } else { k.secondary_label };
+            cx.scene.icon(self.icon(), at, 2.0, color);
+        }
         cx.paint_children();
         cx.scene.pop_opacity();
         cx.focus_ring(r, r.h / 2.0);
@@ -853,7 +901,7 @@ impl<S: 'static> Widget<S> for Field<S> {
         match e {
             Event::PointerDown(p) if p.button == PointerButton::Primary => {
                 // There is no keyboard for fingers, so they always get the popover.
-                st.pressed = p.touch || self.button(cx.bounds()).contains(p.pos);
+                st.pressed = p.touch || self.button(st, cx.bounds()).contains(p.pos);
                 let part = self.part_at(st, p.pos.x - cx.bounds().x);
                 cx.focus();
                 if !st.pressed && !self.empty {
@@ -881,7 +929,7 @@ impl<S: 'static> Widget<S> for Field<S> {
             Event::Activate => self.open(st, cx),
             Event::Increment => self.step(st, cx, 1),
             Event::Decrement => self.step(st, cx, -1),
-            Event::SetValue(v) => self.set_iso(st, cx, v),
+            Event::SetValue(v) => self.set_text(st, cx, v),
             _ => {}
         }
     }
@@ -904,6 +952,14 @@ impl<S: 'static> Widget<S> for Field<S> {
             accesskit::Action::SetValue,
         ] {
             n.add_action(a);
+        }
+        let units: &[(Unit, &str)] = if self.empty { &[] } else { self.units() };
+        for (i, (u, _)) in units.iter().enumerate() {
+            let part = self.describe(*u, st, i, cx);
+            let id = cx.child(i, part);
+            if i == st.active {
+                n.set_active_descendant(id);
+            }
         }
         Some(n)
     }

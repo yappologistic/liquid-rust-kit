@@ -241,7 +241,7 @@ impl Default for Chat {
             id,
             from: id / 3 % 2,
             text: "words ".repeat(1 + (id * 7 % 23) as usize),
-            picture: (id % 6 == 0).then_some(0.0),
+            picture: id.is_multiple_of(6).then_some(0.0),
         };
         Chat {
             messages: (1000..1060).map(message).collect(),
@@ -271,7 +271,7 @@ pub fn chat(app: &Chat, cx: &ViewCx) -> El<Chat> {
         let m = &app.messages[i];
         let id = m.id;
         let picture = m.picture.map(|h| {
-            ().size(180.0, h).background(blue, 12.0).on_tap(move |app: &mut Chat, _| {
+            ().size(180.0, h).background(blue, 12.0).access_label("Picture").on_tap(move |app: &mut Chat, _| {
                 app.messages.iter_mut().filter(|m| m.id == id).for_each(|m| m.picture = Some(90.0))
             })
         });

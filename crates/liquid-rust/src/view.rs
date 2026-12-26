@@ -8,9 +8,11 @@ use std::rc::Rc;
 use crate::el::{Action, Align, El, OnChange};
 use crate::overlay::key_of;
 use crate::widgets::dialog::{Modal, Presenter, Tooltip};
+use crate::widgets::drag::{Draggable, Target, drop_zone, source};
 use crate::widgets::menu::{ContextMenu, Picker};
 use crate::widgets::modifiers::*;
 use crate::widgets::navigation::BottomBar;
+use crate::widgets::palette::{self, CommandPalette};
 use crate::*;
 
 /// Anything that can appear in an interface.
@@ -51,7 +53,7 @@ pub trait View<S: 'static>: Sized {
 
     /// Accepts one number, `(horizontal, vertical)` or `(top, right, bottom, left)`.
     fn padding(self, i: impl Into<Insets>) -> El<S> {
-        wrap(self, Padding(i.into()))
+        El { shape: None, ..wrap(self, Padding(i.into())) }
     }
     fn width(self, w: f32) -> El<S> {
         wrap(self, Frame { min_w: Some(w), max_w: Some(w), ..Default::default() })
@@ -92,13 +94,14 @@ pub trait View<S: 'static>: Sized {
     }
     /// Takes all the space it is offered and places the view in it.
     fn position_in(self, horizontal: Align, vertical: Align) -> El<S> {
-        wrap(self, Position { h: horizontal, v: vertical })
+        El { shape: None, ..wrap(self, Position { h: horizontal, v: vertical }) }
     }
 
     /// Floats `bar` above the bottom of the view, such as a player, a field for writing
     /// messages or a line of totals. Content passes beneath it, and pages such as
     /// [`scroll_page`](crate::scroll_page) come to rest clear of it. For other content there
-    /// is [`safe_area`](crate::safe_area()).
+    /// is [`safe_area`](crate::safe_area()). `bar` can be an `Option`, so that the page keeps
+    /// its place when the bar comes or goes.
     ///
     /// ```
     /// # use liquid_rust::*;
@@ -125,7 +128,8 @@ pub trait View<S: 'static>: Sized {
     }
     /// Draws a fill, border, shadow or glass behind the view, and can clip to it.
     fn decor(self, d: Decor) -> El<S> {
-        wrap(self, d)
+        let shape = Some(d.radius());
+        El { shape, ..wrap(self, d) }
     }
     /// Puts the view on everyday glass.
     fn glass(self, radius: impl Into<Corners>) -> El<S> {
@@ -149,9 +153,15 @@ pub trait View<S: 'static>: Sized {
 
     /// Runs `f` when the view is clicked or tapped. Prefer a
     /// [`button`](crate::button()) for anything that is one.
+    ///
+    /// Unless there are controls inside, the Tab key, Space and Enter work as well, and
+    /// screen readers present the view as a button with the text it contains.
     fn on_tap(self, f: impl Fn(&mut S, &mut Cx) + 'static) -> El<S> {
         wrap(self, Tap { action: Rc::new(f), clicks: 1 })
     }
+    /// Runs `f` on a double click. As with [`on_tap`](View::on_tap), Space, Enter and screen
+    /// readers get here too, unless there are controls inside. In the row of a list they
+    /// belong to the list: use `on_activate` there.
     fn on_double_tap(self, f: impl Fn(&mut S, &mut Cx) + 'static) -> El<S> {
         wrap(self, Tap { action: Rc::new(f), clicks: 2 })
     }
@@ -159,10 +169,10 @@ pub trait View<S: 'static>: Sized {
     fn on_hover(self, f: impl Fn(&mut S, bool, &mut Cx) + 'static) -> El<S> {
         wrap(self, Hover(Rc::new(f)))
     }
-    /// Runs `f` with the files that are dropped on the view, which lights up while they are
-    /// held over the window. Put it around as much of the window as makes sense. Not all
-    /// systems have this: see the table in `docs/platforms.md`. So offer another way too,
-    /// such as a button that opens a file dialog.
+    /// Runs `f` with the files that are dropped on the window, and lights up while they are
+    /// held over it. Systems do not tell where in the window they are, so have one such view
+    /// at a time. Not all systems have this at all: see the table in `docs/platforms.md`. So
+    /// offer another way too, such as a button that opens a file dialog.
     ///
     /// ```
     /// # use liquid_rust::*;
@@ -174,6 +184,86 @@ pub trait View<S: 'static>: Sized {
     /// ```
     fn on_files_dropped(self, f: impl Fn(&mut S, Vec<PathBuf>, &mut Cx) + 'static) -> El<S> {
         wrap(self, DropFiles(Rc::new(f)))
+    }
+    /// Lets the user drag the view to one with [`on_drop`](View::on_drop) for the same type
+    /// of `value`, which can be a card to another column, a photo to an album or a colour to a
+    /// swatch. A mouse drags at once, a finger after resting for a moment, and Escape gives up.
+    /// Whatever can be scrolled scrolls when the pointer comes near its edge.
+    ///
+    /// Not everyone can drag. Offer the same in another way too, for instance in a
+    /// [`context_menu`](View::context_menu), which also opens with the keyboard and which
+    /// screen readers find.
+    ///
+    /// ```
+    /// # use liquid_rust::*;
+    /// # struct App { cards: Vec<Card> }
+    /// # #[derive(Clone)] struct Card { id: u32, title: String, done: bool }
+    /// #[derive(Clone)]
+    /// struct CardId(u32);
+    ///
+    /// fn pile(app: &App, done: bool) -> El<App> {
+    ///     let cards = app.cards.iter().filter(|c| c.done == done);
+    ///     let cards = cards.map(|c| card(text(&c.title)).draggable(CardId(c.id)).key(c.id));
+    ///     column(cards.collect::<Vec<_>>()).gap(8.0).fill().on_drop(move |app: &mut App, CardId(id), _| {
+    ///         app.cards.iter_mut().filter(|c| c.id == id).for_each(|c| c.done = done);
+    ///     })
+    /// }
+    /// ```
+    fn draggable<T: Clone + 'static>(self, value: T) -> El<S> {
+        El { part: Some(source(move |_| value.clone(), |_, _| None)), ..wrap(self, Draggable) }
+    }
+    /// Like [`draggable`](View::draggable), for what is only known when the drag begins, such
+    /// as everything that is selected. `preview` shows it next to the pointer in place of the
+    /// view itself. Keep it small, so that people see where they are going.
+    ///
+    /// ```
+    /// # use liquid_rust::*;
+    /// # struct App { songs: Vec<Song>, selected: std::collections::HashSet<u32> }
+    /// # struct Song { id: u32, title: String }
+    /// # impl App { fn with_selection(&self, id: u32) -> Vec<u32> { vec![id] } }
+    /// # fn view(app: &App) -> impl View<App> {
+    /// lazy_list(app.songs.len(), |app: &App, i| {
+    ///     let id = app.songs[i].id;
+    ///     list_row(&app.songs[i].title).draggable_with(
+    ///         move |app: &App| app.with_selection(id),
+    ///         |_, ids| label(icons::MUSIC, format!("{} songs", ids.len())).el(),
+    ///     )
+    /// })
+    /// # }
+    /// ```
+    fn draggable_with<T: 'static>(
+        self,
+        value: impl Fn(&S) -> T + 'static,
+        preview: impl Fn(&S, &T) -> El<S> + 'static,
+    ) -> El<S> {
+        let part = source(value, move |app, v| Some(preview(app, v)));
+        El { part: Some(part), ..wrap(self, Draggable) }
+    }
+    /// Runs `f` with what was dragged here from a [`draggable`](View::draggable) view, if it
+    /// is of the type that `f` takes. The view lights up while it would take something.
+    /// Of several around each other, the innermost gets it.
+    ///
+    /// ```
+    /// # use liquid_rust::*;
+    /// # struct App { background: Color }
+    /// # fn view(app: &App) -> impl View<App> {
+    /// let colors = [Color::hex(0xFF9500), Color::hex(0x34C759)];
+    /// let palette = colors.map(|c| gap(28.0).background(c, 8.0).draggable(c));
+    /// let page = text("Drop a colour here").center().background(app.background, 16.0);
+    /// column((row(palette), page.on_drop(|app: &mut App, c: Color, _| app.background = c)))
+    /// # }
+    /// ```
+    fn on_drop<T: Clone + 'static>(self, f: impl Fn(&mut S, T, &mut Cx) + 'static) -> El<S> {
+        self.on_drop_if(|_, _: &T| true, f)
+    }
+    /// Like [`on_drop`](View::on_drop), but only takes what `accepts` says. The rest goes to
+    /// the views around this one, or back to where it came from.
+    fn on_drop_if<T: Clone + 'static>(
+        self,
+        accepts: impl Fn(&S, &T) -> bool + 'static,
+        f: impl Fn(&mut S, T, &mut Cx) + 'static,
+    ) -> El<S> {
+        drop_zone(self.el(), Target::new(accepts, Rc::new(f)))
     }
     /// Runs `f` when the shortcut, such as `"cmd+s"`, is pressed while the view exists.
     ///
@@ -228,9 +318,10 @@ pub trait View<S: 'static>: Sized {
     fn direction(self, d: crate::LayoutDirection) -> El<S> {
         wrap(self, EnvMod(Rc::new(move |e| e.direction = d)))
     }
-    /// Colour of prominent controls inside the view.
+    /// Colour of prominent controls inside the view. Every control uses the same shade of it,
+    /// the one that [`Theme::fill_color`](crate::Theme::fill_color) gives.
     fn tint(self, c: Color) -> El<S> {
-        wrap(self, EnvMod(Rc::new(move |e| e.tint = c)))
+        wrap(self, EnvMod(Rc::new(move |e| e.tint = e.theme.fill_color(c).0)))
     }
     /// Colour of text and icons inside the view.
     fn foreground(self, c: Color) -> El<S> {
@@ -243,7 +334,9 @@ pub trait View<S: 'static>: Sized {
     fn control_size(self, s: ControlSize) -> El<S> {
         wrap(self, EnvMod(Rc::new(move |e| e.size = s)))
     }
-    /// Describes the view to screen readers as one unit with this label.
+    /// Describes the view to screen readers as one unit with this label. Of what is inside,
+    /// they only find controls. What is a control itself, or becomes one with
+    /// [`on_tap`](View::on_tap), is called by the label in either order.
     fn access_label(self, l: impl Into<String>) -> El<S> {
         wrap(self, AccessLabel(l.into()))
     }
@@ -311,6 +404,22 @@ pub trait View<S: 'static>: Sized {
     ) -> El<S> {
         present(self, open.then(|| Modal::Popover(content().into())), dismissed)
     }
+    /// Lets the user find everything the app can do by typing, after pressing Cmd+K, or
+    /// Ctrl+K on Windows and Linux. `open` says whether the panel for it is there, so that a
+    /// button can open it as well. See [`command_palette`](crate::command_palette()).
+    ///
+    /// ```
+    /// # use liquid_rust::*;
+    /// # struct App { finding: bool }
+    /// # fn menus(app: &App) -> [(&'static str, Menu<App>); 1] { [("File", menu([menu_item("New")]))] }
+    /// # fn view(app: &App) -> impl View<App> {
+    /// let find = icon_button(icons::SEARCH, "Find a command").on_press(|app: &mut App, _| app.finding = true);
+    /// find.command_palette(bind!(app.finding), command_palette(menus(app)))
+    /// # }
+    /// ```
+    fn command_palette(self, open: impl Into<Binding<S, bool>>, palette: CommandPalette<S>) -> El<S> {
+        palette::present(self, open.into(), palette)
+    }
     /// Interrupts the user with a question or message while `open` is true.
     /// `dismissed` runs for every way of closing it, after the button's own action.
     ///
@@ -366,10 +475,8 @@ fn present<S: 'static>(
 pub(crate) fn wrap<S: 'static>(v: impl View<S>, w: impl crate::Widget<S>) -> El<S> {
     let inner = v.el();
     // Wrapping must not hide how the view wants to be laid out or found.
-    let (key, flex, align) = (inner.key, inner.flex, inner.align);
-    let mut e = El::with_children(w, vec![inner]);
-    (e.key, e.flex, e.align) = (key, flex, align);
-    e
+    let (key, flex, align, shape) = (inner.key, inner.flex, inner.align, inner.shape);
+    El { key, flex, align, shape, wraps: true, ..El::with_children(w, vec![inner]) }
 }
 
 impl<S: 'static> View<S> for El<S> {

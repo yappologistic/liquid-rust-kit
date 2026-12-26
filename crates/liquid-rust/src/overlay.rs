@@ -1,6 +1,8 @@
 //! Content that floats above the window: menus, popovers, sheets, alerts, tooltips.
 
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::hash::{BuildHasher, Hash};
+
+use foldhash::quality::FixedState;
 use std::rc::Rc;
 
 use crate::el::{El, Id};
@@ -174,9 +176,7 @@ pub(crate) struct Entry<S: 'static> {
 
 /// Turns a string into an overlay or element key.
 pub fn key_of(k: impl Hash) -> u64 {
-    let mut h = DefaultHasher::new();
-    k.hash(&mut h);
-    h.finish()
+    FixedState::default().hash_one(k)
 }
 
 const MARGIN: f32 = 8.0;

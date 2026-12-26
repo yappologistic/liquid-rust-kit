@@ -76,7 +76,11 @@ pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
         .items(Align::Stretch),
     );
     column((
-        grid(300.0, 16.0, [card("Type", cx, scale), card("Colours", cx, grid_columns(4, 12.0, colors))]),
+        grid_columns(
+            if cx.is_compact() { 1 } else { 2 },
+            16.0,
+            [card("Type", cx, scale), card("Colours", cx, grid_columns(4, 12.0, colors))],
+        ),
         icon_card,
     ))
     .gap(16.0)

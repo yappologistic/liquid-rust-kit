@@ -1,0 +1,202 @@
+//! The app that is operated. It says what happens to it on its standard output, one name and
+//! value in each line, and does what it reads from its standard input.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::fmt::Display;
+use std::io::BufRead;
+use std::rc::Rc;
+
+use liquid_rust::*;
+
+pub const TITLE: &str = "Desktop test";
+pub const OTHER: &str = "Another window";
+
+#[derive(Default)]
+struct State {
+    clicks: u32,
+    level: f32,
+    text: String,
+    offset: Rc<Cell<Point>>,
+    shortcut: String,
+    removed: String,
+    /// Draw all the time.
+    moves: bool,
+    /// What to say once this is on the screen.
+    drawn: String,
+}
+
+thread_local!(static TOLD: RefCell<HashMap<String, String>> = RefCell::default());
+
+/// Says a value if it has changed.
+pub fn tell(name: &str, value: impl Display) {
+    let value = value.to_string();
+    let before = TOLD.with_borrow_mut(|t| t.insert(name.to_owned(), value.clone()));
+    if before.as_ref() != Some(&value) {
+        println!("{name} {value}");
+    }
+}
+
+/// Says where on the window its content is.
+struct Spot(&'static str);
+impl<S: 'static> Widget<S> for Spot {
+    type State = ();
+    fn paint(&mut self, _: &mut (), cx: &mut PaintCx<S>) {
+        let r = cx.bounds();
+        tell(self.0, format_args!("{} {} {} {}", r.x, r.y, r.w, r.h));
+        cx.paint_children();
+    }
+    fn event(&mut self, _: &mut (), _: &mut EventCx<S>, e: &Event) {
+        match e {
+            // Sent up from an element that gets the focus.
+            Event::ScrollIntoView(_) => tell("focus", self.0),
+            Event::PointerEnter => tell("pointer", self.0),
+            _ => {}
+        }
+    }
+}
+fn spot<S: 'static>(name: &'static str, v: impl View<S>) -> El<S> {
+    El::with_children(Spot(name), vec![v.el()])
+}
+
+/// Says which events arrive, and counts the frames.
+struct Probe {
+    moves: bool,
+    drawn: String,
+    offset: Rc<Cell<Point>>,
+}
+impl<S: 'static> Widget<S> for Probe {
+    type State = u32;
+    fn layout(&mut self, _: &mut u32, _: &mut LayoutCx<S>, c: Constraints) -> Size {
+        c.max
+    }
+    fn paint(&mut self, frames: &mut u32, cx: &mut PaintCx<S>) {
+        *frames += 1;
+        tell("frames", *frames);
+        tell("drawn", &self.drawn);
+        tell("scale", cx.scale_factor());
+        tell("offset", format_args!("{} {}", self.offset.get().x, self.offset.get().y));
+        let r = cx.bounds();
+        let tint = cx.env().tint;
+        cx.scene.stroke(r, 8.0, 1.0, tint);
+        if self.moves {
+            let along = (*frames % 100) as f32 / 100.0 * (r.w - 20.0);
+            cx.scene.fill(rect(r.x + along, r.y + 4.0, 20.0, 4.0), 2.0, tint);
+            cx.request_endless_frame();
+        }
+    }
+    fn event(&mut self, _: &mut u32, cx: &mut EventCx<S>, e: &Event) {
+        match e {
+            Event::PointerDown(p) => {
+                tell("focus", "probe");
+                tell("pressed", format_args!("{:?} {}", p.button, p.clicks));
+                cx.focus();
+                cx.stop();
+            }
+            // Together with the time, since the same may happen again.
+            Event::Wheel(w) => {
+                // Adding nothing turns -0 into 0.
+                let (x, y) = (w.delta.x + 0.0, w.delta.y + 0.0);
+                println!("wheel {:?} {} {x} {y} {:?}", w.phase, w.precise, w.mods);
+                cx.stop();
+            }
+            Event::KeyDown(k) => {
+                println!("key {:?} {:?} {:?}{}", k.key, k.text, k.mods, if k.repeat { " again" } else { "" });
+            }
+            _ => {}
+        }
+    }
+    fn hit_test(&self) -> bool {
+        true
+    }
+    fn focusable(&self) -> bool {
+        true
+    }
+}
+
+fn view(app: &State, cx: &ViewCx) -> El<State> {
+    tell("size", format_args!("{} {}", cx.size.w, cx.size.h));
+    tell("maximized", cx.maximized);
+    tell("active", cx.active);
+    tell("dark", cx.theme.is_dark());
+    tell("clicks", app.clicks);
+    tell("level", app.level);
+    tell("text", &app.text);
+    tell("shortcut", &app.shortcut);
+    tell("removed", &app.removed);
+    let bar = row((spot("title", text(TITLE).headline()), spacer(), spot("controls", window_controls())));
+    let lines = column((0..200).map(|i| text(format!("Line {i}"))));
+    let far = row((0..60).map(|i| text(format!("{i}")).width(40.0)));
+    let rows = lazy_list(3, |_: &State, i| list_row(format!("Row {i}"))).swipe_actions(|_, i| {
+        let remove = move |app: &mut State, _: &mut Cx| app.removed = format!("row {i}");
+        [swipe_action(icons::TRASH, "Delete").destructive().on_press(remove)]
+    });
+    let shortcut = |keys: &'static str| move |app: &mut State, _: &mut Cx| app.shortcut = keys.into();
+    let controls = column((
+        spot("button", button("Click").on_press(|app: &mut State, _| app.clicks += 1)),
+        spot("slider", slider(0.0..=1.0, bind!(app.level)).width(200.0)),
+        spot("field", text_field(bind!(app.text)).label("Text").width(200.0)),
+        spot("sideways", scroll(far).horizontal().width(200.0).height(30.0)),
+        spot("rows", rows.height(120.0).width(200.0)),
+    ));
+    let probe = Probe { moves: app.moves, drawn: app.drawn.clone(), offset: app.offset.clone() };
+    let content = row((
+        controls.gap(14.0),
+        spot("list", scroll(lines).offset_into(app.offset.clone()).width(140.0).fill_height()),
+        spot("probe", probe.el()).flex(1.0),
+    ));
+    let all = column((
+        window_drag_area(bar.padding(8.0).padding((if cfg!(target_os = "macos") { 78.0 } else { 0.0 }, 0.0))),
+        content.gap(14.0).items(Align::Stretch).padding(14.0).flex(1.0),
+    ));
+    window_frame(all.items(Align::Stretch))
+        .el()
+        .shortcut("cmd+k", shortcut("cmd+k"))
+        .shortcut("alt+j", shortcut("alt+j"))
+        .shortcut("cmd+shift+1", shortcut("cmd+shift+1"))
+}
+impl_view!(Probe);
+
+fn other(app: &State, cx: &ViewCx) -> El<State> {
+    tell("other active", cx.active);
+    text(format!("{} clicks", app.clicks)).center()
+}
+
+/// Does what the test asks for.
+fn obey(app: &mut State, cx: &mut Cx, line: &str) {
+    match line {
+        "move" => app.moves = true,
+        "rest" => app.moves = false,
+        "open" => cx.open_window("other"),
+        "full screen" => cx.command(Command::ToggleFullscreen),
+        "quit" => cx.quit(),
+        #[cfg(target_os = "macos")]
+        "look" => crate::system::tell_windows(),
+        #[cfg(target_os = "macos")]
+        "restore" => crate::system::restore_window(),
+        _ => match line.split_once(' ') {
+            Some(("text", t)) => app.text = t.into(),
+            Some(("draw", t)) => app.drawn = t.into(),
+            Some(("echo", t)) => println!("echo {t}"),
+            _ => panic!("the test asks for something unknown: {line}"),
+        },
+    }
+}
+
+/// Runs the app, which keeps the places of its windows in `file`.
+pub fn run(file: &str) {
+    let options = WindowOptions { title: OTHER.into(), size: size(320.0, 240.0), ..Default::default() };
+    let start = |_: &mut State, cx: &mut Cx| {
+        let app = cx.proxy::<State>();
+        std::thread::spawn(move || {
+            for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+                app.update(move |app, cx| obey(app, cx, &line));
+            }
+            // The test is gone.
+            app.update(|_, cx| cx.quit());
+        });
+    };
+    let app = App::new(State::default(), view).title(TITLE).size(720.0, 480.0).integrated_title_bar();
+    let app = app.window("other", options, other).remember_windows(file).on_start(start);
+    app.on_quit(|_| tell("quit", true)).run().expect("the app runs");
+}

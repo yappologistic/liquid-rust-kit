@@ -289,9 +289,11 @@ impl<S: 'static> Widget<S> for Toggle<S> {
             cx.scene.stroke(track, Corners::CAPSULE, 1.0, k.secondary_label);
         }
         cx.scene.pop_opacity();
+        // A white knob would vanish on a white track, which a black accent has in dark mode.
+        let pale = env.tint.contrast(Color::WHITE) < 1.3;
         Knob {
             rect: rect(track.x + INSET + path * pos, track.y + INSET, knob.w, knob.h),
-            color: Color::WHITE,
+            color: if pale { Color::WHITE.mix(k.surface, on) } else { Color::WHITE },
             lift,
             grow: size(knob.h * 0.62, knob.h * 0.58),
             speed: st.slide.speed(path),
@@ -488,7 +490,7 @@ impl<S: 'static> Widget<S> for Checkbox<S> {
         cx.scene.push_transform(1.0 - cx.swell(press) * 0.08, r.center(), Point::ZERO);
         let radius = r.w * 0.31;
         paint_well(cx, r, radius, fill.max(0.0), press, hover);
-        let ink = cx.env().tint.on_color();
+        let ink = cx.env().on_tint();
         for (icon, shown) in [(icons::CHECK, check), (icons::MINUS, dash)] {
             // The stroke is revealed from left to right, as if it were drawn.
             let mark = r.scale_centered(0.74, 0.74);
@@ -627,7 +629,7 @@ impl<S: 'static> Widget<S> for Radio<S> {
         cx.scene.push_transform(1.0 - cx.swell(press) * 0.08, r.center(), Point::ZERO);
         paint_well(cx, r, r.w / 2.0, fill.max(0.0), press, hover);
         if dot > 0.0 {
-            let ink = cx.env().tint.on_color();
+            let ink = cx.env().on_tint();
             cx.scene.fill(r.scale_centered(0.38 * dot, 0.38 * dot), Corners::CAPSULE, ink);
         }
         cx.scene.pop_transform();

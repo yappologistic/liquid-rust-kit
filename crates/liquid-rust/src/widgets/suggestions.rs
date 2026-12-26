@@ -73,12 +73,17 @@ fn matching(options: &[String], typed: &str) -> Vec<String> {
         found.push((rank, o));
     }
     found.sort_by_key(|f| f.0);
-    found.into_iter().map(|f| f.1.clone()).collect()
+    found.into_iter().take(MOST).map(|f| f.1.clone()).collect()
 }
 
 impl Suggesting {
     pub fn is_open(&self) -> bool {
         self.open.get() && !self.offered.borrow().is_empty()
+    }
+    /// Closes without a word, because the field cannot be used now.
+    pub fn end(&self) {
+        self.open.set(false);
+        self.active.set(None);
     }
     pub fn active_row(&self) -> Option<Id> {
         self.active.get().filter(|_| self.is_open()).and_then(|i| self.rows.borrow().get(i).copied())
@@ -99,10 +104,6 @@ impl Suggesting {
             self.closed.set(cx.now());
         }
         self.set_open(cx, false);
-    }
-    /// Closes the panel because the field can no longer be used.
-    pub fn forget(&self) {
-        self.open.set(false);
     }
     /// Shows everything there is, or closes the panel.
     pub fn toggle<S: 'static>(&self, cx: &mut EventCx<S>) {
@@ -167,16 +168,19 @@ impl Suggesting {
     ) {
         let mut offered = Vec::new();
         if self.open.get() {
-            offered = if self.all.get() || !s.filter { s.options.clone() } else { matching(&s.options, text) };
-            offered.truncate(MOST);
+            offered = if self.all.get() || !s.filter {
+                s.options.iter().take(MOST).cloned().collect()
+            } else {
+                matching(&s.options, text)
+            };
             // There is nothing left to complete.
             if !self.all.get() && matches!(offered.as_slice(), [only] if only == text) {
                 offered.clear();
             }
         }
-        // The app may offer others while the user is choosing.
+        // The list can change at any moment, and Enter must not take something else then.
         let active = self.active.get().and_then(|i| self.offered.borrow().get(i).cloned());
-        self.active.set(active.and_then(|t| offered.iter().position(|o| *o == t)));
+        self.active.set(active.and_then(|a| offered.iter().position(|o| *o == a)));
         let any = !offered.is_empty();
         *self.offered.borrow_mut() = offered;
         if any {
@@ -313,8 +317,9 @@ impl<S: 'static> Widget<S> for Row<S> {
         let (r, env) = (cx.bounds(), cx.env().clone());
         let mut color = env.label();
         if self.state.active.get() == Some(self.index) {
-            cx.scene.fill(r, RADIUS - INSET, env.tint);
-            color = env.tint.on_color();
+            let (fill, ink) = env.theme.fill_color(env.tint);
+            cx.scene.fill(r, RADIUS - INSET, fill);
+            color = ink;
         }
         let l = cx.text(&self.text, &item_font(&env), TextOptions::single_line(r.w - PAD * 2.0));
         cx.scene.text(&l, pt(r.x + PAD, r.center().y - l.size().h / 2.0), color);
@@ -327,7 +332,7 @@ impl<S: 'static> Widget<S> for Row<S> {
     fn access(&self, _: &PressState, cx: &AccessCx) -> Option<accesskit::Node> {
         let mut n = cx.node(Role::ListBoxOption, self.text.clone());
         n.set_selected(self.state.active.get() == Some(self.index));
-        n.set_position_in_set(self.index + 1);
+        n.set_position_in_set(self.index);
         n.set_size_of_set(self.of);
         n.add_action(Act::Click);
         Some(n)

@@ -421,7 +421,7 @@ impl<S: 'static> Widget<S> for Title {
         cx.scene.text(&t, pt(r.x + 8.0, r.center().y - t.size().h / 2.0), color);
         if !self.last {
             let at = rect(r.x + 8.0 + t.size().w + 3.0, r.center().y - icon / 2.0, icon, icon);
-            cx.scene.icon(icons::CHEVRON_RIGHT, at, 2.8, env.tint.fade(color.a));
+            cx.scene.icon(icons::CHEVRON_RIGHT, at, 2.8, env.tint_ink().fade(color.a));
         }
         cx.focus_ring(r, r.h / 3.0);
     }
@@ -870,6 +870,10 @@ impl<S: 'static, V: DateValue> Widget<S> for Grid<S, V> {
         let n = self.nav.borrow();
         let mut node = cx.node(accesskit::Role::Grid, self.cal.page_name(&n));
         node.set_value(self.cal.locale.format_long(n.cursor));
+        let at = |cell: &usize| self.cal.date_at(n.level, n.shown, 0, *cell);
+        if let Some(i) = self.children.iter().position(|c| at(c).is_some_and(|d| n.level.same_cell(d, n.cursor))) {
+            cx.set_active_child(i);
+        }
         Some(node)
     }
     fn hit_test(&self) -> bool {

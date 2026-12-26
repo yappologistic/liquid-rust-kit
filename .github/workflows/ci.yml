@@ -44,7 +44,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install a software graphics driver
         if: runner.os == 'Linux'
-        run: sudo apt-get update -q && sudo apt-get install -yq mesa-vulkan-drivers libxkbcommon-x11-0 fonts-noto-color-emoji xvfb imagemagick
+        run: sudo apt-get update -q && sudo apt-get install -yq mesa-vulkan-drivers libxkbcommon-x11-0 fonts-noto-color-emoji xvfb xfwm4 labwc imagemagick
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -67,6 +67,27 @@ jobs:
             Windows)
               $app & sleep 8; powershell -File .github/screenshot.ps1 out/window.png || true; wait $! ;;
           esac
+      - name: Operate a real window
+        if: always()
+        shell: bash
+        timeout-minutes: 10
+        run: |
+          export LIQUID_DESKTOP_TEST=1 RUST_BACKTRACE=1
+          test="cargo test --workspace --locked --test desktop"
+          if [ "$RUNNER_OS" = Linux ]; then
+            xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session bash -c "xfwm4 & $test"
+          else
+            $test
+          fi
+      - name: Operate a real window on Wayland
+        if: always() && runner.os == 'Linux'
+        timeout-minutes: 5
+        run: |
+          export LIQUID_DESKTOP_TEST=1 WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1
+          export XDG_RUNTIME_DIR=$(mktemp -d)
+          echo 'cargo test --workspace --locked --test wayland; echo $? > status; labwc --exit' > operate
+          labwc -s "bash operate"
+          exit $(cat status)
       - name: Keep the screenshots
         if: always()
         uses: actions/upload-artifact@v4

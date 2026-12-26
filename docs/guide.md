@@ -152,6 +152,8 @@ followed as well. With `cx.update_settings(..)` an app can also turn them on by 
 Bright colours such as `colors.orange` are made for shapes and too pale for words.
 `cx.theme.text_color(c)` gives the shade of a colour that can be read, and
 `cx.theme.fill_color(c)` the one to put text on, together with the colour for that text.
+The accent colour and `.tint(c)` go through the latter by themselves, so that any colour will
+do: a pale one gets dark text, and black turns white in dark mode.
 
 ## Navigation
 
@@ -334,6 +336,35 @@ fn view(app: &App, _: &ViewCx) -> El<App> {
 `.sheet`, `.popover` and `.action_sheet` work the same way. `menu_button`, `.context_menu`
 and `.tooltip` need no state.
 
+### A command palette
+
+An app with a menu bar can offer all its commands in a second way. Cmd+K, or Ctrl+K on Windows
+and Linux, opens a panel that finds them by a few letters:
+
+```rust
+use liquid_rust::*;
+struct App { finding: bool, dark: bool, notes: Vec<String> }
+
+fn menus(app: &App) -> [(&'static str, Menu<App>); 2] {
+    let new = menu_item("New note").icon(icons::FILE).shortcut("cmd+n");
+    let dark = menu_item("Dark mode").checked(app.dark);
+    [
+        ("File", menu([new.on_select(|app: &mut App, _| app.notes.push(String::new()))])),
+        ("View", menu([dark.on_select(|app: &mut App, _| app.dark = !app.dark)])),
+    ]
+}
+
+fn view(app: &App, _: &ViewCx) -> El<App> {
+    column((menu_bar(menus(app)), spacer()))
+        .command_palette(bind!(app.finding), command_palette(menus(app)))
+}
+```
+
+An app without a menu bar passes menus that are only made for the palette. Set `finding` to open
+it from a button as well, since not everyone knows the shortcut. The commands that were used last
+come first. Give the palette `.recent(bind!(app.recent))` and save that list to keep it for the
+next start.
+
 ## Long lists
 
 `lazy_list` and `table` only build the rows that are on screen, so a million rows scroll as
@@ -380,6 +411,62 @@ fn songs(app: &Library) -> El<Library> {
 Rows are built while the list scrolls, after the view function has returned. That is why the
 closure gets the state again. Clone other things that it needs into it, such as
 `let theme = cx.theme.clone();`.
+
+## Dragging to other views
+
+A view that is `.draggable(value)` can be dragged to any view of the window with `.on_drop` for
+the same type of value. A type of your own keeps songs from landing where only albums belong:
+
+```rust
+use std::collections::HashSet;
+use liquid_rust::*;
+#[derive(Clone, PartialEq)]
+enum Place { Library, Playlist(u32) }
+
+#[derive(Clone)]
+struct Songs(Vec<u64>);
+
+struct App { songs: Vec<(u64, String)>, selected: HashSet<u64>, place: Place }
+
+impl App {
+    fn add(&mut self, playlist: u32, songs: Songs) { /* .. */ }
+}
+
+fn view(app: &App, _: &ViewCx) -> El<App> {
+    let songs = lazy_list(app.songs.len(), |app: &App, i| {
+        let (id, title) = app.songs[i].clone();
+        list_row(title).draggable_with(
+            // Whoever drags one of the selected songs means all of them.
+            move |app: &App| match app.selected.contains(&id) {
+                true => Songs(app.selected.iter().copied().collect()),
+                false => Songs(vec![id]),
+            },
+            |_, songs| text(format!("{} songs", songs.0.len())).el(),
+        )
+    })
+    .selection_by_key(|app: &App, i| app.songs[i].0, bind!(app.selected));
+
+    let places = [sidebar_item(Place::Library, "Library"), sidebar_item(Place::Playlist(1), "Morning")];
+    let places = sidebar([sidebar_section("", places)], bind!(app.place)).on_drop_if(
+        |_: &App, place, _: &Songs| *place != Place::Library,
+        |app, place, songs, _| {
+            if let Place::Playlist(id) = place {
+                app.add(id, songs);
+            }
+        },
+    );
+    split_view(places, songs).el()
+}
+```
+
+The place under the pointer lights up if it takes what is dragged, and lists scroll while the
+pointer is near their edge. Escape gives up. A finger has to rest on the view for a moment first,
+so that it can still scroll, and gets the context menu if it does not move after that. In a list
+with `.on_reorder`, rows change places inside it and go to other views once they leave it.
+
+Dragging needs a steady hand and a pointer. Always offer another way as well, such as a
+`.context_menu` with "Add to playlist": it opens with a right click, the keyboard and screen
+readers.
 
 ## Other languages
 
@@ -528,8 +615,9 @@ opt-level = 2
 The first build compiles about 250 crates on Linux and 160 on Windows and macOS, which takes a
 few minutes. After that only your own code is compiled.
 
-Liquid-Rust says what goes wrong, such as opening a window that was never registered,
-through the [`log`](https://docs.rs/log) crate. To see it, add `env_logger`, call
-`env_logger::init()` first in `main`, and set `RUST_LOG=warn`.
+A debug build tells you in the terminal about code that cannot work, such as opening a window
+that was never registered. Everything else that goes wrong is said through the
+[`log`](https://docs.rs/log) crate. To see it, add `env_logger`, call `env_logger::init()` first
+in `main`, and set `RUST_LOG=warn`.
 
 When your app is ready for others, see [how to ship it](platforms.md#building).

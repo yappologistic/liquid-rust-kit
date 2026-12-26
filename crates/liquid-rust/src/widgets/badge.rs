@@ -385,6 +385,10 @@ impl<S: 'static> Widget<S> for Chip<S> {
         if self.selected.is_some() {
             n.set_toggled(self.is_on().into());
         }
+        if let Some((label, _)) = &self.remove {
+            n.set_description(label.clone());
+            n.set_keyboard_shortcut("Backspace");
+        }
         Some(n)
     }
     fn hit_test(&self) -> bool {
@@ -406,7 +410,7 @@ impl<S: 'static> Widget<S> for ChipRemove<S> {
         let (press, hover) = st.animate(cx);
         let env = cx.env().clone();
         let r = cx.bounds();
-        let ink = if self.on { env.tint.on_color() } else { env.label() };
+        let ink = if self.on { env.on_tint() } else { env.label() };
         let c = Rect::from_center_size(r.center(), Size::square(r.h * 0.62));
         cx.scene.fill(c, Corners::CAPSULE, ink.alpha(0.1 * hover + 0.1 * press));
         let i = Rect::from_center_size(r.center(), Size::square(r.h * 0.43));
@@ -706,9 +710,8 @@ impl<S: 'static> View<S> for Card<S> {
     fn el(self) -> El<S> {
         let Card { content, padding, radius, color, label, action } = self;
         let (flex, align, key) = (content.flex, content.align, content.key);
-        let mut e = El::with_children(CardBox { radius, color, label, action }, vec![content.padding(padding)]);
-        (e.flex, e.align, e.key) = (flex, align, key);
-        e
+        let e = El::with_children(CardBox { radius, color, label, action }, vec![content.padding(padding)]);
+        El { flex, align, key, shape: Some(radius.into()), ..e }
     }
 }
 struct CardBox<S: 'static> {
@@ -1082,12 +1085,12 @@ impl<S: 'static> View<S> for EmptyState<S> {
     fn el(self) -> El<S> {
         let mut c = column((
             icon(self.icon).size(44.0).weight(1.5).emphasis(Emphasis::Tertiary).padding((0.0, 0.0, 8.0, 0.0)),
-            text(self.title).title3().text_align(TextAlign::Center),
+            text(self.title).title3().balanced().text_align(TextAlign::Center),
         ))
         .gap(6.0)
         .items(Align::Center);
         if let Some(m) = self.message {
-            c = c.child(text(m).callout().secondary().text_align(TextAlign::Center));
+            c = c.child(text(m).callout().secondary().balanced().text_align(TextAlign::Center));
         }
         if let Some(a) = self.action {
             c = c.child(a.padding((10.0, 0.0, 0.0, 0.0)));

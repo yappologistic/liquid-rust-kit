@@ -179,6 +179,9 @@ impl Decor {
         self.glass = Some(g);
         self
     }
+    pub(crate) fn radius(&self) -> Corners {
+        self.radius
+    }
     /// Cuts off children outside the shape.
     pub fn clip(mut self) -> Self {
         self.clip = true;
@@ -248,6 +251,12 @@ pub(crate) struct Tap<S: 'static> {
     pub action: Action<S>,
     pub clicks: u32,
 }
+impl<S: 'static> Tap<S> {
+    /// Whether it is a button of its own. The keys that open a row belong to the list.
+    fn by_keys(&self, env: &Env) -> bool {
+        self.clicks == 1 || !env.row
+    }
+}
 impl<S: 'static> Widget<S> for Tap<S> {
     type State = Pressed;
     fn event(&mut self, st: &mut Pressed, cx: &mut EventCx<S>, e: &Event) {
@@ -259,6 +268,7 @@ impl<S: 'static> Widget<S> for Tap<S> {
             Event::PointerDown(p) if p.button == PointerButton::Primary && p.clicks % self.clicks == 0 => {
                 st.0 = true;
                 cx.capture_pointer();
+                cx.core.soft_press = true;
                 cx.stop();
             }
             Event::PointerUp(p) => {
@@ -267,12 +277,30 @@ impl<S: 'static> Widget<S> for Tap<S> {
                 }
             }
             Event::PointerCancel => st.0 = false,
+            Event::KeyDown(k) if k.is_activation() && cx.is_focused() => {
+                cx.stop();
+                if !k.repeat {
+                    cx.emit(&self.action);
+                }
+            }
             Event::Activate => cx.emit(&self.action),
             _ => {}
         }
     }
+    fn paint(&mut self, _: &mut Pressed, cx: &mut PaintCx<S>) {
+        cx.paint_children();
+        cx.focus_ring(cx.bounds(), 8.0);
+    }
+    fn access(&self, _: &Pressed, cx: &AccessCx) -> Option<accesskit::Node> {
+        let mut n = self.by_keys(&cx.node.env).then(|| cx.node(accesskit::Role::Button, ""))?;
+        n.add_action(accesskit::Action::Click);
+        Some(n)
+    }
     fn hit_test(&self) -> bool {
         true
+    }
+    fn focusable_alone(&self, _: &Pressed, env: &Env) -> bool {
+        self.by_keys(env) && !env.disabled
     }
 }
 
@@ -346,6 +374,7 @@ pub(crate) struct AccessLabel(pub String);
 impl<S: 'static> Widget<S> for AccessLabel {
     type State = ();
     fn access(&self, _: &(), cx: &AccessCx) -> Option<accesskit::Node> {
+        cx.as_one();
         Some(cx.node(accesskit::Role::Group, self.0.clone()))
     }
 }

@@ -135,6 +135,75 @@ fn hex(c: Color) -> String {
     let a = (c.a.clamp(0.0, 1.0) * 255.0).round() as u8;
     if a == 255 { c.to_hex() } else { format!("{}{a:02X}", c.to_hex()) }
 }
+/// What people call the colour, or one that looks much like it, such as "Dark green". For
+/// labels, so that screen readers do not have to spell out a code. The names are among the
+/// [words](crate::BUILT_IN_WORDS) that can be translated.
+///
+/// ```
+/// use liquid_rust::{Color, color_name};
+///
+/// assert_eq!(color_name(Color::hex(0xFF3B30)), "Red");
+/// ```
+pub fn color_name(c: Color) -> String {
+    const NAMES: [(&str, u32); 39] = [
+        ("Black", 0x000000),
+        ("Dark grey", 0x595959),
+        ("Grey", 0x8E8E93),
+        ("Light grey", 0xCACACE),
+        ("White", 0xFFFFFF),
+        ("Dark red", 0x8B0000),
+        ("Red", 0xFF3B30),
+        ("Orange", 0xFF9500),
+        ("Dark brown", 0x5C4033),
+        ("Brown", 0xA2845E),
+        ("Beige", 0xF0E4C8),
+        ("Yellow", 0xFFCC00),
+        ("Light yellow", 0xFFF59D),
+        ("Olive", 0x808000),
+        ("Dark green", 0x145A32),
+        ("Green", 0x34C759),
+        ("Light green", 0xA5E8A0),
+        ("Mint", 0x3FD4CC),
+        ("Teal", 0x30B0C7),
+        ("Cyan", 0x32ADE6),
+        ("Light blue", 0xADD8F5),
+        ("Blue", 0x007AFF),
+        ("Dark blue", 0x0B2A6B),
+        ("Indigo", 0x5856D6),
+        ("Purple", 0xAF52DE),
+        ("Lavender", 0xCDB8F2),
+        ("Pink", 0xFF2D6A),
+        ("Light pink", 0xFFB6C8),
+        // Others that people call the same.
+        ("Teal", 0x40C8E0),
+        ("Cyan", 0x64D2FF),
+        ("Red", 0xD00000),
+        ("Red", 0xFF0000),
+        ("Yellow", 0xFFFF00),
+        ("Green", 0x008A00),
+        ("Green", 0x00FF00),
+        ("Blue", 0x0000FF),
+        ("Purple", 0x800080),
+        ("Pink", 0xFF69B4),
+        ("Brown", 0x8B4513),
+    ];
+    let lab = oklab(c);
+    let away = |hex: u32| -> f32 { oklab(Color::hex(hex)).iter().zip(lab).map(|(a, b)| (a - b).powi(2)).sum() };
+    let near = NAMES.iter().min_by(|a, b| away(a.1).total_cmp(&away(b.1)));
+    tr(near.map_or("", |n| n.0))
+}
+/// Lightness and two axes of colour, in which equal distances look about equal.
+fn oklab(c: Color) -> [f32; 3] {
+    let [r, g, b] = [c.r, c.g, c.b].map(|c| if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) });
+    let l = (0.41222 * r + 0.53633 * g + 0.05145 * b).cbrt();
+    let m = (0.2119 * r + 0.6807 * g + 0.1074 * b).cbrt();
+    let s = (0.0883 * r + 0.28172 * g + 0.62998 * b).cbrt();
+    [
+        0.21045 * l + 0.79362 * m - 0.00407 * s,
+        1.978 * l - 2.42859 * m + 0.45059 * s,
+        0.0259 * l + 0.78277 * m - 0.80868 * s,
+    ]
+}
 fn close(a: Color, b: Color) -> bool {
     // Apps may store colours with eight bits.
     a.to_array().iter().zip(b.to_array()).all(|(a, b)| (a - b).abs() < 0.0045)
@@ -225,6 +294,7 @@ impl<S: 'static> Widget<S> for Well<S> {
     fn access(&self, st: &WellState, cx: &AccessCx) -> Option<accesskit::Node> {
         let mut n = cx.node(accesskit::Role::ColorWell, self.label.clone());
         n.set_value(hex(self.value));
+        n.set_description(color_name(self.value));
         n.set_expanded(st.open);
         n.add_action(accesskit::Action::Click);
         Some(n)
@@ -579,6 +649,9 @@ impl<S: 'static> Code<S> {
     fn current(&self) -> String {
         hex(self.0.get().color())
     }
+    fn shown(&self, st: &CodeState) -> String {
+        st.typed.as_ref().map_or_else(|| self.current(), |t| format!("#{t}"))
+    }
     fn finish(&self, st: &mut CodeState, cx: &mut EventCx<S>) {
         if let Some(c) = st.typed.take().and_then(|t| Color::parse_hex(&t)) {
             self.0.choose(cx, c);
@@ -646,12 +719,16 @@ impl<S: 'static> Widget<S> for Code<S> {
     }
     fn paint(&mut self, st: &mut CodeState, cx: &mut PaintCx<S>) {
         let env = cx.env().clone();
+        if env.disabled {
+            // Nobody is going to finish it.
+            st.typed = None;
+        }
         let (r, k) = (cx.bounds(), &env.theme.colors);
         cx.scene.fill(r, Corners::CAPSULE, k.tertiary_fill);
         if env.theme.increase_contrast {
             cx.scene.stroke(r, Corners::CAPSULE, 1.0, k.tertiary_label);
         }
-        let text = st.typed.as_ref().map_or_else(|| self.current(), |t| format!("#{t}"));
+        let text = self.shown(st);
         let pad = env.size.padding();
         let l = cx.text(&text, &Code::<S>::font(&env), TextOptions::single_line((r.w - pad * 2.0).max(0.0)));
         let at = pt(r.x + pad, r.center().y - l.size().h / 2.0);
@@ -690,9 +767,9 @@ impl<S: 'static> Widget<S> for Code<S> {
             _ => {}
         }
     }
-    fn access(&self, _: &CodeState, cx: &AccessCx) -> Option<accesskit::Node> {
+    fn access(&self, st: &CodeState, cx: &AccessCx) -> Option<accesskit::Node> {
         let mut n = cx.node(accesskit::Role::TextInput, self.0.names.code.clone());
-        n.set_value(self.current());
+        n.set_value(self.shown(st));
         n.add_action(accesskit::Action::SetValue);
         Some(n)
     }
@@ -769,7 +846,8 @@ impl<S: 'static> Widget<S> for Swatches<S> {
         cx.stop();
         cx.request_frame();
     }
-    fn access(&self, _: &usize, cx: &AccessCx) -> Option<accesskit::Node> {
+    fn access(&self, st: &usize, cx: &AccessCx) -> Option<accesskit::Node> {
+        cx.set_active_child(*st);
         let any = self.colors.as_ref().is_some_and(|c| !c.is_empty());
         any.then(|| cx.node(accesskit::Role::ListBox, self.h.names.swatches.clone()))
     }
@@ -803,7 +881,8 @@ impl<S: 'static> Widget<S> for Swatch<S> {
         }
     }
     fn access(&self, _: &PressState, cx: &AccessCx) -> Option<accesskit::Node> {
-        let mut n = cx.node(accesskit::Role::ListBoxOption, hex(self.color));
+        let mut n = cx.node(accesskit::Role::ListBoxOption, color_name(self.color));
+        n.set_value(hex(self.color));
         n.set_selected(self.selected);
         n.add_action(accesskit::Action::Click);
         Some(n)

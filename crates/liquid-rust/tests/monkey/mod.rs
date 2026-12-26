@@ -59,8 +59,21 @@ const KEYS: [NamedKey; 16] = [
     NamedKey::ContextMenu,
 ];
 const TEXTS: [&str; 10] = ["a", " ", "7", "é", "👩‍👩‍👧", "שלום", "\n", "/", "日本", "e\u{301}"];
-const SHORTCUTS: [&str; 12] =
-    ["cmd+a", "cmd+c", "cmd+x", "cmd+v", "cmd+z", "cmd+shift+z", "cmd+f", "cmd+n", "cmd+1", "cmd+2", "cmd+w", "cmd+,"];
+const SHORTCUTS: [&str; 13] = [
+    "cmd+a",
+    "cmd+c",
+    "cmd+x",
+    "cmd+v",
+    "cmd+z",
+    "cmd+shift+z",
+    "cmd+f",
+    "cmd+n",
+    "cmd+1",
+    "cmd+2",
+    "cmd+w",
+    "cmd+,",
+    "cmd+k",
+];
 
 /// Does `steps` things to `h` and checks it all along.
 #[allow(dead_code)]

@@ -742,6 +742,9 @@ impl<S: 'static> Widget<S> for PageBox<S> {
     fn first_read(&self) -> usize {
         1
     }
+    fn pane(&self, _: usize) -> bool {
+        true
+    }
     fn layout(&mut self, st: &mut PageState, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         let own = c.biggest_or(size(480.0, 480.0));
         let area = cx.env().safe_area;
@@ -1217,9 +1220,9 @@ impl<S: 'static> NavBox<S> {
                 let page = &cx.children[depth];
                 let mut order = Vec::new();
                 if let Some(content) = page.children.first().and_then(|p| p.children.first()) {
-                    content.focus_order(&mut order);
+                    content.focus_order(None, &mut order);
                 }
-                page.focus_order(&mut order);
+                page.focus_order(None, &mut order);
                 cx.core.set_focus(order.first().copied(), true);
             }
         } else if let Some(saved) = st.focus.get(depth).copied() {
@@ -1529,6 +1532,17 @@ impl<S: 'static> Widget<S> for TabBox<S> {
             let e = El::new(TabItem { label: t.label.clone(), selected, active, choose: self.choose(i) });
             cx.children.push(e.key(TabBox::<S>::key(cx.node.id, i)));
         }
+        let (n, at) = (self.tabs.len(), self.selected.unwrap_or(0));
+        let mut keys = Vec::new();
+        if n > 1 {
+            keys.extend([("ctrl+tab".to_owned(), (at + 1) % n), ("ctrl+shift+tab".to_owned(), (at + n - 1) % n)]);
+            keys.extend((0..n.min(9)).map(|i| (format!("cmd+{}", i + 1), i)));
+        }
+        for (key, i) in keys {
+            if let (Some(s), Some(a)) = (Shortcut::parse(&key), self.choose(i)) {
+                cx.shortcut(s, a);
+            }
+        }
         if let Some((icon, label, go)) = self.action.take() {
             cx.children.push(El::new(TabAction { icon, label, go }));
         }
@@ -1636,7 +1650,7 @@ impl<S: 'static> Widget<S> for TabBox<S> {
         for (i, t) in self.tabs.iter().enumerate() {
             let r = st.tiles[i].translate(o);
             let lit = blob.map_or(0.0, |b| b.intersect(&r).w / r.w.max(1.0));
-            let color = env.label().mix(env.theme.text_color(env.tint), lit);
+            let color = env.label().mix(env.tint_ink(), lit);
             let current = self.selected.unwrap_or(0) == i;
             cx.scene.push_opacity(if current { 1.0 } else { 1.0 - fold * 2.5 });
             paint_tab(cx, t, r, st.widths[i], &font, st.compact, fold, color);
@@ -1983,6 +1997,9 @@ impl<S: 'static> Widget<S> for TabPages {
     }
     fn first_read(&self) -> usize {
         self.first_read
+    }
+    fn pane(&self, _: usize) -> bool {
+        true
     }
     fn layout(&mut self, _: &mut TabPagesState<S>, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         let own = c.biggest_or(size(480.0, 480.0));

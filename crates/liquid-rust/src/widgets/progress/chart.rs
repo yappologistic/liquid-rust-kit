@@ -308,21 +308,12 @@ pub(super) fn number(format: Option<&Format>, v: f32, step: f32) -> String {
     }
 }
 
-/// The colours of series, starting with the tint. Neighbours differ enough for people who
-/// are colour-blind, and what is close to the tint is left out.
+/// The colour of series `i`, starting with the tint.
 pub(super) fn series_color(chosen: &[Color], env: &Env, i: usize) -> Color {
-    if !chosen.is_empty() {
-        return chosen[i % chosen.len()];
+    match chosen {
+        [] => env.theme.series(env.tint)[i % 6],
+        chosen => chosen[i % chosen.len()],
     }
-    let k = &env.theme.colors;
-    let (hue, vivid, _) = env.tint.to_hsv();
-    let differs = |c: &Color| {
-        let d = (c.to_hsv().0 - hue).abs();
-        vivid < 0.3 || d.min(360.0 - d) > 18.0
-    };
-    let others = [k.blue, k.orange, k.purple, k.green, k.teal, k.pink];
-    let all: Vec<_> = std::iter::once(env.tint).chain(others.into_iter().filter(differs)).take(6).collect();
-    env.theme.mark_color(all[i % all.len()])
 }
 
 /// Ends of the value axis, and what is written along it.
@@ -854,8 +845,11 @@ impl<S: 'static> Widget<S> for Chart {
         let say = |i: usize| format!("{}{sep}{}", self.names[i], self.say(i));
         n.set_value(match st.active.filter(|i| st.by_key && *i < count) {
             Some(i) => say(i),
-            // Long series are explored part by part or with the arrow keys instead.
-            None => (0..count.min(31)).map(say).collect::<Vec<_>>().join(if self.width > 1 { "; " } else { ", " }),
+            // Nobody can follow long lists of numbers. The arrow keys and the parts have them.
+            None if self.values.len() > 12 => {
+                tr("{first} to {last}").replace("{first}", &self.names[0]).replace("{last}", &self.names[count - 1])
+            }
+            None => (0..count).map(say).collect::<Vec<_>>().join(if self.width > 1 { "; " } else { ", " }),
         });
         let (plot, k) = (st.plot.translate(cx.bounds().origin()), cx.scale_factor());
         let slot = self.slot(plot);

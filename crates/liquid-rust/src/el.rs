@@ -1,15 +1,17 @@
 //! The element tree: [`El`], the [`Widget`] trait and the contexts passed to it.
 
 use std::any::{Any, TypeId};
-use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::cell::{Cell, RefCell};
+use std::hash::Hash;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use foldhash::{HashMap, HashSet};
+
 use crate::core::{Core, Cx};
 use crate::event::{Cursor, Event, KeyEvent, Shortcut};
-use crate::overlay::Overlay;
+use crate::overlay::{Overlay, key_of};
+use crate::widgets::drag::Part;
 use crate::{
     Animatable, Animated, Env, Point, Rect, Scene, Size, Spring, TextLayout, TextOptions, TextStyle, Theme, size,
 };
@@ -25,10 +27,8 @@ pub type OnChange<S, T> = Rc<dyn Fn(&mut S, T, &mut Cx)>;
 pub struct Id(pub u64);
 impl Id {
     pub(crate) fn child(self, k: impl Hash) -> Id {
-        let mut h = DefaultHasher::new();
-        (self.0, k).hash(&mut h);
         // Zero is reserved for "no element".
-        Id(h.finish().max(1))
+        Id(key_of((self.0, k)).max(1))
     }
 }
 
@@ -121,6 +121,11 @@ pub trait Widget<S: 'static>: 'static {
     fn focusable(&self) -> bool {
         false
     }
+    /// Whether the Tab key can move focus here if it finds nothing inside. For areas that
+    /// scroll, whose content would otherwise be out of reach of the keyboard.
+    fn focusable_alone(&self, st: &Self::State, env: &Env) -> bool {
+        false
+    }
     /// Whether the pointer cannot reach children outside this widget's bounds.
     fn clips(&self) -> bool {
         false
@@ -133,6 +138,11 @@ pub trait Widget<S: 'static>: 'static {
     /// the end. For bars that are painted above the content but come first in reading.
     fn first_read(&self) -> usize {
         0
+    }
+    /// Whether child `i` is a part of the window that F6 goes to as a whole, such as a sidebar,
+    /// a toolbar or a page.
+    fn pane(&self, i: usize) -> bool {
+        false
     }
     fn cursor(&self, st: &Self::State) -> Option<Cursor> {
         None
@@ -162,9 +172,11 @@ pub(crate) trait AnyWidget<S: 'static> {
     fn access(&self, cx: &AccessCx<'_>) -> Option<accesskit::Node>;
     fn hit_test(&self, touch: bool) -> bool;
     fn focusable(&self) -> bool;
+    fn focusable_alone(&self, env: &Env) -> bool;
     fn clips(&self) -> bool;
     fn inert(&self) -> bool;
     fn first_read(&self) -> usize;
+    fn pane(&self, i: usize) -> bool;
     fn cursor(&self) -> Option<Cursor>;
     fn is_coasting(&self) -> bool;
     fn menu_item(&self) -> Option<crate::MenuItem<S>>;
@@ -211,6 +223,9 @@ impl<S: 'static, W: Widget<S>> AnyWidget<S> for Holder<S, W> {
     fn focusable(&self) -> bool {
         self.w.focusable()
     }
+    fn focusable_alone(&self, env: &Env) -> bool {
+        self.w.focusable_alone(&self.st, env)
+    }
     fn clips(&self) -> bool {
         self.w.clips()
     }
@@ -219,6 +234,9 @@ impl<S: 'static, W: Widget<S>> AnyWidget<S> for Holder<S, W> {
     }
     fn first_read(&self) -> usize {
         self.w.first_read()
+    }
+    fn pane(&self, i: usize) -> bool {
+        self.w.pane(i)
     }
     fn menu_item(&self) -> Option<crate::MenuItem<S>> {
         self.w.menu_item()
@@ -315,6 +333,12 @@ pub struct El<S: 'static> {
     pub(crate) keep: bool,
     /// Stands for a view that is not there, such as `None`.
     pub(crate) absent: bool,
+    /// Adds something to its only child, rather than being a place for children.
+    pub(crate) wraps: bool,
+    /// What it does when views are dragged to others.
+    pub(crate) part: Option<Part<S>>,
+    /// Its corners, if it has an edge that can be seen.
+    pub(crate) shape: Option<crate::Corners>,
     pub(crate) node: Node,
 }
 
@@ -338,6 +362,9 @@ impl<S: 'static> El<S> {
             align: None,
             keep: false,
             absent: false,
+            wraps: false,
+            part: None,
+            shape: None,
             node: Node {
                 id: Id(0),
                 env: BLANK.with(Rc::clone),
@@ -440,6 +467,17 @@ impl<S: 'static> El<S> {
             scene.set_mirror(m);
         }
     }
+    /// Draws it into a scene of its own, without moving it.
+    pub(crate) fn picture(&mut self, core: &mut Core, scene: &mut Scene) {
+        scene.set_mirror(self.node.mirror);
+        self.w.paint(&mut PaintCx { core, node: &self.node, children: &mut self.children, scene });
+    }
+    pub(crate) fn at_mut(&mut self, path: &[usize]) -> Option<&mut El<S>> {
+        match path.split_first() {
+            Some((i, rest)) => self.children.get_mut(*i)?.at_mut(rest),
+            None => Some(self),
+        }
+    }
     pub(crate) fn find(&self, id: Id) -> Option<&El<S>> {
         if self.node.id == id {
             return Some(self);
@@ -464,23 +502,30 @@ impl<S: 'static> El<S> {
         }
         false
     }
-    /// Collects the paths of everything at `p`, topmost first.
-    pub(crate) fn hits(&self, p: Point, touch: bool, path: &mut Vec<usize>, out: &mut Vec<Vec<usize>>) {
+    /// Hands over the paths of everything at `p`, topmost first, until `found` has enough and
+    /// returns `true`.
+    pub(crate) fn hits(
+        &self,
+        p: Point,
+        touch: bool,
+        path: &mut Vec<usize>,
+        found: &mut impl FnMut(&[usize]) -> bool,
+    ) -> bool {
         let p = self.node.turn.map_or(p, |w| p.mirrored(w));
         let inside = self.node.rect().contains(p);
         if self.w.clips() && !inside {
-            return;
+            return false;
         }
         if !self.w.inert() {
             for (i, c) in self.children.iter().enumerate().rev() {
                 path.push(i);
-                c.hits(p, touch, path, out);
+                if c.hits(p, touch, path, found) {
+                    return true;
+                }
                 path.pop();
             }
         }
-        if inside && self.w.hit_test(touch) {
-            out.push(path.clone());
-        }
+        inside && self.w.hit_test(touch) && found(path)
     }
     /// Sends an event to the element at `path`, then to its ancestors until stopped.
     pub(crate) fn dispatch(
@@ -508,21 +553,37 @@ impl<S: 'static> El<S> {
             core.stopped_by = Some(self.node.id);
         }
     }
-    /// Visits elements that can take focus, in reading order.
-    pub(crate) fn focus_order(&self, out: &mut Vec<Id>) {
-        self.focus_order_with(None, out);
-    }
-    /// Includes `from`, where the focus is, even if Tab would not go there: it may have been
-    /// disabled by what the user just did with it, or be text that was clicked.
-    pub(crate) fn focus_order_with(&self, from: Option<Id>, out: &mut Vec<Id>) {
-        if self.w.focusable() && !self.node.env.disabled || from == Some(self.node.id) {
+    /// Visits elements that can take focus, in reading order, and also `now` if it cannot
+    /// any more.
+    pub(crate) fn focus_order(&self, now: Option<Id>, out: &mut Vec<Id>) {
+        let before = out.len();
+        if self.w.focusable() && !self.node.env.disabled || now == Some(self.node.id) {
             out.push(self.node.id);
         }
         if !self.w.inert() {
             for c in self.reading_order() {
-                c.focus_order_with(from, out);
+                c.focus_order(now, out);
             }
         }
+        if out.len() == before && self.w.focusable_alone(&self.node.env) {
+            out.push(self.node.id);
+        }
+    }
+    /// Whether the Tab key stops at this element itself.
+    pub(crate) fn is_tab_stop(&self) -> bool {
+        let alone = || {
+            let mut inside = Vec::new();
+            self.focus_order(None, &mut inside);
+            inside == [self.node.id]
+        };
+        self.w.focusable() && !self.node.env.disabled || self.w.focusable_alone(&self.node.env) && alone()
+    }
+    /// Everything that can get input, from the inside outwards.
+    pub(crate) fn ids(&self, out: &mut Vec<Id>) {
+        if !self.w.inert() {
+            self.children.iter().for_each(|c| c.ids(out));
+        }
+        out.push(self.node.id);
     }
     pub(crate) fn reading_order(&self) -> impl Iterator<Item = &El<S>> {
         let (before, first) = self.children.split_at(self.w.first_read().min(self.children.len()));
@@ -559,6 +620,7 @@ fn same_env(a: &Env, b: &Env) -> bool {
         && a.safe_area == b.safe_area
         && a.direction == b.direction
         && a.row == b.row
+        && a.area.as_ref().map(Rc::as_ptr) == b.area.as_ref().map(Rc::as_ptr)
 }
 
 pub(crate) type States = HashMap<Id, Box<dyn Any>>;
@@ -572,7 +634,7 @@ pub(crate) struct Shared<S: 'static> {
 }
 impl<S: 'static> Default for Shared<S> {
     fn default() -> Self {
-        Shared { states: HashMap::new(), overlays: Vec::new(), shortcuts: Vec::new() }
+        Shared { states: HashMap::default(), overlays: Vec::new(), shortcuts: Vec::new() }
     }
 }
 
@@ -615,7 +677,7 @@ macro_rules! common_cx {
                 !self.node.env.disabled && self.core.hover.contains(&self.node.id)
             }
             pub fn is_focused(&self) -> bool {
-                self.core.focus == Some(self.node.id) && self.core.window_active
+                self.core.focus == Some(self.node.id) && self.core.window_active && !self.node.env.disabled
             }
             /// Focused by keyboard, so a focus ring should be visible.
             pub fn is_focus_visible(&self) -> bool {
@@ -992,10 +1054,19 @@ pub struct AccessCx<'a> {
     /// Parts of the widget that are not elements themselves.
     pub(crate) parts: RefCell<Vec<(accesskit::NodeId, accesskit::Node)>>,
     pub(crate) description: RefCell<Option<String>>,
+    pub(crate) one: Cell<bool>,
+    pub(crate) active: Cell<Option<usize>>,
 }
 impl<'a> AccessCx<'a> {
     pub(crate) fn new(core: &'a Core, node: &'a Node) -> Self {
-        AccessCx { core, node, parts: Default::default(), description: Default::default() }
+        AccessCx {
+            core,
+            node,
+            parts: Default::default(),
+            description: Default::default(),
+            one: Cell::new(false),
+            active: Cell::new(None),
+        }
     }
     pub fn env(&self) -> &Env {
         &self.node.env
@@ -1029,6 +1100,14 @@ impl<'a> AccessCx<'a> {
     /// Describes the element inside this one, for wrappers without a node of their own.
     pub(crate) fn describe(&self, t: &str) {
         *self.description.borrow_mut() = Some(t.to_owned());
+    }
+    /// Makes one unit of the element and everything inside that can only be read.
+    pub(crate) fn as_one(&self) {
+        self.one.set(true);
+    }
+    /// Says which child the keys work on while the focus is on the element.
+    pub(crate) fn set_active_child(&self, i: usize) {
+        self.active.set(Some(i));
     }
     /// Starts a node with a role and a spoken label.
     pub fn node(&self, role: accesskit::Role, label: impl Into<String>) -> accesskit::Node {

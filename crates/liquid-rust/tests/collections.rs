@@ -643,9 +643,10 @@ fn a_disabled_list_only_scrolls() {
     h.click(pt(50.0, 50.0));
     h.key(NamedKey::Tab);
     h.key(NamedKey::ArrowDown);
-    assert_eq!(h.state.one, None);
+    h.settle();
+    assert_eq!((h.state.one, top(&h, "item 3")), (None, 50.0));
     h.wheel(pt(50.0, 50.0), -90.0);
-    assert_eq!(top(&h, "item 3"), 0.0);
+    assert_eq!(top(&h, "item 3"), -40.0);
 }
 
 // ---- moving and swiping ------------------------------------------------------
@@ -1135,6 +1136,41 @@ fn names(h: &Harness<S>) -> Vec<String> {
 }
 
 #[test]
+fn typing_gets_to_a_row() {
+    const NAMES: [&str; 6] = ["Ada", "New Delhi", "new York", "Nina", "Émile", "Bob"];
+    let mut h = harness(items(6), |s, _| {
+        lazy_list(6, |_: &S, i| text(NAMES[i]).height(30.0))
+            .selection(bind!(s.one))
+            .type_to_select(|_, i| NAMES[i].to_owned())
+            .on_activate(|s: &mut S, i, _| s.opened.push(i))
+            .el()
+    });
+    h.click_label("Bob");
+    let typed = |h: &mut Harness<S>, t: &str| {
+        h.type_text(t);
+        let one = h.state.one.map(|i| NAMES[i]);
+        h.run(1.5);
+        one
+    };
+    assert_eq!(typed(&mut h, "é"), Some("Émile"));
+    assert_eq!(typed(&mut h, "n"), Some("New Delhi"));
+    assert_eq!(typed(&mut h, "NN"), Some("Nina"), "one letter goes through all of them");
+    h.state.opened.clear();
+    assert_eq!(typed(&mut h, "new y"), Some("new York"));
+    assert!(h.state.opened.is_empty(), "a space within a name is only that");
+    assert_eq!(typed(&mut h, "x"), Some("new York"));
+    h.type_text(" ");
+    assert_eq!(h.state.opened, [2]);
+
+    let mut h = harness(S { open: HashSet::from([1]), ..S::default() }, |s, _| {
+        tree(s).expanded(bind!(s.open)).selection(bind!(s.picked)).type_to_select(|_, n| format!("n{n}")).el()
+    });
+    h.click_label("n1");
+    h.type_text("n13");
+    assert_eq!(h.state.picked, Some(13));
+}
+
+#[test]
 fn trees_open_and_close_with_pointer_and_keys() {
     let mut h = harness(S::default(), |s, _| tree(s).expanded(bind!(s.open)).selection(bind!(s.picked)).el());
     assert_eq!(names(&h), ["n1", "n2"]);
@@ -1563,4 +1599,61 @@ fn older_messages_do_not_move_what_is_visible() {
     let first = rows(&h)[0].clone();
     h.update(|s| s.items.splice(0..0, 100..120).count());
     assert_eq!(top(&h, &first.label), first.rect.y);
+}
+
+#[test]
+fn a_file_is_renamed_in_its_row() {
+    let mut h = Harness::with_size(Files::default(), 860.0, 560.0, example::view).scale(2.0);
+    h.click_label("Documents");
+    let name = h.state.files[1].name();
+    h.click_label(&name);
+    h.key(NamedKey::F2);
+    h.settle();
+    assert_eq!(h.focused().unwrap().label, "New name");
+    h.screenshot("files-rename");
+    // The ending is not selected.
+    h.type_text("Lighthouse at the end of a very long and stormy winter day");
+    h.key(NamedKey::Enter);
+    h.settle();
+    h.screenshot("files-renamed");
+    let ending = name.rsplit_once('.').unwrap().1;
+    let new = format!("Lighthouse at the end of a very long and stormy winter day.{ending}");
+    assert_eq!(h.state.files[1].name(), new);
+    assert_eq!(h.focused().unwrap().label, "Files", "the arrow keys go on in the table");
+    // Escape takes it back.
+    h.key(NamedKey::F2);
+    h.type_text("no");
+    h.key(NamedKey::Escape);
+    assert_eq!(h.state.files[1].name(), new);
+    assert_eq!(h.focused().unwrap().label, "Files");
+}
+
+#[test]
+fn fields_of_a_form_line_up() {
+    #[derive(Clone, Default)]
+    struct Form(String, u8, f32);
+    let view = |app: &Form, _: &ViewCx| {
+        let sizes = ["Extra small", "Small", "Medium", "Large", "Extra large"];
+        let sizes = (0u8..).zip(sizes);
+        let rows = (
+            form_row("Name", text_field(bind!(app.0)).label("Field 1")),
+            form_row("Email address", text_field(bind!(app.0)).label("Field 2")),
+            form_row("What people should call you", text_field(bind!(app.0)).label("Field 3")),
+            form_row("Volume", slider(0.0..=1.0, bind!(app.2)).label("Field 4")),
+            form_row("Code", text_field(bind!(app.0)).label("Short").width(80.0)),
+            form_row("Size", segmented(sizes, bind!(app.1)).label("Sizes")),
+        );
+        form(section("Person", rows, "")).el()
+    };
+    for w in [700.0, 560.0, 340.0] {
+        let mut h = Harness::with_size(Form::default(), w, 480.0, view).scale(2.0);
+        h.settle();
+        h.screenshot(&format!("form-fields-{w}"));
+        let at = |l: &str| h.get(l).rect;
+        for i in 2..=4 {
+            assert_eq!((at(&format!("Field {i}")).x, at(&format!("Field {i}")).w), (at("Field 1").x, at("Field 1").w));
+        }
+        assert_eq!((at("Short").w, at("Short").right()), (80.0, at("Field 1").right()));
+        assert!(w > 600.0 || at("Sizes").w > at("Field 1").w, "what is only wide keeps its room");
+    }
 }

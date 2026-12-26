@@ -1,11 +1,11 @@
 //! Text layout on top of `parley`, with a cache so widgets can ask for the same
 //! layout every frame at no cost.
 
-use std::collections::HashMap;
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::hash::{BuildHasher, Hash, Hasher};
 use std::ops::Range;
 use std::sync::Arc;
 
+use foldhash::HashMap;
 use parley::{
     Alignment, AlignmentOptions, FontContext, FontFamily, FontFamilyName, FontStyle, FontWeight, GenericFamily, Layout,
     LayoutContext, LineHeight, OverflowWrap, StyleProperty,
@@ -124,6 +124,12 @@ pub struct TextOptions {
     pub align: TextAlign,
     /// Cuts the text with an ellipsis after this many lines.
     pub max_lines: Option<usize>,
+    /// Whether the ellipsis goes in the middle, for names whose end matters as much as their
+    /// beginning, such as those of files.
+    pub cut_middle: bool,
+    /// Makes the lines of a short text about equally long, instead of filling each up and
+    /// leaving a single word for the last one.
+    pub balance: bool,
     /// Where `Start` is, whatever the language of the text: left if this is `None`. The
     /// `text` method of the contexts passed to widgets fills this in from the surroundings.
     /// Letters always run the way their script does.
@@ -195,6 +201,9 @@ impl std::fmt::Debug for TextLayout {
 pub struct TextSystem {
     pub fonts: FontContext,
     pub layouts: LayoutContext<TextBrush>,
+    /// Different each time an app runs, so that nobody can write a text that is taken for
+    /// another one.
+    hasher: foldhash::quality::RandomState,
     cache: HashMap<u64, (Arc<TextLayout>, u64)>,
     generation: u64,
 }
@@ -208,7 +217,13 @@ impl TextSystem {
     pub fn new() -> Self {
         let mut fonts = FontContext::new();
         fonts.collection.register_fonts(parley::fontique::Blob::new(Arc::new(INTER)), None);
-        TextSystem { fonts, layouts: LayoutContext::new(), cache: HashMap::new(), generation: 0 }
+        TextSystem {
+            fonts,
+            layouts: LayoutContext::new(),
+            hasher: Default::default(),
+            cache: HashMap::default(),
+            generation: 0,
+        }
     }
     /// Makes a font file available by family name. Returns the names it contains.
     pub fn register_font(&mut self, data: Vec<u8>) -> Vec<String> {
@@ -279,7 +294,7 @@ impl TextSystem {
         spans: &[TextSpan],
         opts: TextOptions,
     ) -> Arc<TextLayout> {
-        let mut h = DefaultHasher::new();
+        let mut h = self.hasher.build_hasher();
         text.hash(&mut h);
         style.hash_into(&mut h);
         for s in spans {
@@ -288,6 +303,7 @@ impl TextSystem {
             s.color.map(|c| c.to_array().map(f32::to_bits)).hash(&mut h);
         }
         (opts.max_width.map(f32::to_bits), opts.align, opts.max_lines, opts.direction, opts.natural).hash(&mut h);
+        (opts.cut_middle, opts.balance).hash(&mut h);
         let key = h.finish();
         if let Some((l, used)) = self.cache.get_mut(&key) {
             *used = self.generation;
@@ -341,9 +357,23 @@ impl TextSystem {
 
         let mut l = self.shape(text, style, spans);
         break_lines(&mut l, opts.max_width, place, full);
+        let mut wrap = opts.max_width;
+        if let Some(w) = opts.max_width.filter(|_| opts.balance && !text.contains('\n')) {
+            wrap = Some(balanced(&mut l, w));
+            break_lines(&mut l, wrap, place, full);
+        }
         let mut truncated = false;
         if let Some(max) = opts.max_lines.map(|m| m.max(1)).filter(|m| l.len() > *m) {
             truncated = true;
+            wrap = opts.max_width;
+            if opts.cut_middle && spans.is_empty() {
+                l = self.cut_middle(text, style, |l| {
+                    break_lines(l, wrap, place, full);
+                    l.len() <= max
+                });
+                let size = size(full.unwrap_or(l.width()), l.height());
+                return TextLayout { layout: l, size, truncated };
+            }
             // Start from where the last allowed line ends and shorten until the
             // ellipsis fits too.
             let mut end = l.get(max - 1).map_or(0, |line| line.text_range().end).min(text.len());
@@ -362,11 +392,52 @@ impl TextSystem {
         }
         if again && l.len() > 1 {
             let w = l.width();
-            break_lines(&mut l, opts.max_width, (align, last), Some(w));
+            break_lines(&mut l, wrap, (align, last), Some(w));
         }
         let size = size(full.unwrap_or(l.width()), l.height());
         TextLayout { layout: l, size, truncated }
     }
+
+    /// Leaves out as little as possible in the middle of a text until it fits.
+    fn cut_middle(
+        &mut self,
+        text: &str,
+        style: &TextStyle,
+        mut fits: impl FnMut(&mut Layout<TextBrush>) -> bool,
+    ) -> Layout<TextBrush> {
+        let chars: Vec<char> = text.chars().collect();
+        let mut try_with = |keep: usize| {
+            let (head, tail) = (keep.div_ceil(2), keep / 2);
+            let head: String = chars[..head].iter().collect();
+            let tail: String = chars[chars.len() - tail..].iter().collect();
+            let mut l = self.shape(&format!("{}…{}", head.trim_end(), tail.trim_start()), style, &[]);
+            let fits = fits(&mut l);
+            (l, fits)
+        };
+        let (mut lo, mut hi) = (0, chars.len());
+        while lo + 1 < hi {
+            let mid = (lo + hi) / 2;
+            if try_with(mid).1 { lo = mid } else { hi = mid }
+        }
+        try_with(lo).0
+    }
+}
+
+/// The smallest width at which text takes no more lines than at `max`. Long text stays as it
+/// is: nobody notices how it ends, and it would only get narrower.
+fn balanced(l: &mut Layout<TextBrush>, max: f32) -> f32 {
+    let n = l.len();
+    if !(2..=5).contains(&n) {
+        return max;
+    }
+    let (mut lo, mut hi) = (max * 0.4, max);
+    while hi - lo > 1.0 {
+        let mid = (lo + hi) / 2.0;
+        l.break_all_lines(Some(mid));
+        let whole = l.lines().all(|l| l.break_reason() != parley::layout::BreakReason::Emergency);
+        if l.len() <= n && whole { hi = mid } else { lo = mid }
+    }
+    hi
 }
 
 /// Breaks text that is wrapped at `max` into lines, and aligns them within a width, or
@@ -576,6 +647,49 @@ mod tests {
                 assert!(near(if right { a } else { 300.0 - b }, 0.0), "{direction:?} {text}: {a} {b}");
             }
         }
+    }
+
+    #[test]
+    fn balanced_lines_are_about_equally_long() {
+        let mut t = TextSystem::new();
+        let s = TextStyle::new(14.0, 400.0);
+        let text = "Do you want to keep the changes you made to this document today";
+        let widths = |l: &TextLayout| -> Vec<f32> { ink(l).iter().map(|(a, b)| b - a).collect() };
+        // The width at which one word is left over.
+        let w = (150..500).map(|w| w as f32).find(|w| {
+            let last = widths(&t.layout(text, &s, TextOptions::width(*w)));
+            last.len() == 2 && last[1] < 50.0
+        });
+        let opts = TextOptions::width(w.unwrap());
+        for align in [TextAlign::Start, TextAlign::Center, TextAlign::End] {
+            let l = t.layout(text, &s, TextOptions { balance: true, align, ..opts });
+            let lines = widths(&l);
+            assert!(lines.len() == 2 && lines[1] > lines[0] * 0.7, "{lines:?}");
+            assert_eq!(l.size().w == opts.max_width.unwrap(), align != TextAlign::Start);
+        }
+        // A word is not taken apart for it.
+        let l = t.layout("A Donaudampfschifffahrtsgesellschaft", &s, TextOptions { balance: true, ..opts });
+        assert_eq!(l.line_count(), t.layout("A Donaudampfschifffahrtsgesellschaft", &s, opts).line_count());
+    }
+
+    #[test]
+    fn names_can_be_cut_in_the_middle() {
+        let mut t = TextSystem::new();
+        let s = TextStyle::new(14.0, 400.0);
+        let name = "Minutes of the general meeting 2026 (final).pdf";
+        let opts = TextOptions { cut_middle: true, ..TextOptions::single_line(150.0) };
+        let l = t.layout(name, &s, opts);
+        assert!(l.is_truncated() && l.line_count() == 1);
+        assert!((120.0..=150.5).contains(&l.size().w), "it uses the room: {:?}", l.size());
+        // The end is there: its last letters are where they would be alone.
+        let end = t.layout("l).pdf", &s, TextOptions::default()).size().w;
+        let whole = t.layout("Minutes…l).pdf", &s, TextOptions::default());
+        assert!(l.parley().text_len() >= whole.parley().text_len() && l.size().w > end);
+        for w in [0.0, 5.0, 30.0] {
+            t.layout("👩‍👩‍👧 日本語テキスト.txt", &s, TextOptions { max_width: Some(w), ..opts });
+        }
+        let room = TextOptions { max_width: Some(900.0), ..opts };
+        assert!(!t.layout(name, &s, room).is_truncated());
     }
 
     #[test]
