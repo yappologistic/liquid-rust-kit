@@ -79,7 +79,7 @@ pub struct Typography {
 pub struct Theme {
     pub appearance: Appearance,
     pub colors: Colors,
-    pub type_: Typography,
+    pub typography: Typography,
     /// Everyday glass for bars, menus and controls.
     pub glass: GlassStyle,
     /// Glass for large panels such as sheets and sidebars.
@@ -212,7 +212,7 @@ impl Theme {
                 brown: Color::hex(0xA2845E),
                 gray: Color::hex(0x8E8E93),
             },
-            type_: Typography::default(),
+            typography: Typography::default(),
             glass: GlassStyle::LIGHT,
             glass_panel: GlassStyle {
                 blur: 12.0,

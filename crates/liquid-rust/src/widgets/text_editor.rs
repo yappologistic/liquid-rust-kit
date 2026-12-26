@@ -77,7 +77,7 @@ impl<S: 'static> TextEditor<S> {
     /// # struct App { note: String }
     /// # fn view(app: &App, cx: &ViewCx) -> impl View<App> {
     /// let title = app.note.lines().next().map_or(0, str::len);
-    /// let style = cx.theme.type_.title2.clone();
+    /// let style = cx.theme.typography.title2.clone();
     /// text_editor(bind!(app.note)).spans(vec![TextSpan { range: 0..title, style, color: None }])
     /// # }
     /// ```

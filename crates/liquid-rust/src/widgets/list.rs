@@ -1724,7 +1724,7 @@ impl<S: 'static> ListBox<S> {
     }
     fn paint_title(&self, cx: &mut PaintCx<S>, title: &str, x: f32, y: f32) {
         let r = cx.bounds();
-        let style = cx.theme().type_.subheadline.clone().weight(650.0);
+        let style = cx.theme().typography.subheadline.clone().weight(650.0);
         let t = cx.text(title, &style, TextOptions::single_line((r.w - x - 28.0).max(0.0)));
         let at = pt(r.x + x + 14.0, r.y + y + ((TITLE - t.size().h) / 2.0).round() + 2.0);
         cx.scene.text(&t, at, cx.theme().colors.secondary_label);
@@ -1795,7 +1795,7 @@ impl<S: 'static> ListBox<S> {
             let icon_y = b.center().y - if tall { 7.0 } else { 0.0 };
             cx.scene.icon(a.icon, Rect::from_center_size(pt(b.center().x, icon_y), Size::square(17.0)), 2.1, ink);
             if tall {
-                let style = cx.theme().type_.caption.clone().size(10.0);
+                let style = cx.theme().typography.caption.clone().size(10.0);
                 let t = cx.text(&a.label, &style, TextOptions::single_line(b.w - 8.0));
                 cx.scene.text(&t, pt(b.center().x - t.size().w / 2.0, icon_y + 10.0), ink);
             }

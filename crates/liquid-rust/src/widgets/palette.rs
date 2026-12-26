@@ -422,7 +422,7 @@ impl<S: 'static> Widget<S> for Panel<S> {
             typed.active_name.take();
         });
         let hint = p.placeholder.clone().unwrap_or_else(|| tr("Search commands"));
-        let font = cx.theme().type_.body.clone().size(if self.compact(cx.window_size()) { 17.0 } else { 18.0 });
+        let font = cx.theme().typography.body.clone().size(if self.compact(cx.window_size()) { 17.0 } else { 18.0 });
         let field = text_field(query).placeholder(hint).plain().text_style(font).icon(icons::SEARCH);
         cx.children.push(field.drives(Rc::new(move || row.rows.borrow().get(&row.active.get()).copied())).el());
         let results = Results { palette: p.clone(), shared: shared.clone(), found: self.found.clone() };
@@ -561,7 +561,7 @@ impl<S: 'static> Widget<S> for Results<S> {
         cx.scene.push_clip(r, 0.0);
         cx.paint_children();
         if self.found.lines.is_empty() {
-            let (font, color) = (cx.theme().type_.body.clone(), cx.theme().colors.secondary_label);
+            let (font, color) = (cx.theme().typography.body.clone(), cx.theme().colors.secondary_label);
             let l = cx.text(&tr("No results"), &font, TextOptions::default());
             cx.scene.text(&l, r.center() - pt(l.size().w, l.size().h) / 2.0, color);
         }
@@ -636,7 +636,7 @@ impl<S: 'static> Row<S> {
             cx.scene.fill(r, RADIUS - INSET - 2.0, fill);
             (label, quiet, found) = (ink, ink.fade(0.78), ink);
         }
-        let style = t.type_.body.clone().size(if r.h > 40.0 { 16.0 } else { 14.5 }).weight(450.0);
+        let style = t.typography.body.clone().size(if r.h > 40.0 { 16.0 } else { 14.5 }).weight(450.0);
         let mut x = r.x + PAD;
         if self.found.icons {
             let s = style.size + 2.0;
@@ -702,7 +702,7 @@ impl<S: 'static> Widget<S> for Row<S> {
         match self.line() {
             Line::Header(t) => {
                 let r = cx.bounds();
-                let style = cx.theme().type_.caption.clone().size(12.0).weight(600.0);
+                let style = cx.theme().typography.caption.clone().size(12.0).weight(600.0);
                 let l = cx.text(t, &style, TextOptions::single_line(r.w - PAD * 2.0));
                 let color = cx.theme().colors.secondary_label;
                 cx.scene.text(&l, pt(r.x + PAD, r.bottom() - l.size().h - 5.0), color);

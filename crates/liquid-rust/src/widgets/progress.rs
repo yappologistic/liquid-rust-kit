@@ -137,7 +137,7 @@ impl ProgressBar {
 impl_view!(ProgressBar);
 
 fn title_styles(env: &Env) -> (TextStyle, TextStyle) {
-    let s = env.theme.type_.callout.clone().size(env.size.font_size() * 0.95);
+    let s = env.theme.typography.callout.clone().size(env.size.font_size() * 0.95);
     (s.clone().weight(500.0), s.tabular())
 }
 /// Height of the line with a title and a value above a bar.
@@ -636,7 +636,7 @@ impl Gauge {
         if self.limits { 1.0 } else { 0.88 }
     }
     fn small(env: &Env) -> TextStyle {
-        env.theme.type_.caption.clone().size(env.size.font_size() * 0.82).tabular()
+        env.theme.typography.caption.clone().size(env.size.font_size() * 0.82).tabular()
     }
 }
 impl_view!(Gauge);

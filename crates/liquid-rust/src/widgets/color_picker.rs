@@ -642,7 +642,7 @@ struct CodeState {
 }
 impl<S: 'static> Code<S> {
     fn font(env: &Env) -> TextStyle {
-        env.theme.type_.body.clone().size(env.size.font_size()).mono()
+        env.theme.typography.body.clone().size(env.size.font_size()).mono()
     }
     fn digits(&self) -> usize {
         if self.0.opacity { 8 } else { 6 }

@@ -883,7 +883,7 @@ impl<S: 'static> Widget<S> for Row<S> {
         cx.scene.fill(r, radius, fill);
 
         let fade = if env.disabled { 0.45 } else { 1.0 };
-        let font = env.theme.type_.body.clone().size(env.size.font_size());
+        let font = env.theme.typography.body.clone().size(env.size.font_size());
         let font = font.weight(if self.selected { 600.0 } else { 450.0 });
         let middle = r.center().y;
         let mut left = r.x + 10.0;
@@ -894,7 +894,7 @@ impl<S: 'static> Widget<S> for Row<S> {
             left += s + 9.0;
         }
         if let Some(b) = &self.face.badge {
-            let style = env.theme.type_.footnote.clone().weight(500.0).tabular();
+            let style = env.theme.typography.footnote.clone().weight(500.0).tabular();
             let l = cx.text(b, &style, TextOptions::single_line(r.w * 0.4));
             right -= l.size().w;
             cx.scene.text(&l, pt(right, middle - l.size().h / 2.0), colors.secondary_label.fade(fade));

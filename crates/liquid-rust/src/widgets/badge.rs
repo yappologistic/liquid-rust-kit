@@ -160,7 +160,7 @@ pub struct BadgeState {
     pop: Animated<f32>,
 }
 fn badge_font(env: &Env) -> TextStyle {
-    env.theme.type_.caption.clone().size(env.size.font_size() * 0.83).weight(650.0).tracking(0.0).tabular()
+    env.theme.typography.caption.clone().size(env.size.font_size() * 0.83).weight(650.0).tracking(0.0).tabular()
 }
 impl<S: 'static> Widget<S> for Badge {
     type State = BadgeState;
@@ -313,7 +313,7 @@ fn chip_height(env: &Env) -> f32 {
     (env.size.height() * 0.88).round()
 }
 fn chip_font(env: &Env) -> TextStyle {
-    env.theme.type_.body.clone().size(env.size.font_size() * 0.95).weight(520.0)
+    env.theme.typography.body.clone().size(env.size.font_size() * 0.95).weight(520.0)
 }
 impl<S: 'static> Widget<S> for Chip<S> {
     type State = ChipState;
@@ -1235,7 +1235,7 @@ pub fn kbd(shortcut: &str) -> Kbd {
 }
 impl_view!(Kbd);
 fn cap_font(env: &Env) -> TextStyle {
-    env.theme.type_.caption.clone().size(env.size.font_size() * 0.87).weight(550.0)
+    env.theme.typography.caption.clone().size(env.size.font_size() * 0.87).weight(550.0)
 }
 impl Kbd {
     /// Width of a cap for a text of this width.

@@ -482,7 +482,7 @@ impl<S: 'static> Toast<S> {
             // Without a kind the icon looks like the text.
             if self.kind == ToastKind::Plain { i } else { i.color(self.kind.color(theme)) }
         });
-        let title = text(self.title.clone()).style(theme.type_.body.clone().size(13.5).weight(550.0)).max_lines(2);
+        let title = text(self.title.clone()).style(theme.typography.body.clone().size(13.5).weight(550.0)).max_lines(2);
         let message = (!self.message.is_empty()).then(|| text(self.message.clone()).callout().secondary().max_lines(3));
         let words = if message.is_some() { column((title, message)).gap(1.0).el() } else { title.el() };
         // The toast itself says this. What announces it would say the parts as well.

@@ -416,7 +416,7 @@ impl<S: 'static> Widget<S> for TableBox<S> {
     type State = Rc<Widths>;
 
     fn env(&self, env: &mut Env) {
-        env.font.get_or_insert_with(|| env.theme.type_.callout.clone());
+        env.font.get_or_insert_with(|| env.theme.typography.callout.clone());
     }
     fn build(&mut self, st: &mut Rc<Widths>, cx: &mut BuildCx<S>) {
         let Some(mut list) = self.list.take() else { return };
@@ -710,7 +710,7 @@ fn paint_bar<S: 'static>(cx: &mut PaintCx<S>, r: Rect, amount: f32) {
 }
 
 fn title_style(theme: &crate::Theme) -> TextStyle {
-    TextStyle { weight: 600.0, size: 11.5, ..theme.type_.caption.clone() }
+    TextStyle { weight: 600.0, size: 11.5, ..theme.typography.caption.clone() }
 }
 /// Room for the arrow next to a title.
 const ARROW: f32 = 12.0;

@@ -112,7 +112,7 @@ impl<S: 'static> Editable<S> {
     pub fn font(&self, env: &Env, scale: f32) -> TextStyle {
         let mut s = match (&self.text_style, &env.font) {
             (Some(s), _) | (None, Some(s)) => s.clone(),
-            _ => env.theme.type_.body.clone().size(env.size.font_size()),
+            _ => env.theme.typography.body.clone().size(env.size.font_size()),
         };
         s.line_height = (s.size * s.line_height * scale).round() / scale / s.size.max(0.1);
         s

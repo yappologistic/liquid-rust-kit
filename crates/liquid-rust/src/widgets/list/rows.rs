@@ -194,7 +194,7 @@ struct RowBox<S: 'static> {
 }
 impl<S: 'static> RowBox<S> {
     fn title_style(&self, env: &crate::Env) -> TextStyle {
-        let base = env.font.clone().unwrap_or_else(|| env.theme.type_.body.clone());
+        let base = env.font.clone().unwrap_or_else(|| env.theme.typography.body.clone());
         base.size(env.size.font_size() + 0.5)
     }
 }
@@ -207,7 +207,7 @@ impl<S: 'static> Widget<S> for RowBox<S> {
         let m = Metrics::of(env.size);
         let row = &self.row;
         let title_style = self.title_style(&env);
-        let small = env.theme.type_.footnote.clone().size(env.size.font_size() - 1.5);
+        let small = env.theme.typography.footnote.clone().size(env.size.font_size() - 1.5);
         let natural =
             |cx: &mut LayoutCx<S>, t: &str, s: &TextStyle| cx.text(t, s, TextOptions::default()).size().w.ceil();
         let title_w = natural(cx, &row.title, &title_style);
@@ -450,7 +450,7 @@ impl Note {
 impl<S: 'static> Widget<S> for Note {
     type State = ();
     fn env(&self, env: &mut crate::Env) {
-        let t = &env.theme.type_;
+        let t = &env.theme.typography;
         env.font = Some(if self.header { t.callout.clone().weight(600.0) } else { t.footnote.clone() });
         env.foreground = Some(Emphasis::Secondary.color(env));
     }

@@ -462,7 +462,7 @@ pub struct ChartState {
     map: (f64, f64),
 }
 pub(super) fn axis_font(env: &Env) -> TextStyle {
-    env.theme.type_.caption.clone().size(env.size.font_size() * 0.8).weight(450.0).tabular()
+    env.theme.typography.caption.clone().size(env.size.font_size() * 0.8).weight(450.0).tabular()
 }
 impl Chart {
     fn slot(&self, plot: Rect) -> f32 {
@@ -559,7 +559,7 @@ impl Chart {
     fn paint_readout<S: 'static>(&self, cx: &mut PaintCx<S>, env: &Env, plot: Rect, i: usize, top: f32) {
         const PAD: f32 = 10.0;
         let k = &env.theme.colors;
-        let bold = env.theme.type_.body.clone().size(env.size.font_size()).weight(620.0).tabular();
+        let bold = env.theme.typography.body.clone().size(env.size.font_size()).weight(620.0).tabular();
         let small = axis_font(env);
         let name = cx.text(&self.names[i], &small, TextOptions::single_line(160.0));
         let row = self.row(i);

@@ -846,7 +846,7 @@ struct Tip(String);
 impl_view!(Tip);
 impl Tip {
     fn font(env: &Env) -> TextStyle {
-        env.theme.type_.footnote.clone().weight(450.0)
+        env.theme.typography.footnote.clone().weight(450.0)
     }
     fn options(wrap: f32) -> TextOptions {
         TextOptions { balance: true, ..TextOptions::width(wrap) }

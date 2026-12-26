@@ -730,7 +730,7 @@ impl<S: 'static> Field<S> {
     }
 
     fn font(&self, env: &Env) -> TextStyle {
-        env.theme.type_.body.clone().size(env.size.font_size()).weight(500.0).tabular()
+        env.theme.typography.body.clone().size(env.size.font_size()).weight(500.0).tabular()
     }
     fn icon(&self) -> Icon {
         if matches!(self.kind, Kind::Date { .. }) { icons::CALENDAR } else { icons::CLOCK }

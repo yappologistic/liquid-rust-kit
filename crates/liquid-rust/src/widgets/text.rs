@@ -28,7 +28,7 @@ pub enum TextRole {
 }
 impl TextRole {
     pub fn style(self, t: &Theme) -> &TextStyle {
-        let t = &t.type_;
+        let t = &t.typography;
         match self {
             TextRole::LargeTitle => &t.large_title,
             TextRole::Title => &t.title,
@@ -285,7 +285,7 @@ impl Text {
             (Some(s), _, _) => s.clone(),
             (None, Some(r), _) => r.style(&env.theme).clone(),
             (None, None, Some(f)) => f.clone(),
-            (None, None, None) => env.theme.type_.body.clone(),
+            (None, None, None) => env.theme.typography.body.clone(),
         };
         if let Some(w) = self.weight {
             s.weight = w;

@@ -231,7 +231,7 @@ impl<S: 'static> Button<S> {
     }
 
     fn font(&self, env: &crate::Env) -> TextStyle {
-        let mut s = env.theme.type_.body.clone().size(env.size.font_size()).weight(550.0);
+        let mut s = env.theme.typography.body.clone().size(env.size.font_size()).weight(550.0);
         if self.style == ButtonStyle::Plain {
             s.weight = 500.0;
         }

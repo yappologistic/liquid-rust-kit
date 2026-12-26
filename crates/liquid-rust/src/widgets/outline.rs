@@ -446,7 +446,11 @@ struct DisclosureHead<S: 'static> {
 }
 impl<S: 'static> DisclosureHead<S> {
     fn style(&self, env: &Env) -> TextStyle {
-        env.font.clone().unwrap_or_else(|| env.theme.type_.body.clone()).size(env.size.font_size() + 0.5).weight(550.0)
+        env.font
+            .clone()
+            .unwrap_or_else(|| env.theme.typography.body.clone())
+            .size(env.size.font_size() + 0.5)
+            .weight(550.0)
     }
 }
 impl<S: 'static> Widget<S> for DisclosureHead<S> {

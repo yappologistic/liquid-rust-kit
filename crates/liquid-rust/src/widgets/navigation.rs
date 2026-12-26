@@ -376,7 +376,7 @@ impl<S: 'static> BackButton<S> {
     const PAD: (f32, f32) = (30.0, 15.0);
 
     fn font(env: &Env) -> TextStyle {
-        env.theme.type_.body.clone().weight(550.0)
+        env.theme.typography.body.clone().weight(550.0)
     }
 }
 impl<S: 'static> Widget<S> for BackButton<S> {
@@ -495,7 +495,7 @@ impl<S: 'static> Widget<S> for Bar {
         let room = free.1 - free.0;
         if show > 0.0 && room > 20.0 {
             let r = cx.bounds();
-            let style = cx.theme().type_.title3.clone().size(15.0);
+            let style = cx.theme().typography.title3.clone().size(15.0);
             let l = cx.text(&self.title, &style, TextOptions::single_line(room));
             // Centred in the bar if possible, otherwise as close as the controls allow.
             let x = ((r.w - l.size().w) / 2.0).clamp(free.0, (free.1 - l.size().w).max(free.0));
@@ -832,7 +832,7 @@ impl LargeTitle {
     fn text(&self, sys: &Rc<RefCell<crate::TextSystem>>, env: &Env, w: f32) -> std::sync::Arc<crate::TextLayout> {
         let direction = Some(env.direction);
         let opts = TextOptions { max_width: Some(w), max_lines: Some(2), direction, ..Default::default() };
-        sys.borrow_mut().layout(&self.title, &env.theme.type_.large_title, opts)
+        sys.borrow_mut().layout(&self.title, &env.theme.typography.large_title, opts)
     }
     fn draw<S: 'static>(&self, cx: &mut PaintCx<S>, r: Rect) {
         let l = self.text(&cx.text_system(), cx.env(), r.w);
@@ -1480,9 +1480,9 @@ fn between(a: f32, b: f32, t: f32) -> f32 {
 impl<S: 'static> TabBox<S> {
     fn font(env: &Env, compact: bool) -> TextStyle {
         if compact {
-            env.theme.type_.caption.clone().size(10.5).weight(560.0)
+            env.theme.typography.caption.clone().size(10.5).weight(560.0)
         } else {
-            env.theme.type_.body.clone().size(13.5).weight(550.0)
+            env.theme.typography.body.clone().size(13.5).weight(550.0)
         }
     }
     fn key(id: Id, i: usize) -> u64 {
@@ -1764,7 +1764,7 @@ fn paint_tab<S: 'static>(
             cx.scene.fill(Rect::from_center_size(at, Size::square(8.0)), Corners::CAPSULE, red);
             return;
         }
-        let style = cx.theme().type_.caption.clone().size(10.0).weight(650.0);
+        let style = cx.theme().typography.caption.clone().size(10.0).weight(650.0);
         let l = cx.text(b, &style, TextOptions::single_line(width * 0.5));
         let s = size((l.size().w + 8.0).max(15.0), 15.0);
         let pill = rect(at.x - 5.0, at.y - s.h / 2.0, s.w, s.h);

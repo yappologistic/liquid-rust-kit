@@ -230,7 +230,7 @@ impl Metrics {
     }
 }
 pub(super) fn item_font(env: &Env) -> TextStyle {
-    env.theme.type_.body.clone().size(env.size.font_size()).weight(450.0)
+    env.theme.typography.body.clone().size(env.size.font_size()).weight(450.0)
 }
 
 /// Whether the pointer, going from `a` to `p`, is on its way to `target` next to it.
@@ -722,7 +722,7 @@ impl<S: 'static> Row<S> {
     }
     fn style(&self, env: &Env) -> TextStyle {
         match self.item().kind {
-            Kind::Header => env.theme.type_.caption.clone().size(env.size.font_size() - 2.5).weight(600.0),
+            Kind::Header => env.theme.typography.caption.clone().size(env.size.font_size() - 2.5).weight(600.0),
             _ => item_font(env),
         }
     }

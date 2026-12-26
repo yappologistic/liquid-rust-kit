@@ -166,7 +166,7 @@ impl Knob {
 
 /// Text next to a control, in proportion to its size.
 pub(crate) fn label_style(env: &Env) -> TextStyle {
-    env.font.clone().unwrap_or_else(|| env.theme.type_.body.clone().size(env.size.font_size()))
+    env.font.clone().unwrap_or_else(|| env.theme.typography.body.clone().size(env.size.font_size()))
 }
 /// Opacity of a whole control.
 pub(crate) fn dim(env: &Env) -> f32 {

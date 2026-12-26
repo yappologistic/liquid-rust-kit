@@ -837,7 +837,7 @@ fn typing_in_a_long_text_is_fast() {
 fn styles_and_marks_in_a_long_text_are_cheap() {
     let mut h =
         Harness::with_size(with(&"# Heading\nSome words to find\n\n".repeat(2000)), 600.0, 400.0, |s: &S, cx| {
-            let style = cx.theme.type_.title.clone();
+            let style = cx.theme.typography.title.clone();
             let heading = |(i, m): (usize, &str)| TextSpan { range: i..i + m.len(), style: style.clone(), color: None };
             let spans = s.text.match_indices("# Heading").map(heading).collect();
             let found = s.text.match_indices("find").map(|(i, m)| i..i + m.len());
@@ -1351,7 +1351,7 @@ fn styles_in_an_editor_follow_the_text() {
         let (mut at, mut spans) = (0, Vec::new());
         for line in s.text.split_inclusive('\n') {
             if line.starts_with('#') {
-                let style = cx.theme.type_.title.clone();
+                let style = cx.theme.typography.title.clone();
                 spans.push(TextSpan {
                     range: at..at + line.trim_end().len(),
                     style,

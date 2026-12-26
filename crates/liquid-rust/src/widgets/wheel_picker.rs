@@ -244,7 +244,7 @@ struct Wheel<S: 'static> {
 
 impl<S: 'static> Wheel<S> {
     fn font(&self, env: &crate::Env) -> TextStyle {
-        env.theme.type_.body.clone().size(env.size.font_size() * 1.2).weight(450.0).tabular()
+        env.theme.typography.body.clone().size(env.size.font_size() * 1.2).weight(450.0).tabular()
     }
     fn max(&self) -> f32 {
         self.w.count.saturating_sub(1) as f32

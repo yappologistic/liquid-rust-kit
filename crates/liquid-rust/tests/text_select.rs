@@ -434,7 +434,7 @@ fn selectable_text_looks_the_same() {
         || {
             text("Some of it is bold").spans(vec![TextSpan {
                 range: 0..4,
-                style: Theme::light().type_.body.clone().weight(700.0),
+                style: Theme::light().typography.body.clone().weight(700.0),
                 color: Some(Color::hex(0x2255cc)),
             }])
         },
