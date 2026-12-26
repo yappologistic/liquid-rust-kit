@@ -716,7 +716,19 @@ impl<S: 'static> ListBox<S> {
         }
         st.cursor = st.cursor.filter(|i| *i < n);
         st.pivot = st.pivot.filter(|i| *i < n);
-        if st.drag.as_ref().is_some_and(|d| d.from.max(d.to) >= n) {
+        // So does the pointer: it may have gone down on a row that is now elsewhere.
+        let follow = |i: usize| st.row(i).and_then(|r| find(i, &|new| self.key(app, new) == r.key));
+        let press = st.press.as_ref().and_then(|p| follow(p.index));
+        let drag = st.drag.as_ref().and_then(|d| follow(d.from));
+        st.maybe_swipe = st.maybe_swipe.and_then(follow);
+        if let (Some(p), Some(i)) = (&mut st.press, press) {
+            p.index = i;
+        } else {
+            (st.press, st.glow) = (None, None);
+        }
+        if let (Some(d), Some(i)) = (&mut st.drag, drag) {
+            (d.from, d.to) = (i, (i + d.to).saturating_sub(d.from).min(n - 1));
+        } else {
             st.drag = None;
         }
         std::mem::take(&mut st.rows)
