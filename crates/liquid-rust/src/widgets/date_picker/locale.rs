@@ -237,7 +237,7 @@ impl DateLocale {
                     'm' => t.minute() as i32,
                     _ => t.second() as i32,
                 };
-                self.digits(&format!("{v:0digits$}"))
+                self.digits(format!("{v:0digits$}"))
             }
         };
         pieces.into_iter().map(write).collect()
