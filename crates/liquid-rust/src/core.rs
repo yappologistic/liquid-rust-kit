@@ -1,6 +1,6 @@
 //! State shared by all widgets in a window, and [`Cx`], the app-facing view of it.
 
-use std::any::Any;
+use std::any::{Any, type_name};
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -128,6 +128,8 @@ pub(crate) struct Core {
     /// Element key that should receive focus after the next layout.
     pub focus_key: Option<u64>,
     pub frame: bool,
+    /// The next frame is only for motion that has no end.
+    pub endless: bool,
     pub relayout: bool,
     /// Something animates in layout, which has to run again in the next frame.
     pub layout_moves: bool,
@@ -150,6 +152,8 @@ pub(crate) struct Core {
     pub timers: Vec<Timer>,
     pub clipboard: Clipboard,
     pub proxy: Box<dyn Any>,
+    /// The type of the app's state, for error messages.
+    pub state_name: &'static str,
     pub settings: Settings,
     /// Height of a tab bar at the bottom of the window.
     pub tabs: f32,
@@ -157,7 +161,7 @@ pub(crate) struct Core {
     pub system: SystemSettings,
 }
 impl Core {
-    pub fn new(text: Rc<RefCell<TextSystem>>, proxy: Box<dyn Any>, clipboard: Clipboard) -> Self {
+    pub fn new<S: 'static>(text: Rc<RefCell<TextSystem>>, proxy: Proxy<S>, clipboard: Clipboard) -> Self {
         Core {
             text,
             now: 0.0,
@@ -188,6 +192,7 @@ impl Core {
             tabs: 0.0,
             fold: TabFold::default(),
             frame: true,
+            endless: false,
             relayout: true,
             layout_moves: false,
             rebuild: true,
@@ -203,7 +208,8 @@ impl Core {
             commands: Vec::new(),
             timers: Vec::new(),
             clipboard,
-            proxy,
+            proxy: Box::new(proxy),
+            state_name: type_name::<S>(),
             settings: Settings::default(),
             system: SystemSettings::default(),
         }
@@ -221,6 +227,15 @@ impl Core {
             a.begin_at(self.cause);
         }
         a.tick(self.now, s)
+    }
+    /// The app's proxy, for callbacks that name the type of its state. Naming another one
+    /// compiles but cannot work, and going on as if nothing were wrong would be hard to find.
+    #[track_caller]
+    pub fn expect_state<S: 'static>(&self) -> &Proxy<S> {
+        match self.proxy.downcast_ref() {
+            Some(p) => p,
+            None => panic!("this is for an app with the state `{}`, but it is `{}`", type_name::<S>(), self.state_name),
+        }
     }
     /// Rounds a distance to whole device pixels. Text and icons sit on them, and would
     /// otherwise move unevenly against the shapes around them.
@@ -443,31 +458,70 @@ impl Cx<'_> {
         self.core.frame = true;
     }
     /// Runs `f` on the interface thread after a delay.
+    ///
+    /// # Panics
+    ///
+    /// If `S` is not the type of the app's state.
+    #[track_caller]
     pub fn after<S: 'static>(&mut self, seconds: f64, f: impl FnOnce(&mut S, &mut Cx) + 'static) {
+        self.core.expect_state::<S>();
         let run: LocalJob<S> = Box::new(f);
         self.core.timers.push(Timer { at: self.core.now + seconds, run: Box::new(run) });
         self.core.frame = true;
     }
-    /// Runs `work` on another thread, then `done` with its result on this one.
+    /// Runs `work` on another thread, then `done` with its result on this one. What `work`
+    /// needs from the app has to be copied into it.
+    ///
+    /// ```
+    /// # use liquid_rust::*;
+    /// # struct App { file: std::path::PathBuf, text: String, error: Option<String> }
+    /// fn open(app: &mut App, cx: &mut Cx) {
+    ///     let file = app.file.clone();
+    ///     cx.spawn(move || std::fs::read_to_string(file), |app: &mut App, result, _| match result {
+    ///         Ok(text) => app.text = text,
+    ///         Err(e) => app.error = Some(e.to_string()),
+    ///     });
+    /// }
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// If `S` is not the type of the app's state.
+    #[track_caller]
     pub fn spawn<S: 'static, T: Send + 'static>(
         &mut self,
         work: impl FnOnce() -> T + Send + 'static,
         done: impl FnOnce(&mut S, T, &mut Cx) + Send + 'static,
     ) {
-        let Some(proxy) = self.proxy::<S>() else { return };
+        let proxy = self.proxy::<S>();
         std::thread::spawn(move || {
             let v = work();
             proxy.update(move |s, cx| done(s, v, cx));
         });
     }
-    /// A handle that can update the app from any thread. `S` must be the app's state
-    /// type, otherwise the result is `None`.
-    pub fn proxy<S: 'static>(&self) -> Option<Proxy<S>> {
-        let p = self.core.proxy.downcast_ref::<Proxy<S>>().cloned();
-        if p.is_none() {
-            log::error!("{} is not the app's state type", std::any::type_name::<S>());
-        }
-        p
+    /// A handle that can update the app from any thread, for connections, async runtimes and
+    /// work that reports its progress. Name the type of the app's state: `cx.proxy::<App>()`.
+    ///
+    /// ```
+    /// # use liquid_rust::*;
+    /// # struct App { progress: f32 }
+    /// fn export(_: &mut App, cx: &mut Cx) {
+    ///     let app = cx.proxy::<App>();
+    ///     std::thread::spawn(move || {
+    ///         for page in 1..=20 {
+    ///             // ...
+    ///             app.update(move |app, _| app.progress = page as f32 / 20.0);
+    ///         }
+    ///     });
+    /// }
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// If `S` is not the type of the app's state.
+    #[track_caller]
+    pub fn proxy<S: 'static>(&self) -> Proxy<S> {
+        self.core.expect_state::<S>().clone()
     }
 }
 

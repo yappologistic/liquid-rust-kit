@@ -289,3 +289,37 @@ fn empty_headers_and_footers_take_no_space() {
     });
     assert_eq!(height("", ""), none.get("After").rect.y);
 }
+
+#[test]
+fn an_app_that_is_waiting_for_something_can_be_tested() {
+    #[derive(Default)]
+    struct App {
+        answer: Option<u32>,
+        cancelled: bool,
+    }
+    let ask = |_: &mut App, cx: &mut Cx| cx.spawn(|| 6 * 7, |app: &mut App, n, _| app.answer = Some(n));
+    let mut h = Harness::new(App::default(), |app: &App, _| match app.answer {
+        Some(n) => format!("It is {n}").el(),
+        None => column((spinner(), button("Cancel").on_press(|app: &mut App, _| app.cancelled = true))).el(),
+    });
+    h.with_cx(ask);
+    h.click_label("Cancel");
+    assert!(h.state.cancelled, "a spinner does not hold up the test");
+    assert!(h.is_animating(), "but it does turn");
+    h.wait_until(|app| app.answer.is_some());
+    assert!(h.exists("It is 42"));
+    h.settle();
+    assert!(!h.is_animating());
+}
+
+#[test]
+#[should_panic(expected = "this is for an app with the state `u8`, but it is `i32`")]
+fn a_callback_for_another_state_says_so() {
+    Harness::new(0i32, |_, _| "".el()).with_cx(|_, cx| cx.after(1.0, |n: &mut u8, _| *n = 1));
+}
+
+#[test]
+fn icons_are_found_by_the_names_they_had_before() {
+    assert_eq!(icons::MUSIC, icons::EIGHTH_NOTES);
+    assert_eq!(icons::TRIANGLE_ALERT, icons::TRIANGLE_EXCLAMATION_POINT);
+}

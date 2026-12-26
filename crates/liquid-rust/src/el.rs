@@ -611,6 +611,11 @@ macro_rules! common_cx {
             pub fn request_frame(&mut self) {
                 self.core.frame = true;
             }
+            /// Draws another frame for motion that has no end, such as that of a spinner.
+            /// Tests do not wait for it: see [`Harness::settle`](crate::Harness::settle).
+            pub fn request_endless_frame(&mut self) {
+                self.core.endless = true;
+            }
             /// Runs layout again before the next frame.
             pub fn request_layout(&mut self) {
                 self.core.relayout = true;

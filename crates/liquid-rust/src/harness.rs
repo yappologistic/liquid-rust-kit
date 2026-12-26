@@ -22,6 +22,9 @@ use crate::{
     pt, rect,
 };
 
+/// How long tests wait for work on other threads.
+const PATIENCE: std::time::Duration = std::time::Duration::from_secs(10);
+
 type Jobs<S> = Receiver<Box<dyn FnOnce(&mut S, &mut Cx) + Send>>;
 
 /// A simulated window. Time only advances when told to, so tests are repeatable.
@@ -127,7 +130,8 @@ impl<S: 'static> Harness<S> {
         self.now += seconds;
         self.frame();
     }
-    /// Runs until nothing moves any more. Returns the seconds it took.
+    /// Runs until nothing moves any more, except for what never stops, such as a
+    /// [`spinner`](crate::spinner()). Returns the seconds it took.
     ///
     /// # Panics
     ///
@@ -135,7 +139,7 @@ impl<S: 'static> Harness<S> {
     pub fn settle(&mut self) -> f64 {
         let start = self.now;
         self.frame();
-        while self.ui.needs_frame() {
+        while self.ui.is_moving() {
             assert!(self.now - start < 10.0, "the interface never comes to rest");
             self.run(1.0 / 60.0);
         }
@@ -147,11 +151,30 @@ impl<S: 'static> Harness<S> {
     }
     /// Waits for a background task to report back.
     pub fn wait_for_job(&mut self) {
-        if let Ok(j) = self.jobs.recv_timeout(std::time::Duration::from_secs(10)) {
-            let state = &mut self.state;
-            self.ui.with_cx(self.now, |cx| j(state, cx));
-            self.ui.invalidate();
-            self.frame();
+        if let Ok(j) = self.jobs.recv_timeout(PATIENCE) {
+            self.with_cx(j);
+        }
+    }
+    /// Waits for background work until `done` says that its result has arrived. Real time
+    /// passes, but none of the interface's own: use [`Harness::run`] for timers.
+    ///
+    /// ```
+    /// # use liquid_rust::*;
+    /// # #[derive(Default)] struct App { answer: Option<u32> }
+    /// # fn view(_: &App, _: &ViewCx) -> El<App> { spinner().el() }
+    /// let mut h = Harness::new(App::default(), view);
+    /// h.with_cx(|_, cx| cx.spawn(|| 6 * 7, |app: &mut App, n, _| app.answer = Some(n)));
+    /// h.wait_until(|app| app.answer.is_some());
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// If nothing more happens for 10 seconds.
+    #[track_caller]
+    pub fn wait_until(&mut self, done: impl Fn(&S) -> bool) {
+        while !done(&self.state) {
+            let j = self.jobs.recv_timeout(PATIENCE).expect("what the test waits for never happened");
+            self.with_cx(j);
         }
     }
     pub fn now(&self) -> f64 {
@@ -408,6 +431,15 @@ impl<S: 'static> Harness<S> {
         self.frame();
         r
     }
+    /// Runs a callback of the app, such as the one given to
+    /// [`App::on_start`](crate::App::on_start), and shows the result.
+    pub fn with_cx<R>(&mut self, f: impl FnOnce(&mut S, &mut Cx) -> R) -> R {
+        let state = &mut self.state;
+        let r = self.ui.with_cx(self.now, |cx| f(state, cx));
+        self.ui.invalidate();
+        self.frame();
+        r
+    }
     /// Renders to `out/<name>.png` next to your project's `Cargo.lock`, and returns the
     /// pixels.
     pub fn screenshot(&mut self, name: &str) -> Pixels {
@@ -490,7 +522,7 @@ mod tests {
     fn work_that_arrives_after_a_long_pause_starts_timers_from_now() {
         let mut h = Harness::with_size(0, 300.0, 200.0, |_, _| text("x").el());
         h.settle();
-        let p = h.ui.with_cx(0.0, |cx| cx.proxy::<i32>()).unwrap();
+        let p = h.ui.with_cx(0.0, |cx| cx.proxy::<i32>());
         h.now += 3600.0;
         p.update(|_, cx| cx.after(5.0, |n: &mut i32, _| *n = 1));
         h.frame();

@@ -12,7 +12,9 @@ use crate::overlay::{self, Entry, Placement, Transition};
 use crate::widgets::scroll::Trace;
 use crate::{Animated, Color, Edge, Env, Point, Rect, Scene, Settings, Size, Spring, TextSystem, Theme, pt, rect};
 
-/// What a view function can know about its surroundings.
+/// What a view function can know about its surroundings. Rows of lists are built later, so
+/// clone it, or only `cx.theme`, into their closures if they need it.
+#[derive(Clone)]
 pub struct ViewCx {
     pub theme: Rc<Theme>,
     /// What the app has chosen, for showing it in the app's own preferences. See
@@ -92,7 +94,7 @@ pub(crate) struct Ui<S: 'static> {
 impl<S: 'static> Ui<S> {
     pub fn new(view: ViewFn<S>, text: Rc<RefCell<TextSystem>>, proxy: Proxy<S>, clipboard: Clipboard) -> Self {
         Ui {
-            core: Core::new(text, Box::new(proxy), clipboard),
+            core: Core::new(text, proxy, clipboard),
             view,
             root: None,
             overlays: Vec::new(),
@@ -112,6 +114,10 @@ impl<S: 'static> Ui<S> {
         }
     }
     pub fn needs_frame(&self) -> bool {
+        self.core.endless || self.is_moving()
+    }
+    /// Whether something is on its way to where it will rest.
+    pub fn is_moving(&self) -> bool {
         self.core.frame || self.core.rebuild || self.core.relayout || self.core.layout_moves
     }
     /// When the next frame is due if nothing else happens.
@@ -446,7 +452,7 @@ impl<S: 'static> Ui<S> {
     }
 
     fn paint(&mut self) {
-        self.core.frame = false;
+        (self.core.frame, self.core.endless) = (false, false);
         self.scene.clear();
         for r in &mut self.core.rings {
             r.2 = false;
