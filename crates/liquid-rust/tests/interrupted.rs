@@ -660,3 +660,21 @@ fn a_field_that_a_drawer_covers_notices_that_focus_has_left() {
     h.settle();
     assert_eq!((h.state.log.join(" ").as_str(), h.state.text.as_str()), ("true false", "abc"));
 }
+
+#[test]
+fn a_screen_reader_that_is_late_cannot_reach_beneath_an_alert() {
+    let mut h = harness(|s, _| {
+        button("Delete").on_press(|s: &mut S, _| s.n += 1).alert(
+            s.off,
+            |s: &mut S, _| s.off = false,
+            || dialog("Sure?").cancel("Keep"),
+        )
+    });
+    let target_node = h.get("Delete").id;
+    change(&mut h, |s| s.off = true);
+    for action in [accesskit::Action::Click, accesskit::Action::Focus] {
+        let target_tree = accesskit::TreeId::ROOT;
+        h.input(Input::Access(accesskit::ActionRequest { action, target_node, target_tree, data: None }));
+    }
+    assert_eq!((h.state.n, h.focused().unwrap().label.as_str()), (0, "Sure?"));
+}

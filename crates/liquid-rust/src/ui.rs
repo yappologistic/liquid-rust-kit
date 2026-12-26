@@ -597,6 +597,10 @@ impl<S: 'static> Ui<S> {
         }
         v
     }
+    /// Whether input can get to an element.
+    fn is_reachable(&self, id: Id) -> bool {
+        self.reachable().into_iter().filter_map(|l| self.tree(l)).any(|t| t.reaches(id))
+    }
     fn hits(&self, p: Point) -> Vec<(Layer, Vec<usize>)> {
         let mut out = Vec::new();
         for l in self.reachable() {
@@ -1302,8 +1306,15 @@ impl<S: 'static> Ui<S> {
     fn access_action(&mut self, app: &mut S, r: accesskit::ActionRequest) {
         use accesskit::{Action, ActionData};
         let id = Id(r.target_node.0);
+        if self.find(id).is_some() && !self.is_reachable(id) {
+            // Something has opened above it since the screen reader looked.
+            return;
+        }
         let e = match (r.action, r.data) {
             (Action::Focus, _) => {
+                if self.find(id).is_none() {
+                    return;
+                }
                 self.core.set_focus(Some(id), true);
                 return;
             }
