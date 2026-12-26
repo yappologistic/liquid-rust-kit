@@ -193,7 +193,7 @@ fn tile(i: usize, s: &State, cx: &ViewCx) -> El<Gallery> {
         .filled()
         .color(Color::WHITE)
         .padding(8.0)
-        .glass_style(Corners::CAPSULE, cx.theme.with_appearance(Appearance::Dark).glass_clear);
+        .glass_style(cx.theme.with_appearance(Appearance::Dark).glass_clear, Corners::CAPSULE);
     let badge = favourite.then(|| heart.padding(8.0).position_in(Align::End, Align::Start));
     let ring = if i == s.chosen { cx.theme.colors.accent } else { Color::TRANSPARENT };
     let choose = move |a: &mut Gallery, _: &mut Cx| a.overlays.chosen = i;

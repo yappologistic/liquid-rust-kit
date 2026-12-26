@@ -57,7 +57,7 @@ fn gallery(s: &Everything, cx: &ViewCx) -> El<Everything> {
         progress_bar(0.4).colors([k.green, k.yellow, k.red]),
         progress_bar(0.01),
         indeterminate_bar(),
-        gauge(320.0, 0.0..=500.0).linear().label("Budget").format(|v| format!("${v:.0}")).show_limits(),
+        gauge(0.0..=500.0, 320.0).linear().label("Budget").format(|v| format!("${v:.0}")).show_limits(),
         row((
             progress_ring(0.3),
             progress_ring(0.7).size(56.0).show_percent(),
@@ -66,8 +66,8 @@ fn gallery(s: &Everything, cx: &ViewCx) -> El<Everything> {
         ))
         .gap(14.0),
         row((
-            gauge(72.0, 0.0..=100.0).label("Speed").show_limits(),
-            gauge(21.5, 10.0..=30.0)
+            gauge(0.0..=100.0, 72.0).label("Speed").show_limits(),
+            gauge(10.0..=30.0, 21.5)
                 .colors([k.blue, k.green, k.orange, k.red])
                 .label("°C")
                 .format(|v| format!("{v:.1}")),
@@ -879,8 +879,8 @@ fn progress_survives_strange_numbers() {
                 progress_bar(*f).label("bar").show_percent(),
                 progress_ring(*f).show_percent().colors([Color::BLACK, Color::WHITE]),
                 goal_rings([goal("a", *f, Color::BLACK), goal("b", *f, Color::WHITE)]),
-                gauge(*f, 5.0..=-5.0).label("gauge").colors(vec![]),
-                gauge(*f, f32::NAN..=*f).linear().show_limits(),
+                gauge(5.0..=-5.0, *f).label("gauge").colors(vec![]),
+                gauge(f32::NAN..=*f, *f).linear().show_limits(),
                 sparkline([*f, 1.0, *f]),
                 bar_chart([("a", *f), ("b", 1.0)]),
                 line_chart([("a", *f), ("b", 1.0), ("c", *f)]),

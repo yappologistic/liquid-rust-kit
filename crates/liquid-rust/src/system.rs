@@ -11,9 +11,13 @@ use crate::{Appearance, Weekday};
 /// machine that runs the tests.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SystemSettings {
+    /// Light or dark.
     pub appearance: Appearance,
+    /// Replaces movement with changes that are instant or fade.
     pub reduce_motion: bool,
+    /// Replaces glass with solid surfaces.
     pub reduce_transparency: bool,
+    /// Makes text and lines stand out more.
     pub increase_contrast: bool,
     /// The languages that the user reads, dearest first, such as `de-AT`.
     pub languages: Vec<String>,
@@ -65,6 +69,17 @@ pub(crate) fn read(appearance: Appearance) -> SystemSettings {
         // There is no such setting for all apps.
         text_scale: 1.0,
     }
+}
+
+/// Seconds within which a second click makes a double click, if the user can choose that.
+#[cfg(target_os = "macos")]
+pub(crate) fn double_click_time() -> f64 {
+    objc2_app_kit::NSEvent::doubleClickInterval()
+}
+#[cfg(windows)]
+pub(crate) fn double_click_time() -> f64 {
+    // SAFETY: it only returns a number.
+    unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() as f64 / 1000.0 }
 }
 
 /// What a double click on the title bar does.

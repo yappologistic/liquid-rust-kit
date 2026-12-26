@@ -6,7 +6,7 @@ struct Glass {
     c: vec4f, // shadow sigma, shadow y, merge, opacity
     d: vec4f, // glow x, y, radius, intensity
     e: vec4u, // first shape, shape count, mode, edge or the number of blurred levels
-    f: vec4f, // edge blur rectangle
+    f: vec4f, // edge blur rectangle, or middle and scale of what is seen through a lens
     plain: vec4f, // the colour behind it, if there is only one and the lod is negative
 }
 @group(0) @binding(1) var<storage, read> glasses: array<Glass>;
@@ -121,7 +121,8 @@ fn bend(u: f32) -> f32 {
         let e = t * t * (3.0 - 2.0 * t);
         let c = blurred(in.p, G.a.x * sqrt(e), G.plain);
         let a = smoothstep(0.0, 0.25, t) * clip * G.c.w;
-        let tinted = mix(c, vec4f(G.tint.rgb, 1.0), G.tint.a * e);
+        // Titles stand half way in, so by then much of the colour is there to set them off.
+        let tinted = mix(c, vec4f(G.tint.rgb, 1.0), G.tint.a * sqrt(e));
         return vec4f(tinted.rgb + noise(in.p) / 255.0, tinted.a) * a;
     }
 
@@ -143,7 +144,7 @@ fn bend(u: f32) -> f32 {
         let thickness = G.a.z * min(glen, 1.0);
         let shift = bend(u) * thickness;
 
-        let at = in.p - n * shift;
+        let at = G.f.xy + (in.p - n * shift - G.f.xy) * G.f.z;
         var lod = G.a.x;
         if lod >= 0.0 && shift > 0.5 {
             // Where the rim squeezes much of the backdrop into a pixel, a single point of it
@@ -170,7 +171,11 @@ fn bend(u: f32) -> f32 {
 
         if G.d.w > 0.0 {
             let v = (in.p - G.d.xy) / max(G.d.z, 1.0);
-            rgb += G.d.w * exp(-dot(v, v) * 2.0) * (1.0 - rgb * 0.5);
+            let near = exp(-dot(v, v) * 2.0);
+            // White cannot become any brighter, so there the light shows by what is around it.
+            let white = smoothstep(0.7, 1.0, luma(rgb));
+            rgb *= 1.0 - G.d.w * 0.32 * white * (1.0 - 0.5 * near);
+            rgb += G.d.w * near * (1.0 - rgb * 0.5) * (1.0 - white);
         }
         // Light comes from the top left; the far rim catches what passed through.
         let px = g.scale;

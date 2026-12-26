@@ -1,12 +1,18 @@
 //! State that belongs to a part of the interface instead of the app.
 
-use std::cell::{Ref, RefCell, RefMut};
+use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::rc::Rc;
 
 use crate::{BuildCx, El, View, Widget};
 
+thread_local! {
+    /// How often any [`Local`] state may have changed.
+    pub(crate) static CHANGES: Cell<u64> = const { Cell::new(0) };
+}
+
 /// A handle to local state. Clone it into callbacks; every callback rebuilds the
 /// interface, so changes show up right away.
+#[derive(Debug)]
 pub struct Local<T>(Rc<RefCell<T>>);
 impl<T> Clone for Local<T> {
     fn clone(&self) -> Self {
@@ -14,20 +20,26 @@ impl<T> Clone for Local<T> {
     }
 }
 impl<T> Local<T> {
+    /// A handle to a new value. [`with_state`] creates one by itself.
     pub fn new(v: T) -> Self {
         Local(Rc::new(RefCell::new(v)))
     }
+    /// Reads the value. Panics while [`borrow_mut`](Self::borrow_mut) is in use.
     pub fn borrow(&self) -> Ref<'_, T> {
         self.0.borrow()
     }
+    /// Changes the value in place. Panics while another borrow is in use, so do not keep it.
     pub fn borrow_mut(&self) -> RefMut<'_, T> {
+        CHANGES.set(CHANGES.get() + 1);
         self.0.borrow_mut()
     }
+    /// Replaces the value.
     pub fn set(&self, v: T) {
-        *self.0.borrow_mut() = v;
+        *self.borrow_mut() = v;
     }
 }
 impl<T: Clone> Local<T> {
+    /// A copy of the value.
     pub fn get(&self) -> T {
         self.0.borrow().clone()
     }
@@ -64,6 +76,7 @@ struct WithState<S: 'static, T> {
     init: Option<Box<dyn FnOnce() -> T>>,
     build: Option<Build<S, T>>,
 }
+#[doc(hidden)]
 pub struct Slot<T>(Option<Local<T>>);
 impl<T> Default for Slot<T> {
     fn default() -> Self {

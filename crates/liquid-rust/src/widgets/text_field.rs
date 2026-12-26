@@ -17,6 +17,7 @@ use crate::{
 
 /// Edits one line of text. Create one with [`text_field`], [`secure_field`] or
 /// [`search_field`].
+#[must_use]
 pub struct TextField<S: 'static> {
     ed: Editable<S>,
     leading: Option<Icon>,
@@ -365,7 +366,7 @@ impl<S: 'static> Widget<S> for Field<S> {
         let env = cx.env().clone();
         let r = cx.bounds();
         let hovered = cx.is_hovered() && self.0.ed.is_editable();
-        let focus = cx.animate(&mut st.focus, cx.is_focused() as u8 as f32, Spring::new(0.25, 1.0));
+        let focus = cx.animate(&mut st.focus, cx.is_focused() as u8 as f32, Spring::FADE);
         let hover = cx.animate(&mut st.hover, hovered as u8 as f32, Spring::QUICK);
         let error = cx.animate(&mut st.error, self.0.error.is_some() as u8 as f32, Spring::QUICK);
         let radius = self.0.radius.unwrap_or(if self.0.capsule() { r.h / 2.0 } else { (r.h * 0.31).min(14.0) });

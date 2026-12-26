@@ -98,9 +98,23 @@ pointer passes through it with everything inside, and `cursor` which cursor to s
 - **Animate with springs**, with `Animated<T>` in the state. Interrupting one keeps its
   velocity. With *reduce motion* on, `cx.animate` jumps to the target. Use `cx.fade` for
   the opacity of something that comes or goes: it goes on fading then, but briefly.
+  Things of the same kind move alike, so take one of the springs that the kit uses itself:
+
+  | Spring | For | Overshoot |
+  |---|---|---|
+  | `INTERACTIVE` | What follows a finger | hardly any |
+  | `QUICK` | Hover and press feedback | none |
+  | `FADE` | What comes, goes or changes its colour in place | none |
+  | `SNAPPY` | Parts of controls, menus and dialogs | slight |
+  | `SMOOTH` | Content and selections that move or change their size | none |
+  | `PAGE` | Pages, sheets, sidebars and toolbars | none |
+  | `BOUNCY` | Small glass that has been let go | visible |
 - **Moving something in `paint`** is much cheaper than running layout again: use
   `cx.place_child` or `cx.scene.push_transform`. If size changes over time, use
   `LayoutCx::animate`, which keeps layout running until it settles.
+- **What cannot be seen is not painted** while content scrolls or something else moves: an
+  element that is scrolled out of sight is left out as long as it asked for nothing the last
+  time, such as another frame. It is painted again after each rebuild, layout or key press.
 - **Text** comes from `cx.text(..)`, which caches. Use the same options in `layout` and
   `paint` to hit the cache.
 - **Colours** come from `cx.theme().colors`, and `cx.env().label()` for the main text

@@ -48,7 +48,7 @@ impl Slide {
         let pos = cx.animate(&mut self.pos, target * 100.0, spring) / 100.0;
         // Hundredths of the path are far finer than it can show.
         cx.animate(&mut self.speed, self.pos.velocity() / 100.0, INERTIA);
-        let spring = if lifted { Spring::SNAPPY } else { Spring::new(0.4, 0.9) };
+        let spring = if lifted { Spring::SNAPPY } else { Spring::SMOOTH };
         let lift = cx.animate(&mut self.lift, lifted as u8 as f32, spring);
         (pos, lift.max(0.0))
     }
@@ -108,7 +108,13 @@ pub(crate) struct Knob {
     /// How strongly the glass bends what is beneath, relative to its height. Text needs
     /// less than a plain track, or pieces of it would show up at the rim.
     pub bend: f32,
+    /// How large what is beneath looks through the glass.
+    pub magnify: f32,
 }
+/// How much larger labels look through a selection that is held or on its way.
+pub(crate) const LENS: f32 = 1.14;
+/// How wide the curved rim of a knob is, relative to its height.
+const KNOB_RIM: f32 = 0.40;
 /// Blur and offset of the shadow below a knob at rest.
 const KNOB_SHADOW: (f32, f32) = (3.0, 1.4);
 impl Knob {
@@ -119,6 +125,22 @@ impl Knob {
         let (w, h) = (self.rect.w + self.grow.w * self.lift, self.rect.h + self.grow.h * self.lift);
         let s = if self.vertical { size(w * across, h * along) } else { size(w * along, h * across) };
         Rect::from_center_size(self.rect.center(), s)
+    }
+    /// Draws `content` as it looks through the knob, where that is flat. On glass it is there
+    /// already, but sharper and brighter this way.
+    pub fn show_through<S: 'static>(&self, cx: &mut PaintCx<S>, content: impl FnOnce(&mut PaintCx<S>)) {
+        let (r, lift) = (self.shape(), self.lift.min(1.0));
+        let clear = !cx.theme().reduce_transparency;
+        let (rim, scale) = if clear { (KNOB_RIM * 0.4, self.magnified()) } else { (0.0, 1.0) };
+        let flat = r.expand(-r.w.min(r.h) * rim * lift);
+        cx.scene.push_clip(flat, flat.w.min(flat.h) / 2.0);
+        cx.scene.push_transform(scale, r.center(), Point::ZERO);
+        content(cx);
+        cx.scene.pop_transform();
+        cx.scene.pop_clip();
+    }
+    fn magnified(&self) -> f32 {
+        1.0 + (self.magnify - 1.0) * self.lift.min(1.0)
     }
     pub fn paint<S: 'static>(&self, cx: &mut PaintCx<S>) {
         let env = cx.env().clone();
@@ -148,7 +170,7 @@ impl Knob {
         let clear = t.glass_clear;
         let style = GlassStyle {
             blur: 0.35 * lift,
-            bezel: short * 0.40,
+            bezel: short * KNOB_RIM,
             thickness: short * self.bend,
             dispersion: 0.3,
             tint: self.color.alpha(self.color.a + (clear.tint.a.max(0.24) - self.color.a) * lift),
@@ -160,13 +182,13 @@ impl Knob {
             shadow_y: down,
             ..clear
         };
-        cx.scene.glass(Glass::new(r, radius, style));
+        cx.scene.glass(Glass::new(r, radius, style).magnify(self.magnified()));
     }
 }
 
 /// Text next to a control, in proportion to its size.
 pub(crate) fn label_style(env: &Env) -> TextStyle {
-    env.font.clone().unwrap_or_else(|| env.theme.type_.body.clone().size(env.size.font_size()))
+    env.font.clone().unwrap_or_else(|| env.theme.typography.body.clone().size(env.size.font_size()))
 }
 /// Opacity of a whole control.
 pub(crate) fn dim(env: &Env) -> f32 {
@@ -176,6 +198,7 @@ pub(crate) fn dim(env: &Env) -> f32 {
 // ---- switch ------------------------------------------------------------------
 
 /// Turns something on or off, right away. Create one with [`toggle`].
+#[must_use]
 pub struct Toggle<S: 'static> {
     label: String,
     on: Binding<S, bool>,
@@ -203,6 +226,7 @@ pub fn toggle<S: 'static>(label: impl Into<String>, on: impl Into<Binding<S, boo
 impl_view!(Toggle<S>);
 
 impl<S: 'static> Toggle<S> {
+    /// Runs after the user turned it on or off.
     pub fn on_change(mut self, f: impl Fn(&mut S, bool, &mut Cx) + 'static) -> Self {
         also(&mut self.on, f);
         self
@@ -272,10 +296,10 @@ impl<S: 'static> Widget<S> for Toggle<S> {
         let drag = st.held.as_ref().filter(|h| h.dragging).map(|h| h.at);
         let target = drag.unwrap_or(self.on.value as u8 as f32);
         let lifted = st.held.as_ref().is_some_and(|h| !h.outside) || st.slide.is_away(target);
-        let spring = if drag.is_some() { Spring::INTERACTIVE } else { Spring::new(0.38, 0.78) };
+        let spring = if drag.is_some() { Spring::INTERACTIVE } else { Spring::SNAPPY };
         let (pos, lift) = st.slide.animate(cx, target, lifted, spring);
         let on = drag.map_or(self.on.value, |at| at > 0.5) as u8 as f32;
-        let on = cx.animate(&mut st.tint, on, Spring::new(0.3, 1.0));
+        let on = cx.animate(&mut st.tint, on, Spring::FADE);
 
         cx.scene.push_opacity(dim(&env));
         if !self.label().is_empty() {
@@ -299,6 +323,8 @@ impl<S: 'static> Widget<S> for Toggle<S> {
             speed: st.slide.speed(path),
             vertical: false,
             bend: 0.5,
+            // All of the track fits into the glass, with some of what is around it.
+            magnify: 0.8,
         }
         .paint(cx);
         cx.focus_ring(track, track.h / 2.0);
@@ -412,6 +438,7 @@ fn paint_well<S: 'static>(cx: &mut PaintCx<S>, r: Rect, radius: f32, on: f32, pr
 }
 /// Selects something that takes effect later, or one of several independent options.
 /// Create one with [`checkbox`].
+#[must_use]
 pub struct Checkbox<S: 'static> {
     label: String,
     on: Binding<S, bool>,
@@ -442,6 +469,7 @@ pub fn checkbox<S: 'static>(label: impl Into<String>, on: impl Into<Binding<S, b
 impl_view!(Checkbox<S>);
 
 impl<S: 'static> Checkbox<S> {
+    /// Runs after the user checked or cleared it.
     pub fn on_change(mut self, f: impl Fn(&mut S, bool, &mut Cx) + 'static) -> Self {
         also(&mut self.on, f);
         self
@@ -481,9 +509,9 @@ impl<S: 'static> Widget<S> for Checkbox<S> {
     fn paint(&mut self, st: &mut CheckState, cx: &mut PaintCx<S>) {
         let (press, hover) = st.press.animate(cx);
         let (check, dash) = (self.on.value && !self.mixed, self.mixed);
-        let fill = cx.animate(&mut st.fill, (check || dash) as u8 as f32, Spring::new(0.24, 0.9));
-        let check = cx.animate(&mut st.check, check as u8 as f32, Spring::new(0.3, 1.0));
-        let dash = cx.animate(&mut st.dash, dash as u8 as f32, Spring::new(0.3, 1.0));
+        let fill = cx.animate(&mut st.fill, (check || dash) as u8 as f32, Spring::SNAPPY);
+        let check = cx.animate(&mut st.check, check as u8 as f32, Spring::SMOOTH);
+        let dash = cx.animate(&mut st.dash, dash as u8 as f32, Spring::SMOOTH);
 
         cx.scene.push_opacity(dim(cx.env()));
         let r = paint_marked(cx, self.label());
@@ -532,6 +560,7 @@ impl<S: 'static> Widget<S> for Checkbox<S> {
 // ---- radio buttons -----------------------------------------------------------
 
 /// Selects one of a few options that are all visible. Create one with [`radio_group`].
+#[must_use]
 pub struct RadioGroup<S: 'static, T> {
     options: Vec<Choice<T>>,
     selected: Binding<S, T>,
@@ -563,6 +592,7 @@ pub fn radio_group<S: 'static, T: Clone + PartialEq + 'static>(
 }
 
 impl<S: 'static, T: Clone + PartialEq + 'static> RadioGroup<S, T> {
+    /// Runs after the user chose another option.
     pub fn on_change(mut self, f: impl Fn(&mut S, T, &mut Cx) + 'static) -> Self {
         also(&mut self.selected, f);
         self
@@ -621,8 +651,8 @@ impl<S: 'static> Widget<S> for Radio<S> {
     fn paint(&mut self, st: &mut CheckState, cx: &mut PaintCx<S>) {
         let (press, hover) = st.press.animate(cx);
         let on = self.choices.selected == Some(self.index);
-        let fill = cx.animate(&mut st.fill, on as u8 as f32, Spring::new(0.24, 0.9));
-        let dot = cx.animate(&mut st.check, on as u8 as f32, Spring::new(0.36, 0.65));
+        let fill = cx.animate(&mut st.fill, on as u8 as f32, Spring::SNAPPY);
+        let dot = cx.animate(&mut st.check, on as u8 as f32, Spring::BOUNCY);
 
         cx.scene.push_opacity(dim(cx.env()));
         let r = paint_marked(cx, &self.choices.items[self.index].0);

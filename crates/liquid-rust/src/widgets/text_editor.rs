@@ -9,6 +9,7 @@ use crate::{
 };
 
 /// Edits text with several lines. Create one with [`text_editor`].
+#[must_use]
 pub struct TextEditor<S: 'static> {
     ed: Editable<S>,
     radius: Option<f32>,
@@ -77,13 +78,13 @@ impl<S: 'static> TextEditor<S> {
     /// # struct App { note: String }
     /// # fn view(app: &App, cx: &ViewCx) -> impl View<App> {
     /// let title = app.note.lines().next().map_or(0, str::len);
-    /// let style = cx.theme.type_.title2.clone();
-    /// text_editor(bind!(app.note)).spans(vec![TextSpan { range: 0..title, style, color: None }])
+    /// let style = cx.theme.typography.title2.clone();
+    /// text_editor(bind!(app.note)).spans([TextSpan { range: 0..title, style, color: None }])
     /// # }
     /// ```
-    pub fn spans(mut self, mut s: Vec<TextSpan>) -> Self {
-        s.sort_by_key(|s| s.range.start);
-        self.spans = s;
+    pub fn spans(mut self, spans: impl IntoIterator<Item = TextSpan>) -> Self {
+        self.spans = spans.into_iter().collect();
+        self.spans.sort_by_key(|s| s.range.start);
         self
     }
     /// Lets the Tab key insert `indent`, such as `"\t"` or four spaces, and Shift-Tab
@@ -148,7 +149,7 @@ impl<S: 'static> Widget<S> for Editor<S> {
         let env = cx.env().clone();
         let r = cx.bounds();
         let hovered = cx.is_hovered() && self.0.ed.is_editable();
-        let focus = cx.animate(&mut st.focus, cx.is_focused() as u8 as f32, Spring::new(0.25, 1.0));
+        let focus = cx.animate(&mut st.focus, cx.is_focused() as u8 as f32, Spring::FADE);
         let hover = cx.animate(&mut st.hover, hovered as u8 as f32, Spring::QUICK);
         let radius = self.0.radius.unwrap_or(12.0);
         cx.scene.push_opacity(if env.disabled { 0.42 } else { 1.0 });

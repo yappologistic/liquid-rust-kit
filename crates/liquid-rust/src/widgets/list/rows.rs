@@ -27,6 +27,7 @@ enum Leading {
 ///
 /// Works in a [`section`], where it can lead somewhere when pressed, and in a
 /// [`lazy_list`](crate::lazy_list). [`ControlSize`] sets how dense it is.
+#[must_use]
 pub struct ListRow<S: 'static> {
     title: String,
     subtitle: String,
@@ -101,6 +102,7 @@ impl<S: 'static> ListRow<S> {
         self.leading = Some(Leading::Icon(i, None));
         self
     }
+    /// An icon before the title, in a colour of its own.
     pub fn icon_colored(mut self, i: Icon, c: Color) -> Self {
         self.leading = Some(Leading::Icon(i, Some(c)));
         self
@@ -194,7 +196,7 @@ struct RowBox<S: 'static> {
 }
 impl<S: 'static> RowBox<S> {
     fn title_style(&self, env: &crate::Env) -> TextStyle {
-        let base = env.font.clone().unwrap_or_else(|| env.theme.type_.body.clone());
+        let base = env.font.clone().unwrap_or_else(|| env.theme.typography.body.clone());
         base.size(env.size.font_size() + 0.5)
     }
 }
@@ -207,7 +209,7 @@ impl<S: 'static> Widget<S> for RowBox<S> {
         let m = Metrics::of(env.size);
         let row = &self.row;
         let title_style = self.title_style(&env);
-        let small = env.theme.type_.footnote.clone().size(env.size.font_size() - 1.5);
+        let small = env.theme.typography.footnote.clone().size(env.size.font_size() - 1.5);
         let natural =
             |cx: &mut LayoutCx<S>, t: &str, s: &TextStyle| cx.text(t, s, TextOptions::default()).size().w.ceil();
         let title_w = natural(cx, &row.title, &title_style);
@@ -398,8 +400,8 @@ fn paint_tile(scene: &mut Scene, i: Icon, c: Color, r: Rect) {
     scene.icon(i, Rect::from_center_size(r.center(), Size::square(r.w * 0.62)), 2.2, Color::WHITE);
 }
 
-/// A titled card with rows. The header and footer can be strings or other views; use
-/// `()` for none.
+/// A card with rows and a title above it. The title is a string or another view, and `()` if
+/// there is none.
 ///
 /// ```
 /// # use liquid_rust::*;
@@ -408,17 +410,37 @@ fn paint_tile(scene: &mut Scene, i: Icon, c: Color, r: Rect) {
 /// section("Display", (
 ///     form_row("Dark mode", toggle("Dark mode", bind!(app.dark)).hide_label()),
 ///     list_row("Text size").detail("Medium").chevron().on_press(|app: &mut App, _| app.page = 2),
-/// ), "Changes apply to all windows.")
+/// ))
+/// .footer("Changes apply to all windows.")
 /// # }
 /// ```
 ///
 /// Rows are separated by lines that start at their text. Views other than
 /// [`list_row`] and [`form_row`] get the same margins as these.
-pub fn section<S: 'static>(header: impl View<S>, rows: impl Children<S>, footer: impl View<S>) -> El<S> {
-    let mut children = vec![Note { header: true }.wrap(header)];
-    children.extend(rows.into_children());
-    children.push(Note { header: false }.wrap(footer));
-    El::with_children(Section { card: Rect::ZERO, lines: Vec::new() }, children)
+pub fn section<S: 'static>(title: impl View<S>, rows: impl Children<S>) -> Section<S> {
+    Section { title: title.el(), rows: rows.into_children(), footer: ().el() }
+}
+/// Rows that belong together. Create one with [`section`].
+#[must_use]
+pub struct Section<S: 'static> {
+    title: El<S>,
+    rows: Vec<El<S>>,
+    footer: El<S>,
+}
+impl<S: 'static> Section<S> {
+    /// Smaller text below the card that explains it. Can be another view as well.
+    pub fn footer(mut self, v: impl View<S>) -> Self {
+        self.footer = v.el();
+        self
+    }
+}
+impl<S: 'static> View<S> for Section<S> {
+    fn el(self) -> El<S> {
+        let mut children = vec![Note { header: true }.wrap(self.title)];
+        children.extend(self.rows);
+        children.push(Note { header: false }.wrap(self.footer));
+        El::with_children(SectionBox { card: Rect::ZERO, lines: Vec::new() }, children)
+    }
 }
 
 /// Stacks sections in a scrolling page with comfortable margins, as in settings.
@@ -428,8 +450,8 @@ pub fn section<S: 'static>(header: impl View<S>, rows: impl Children<S>, footer:
 /// # struct App { mute: bool }
 /// # fn view(app: &App) -> impl View<App> {
 /// form((
-///     section("Sound", [toggle("Mute", bind!(app.mute))], ()),
-///     section("Account", [list_row("Sign out").destructive()], "You stay signed in elsewhere."),
+///     section("Sound", toggle("Mute", bind!(app.mute))),
+///     section("Account", list_row("Sign out").destructive()).footer("You stay signed in elsewhere."),
 /// ))
 /// # }
 /// ```
@@ -450,7 +472,7 @@ impl Note {
 impl<S: 'static> Widget<S> for Note {
     type State = ();
     fn env(&self, env: &mut crate::Env) {
-        let t = &env.theme.type_;
+        let t = &env.theme.typography;
         env.font = Some(if self.header { t.callout.clone().weight(600.0) } else { t.footnote.clone() });
         env.foreground = Some(Emphasis::Secondary.color(env));
     }
@@ -460,12 +482,12 @@ impl<S: 'static> Widget<S> for Note {
     }
 }
 
-struct Section {
+struct SectionBox {
     card: Rect,
     /// Separators as `(start, position)` relative to the section.
     lines: Vec<(f32, f32)>,
 }
-impl<S: 'static> Widget<S> for Section {
+impl<S: 'static> Widget<S> for SectionBox {
     type State = ();
     fn layout(&mut self, _: &mut (), cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         const SIDE: f32 = 14.0;

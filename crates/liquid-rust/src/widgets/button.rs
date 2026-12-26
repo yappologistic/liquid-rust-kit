@@ -9,6 +9,7 @@ use crate::{
     size,
 };
 
+/// How much a button stands out.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ButtonStyle {
     /// Clear glass with a label. Falls back to a plain fill when already on glass.
@@ -25,10 +26,13 @@ pub enum ButtonStyle {
 /// Press feedback shared by everything that behaves like a button.
 #[derive(Default)]
 pub struct PressState {
+    /// Whether the pointer or a key holds it down.
     pub pressed: bool,
     /// Where the pointer is while pressed, for the light inside the glass.
     pub at: Point,
+    /// Follows `pressed`, from 0 to 1.
     pub press: Animated<f32>,
+    /// Follows the pointer being over it, from 0 to 1.
     pub hover: Animated<f32>,
     /// Shows the press for a moment longer, because it was too short to be seen or came
     /// from the keyboard.
@@ -119,6 +123,16 @@ impl PressState {
         let h = cx.animate(&mut self.hover, hovered as u8 as f32, Spring::QUICK);
         (p, h)
     }
+    /// Glass swells under the finger, and stretches like a drop when it is pulled. Returns the
+    /// shape it has now, to be drawn with a transform that the caller takes back.
+    pub(crate) fn push_drop<S: 'static>(&mut self, cx: &mut PaintCx<S>, r: Rect, press: f32) -> Rect {
+        let pull = self.pull(cx);
+        let grow = 1.0 + cx.swell(press) * (3.0 / r.w.max(r.h)).min(0.05);
+        cx.scene.push_transform(grow, r.center(), pull * 0.4);
+        let long = pull * 0.6;
+        rect(r.x + long.x.min(0.0), r.y + long.y.min(0.0), r.w + long.x.abs(), r.h + long.y.abs())
+            .expand_xy(-0.2 * long.y.abs(), -0.2 * long.x.abs())
+    }
 }
 
 /// The quiet fill behind controls that can be pressed, such as bordered buttons and pickers.
@@ -132,6 +146,7 @@ pub(crate) fn paint_quiet<S: 'static>(cx: &mut PaintCx<S>, r: Rect, radius: f32,
 }
 
 /// Performs an action. Create one with [`button`] or [`icon_button`].
+#[must_use]
 pub struct Button<S: 'static> {
     label: String,
     icon: Option<Icon>,
@@ -184,6 +199,7 @@ pub fn icon_button<S: 'static>(icon: Icon, label: impl Into<String>) -> Button<S
 }
 
 impl<S: 'static> Button<S> {
+    /// Runs `f` when the button is clicked, tapped or pressed with Space or Enter.
     pub fn on_press(mut self, f: impl Fn(&mut S, &mut Cx) + 'static) -> Self {
         self.action = Some(Rc::new(f));
         self
@@ -191,6 +207,7 @@ impl<S: 'static> Button<S> {
     pub(crate) fn name(&self) -> &str {
         &self.label
     }
+    /// An icon before the label.
     pub fn icon(mut self, i: Icon) -> Self {
         self.icon = Some(i);
         self
@@ -200,16 +217,20 @@ impl<S: 'static> Button<S> {
         self.trailing = Some(i);
         self
     }
+    /// How much the button stands out.
     pub fn style(mut self, s: ButtonStyle) -> Self {
         self.style = s;
         self
     }
+    /// Tinted glass, for the main action. Have one of these at a time.
     pub fn prominent(self) -> Self {
         self.style(ButtonStyle::Prominent)
     }
+    /// A quiet fill, for use on solid surfaces.
     pub fn bordered(self) -> Self {
         self.style(ButtonStyle::Bordered)
     }
+    /// Only the label, in the tint colour.
     pub fn plain(self) -> Self {
         self.style(ButtonStyle::Plain)
     }
@@ -231,7 +252,7 @@ impl<S: 'static> Button<S> {
     }
 
     fn font(&self, env: &crate::Env) -> TextStyle {
-        let mut s = env.theme.type_.body.clone().size(env.size.font_size()).weight(550.0);
+        let mut s = env.theme.typography.body.clone().size(env.size.font_size()).weight(550.0);
         if self.style == ButtonStyle::Plain {
             s.weight = 500.0;
         }
@@ -284,15 +305,8 @@ impl<S: 'static> Widget<S> for Button<S> {
         let accent = if self.destructive { k.red } else { env.tint };
         let dim = if env.disabled { 0.42 } else { 1.0 };
 
-        // Glass swells under the finger, lights up from within, and stretches like a drop
-        // when it is pulled.
-        let pull = st.pull(cx);
-        let grow = 1.0 + cx.swell(press) * (3.0 / r.w.max(r.h)).min(0.05);
-        cx.scene.push_transform(grow, r.center(), pull * 0.4);
+        let shape = st.push_drop(cx, r, press);
         cx.scene.push_opacity(dim);
-        let long = pull * 0.6;
-        let shape = rect(r.x + long.x.min(0.0), r.y + long.y.min(0.0), r.w + long.x.abs(), r.h + long.y.abs())
-            .expand_xy(-0.2 * long.y.abs(), -0.2 * long.x.abs());
         let glass = |s: GlassStyle, light: f32| {
             Glass::new(shape, Corners::all(radius), s).glow(st.at, r.w.max(r.h) * 0.7, light)
         };
@@ -302,11 +316,7 @@ impl<S: 'static> Widget<S> for Button<S> {
         let ink = if self.destructive { t.text_color(accent) } else { env.label() };
         let label = match self.style {
             ButtonStyle::Glass if !env.on_glass => {
-                cx.scene.glass(glass(t.glass, press * 0.28 + hover * 0.03));
-                if !t.is_dark() {
-                    // No light can be seen in white glass on white, so it also darkens a little.
-                    cx.scene.fill(shape, radius, Color::black(press * 0.07 + hover * 0.025));
-                }
+                cx.scene.glass(glass(t.glass, press * 0.28 + hover * if t.is_dark() { 0.03 } else { 0.08 }));
                 ink
             }
             ButtonStyle::Prominent if !env.on_glass => {

@@ -121,6 +121,8 @@ pub(crate) struct Document {
     preedit: Option<Preedit>,
     /// Offsets between the user-perceived characters of a masked text.
     mask: OnceCell<Vec<usize>>,
+    /// Some paragraphs may have spans.
+    styled: bool,
     /// Number of layouts held.
     live: usize,
     /// The serial number for the next paragraph.
@@ -134,6 +136,7 @@ impl Default for Document {
             look: Look::default(),
             preedit: None,
             mask: OnceCell::new(),
+            styled: false,
             live: 0,
             next: 1,
         }
@@ -218,6 +221,11 @@ impl Document {
     /// Styles parts of the text, in order. Only the paragraphs in which something is different
     /// now are laid out again.
     pub fn set_spans(&mut self, spans: &[TextSpan]) {
+        let styled = !spans.is_empty();
+        // Most texts have none, and may be long.
+        if !std::mem::replace(&mut self.styled, styled) && !styled {
+            return;
+        }
         let (mut from, mut changed) = (0, None);
         for (i, p) in self.paras.iter_mut().enumerate() {
             from += spans[from..].iter().take_while(|s| s.range.end <= p.start).count();
@@ -938,6 +946,7 @@ pub(crate) fn characters(sys: &mut TextSystem, text: &str) -> Vec<usize> {
     if text.is_ascii() {
         return (0..=text.len()).collect();
     }
+    sys.shaped += 1;
     let mut l: Parley = sys.layouts.ranged_builder(&mut sys.fonts, text, 1.0, false).build(text);
     l.break_all_lines(None);
     let ends = l.lines().flat_map(|l| l.runs()).flat_map(|r| r.clusters().map(|c| c.text_range().end));

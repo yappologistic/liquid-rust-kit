@@ -85,17 +85,23 @@ pub struct DateLocale {
     pub am: String,
     /// Marks the hours after noon.
     pub pm: String,
-    /// What screen readers call the parts of a date.
+    /// What screen readers call the day in a date field.
     pub day: String,
+    /// What screen readers call the month.
     pub month: String,
+    /// What screen readers call the year.
     pub year: String,
-    /// What screen readers call the parts of a time.
+    /// What screen readers call the hours in a time field.
     pub hour: String,
+    /// What screen readers call the minutes.
     pub minute: String,
+    /// What screen readers call the seconds.
     pub second: String,
+    /// What screen readers call the half of the day.
     pub period: String,
-    /// What screen readers call the arrows of the calendar.
+    /// What screen readers call the arrow to the month before.
     pub previous: String,
+    /// What screen readers call the arrow to the month after.
     pub next: String,
 }
 

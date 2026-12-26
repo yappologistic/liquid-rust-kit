@@ -19,6 +19,7 @@ use crate::{
 pub trait NumericValue: Copy + PartialEq + 'static {
     /// The step of a control that is not given one. Zero moves freely.
     const STEP: f64;
+    /// The number as an `f64`.
     fn to_f64(self) -> f64;
     /// Rounds and limits `v` to what the type can hold.
     fn from_f64(v: f64) -> Self;
@@ -154,6 +155,7 @@ struct Look {
 }
 
 /// Chooses a value from a range. Create one with [`slider`].
+#[must_use]
 pub struct Slider<S: 'static, T> {
     range: RangeInclusive<T>,
     value: Binding<S, T>,
@@ -191,6 +193,7 @@ pub fn slider<S: 'static, T: NumericValue>(range: RangeInclusive<T>, value: impl
 }
 
 /// Chooses a part of a range. Create one with [`range_slider`].
+#[must_use]
 pub struct RangeSlider<S: 'static, T> {
     range: RangeInclusive<T>,
     value: Binding<S, (T, T)>,
@@ -495,7 +498,7 @@ impl<S: 'static> Widget<S> for Track<S> {
         let mut at = [0.0; 2];
         let mut knobs: [Option<Knob>; 2] = [None, None];
         for i in 0..n {
-            let spring = if held == Some(i) { Spring::INTERACTIVE } else { Spring::new(0.28, 1.0) };
+            let spring = if held == Some(i) { Spring::INTERACTIVE } else { Spring::SMOOTH };
             let slide = &mut st.slides[i];
             let (pos, lift) = slide.animate(cx, self.model.fraction(i), held == Some(i), spring);
             at[i] = rail.m_of(pos);
@@ -508,6 +511,7 @@ impl<S: 'static> Widget<S> for Track<S> {
                 speed: slide.speed(rail.path()),
                 vertical: rail.vertical,
                 bend: 0.5,
+                magnify: 1.0,
             });
         }
         let (from, to) = if n == 2 { (at[0].min(at[1]), at[0].max(at[1])) } else { (0.0, at[0]) };
@@ -682,6 +686,7 @@ impl<S: 'static> Widget<S> for Thumb<S> {
 // ---- stepper -----------------------------------------------------------------
 
 /// Changes a number in small steps. Create one with [`stepper`].
+#[must_use]
 pub struct Stepper<S: 'static, T> {
     range: RangeInclusive<T>,
     value: Binding<S, T>,
@@ -707,6 +712,7 @@ pub fn stepper<S: 'static, T: NumericValue>(
     Stepper { range, value: value.into(), step: None, format: None, label: String::new(), show_value: false }
 }
 impl<S: 'static, T: NumericValue> Stepper<S, T> {
+    /// Runs after every step, also while a button is held.
     pub fn on_change(mut self, f: impl Fn(&mut S, T, &mut Cx) + 'static) -> Self {
         also(&mut self.value, f);
         self

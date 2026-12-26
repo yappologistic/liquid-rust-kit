@@ -9,9 +9,12 @@ use crate::{
 /// How children are spread along a row or column.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Justify {
+    /// At the leading or top end.
     #[default]
     Start,
+    /// In the middle.
     Center,
+    /// At the trailing or bottom end.
     End,
     /// The first and last child touch the ends.
     SpaceBetween,
@@ -21,6 +24,7 @@ pub enum Justify {
 ///
 /// Children get their natural size. If they do not fit, the largest ones give way
 /// first. Children with [`flex`](View::flex) share whatever space is left.
+#[must_use]
 pub struct Stack<S: 'static> {
     horizontal: bool,
     gap: f32,
@@ -76,10 +80,12 @@ impl<S: 'static> Stack<S> {
         self.justify = j;
         self
     }
+    /// Adds a view after the others.
     pub fn child(mut self, v: impl View<S>) -> Self {
         self.children.push(v.el());
         self
     }
+    /// Adds several views after the others.
     pub fn children(mut self, v: impl Children<S>) -> Self {
         self.children.extend(v.into_children());
         self
@@ -357,7 +363,9 @@ pub fn grid_columns<S: 'static>(columns: usize, gap: impl Into<Gaps>, children: 
 /// The space between the cells of a grid, or in a flow: the same in both directions, or `(columns, lines)`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Gaps {
+    /// Between columns.
     pub columns: f32,
+    /// Between lines.
     pub lines: f32,
 }
 impl Gaps {
@@ -515,6 +523,8 @@ impl<S: 'static> Widget<S> for Masonry {
 pub fn divider() -> Divider {
     Divider { vertical: false, inset: Insets::ZERO, color: None }
 }
+/// A thin line. Create one with [`divider`].
+#[must_use]
 pub struct Divider {
     vertical: bool,
     inset: Insets,
@@ -531,6 +541,7 @@ impl Divider {
         self.inset.left = i;
         self
     }
+    /// Overrides the colour of the theme.
     pub fn color(mut self, c: Color) -> Self {
         self.color = Some(c);
         self

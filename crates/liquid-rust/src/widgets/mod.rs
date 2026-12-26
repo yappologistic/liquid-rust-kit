@@ -1,6 +1,7 @@
 //! Built-in components.
 
 pub mod badge;
+mod bars;
 pub mod button;
 pub mod color_picker;
 pub mod date_picker;
@@ -9,6 +10,7 @@ pub(crate) mod drag;
 mod editing;
 pub mod list;
 pub mod list_detail;
+pub mod memo;
 pub mod menu;
 pub mod modifiers;
 pub mod navigation;

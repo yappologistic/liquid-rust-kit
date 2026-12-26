@@ -9,7 +9,7 @@ Its glass bends, blurs and tints whatever is behind it, live.
   date pickers and charts. 2,212 icons and a typeface are built in.
 - **Native.** One file of about 20 MB. No browser, no JavaScript, no C++ toolkit to install.
 - **Fast.** Laying out and drawing a screen of 180 elements takes the processor about
-  0.04 ms. The graphics card only draws what has changed, and an idle window uses no CPU
+  0.05 ms. The graphics card only draws what has changed, and an idle window uses no CPU
   at all.
 - **For everyone.** Keyboard, touch, screen readers, input methods, light and dark, large
   text, reduced motion and transparency, high contrast.
@@ -87,6 +87,15 @@ windows alike: `cargo run --release -p liquid-rust --example mail`.
 
 - Glass refracts the content of your own window. What is *behind* the window can only be
   blurred, and only by the operating system.
+- It is for desktops: Windows, macOS and Linux. Phones, tablets and browsers are not supported.
+- Other parts of the system are up to other crates: file dialogs, notifications, tray icons, and
+  the menu bar at the top of the screen on macOS. Printing is not covered either.
+- Views can be dragged within a window, not to other windows or apps.
+- `lazy_list`, `table` and `outline` take any number of rows. Grids build all their cells, so
+  keep them to a few hundred.
+- `text_editor` styles parts of a text, but does not hold pictures or tables.
+- Pictures are PNG or JPEG. There is no video, and no view for web pages.
+- Dates follow the Gregorian calendar.
 - Apple's fonts, symbols and logos are not included, because their licences do not allow
   it on other systems. Inter and Lucide take their place.
 

@@ -143,7 +143,7 @@ fn numbers(app: &Planner, cx: &ViewCx) -> El<Planner> {
     let k = &cx.theme.colors;
     let p = &app.plans[app.open];
     let money = |v: f32| format!("${v:.0}");
-    let budget = gauge(p.spent, 0.0..=800.0)
+    let budget = gauge(0.0..=800.0, p.spent)
         .label("Spent")
         .format(money)
         .colors([k.green, k.yellow, k.red])

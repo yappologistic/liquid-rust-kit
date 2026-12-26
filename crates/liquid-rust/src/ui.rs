@@ -2,10 +2,12 @@
 //! nothing about the operating system, which is what makes headless tests possible.
 
 mod drag;
+mod grow;
 
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 
 use foldhash::HashSet;
 
@@ -17,13 +19,14 @@ use crate::wheel::{NOTCH, zoom};
 use crate::widgets::scroll::Trace;
 use crate::{
     Animated, Color, Edge, Env, LayoutDirection, Locale, Point, Rect, Scene, Settings, Size, Spring, SystemSettings,
-    TextSystem, Theme, pt, rect,
+    TextSystem, Theme, View, pt, rect,
 };
 
 /// What a view function can know about its surroundings. Rows of lists are built later, so
 /// clone it, or only `cx.theme`, into their closures if they need it.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct ViewCx {
+    /// Colours, text styles and materials for the appearance that is on.
     pub theme: Rc<Theme>,
     /// What the app has chosen, for showing it in the app's own preferences. See
     /// [`Cx::update_settings`](crate::Cx::update_settings).
@@ -34,7 +37,9 @@ pub struct ViewCx {
     pub direction: LayoutDirection,
     /// Size of the window in logical pixels.
     pub size: Size,
+    /// Whether the window fills the screen.
     pub maximized: bool,
+    /// Whether the window is the one that the user works in.
     pub active: bool,
 }
 impl ViewCx {
@@ -45,6 +50,9 @@ impl ViewCx {
 }
 
 pub(crate) type ViewFn<S> = Rc<dyn Fn(&S, &ViewCx) -> El<S>>;
+pub(crate) fn erase<S: 'static, V: View<S>>(view: impl Fn(&S, &ViewCx) -> V + 'static) -> ViewFn<S> {
+    Rc::new(move |app, cx| view(app, cx).el())
+}
 
 const ROOT: Id = Id(1);
 
@@ -84,6 +92,8 @@ pub(crate) fn is_aimed(way: Point) -> bool {
     let (x, y) = (way.x.abs(), way.y.abs());
     x.max(y) >= 6.0 || x.max(y) >= 2.0 && x.max(y) >= 2.0 * x.min(y)
 }
+type Circumstances = ((Option<Id>, bool, Option<Id>, Option<Id>, Option<Id>), (bool, bool, bool, f32));
+
 /// Elements that went away while they were in use. If they come back as they were, as the page
 /// of a tab does, they hear how that ended.
 struct Lost {
@@ -160,6 +170,8 @@ pub(crate) struct Ui<S: 'static> {
     /// What the window looked like before a change between light and dark, on which colour,
     /// and how much of that is left.
     old_look: Option<OldLook>,
+    /// Everything the last frame was painted for that no element is told about.
+    painted_in: Option<Circumstances>,
 }
 
 impl<S: 'static> Ui<S> {
@@ -193,6 +205,7 @@ impl<S: 'static> Ui<S> {
             theme: Rc::new(Theme::light()),
             chosen_by: None,
             old_look: None,
+            painted_in: None,
         }
     }
     pub fn needs_frame(&self) -> bool {
@@ -285,13 +298,17 @@ impl<S: 'static> Ui<S> {
         // left over is picked up by the next frame.
         for _ in 0..4 {
             if self.core.rebuild {
+                let start = Instant::now();
                 self.rebuild(app);
+                self.core.work.building += start.elapsed();
             }
             if !self.core.relayout {
                 break;
             }
+            let start = Instant::now();
             let rebuilt = self.rebuilt;
             self.layout(app);
+            self.core.work.laying_out += start.elapsed();
             self.after_layout(app);
             if rebuilt {
                 self.tell_lost(app);
@@ -308,7 +325,9 @@ impl<S: 'static> Ui<S> {
             self.core.frame |= frame;
         }
         self.carry(app);
+        let start = Instant::now();
         self.paint();
+        self.core.work.painting += start.elapsed();
         // Scrolling moves content under the pointer without a new layout.
         if self.pointer.is_some() {
             let again = self.core.point_again.take().filter(|id| self.core.capture == Some(*id));
@@ -393,7 +412,8 @@ impl<S: 'static> Ui<S> {
         for o in &mut self.overlays {
             o.spec.content.collect_states(&mut self.shared.states);
         }
-        self.shortcuts.clear();
+        self.shared.old_shortcuts = self.shortcuts.drain(..).map(|(_, id, s, a)| (id, s, a)).collect();
+        self.core.overlay_owners = self.overlays.iter().filter(|o| !o.leaving).map(|o| o.owner).collect();
         let direction = self.core.settings.direction.unwrap_or(self.core.locale.direction());
         let cx = ViewCx {
             theme: self.theme.clone(),
@@ -422,6 +442,7 @@ impl<S: 'static> Ui<S> {
 
     fn layout(&mut self, app: &S) {
         self.core.relayout = false;
+        let stirred = self.core.stirred.len();
         let win = self.core.window;
         if let Some(root) = &mut self.root {
             root.do_layout(Constraints::tight(win), app, &mut self.core, &mut self.shared);
@@ -455,6 +476,9 @@ impl<S: 'static> Ui<S> {
             self.shortcuts.retain(|s| there.contains(&s.1));
             self.many_shortcuts = self.shortcuts.len() * 2;
         }
+        self.shared.old_shortcuts.clear();
+        // Those that were added in the meantime are for the next layout.
+        self.core.stirred.drain(..stirred);
     }
 
     /// Matches newly declared overlays with the ones already shown and returns them.
@@ -479,9 +503,9 @@ impl<S: 'static> Ui<S> {
             let reopened = prev.as_ref().is_some_and(|p| p.leaving);
             let fresh = prev.is_none() || reopened;
             let opened = prev.as_ref().filter(|_| !fresh).map_or(newest + 1, |p| p.opened);
-            let (presence, restore_focus) = match prev {
-                Some(p) => (p.presence, p.restore_focus),
-                None => (Animated::new(0.0), None),
+            let (presence, flows, restore_focus) = match prev {
+                Some(p) => (p.presence, p.flows, p.restore_focus),
+                None => (Animated::new(0.0), None, None),
             };
             self.overlays.push(Entry {
                 id,
@@ -492,6 +516,8 @@ impl<S: 'static> Ui<S> {
                 leaving: false,
                 shown: 1.0,
                 pivot: Point::ZERO,
+                from: Rect::ZERO,
+                flows,
                 restore_focus,
                 fresh,
                 opened,
@@ -574,6 +600,7 @@ impl<S: 'static> Ui<S> {
     }
     fn place_overlay(&mut self, i: usize, anchor: Rect) {
         let win = self.core.window;
+        let owner = self.rect_of(self.overlays[i].owner);
         let o = &mut self.overlays[i];
         let placement = match o.spec.placement {
             Placement::Edge(Edge::Bottom, d) if o.spec.above_tabs => Placement::Edge(Edge::Bottom, d + self.core.tabs),
@@ -582,6 +609,12 @@ impl<S: 'static> Ui<S> {
         let mirrored = o.env.direction.is_rtl();
         let turn = |r: Rect| if mirrored { r.mirrored(win.w) } else { r };
         let (r, pivot) = overlay::place(placement, anchor, o.spec.content.node.size, win);
+        o.from = match overlay::source(placement, anchor, pivot).map(turn) {
+            // Such as the list of a picker, which covers it.
+            _ if o.spec.match_width => owner,
+            from => from,
+        }
+        .unwrap_or(Rect::ZERO);
         o.pivot = turn(Rect::from_origin_size(o.spec.grow_from.unwrap_or(pivot), Size::ZERO)).origin();
         o.spec.content.node.pos = turn(r).origin();
         o.spec.content.position(Point::ZERO);
@@ -668,6 +701,12 @@ impl<S: 'static> Ui<S> {
 
     fn paint(&mut self) {
         (self.core.frame, self.core.endless) = (false, false);
+        let c = &self.core;
+        let circumstances = (
+            (c.focus, c.focus_visible, c.capture, c.dragged, c.drop_target),
+            (c.window_active, c.files_over, c.pointer_is_touch, c.scale),
+        );
+        self.core.repaint |= self.painted_in.replace(circumstances) != Some(circumstances);
         self.scene.clear();
         for r in &mut self.core.rings {
             r.2 = false;
@@ -682,6 +721,8 @@ impl<S: 'static> Ui<S> {
                 self.old_look = None;
             }
         }
+        self.core.marks.clear();
+        self.core.marks.extend(self.overlays.iter().filter(|o| o.grows()).map(|o| (o.owner, 0..0)));
         if let Some(r) = &mut self.root {
             r.do_paint(Point::ZERO, &mut self.core, &mut self.scene);
         }
@@ -708,9 +749,14 @@ impl<S: 'static> Ui<S> {
             if o.spec.scrim > 0.0 {
                 scene.fill(win, 0.0, Color::black(o.spec.scrim * fade * o.shown));
             }
+            if o.grows() {
+                grow::paint(o, core, scene, t);
+                continue;
+            }
+            o.flows = None;
             let r = o.spec.content.node.window_rect();
             let (scale, pivot, offset, alpha) = match transition {
-                Transition::Pop => (0.72 + 0.28 * t, o.pivot, Point::ZERO, (fade * 1.8).min(1.0)),
+                Transition::Pop => (1.0, Point::ZERO, Point::ZERO, 1.0),
                 Transition::Zoom => (1.12 - 0.12 * t, r.center(), Point::ZERO, (fade * 1.4).min(1.0)),
                 Transition::Fade => (1.0, Point::ZERO, Point::ZERO, fade),
                 Transition::None => (1.0, Point::ZERO, Point::ZERO, if o.leaving { 0.0 } else { 1.0 }),
@@ -739,6 +785,7 @@ impl<S: 'static> Ui<S> {
         self.paint_drag();
         self.core.rings.retain(|r| r.2);
         self.core.thrown = 0.0;
+        self.core.repaint = false;
         if removed {
             self.overlays.retain(|o| !o.leaving || !o.presence.is_settled());
         }
@@ -858,6 +905,9 @@ impl<S: 'static> Ui<S> {
     // ---- input ---------------------------------------------------------------
 
     fn dispatch(&mut self, app: &mut S, at: &(Layer, Vec<usize>), e: &Event, bubble: bool) -> bool {
+        // Elements may share state, except while the pointer or the content only moves.
+        let moves = matches!(e, Event::PointerMove(_) | Event::PointerEnter | Event::PointerLeave | Event::Wheel(_));
+        self.core.repaint |= !moves || self.core.capture.is_some();
         let mut stopped = false;
         let tree = match at.0 {
             Layer::Root => self.root.as_mut(),
@@ -1148,7 +1198,11 @@ impl<S: 'static> Ui<S> {
         let now = self.core.now;
         let clicks = match self.last_click {
             // A slow frame in between does not make the hand slower.
-            Some((t, q, b, n)) if now - self.core.waited - t < 0.4 && q.distance(p) < 6.0 && b == button => n + 1,
+            Some((t, q, b, n))
+                if now - self.core.waited - t < self.core.double_click && q.distance(p) < 6.0 && b == button =>
+            {
+                n + 1
+            }
             _ => 1,
         };
         self.last_click = Some((now, p, button, clicks));
@@ -2025,6 +2079,7 @@ fn find_key<S: 'static>(el: &El<S>, k: u64) -> Option<Id> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::*;
 
     #[test]
     fn shortcuts_of_rows_that_were_scrolled_away_are_forgotten() {
@@ -2056,5 +2111,74 @@ mod tests {
         assert_eq!(command("w", meta, true), None, "holding it does not close one window after another");
         assert_eq!(command("w", Modifiers::NONE, false), None);
         assert_eq!(command("w", Modifiers { shift: true, ..meta }, false), None);
+    }
+
+    #[derive(Default)]
+    struct Form {
+        on: [bool; 32],
+        value: f32,
+        text: String,
+        section: usize,
+    }
+    fn long_page(app: &Form, cx: &ViewCx) -> El<Form> {
+        let blue = cx.theme.colors.blue;
+        let block = |i: usize| -> El<Form> {
+            match i % 8 {
+                0 => toggle(format!("Switch {i}"), Binding::new(app.on[i], move |a: &mut Form, v, _| a.on[i] = v)).el(),
+                1 => slider(0.0..=1.0, bind!(app.value)).el(),
+                2 => button(format!("Button {i}")).on_press(move |a: &mut Form, _| a.on[i] ^= true).el(),
+                3 => text_field(bind!(app.text)).label(format!("Field {i}")).el(),
+                4 => row((spinner(), text("Something goes on"), progress_ring(app.value))).gap(8.0).el(),
+                5 => scroll(column((0..12).map(|n| text(format!("Line {n}"))).collect::<Vec<_>>())).height(80.0).el(),
+                6 => segmented([(0, "One"), (1, "Two"), (2, "Three")], bind!(app.section)).el(),
+                _ => card(text("Shadow")).background(blue, 8.0).offset(0.0, i as f32 * 3.0).el(),
+            }
+        };
+        let blocks = (0..32).map(|i| block(i).padding(6.0).el()).collect::<Vec<_>>();
+        scroll(column(blocks).gap(10.0).padding(20.0)).el()
+    }
+
+    #[test]
+    fn what_is_out_of_sight_is_not_painted_and_nobody_can_tell() {
+        let mut state = 9u32;
+        let mut rng = |n: u32| {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            (state >> 8) % n
+        };
+        for direction in [LayoutDirection::LeftToRight, LayoutDirection::RightToLeft] {
+            let settings = Settings { direction: Some(direction), ..Default::default() };
+            let mut all = [(); 2].map(|_| Harness::with_size(Form::default(), 400.0, 500.0, long_page));
+            all.iter_mut().for_each(|h| h.settings(settings.clone()));
+            let mut painted = [0; 2];
+            for step in 0..600 {
+                let p = pt(rng(400) as f32, rng(500) as f32);
+                let (what, dy) = (rng(9), rng(1200) as f32 - 600.0);
+                for (i, h) in all.iter_mut().enumerate() {
+                    // The second one always paints everything.
+                    h.ui.core.repaint |= i == 1;
+                    match what {
+                        0..=2 => h.wheel(p, dy),
+                        3 => h.move_to(p),
+                        4 => h.click(p),
+                        5 => h.key(NamedKey::Tab),
+                        6 => h.key(NamedKey::PageDown),
+                        _ => {}
+                    }
+                    for _ in 0..4 {
+                        h.ui.core.repaint |= i == 1;
+                        h.frame();
+                    }
+                    painted[i] += h.work().painted;
+                }
+                let [a, b] = all.each_ref().map(|h| h.drawn());
+                let apart = a.iter().zip(&b).find(|(a, b)| Drawn { id: b.id, ..(*a).clone() } != **b);
+                assert!(
+                    a.len() == b.len() && apart.is_none(),
+                    "{direction:?}, step {step}, {what} at {p:?}: {apart:?}"
+                );
+            }
+            // Most steps are more than scrolling, and paint everything.
+            assert!(painted[0] * 5 < painted[1] * 4, "{painted:?}");
+        }
     }
 }

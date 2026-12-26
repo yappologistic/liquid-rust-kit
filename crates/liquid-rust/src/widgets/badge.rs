@@ -77,6 +77,7 @@ impl From<String> for BadgeContent {
 }
 
 /// A small marker with a number or a word. Create one with [`badge`].
+#[must_use]
 pub struct Badge {
     content: BadgeContent,
     color: Option<Color>,
@@ -160,7 +161,7 @@ pub struct BadgeState {
     pop: Animated<f32>,
 }
 fn badge_font(env: &Env) -> TextStyle {
-    env.theme.type_.caption.clone().size(env.size.font_size() * 0.83).weight(650.0).tracking(0.0).tabular()
+    env.theme.typography.caption.clone().size(env.size.font_size() * 0.83).weight(650.0).tracking(0.0).tabular()
 }
 impl<S: 'static> Widget<S> for Badge {
     type State = BadgeState;
@@ -236,6 +237,7 @@ impl<S: 'static> Widget<S> for BadgeOver {
 // ---- chip --------------------------------------------------------------------
 
 /// A compact tag, filter or choice. Create one with [`chip`].
+#[must_use]
 pub struct Chip<S: 'static> {
     label: String,
     icon: Option<Icon>,
@@ -313,7 +315,7 @@ fn chip_height(env: &Env) -> f32 {
     (env.size.height() * 0.88).round()
 }
 fn chip_font(env: &Env) -> TextStyle {
-    env.theme.type_.body.clone().size(env.size.font_size() * 0.95).weight(520.0)
+    env.theme.typography.body.clone().size(env.size.font_size() * 0.95).weight(520.0)
 }
 impl<S: 'static> Widget<S> for Chip<S> {
     type State = ChipState;
@@ -435,6 +437,7 @@ impl<S: 'static> Widget<S> for ChipRemove<S> {
 
 /// A round picture of a person, or their initials. Create one with [`avatar`].
 #[derive(Clone)]
+#[must_use]
 pub struct Avatar {
     name: String,
     image: Option<Image>,
@@ -549,6 +552,7 @@ impl<S: 'static> Widget<S> for Avatar {
 
 /// People next to each other, partly covered to save space. Create one with
 /// [`avatar_stack`].
+#[must_use]
 pub struct AvatarStack {
     avatars: Vec<Avatar>,
     max: usize,
@@ -659,6 +663,7 @@ impl<S: 'static> Widget<S> for MoreAvatars {
 // ---- card --------------------------------------------------------------------
 
 /// Groups content on a solid surface. Create one with [`card`].
+#[must_use]
 pub struct Card<S: 'static> {
     content: El<S>,
     padding: Insets,
@@ -778,6 +783,7 @@ impl<S: 'static> Widget<S> for CardBox<S> {
 // ---- image -------------------------------------------------------------------
 
 /// Displays a picture. Create one with [`image`].
+#[must_use]
 pub struct ImageView {
     image: Image,
     mode: ContentMode,
@@ -850,6 +856,7 @@ impl<S: 'static> Widget<S> for ImageView {
 // ---- page dots ---------------------------------------------------------------
 
 /// Shows which of several pages is open. Create one with [`page_dots`].
+#[must_use]
 pub struct PageDots<S: 'static> {
     count: usize,
     page: Binding<S, usize>,
@@ -992,6 +999,7 @@ impl<S: 'static> Widget<S> for PageDots<S> {
 // ---- label and empty state ---------------------------------------------------
 
 /// An icon with text. Create one with [`label`].
+#[must_use]
 pub struct Label {
     icon: Icon,
     text: String,
@@ -1052,6 +1060,7 @@ impl<S: 'static> Widget<S> for Label {
 }
 
 /// Stands in for content that does not exist yet. Create one with [`empty_state`].
+#[must_use]
 pub struct EmptyState<S: 'static> {
     icon: Icon,
     title: String,
@@ -1107,6 +1116,7 @@ impl<S: 'static> View<S> for EmptyState<S> {
 // ---- skeleton ----------------------------------------------------------------
 
 /// The outline of content that is still loading. Create one with [`skeleton`].
+#[must_use]
 pub struct Skeleton {
     lines: usize,
     circle: Option<f32>,
@@ -1206,6 +1216,7 @@ impl<S: 'static> Widget<S> for Skeleton {
 // ---- key caps ----------------------------------------------------------------
 
 /// A keyboard shortcut as key caps. Create one with [`kbd`].
+#[must_use]
 pub struct Kbd {
     keys: Vec<String>,
 }
@@ -1235,7 +1246,7 @@ pub fn kbd(shortcut: &str) -> Kbd {
 }
 impl_view!(Kbd);
 fn cap_font(env: &Env) -> TextStyle {
-    env.theme.type_.caption.clone().size(env.size.font_size() * 0.87).weight(550.0)
+    env.theme.typography.caption.clone().size(env.size.font_size() * 0.87).weight(550.0)
 }
 impl Kbd {
     /// Width of a cap for a text of this width.

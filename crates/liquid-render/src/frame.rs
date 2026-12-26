@@ -160,8 +160,11 @@ pub(crate) enum Op {
 /// What one frame cost. Useful for tests and performance overlays.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FrameStats {
+    /// Shapes, letters, icons and pictures that were drawn.
     pub quads: usize,
+    /// Bodies of glass that were drawn.
     pub glasses: usize,
+    /// Calls to the graphics card.
     pub draw_calls: usize,
     /// How many times the backdrop had to be blurred.
     pub captures: usize,
@@ -173,6 +176,10 @@ pub struct FrameStats {
     pub samples: u64,
     /// Pixels copied from one texture to another.
     pub copied: u64,
+    /// Glyphs and icons that the processor had to draw because they were new.
+    pub rasterized: usize,
+    /// Bytes of glyphs, icons and pictures that were sent to the graphics card.
+    pub uploaded: u64,
 }
 impl FrameStats {
     fn shade(&mut self, r: Rect, samples: u64) {
