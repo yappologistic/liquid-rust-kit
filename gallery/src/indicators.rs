@@ -75,7 +75,7 @@ pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
         "Distance",
         column((
             row((
-                segmented([(false, "Side by side"), (true, "Stacked")], bind!(app.indicators.stacked)).label("Bars"),
+                segmented([(false, "Grouped"), (true, "Stacked")], bind!(app.indicators.stacked)).label("Bars"),
                 spacer(),
                 button(other).on_press(|a: &mut Gallery, _| a.indicators.earlier ^= true),
             )),
@@ -96,7 +96,7 @@ pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
             .series(["Kyoto", "Oslo"])
             .area()
             .label("Temperature")
-            .format(|v| format!("{v:.0}°"))
+            .format(|v| format!("{v:.0}°").replace('-', "\u{2212}"))
             .height(180.0)
             .el(),
     );
