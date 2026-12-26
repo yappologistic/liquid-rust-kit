@@ -293,3 +293,84 @@ fn bindings_reach_nested_fields() {
     h.click_label("set");
     assert!(h.state.inner.v == 7 && h.state.saved);
 }
+
+#[test]
+fn a_resting_finger_is_a_secondary_press() {
+    let mut h = harness(|_, _| Pop.el());
+    let p = h.get("Open").rect.center();
+    let touch = |phase| Input::Touch { id: 1, phase, pos: p };
+    h.input(touch(TouchPhase::Down));
+    h.run(0.3);
+    assert!(!h.exists("Add"));
+    h.run(0.3);
+    assert!(h.exists("Add"));
+    h.input(touch(TouchPhase::Up));
+    h.settle();
+    assert!(h.exists("Add"));
+    assert!(h.state.log.is_empty(), "the button beneath is not pressed");
+}
+
+/// Two overlays, one of them a menu, and a shortcut on Alt alone.
+struct Stack {
+    lower: bool,
+    upper: bool,
+    menu: bool,
+}
+impl_view!(Stack for S);
+impl Widget<S> for Stack {
+    type State = ();
+    fn build(&mut self, _: &mut (), cx: &mut BuildCx<S>) {
+        let alt = Shortcut { key: Key::Named(NamedKey::Alt), mods: Modifiers::NONE };
+        cx.shortcut(alt, Rc::new(|s: &mut S, _| s.n += 1));
+        // Declared in the "wrong" order.
+        if self.upper {
+            let o = Overlay::new(text("upper").padding(30.0)).key(key_of("upper")).placement(Placement::Center);
+            cx.overlay(if self.menu { o.menu() } else { o });
+        }
+        if self.lower {
+            cx.overlay(Overlay::new(text("lower").padding(60.0)).key(key_of("lower")).placement(Placement::Center));
+        }
+    }
+    fn event(&mut self, _: &mut (), cx: &mut EventCx<S>, e: &Event) {
+        if let Event::OverlayDismissed(k) = e {
+            let name = if *k == key_of("upper") { "upper" } else { "lower" };
+            cx.emit(&(Rc::new(move |s: &mut S, _: &mut Cx| s.log.push(name.into())) as Action<S>));
+        }
+    }
+}
+
+#[test]
+fn the_newest_overlay_is_on_top_and_closes_first() {
+    let mut h = harness(|s, _| Stack { lower: s.n > 0, upper: s.n > 1, menu: s.open }.el());
+    h.key(NamedKey::Alt);
+    h.settle();
+    assert!(h.exists("lower"));
+    h.state.n = 2;
+    h.resize(400.0, 301.0);
+    h.settle();
+    assert!(h.exists("upper") && !h.exists("lower"));
+    h.click(pt(2.0, 2.0));
+    assert_eq!(h.state.log, ["upper"]);
+    // The same goes for a menu, which only takes other menus along.
+    h.state.open = true;
+    h.resize(400.0, 300.0);
+    h.click(pt(2.0, 2.0));
+    assert_eq!(h.state.log, ["upper", "upper"]);
+}
+
+#[test]
+fn alt_counts_as_a_shortcut_only_on_its_own() {
+    let mut h = harness(|_, _| Stack { lower: false, upper: false, menu: false }.el());
+    let key = |k: Key, pressed| Input::Key {
+        event: KeyEvent { key: k, text: None, mods: Modifiers::NONE, repeat: false },
+        pressed,
+    };
+    h.input(key(Key::Named(NamedKey::Alt), true));
+    assert_eq!(h.state.n, 0);
+    h.input(key(Key::Character("x".into()), true));
+    h.input(key(Key::Named(NamedKey::Alt), false));
+    assert_eq!(h.state.n, 0);
+    h.input(key(Key::Named(NamedKey::Alt), true));
+    h.input(key(Key::Named(NamedKey::Alt), false));
+    assert_eq!(h.state.n, 1);
+}

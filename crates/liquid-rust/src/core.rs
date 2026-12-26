@@ -76,6 +76,8 @@ pub(crate) struct Core {
     pub wake_at: Option<f64>,
     pub dismiss: Option<(Id, bool)>,
     pub ime_area: Option<Rect>,
+    /// When a button or key was last pressed.
+    pub last_press: f64,
     pub cursor: Cursor,
     pub commands: Vec<Command>,
     pub timers: Vec<Timer>,
@@ -106,6 +108,7 @@ impl Core {
             wake_at: None,
             dismiss: None,
             ime_area: None,
+            last_press: f64::NEG_INFINITY,
             cursor: Cursor::Default,
             commands: Vec::new(),
             timers: Vec::new(),

@@ -82,6 +82,7 @@ pub struct Overlay<S: 'static> {
     pub(crate) take_focus: bool,
     pub(crate) match_width: bool,
     pub(crate) menu: bool,
+    pub(crate) grow_from: Option<Point>,
 }
 impl<S: 'static> Overlay<S> {
     /// A modal overlay below its owner that closes on an outside click.
@@ -97,6 +98,7 @@ impl<S: 'static> Overlay<S> {
             take_focus: true,
             match_width: false,
             menu: false,
+            grow_from: None,
         }
     }
     /// Tells apart several overlays of one owner. Passed back when dismissed.
@@ -138,6 +140,11 @@ impl<S: 'static> Overlay<S> {
         self.match_width = m;
         self
     }
+    /// The window position [`Transition::Pop`] grows from, instead of the anchor's edge.
+    pub fn grow_from(mut self, p: Point) -> Self {
+        self.grow_from = Some(p);
+        self
+    }
     /// Marks a menu, so that choosing an item in a submenu closes its parents too.
     pub fn menu(mut self) -> Self {
         self.menu = true;
@@ -156,6 +163,8 @@ pub(crate) struct Entry<S: 'static> {
     pub pivot: Point,
     pub restore_focus: Option<Id>,
     pub fresh: bool,
+    /// Counts up, so that what opened later has a larger number.
+    pub opened: u64,
 }
 
 /// Turns a string into an overlay or element key.
@@ -167,6 +176,9 @@ pub fn key_of(k: impl Hash) -> u64 {
 
 const MARGIN: f32 = 8.0;
 
+/// With less room than this beside its anchor, an overlay rather covers the anchor.
+const LEAST: f32 = 200.0;
+
 /// The space available to an overlay's content.
 pub(crate) fn available(p: Placement, anchor: Rect, win: Size) -> Size {
     let full = Size::new((win.w - MARGIN * 2.0).max(0.0), (win.h - MARGIN * 2.0).max(0.0));
@@ -176,12 +188,12 @@ pub(crate) fn available(p: Placement, anchor: Rect, win: Size) -> Size {
             Edge::Top | Edge::Bottom => {
                 let above = anchor.y - gap - MARGIN;
                 let below = win.h - anchor.bottom() - gap - MARGIN;
-                Size::new(full.w, above.max(below).clamp(40f32.min(full.h), full.h))
+                Size::new(full.w, above.max(below).clamp(LEAST.min(full.h), full.h))
             }
             Edge::Left | Edge::Right => {
                 let left = anchor.x - gap - MARGIN;
                 let right = win.w - anchor.right() - gap - MARGIN;
-                Size::new(left.max(right).clamp(40f32.min(full.w), full.w), full.h)
+                Size::new(left.max(right).clamp(LEAST.min(full.w), full.w), full.h)
             }
         },
         Placement::Edge(e, d) => match e {
@@ -269,5 +281,10 @@ mod tests {
         // Larger than the window: pinned to the top left margin.
         let (r, _) = place(p, rect(0.0, 0.0, 10.0, 10.0), Size::new(900.0, 900.0), win);
         assert_eq!((r.x, r.y), (8.0, 8.0));
+        // No room on either side: it covers the anchor instead of becoming tiny.
+        let a = rect(0.0, 0.0, 400.0, 300.0);
+        let most = available(p, a, win);
+        let (r, _) = place(p, a, most, win);
+        assert_eq!((most.h, r.bottom()), (LEAST, 292.0));
     }
 }
