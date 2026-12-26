@@ -1,11 +1,11 @@
 //! Text layout on top of `parley`, with a cache so widgets can ask for the same
 //! layout every frame at no cost.
 
-use std::collections::HashMap;
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::hash::{BuildHasher, Hash, Hasher};
 use std::ops::Range;
 use std::sync::Arc;
 
+use foldhash::HashMap;
 use parley::{
     Alignment, AlignmentOptions, FontContext, FontFamily, FontFamilyName, FontStyle, FontWeight, GenericFamily, Layout,
     LayoutContext, LineHeight, OverflowWrap, StyleProperty,
@@ -195,6 +195,9 @@ impl std::fmt::Debug for TextLayout {
 pub struct TextSystem {
     pub fonts: FontContext,
     pub layouts: LayoutContext<TextBrush>,
+    /// Different each time an app runs, so that nobody can write a text that is taken for
+    /// another one.
+    hasher: foldhash::quality::RandomState,
     cache: HashMap<u64, (Arc<TextLayout>, u64)>,
     generation: u64,
 }
@@ -208,7 +211,13 @@ impl TextSystem {
     pub fn new() -> Self {
         let mut fonts = FontContext::new();
         fonts.collection.register_fonts(parley::fontique::Blob::new(Arc::new(INTER)), None);
-        TextSystem { fonts, layouts: LayoutContext::new(), cache: HashMap::new(), generation: 0 }
+        TextSystem {
+            fonts,
+            layouts: LayoutContext::new(),
+            hasher: Default::default(),
+            cache: HashMap::default(),
+            generation: 0,
+        }
     }
     /// Makes a font file available by family name. Returns the names it contains.
     pub fn register_font(&mut self, data: Vec<u8>) -> Vec<String> {
@@ -279,7 +288,7 @@ impl TextSystem {
         spans: &[TextSpan],
         opts: TextOptions,
     ) -> Arc<TextLayout> {
-        let mut h = DefaultHasher::new();
+        let mut h = self.hasher.build_hasher();
         text.hash(&mut h);
         style.hash_into(&mut h);
         for s in spans {

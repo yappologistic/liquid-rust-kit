@@ -362,7 +362,7 @@ impl<S: 'static> App<S> {
             places: self.places.map(Places::read),
             windows: HashMap::new(),
             gpu: None,
-            instance: None,
+            without_gpu: None,
             text: Rc::new(RefCell::new(text)),
             clipboard: Clipboard::system(),
             proxy,
@@ -373,6 +373,8 @@ impl<S: 'static> App<S> {
             frames: 0,
             #[cfg(not(any(windows, target_os = "macos")))]
             x11: None,
+            #[cfg(not(any(windows, target_os = "macos")))]
+            wayland: None,
             composited: true,
             margins: false,
             exit_after: std::env::var("LIQUID_EXIT_AFTER").ok().and_then(|s| s.parse().ok()),
@@ -399,6 +401,9 @@ struct Win<S: 'static> {
     /// `None` only while the graphics device is being replaced. Must be dropped before
     /// the window.
     graphics: Option<(WindowSurface, Renderer)>,
+    /// Around windows without decorations. Must be dropped before the window, too.
+    #[cfg(not(any(windows, target_os = "macos")))]
+    shadow: Option<crate::wayland::Shadow>,
     /// When to try again after a frame could not be shown.
     retry: Option<f64>,
     /// Since when the system owes a chance to draw. It may never come for a window that
@@ -420,8 +425,10 @@ struct Win<S: 'static> {
     hovered_files: Vec<PathBuf>,
     dropped_files: Vec<PathBuf>,
     shown: bool,
-    /// Whether the system has said that nothing of the window can be seen.
-    hidden: bool,
+    /// Whether the system has said that nothing of the window can be seen, because it is
+    /// covered or because it is away: minimised or on another desktop.
+    covered: bool,
+    away: bool,
     /// Whether this frame has been put off once to look for newer input.
     waited: bool,
     /// Whether the shadow has room around the content. See [`MARGIN`].
@@ -446,6 +453,8 @@ fn margin_px(has: bool, scale: f64) -> u32 {
 
 /// Seconds to wait for the system to let a window draw.
 const PATIENCE: f64 = 0.25;
+/// Seconds to wait for a new graphics device, for example while its driver is updated.
+const REPLACE_WITHIN: f64 = 30.0;
 
 impl<S: 'static> Win<S> {
     fn margin(&self) -> u32 {
@@ -467,6 +476,26 @@ impl<S: 'static> Win<S> {
         let size = self.content().to_logical::<f32>(self.window.scale_factor());
         self.place = Some(Place { at, size: Size::new(size.width, size.height), maximized: false });
     }
+    fn hidden(&self) -> bool {
+        self.covered || self.away
+    }
+    /// Stops drawing a window that cannot be seen, or starts again.
+    fn set_hidden(&mut self, covered: bool, away: bool) {
+        let before = self.hidden();
+        (self.covered, self.away) = (covered, away);
+        if self.hidden() == before {
+            return;
+        }
+        if let Some((surface, renderer)) = &mut self.graphics {
+            surface.forget_frame();
+            if !before {
+                renderer.release();
+            }
+        }
+        if before {
+            self.window.request_redraw();
+        }
+    }
     fn next_wake(&self) -> Option<f64> {
         let t = self.ui.next_wake().into_iter().chain(self.retry).reduce(f64::min)?;
         // Without a pause the event loop would spin until the window can be seen again.
@@ -486,7 +515,8 @@ struct Shell<S: 'static> {
     places: Option<Places>,
     windows: HashMap<WindowId, Win<S>>,
     gpu: Option<Gpu>,
-    instance: Option<wgpu::Instance>,
+    /// Since when there has been no graphics device, after one was lost.
+    without_gpu: Option<f64>,
     text: Rc<RefCell<TextSystem>>,
     system: SystemSettings,
     /// New system settings on Linux. Elsewhere they are read when needed.
@@ -502,6 +532,8 @@ struct Shell<S: 'static> {
     exit_after: Option<f64>,
     #[cfg(not(any(windows, target_os = "macos")))]
     x11: Option<crate::x11::X11>,
+    #[cfg(not(any(windows, target_os = "macos")))]
+    wayland: Option<crate::wayland::Wayland>,
     /// Whether what is behind a window can show through, as far as is known.
     composited: bool,
     /// Whether windows can have a margin for their shadow.
@@ -590,11 +622,20 @@ impl<S: 'static> Shell<S> {
             // there is no way to know.
             ui.core.frame_opacity = if cfg!(target_os = "linux") { 0.88 } else { 0.66 };
         }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let shadow = {
+            let wayland = self.wayland.as_ref().filter(|_| options.title_bar == TitleBar::Integrated);
+            let shadow = wayland.and_then(|w| w.shadow(&window));
+            ui.core.shadowed = shadow.is_some();
+            shadow
+        };
         let id = window.id();
         self.windows.insert(
             id,
             Win {
                 graphics: Some(graphics),
+                #[cfg(not(any(windows, target_os = "macos")))]
+                shadow,
                 retry: None,
                 asked: None,
                 access,
@@ -611,7 +652,8 @@ impl<S: 'static> Shell<S> {
                 hovered_files: Vec::new(),
                 dropped_files: Vec::new(),
                 shown: false,
-                hidden: false,
+                covered: false,
+                away: false,
                 waited: false,
                 has_margin,
                 #[cfg(not(any(windows, target_os = "macos")))]
@@ -646,17 +688,23 @@ impl<S: 'static> Shell<S> {
         window: &Arc<Window>,
         transparent: bool,
     ) -> Result<(WindowSurface, Renderer), AppError> {
-        let instance = match &self.instance {
-            Some(i) => i.clone(),
+        let surface_of =
+            |i: &wgpu::Instance| i.create_surface(window.clone()).map_err(|e| AppError::Window(e.to_string()));
+        let (gpu, surface) = match &self.gpu {
+            Some(g) => (g.clone(), surface_of(&g.instance)?),
             None => {
                 let see_through = std::iter::once(&self.main).chain(self.others.values()).any(|(_, o)| o.see_through());
-                self.instance.insert(instance(el, see_through)).clone()
+                let open = |instance: wgpu::Instance| {
+                    let surface = surface_of(&instance)?;
+                    Ok((Gpu::new(instance, Some(&surface)).map_err(AppError::Gpu)?, surface))
+                };
+                // Loading OpenGL takes time and memory, which is wasted next to a Vulkan driver.
+                let vulkan = cfg!(target_os = "linux").then(|| instance(el, see_through, wgpu::Backends::VULKAN));
+                let vulkan = vulkan.filter(Gpu::has_card).and_then(|i| open(i).ok());
+                let all = || open(instance(el, see_through, wgpu::Backends::all()));
+                let (gpu, surface) = vulkan.map_or_else(all, Ok)?;
+                (self.gpu.insert(gpu).clone(), surface)
             }
-        };
-        let surface = instance.create_surface(window.clone()).map_err(|e| AppError::Window(e.to_string()))?;
-        let gpu = match &self.gpu {
-            Some(g) => g.clone(),
-            None => self.gpu.insert(Gpu::new(instance, Some(&surface)).map_err(AppError::Gpu)?).clone(),
         };
         let renderer = Renderer::new(&gpu);
         let px = window.inner_size();
@@ -671,6 +719,9 @@ impl<S: 'static> Shell<S> {
         {
             use winit::platform::x11::ActiveEventLoopExtX11;
             if !el.is_x11() {
+                if self.windows.is_empty() {
+                    self.wayland = crate::wayland::Wayland::open(el);
+                }
                 return;
             }
             if self.x11.is_none() {
@@ -724,6 +775,8 @@ impl<S: 'static> Shell<S> {
                 let round = self.composited && w.graphics.as_ref().is_some_and(|g| g.0.is_transparent());
                 w.ui.core.rebuild |= w.ui.core.round_corners != round;
                 w.ui.core.round_corners = round;
+                let away = self.x11.as_ref().is_some_and(|x| x.is_away(&w.window));
+                w.set_hidden(w.covered, away && w.shown);
             }
             self.resized(id);
             self.fit_margin(id);
@@ -760,22 +813,41 @@ impl<S: 'static> Shell<S> {
         self.resized(id);
     }
 
-    /// Starts over with a new graphics device after the old one was lost.
-    fn replace_gpu(&mut self, el: &ActiveEventLoop) -> Result<(), AppError> {
+    /// Starts over with a new graphics device after the old one was lost. If there is none
+    /// yet, the windows stay as they are and it is tried again.
+    fn replace_gpu(&mut self, el: &ActiveEventLoop) {
         log::warn!("replacing the graphics device");
+        let now = self.now();
+        let since = *self.without_gpu.get_or_insert(now);
+        match self.new_graphics(el) {
+            Ok(()) => self.without_gpu = None,
+            Err(e) if now - since > REPLACE_WITHIN => self.fail(el, e),
+            Err(e) => {
+                log::warn!("no graphics device yet: {e}");
+                self.gpu = None;
+                for w in self.windows.values_mut() {
+                    (w.asked, w.retry) = (None, Some(now + PATIENCE));
+                }
+            }
+        }
+    }
+
+    fn new_graphics(&mut self, el: &ActiveEventLoop) -> Result<(), AppError> {
         // A window can only have one surface at a time.
         for w in self.windows.values_mut() {
             w.graphics = None;
         }
-        (self.gpu, self.instance) = (None, None);
+        self.gpu = None;
         let ids: Vec<_> = self.windows.keys().copied().collect();
         for id in ids {
             let w = &self.windows[&id];
             let (window, transparent) = (w.window.clone(), w.options.see_through());
             let g = self.graphics(el, &window, transparent)?;
             if let Some(w) = self.windows.get_mut(&id) {
-                w.graphics = Some(g);
+                (w.graphics, w.retry) = (Some(g), None);
             }
+            // The new surface does not know the margin yet.
+            self.resized(id);
             window.request_redraw();
         }
         Ok(())
@@ -788,19 +860,15 @@ impl<S: 'static> Shell<S> {
     }
 
     fn redraw(&mut self, el: &ActiveEventLoop, id: WindowId) {
-        if self.gpu.as_ref().is_some_and(Gpu::is_lost) {
-            if let Err(e) = self.replace_gpu(el) {
-                self.fail(el, e);
-            }
-            return;
+        if self.gpu.as_ref().is_none_or(Gpu::is_lost) {
+            return self.replace_gpu(el);
         }
         let start = Instant::now();
         let Some(w) = self.windows.get_mut(&id) else { return };
         w.asked = None;
         let mut ready = false;
-        if let Some((surface, renderer)) = &mut w.graphics
-            && !(w.hidden && w.shown)
-        {
+        let seen = !w.shown || !w.hidden();
+        if let Some((surface, renderer)) = w.graphics.as_mut().filter(|_| seen) {
             ready = match renderer.acquire(surface) {
                 Ok(r) => r,
                 Err(e) => return self.fail(el, AppError::Gpu(e)),
@@ -838,7 +906,13 @@ impl<S: 'static> Shell<S> {
         let scale = w.ui.core.scale;
         let window = w.window.clone();
         let (radius, strength) = w.ui.core.shadow;
+        #[cfg(not(any(windows, target_os = "macos")))]
+        if let (Some(s), Some(wayland), true) = (&mut w.shadow, &mut self.wayland, ready) {
+            let size = window.inner_size().to_logical(scale as f64);
+            s.fit(wayland, (size.width, size.height), radius, strength);
+        }
         let Some((surface, renderer)) = &mut w.graphics else { return };
+        surface.set_kept(self.composited);
         surface.set_shadow(renderer.gpu(), radius, scale, strength);
         let mut drawn = false;
         if ready {
@@ -852,6 +926,7 @@ impl<S: 'static> Shell<S> {
             w.shown = true;
             w.window.set_visible(true);
             // Some systems discard what was drawn while hidden.
+            surface.forget_frame();
             w.window.request_redraw();
         }
         if w.access_active {
@@ -876,7 +951,7 @@ impl<S: 'static> Shell<S> {
         }
         // A window that cannot be shown, for example because its display sleeps, only checks
         // back now and then. The system tells when a hidden one can be seen again.
-        w.retry = (!drawn && !w.hidden).then_some(now + PATIENCE);
+        w.retry = (!drawn && !w.hidden()).then_some(now + PATIENCE);
         if w.ui.needs_frame() && drawn {
             w.window.request_redraw();
         }
@@ -913,6 +988,15 @@ impl<S: 'static> Shell<S> {
                     w.window.set_fullscreen(on.then_some(Fullscreen::Borderless(None)));
                 }
                 Command::DragWindow => log_err(w.window.drag_window()),
+                Command::ShowWindowMenu => {
+                    #[cfg(not(any(windows, target_os = "macos")))]
+                    if let Some(x) = &self.x11 {
+                        x.show_window_menu(&w.window);
+                    }
+                    if let Some(p) = w.ui.pointer() {
+                        w.window.show_window_menu(LogicalPosition::new(p.x, p.y));
+                    }
+                }
                 Command::ResizeWindow(h, v) => {
                     if let Some(d) = direction(h, v) {
                         log_err(w.window.drag_resize_window(d));
@@ -1136,7 +1220,12 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
             WindowEvent::Moved(_) => return w.note_place(),
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
                 let px = w.window.inner_size();
-                if px.width == 0 || px.height == 0 {
+                // Windows gives minimised windows no size at all.
+                let none = px.width == 0 || px.height == 0;
+                if cfg!(windows) {
+                    w.set_hidden(w.covered, none);
+                }
+                if none {
                     return;
                 }
                 // The new size should show at once, or the edges lag behind the pointer.
@@ -1148,14 +1237,7 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
                 }
                 return self.resized(id);
             }
-            WindowEvent::Occluded(hidden) => {
-                w.hidden = hidden;
-                match &mut w.graphics {
-                    Some((_, renderer)) if hidden => renderer.release(),
-                    _ => w.window.request_redraw(),
-                }
-                return;
-            }
+            WindowEvent::Occluded(covered) => return w.set_hidden(covered, w.away),
             WindowEvent::ThemeChanged(t) => {
                 return self.set_system(SystemSettings { appearance: appearance(Some(t)), ..self.system });
             }
@@ -1414,8 +1496,9 @@ fn watch_system(news: Sender<SystemSettings>, wake: EventLoopProxy<UserEvent>) {
 #[cfg(any(windows, target_os = "macos"))]
 fn watch_system(_: Sender<SystemSettings>, _: EventLoopProxy<UserEvent>) {}
 
-fn instance(el: &ActiveEventLoop, see_through: bool) -> wgpu::Instance {
+fn instance(el: &ActiveEventLoop, see_through: bool, backends: wgpu::Backends) -> wgpu::Instance {
     let mut d = wgpu::InstanceDescriptor::new_with_display_handle(Box::new(el.owned_display_handle()));
+    d.backends = backends;
     if cfg!(windows) && see_through {
         // The only combination that reliably shows what is behind a window.
         d.backends = wgpu::Backends::DX12;

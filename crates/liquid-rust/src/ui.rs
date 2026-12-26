@@ -595,16 +595,26 @@ impl<S: 'static> Ui<S> {
         }
         v
     }
+    /// Everything at `p`, topmost first.
     fn hits(&self, p: Point) -> Vec<(Layer, Vec<usize>)> {
         let mut out = Vec::new();
         for l in self.reachable() {
             if let Some(t) = self.tree(l) {
-                let mut paths = Vec::new();
-                t.hits(p, self.core.pointer_is_touch, &mut Vec::new(), &mut paths);
-                out.extend(paths.into_iter().map(|p| (l, p)));
+                t.hits(p, self.core.pointer_is_touch, &mut Vec::new(), &mut |path| {
+                    out.push((l, path.to_vec()));
+                    false
+                });
             }
         }
         out
+    }
+    /// What is on top at `p`.
+    fn hit(&self, p: Point) -> Option<(Layer, Vec<usize>)> {
+        self.reachable().into_iter().find_map(|l| {
+            let mut path = Vec::new();
+            let found = self.tree(l)?.hits(p, self.core.pointer_is_touch, &mut path, &mut |_| true);
+            found.then_some((l, path))
+        })
     }
 
     // ---- input ---------------------------------------------------------------
@@ -794,14 +804,14 @@ impl<S: 'static> Ui<S> {
         let e = Event::PointerMove(self.pointer_event(PointerButton::Primary, 0));
         if let Some(c) = self.core.capture {
             self.send(app, c, &e, false);
-        } else if let Some(at) = self.pointer.and_then(|p| self.hits(p).into_iter().next()) {
+        } else if let Some(at) = self.pointer.and_then(|p| self.hit(p)) {
             self.dispatch(app, &at, &e, true);
         }
     }
 
     fn update_hover(&mut self, app: &mut S) {
         let hit = match self.pointer {
-            Some(p) if !(self.core.pointer_is_touch && self.touch.is_none()) => self.hits(p).into_iter().next(),
+            Some(p) if !(self.core.pointer_is_touch && self.touch.is_none()) => self.hit(p),
             _ => None,
         };
         let mut ids = Vec::new();
@@ -850,7 +860,7 @@ impl<S: 'static> Ui<S> {
                     self.pass_click(app);
                 }
                 None => {
-                    if let Some(at) = self.hits(p).into_iter().next() {
+                    if let Some(at) = self.hit(p) {
                         self.dispatch(app, &at, &e, true);
                     }
                 }
@@ -871,7 +881,7 @@ impl<S: 'static> Ui<S> {
         self.core.capture_button = button;
         self.core.last_press = now;
         self.alt_tap = false;
-        let hit = self.hits(p).into_iter().next();
+        let hit = self.hit(p);
         if self.dismiss_outside(app, hit.as_ref().map(|h| h.0)) {
             return;
         }
@@ -1195,7 +1205,7 @@ impl<S: 'static> Ui<S> {
             return;
         }
         self.catch_up(app);
-        let Some(at) = self.pointer.and_then(|p| self.hits(p).into_iter().next()) else { return };
+        let Some(at) = self.pointer.and_then(|p| self.hit(p)) else { return };
         let press = self.core.capture.take();
         let rebuild = std::mem::take(&mut self.core.rebuild);
         let e = Event::PointerDown(self.pointer_event(PointerButton::Secondary, 1));
@@ -1253,12 +1263,20 @@ impl<S: 'static> Ui<S> {
                 return;
             }
         }
-        if !alt {
-            self.run_shortcut(app, &e);
+        if !alt && !self.run_shortcut(app, &e) && cfg!(target_os = "macos") {
+            // A sheet has to be answered first.
+            let command = window_command(&e).filter(|c| *c != Command::CloseWindow || self.modal().is_none());
+            self.core.commands.extend(command);
         }
     }
 
-    fn run_shortcut(&mut self, app: &mut S, e: &KeyEvent) {
+    /// Where the pointer is, if it is in the window.
+    pub(crate) fn pointer(&self) -> Option<Point> {
+        self.pointer
+    }
+
+    /// Returns whether there was one.
+    fn run_shortcut(&mut self, app: &mut S, e: &KeyEvent) -> bool {
         let modal = self.modal();
         let allowed = |layer: &Option<Id>| match (modal, layer) {
             (None, _) => true,
@@ -1267,12 +1285,11 @@ impl<S: 'static> Ui<S> {
         };
         // Rows that were scrolled away are gone, and so are their shortcuts.
         let hit = self.shortcuts.iter().find(|(l, id, s, _)| allowed(l) && s.matches(e) && self.find(*id).is_some());
-        let hit = hit.map(|s| s.3.clone());
-        if let Some(a) = hit {
-            a(app, &mut Cx { core: &mut self.core });
-            self.core.changed = true;
-            self.core.rebuild = true;
-        }
+        let Some(a) = hit.map(|s| s.3.clone()) else { return false };
+        a(app, &mut Cx { core: &mut self.core });
+        self.core.changed = true;
+        self.core.rebuild = true;
+        true
     }
 
     fn move_focus(&mut self, back: bool) {
@@ -1432,6 +1449,17 @@ fn access_nodes<S: 'static>(
     }
 }
 
+/// What a key does in every app on macOS, where it belongs to the menu of the window.
+fn window_command(e: &KeyEvent) -> Option<Command> {
+    let is = |s: &str| !e.repeat && Shortcut::parse(s).is_some_and(|s| s.matches(e));
+    match () {
+        _ if is("meta+w") => Some(Command::CloseWindow),
+        _ if is("meta+m") => Some(Command::Minimize),
+        _ if is("ctrl+meta+f") => Some(Command::ToggleFullscreen),
+        _ => None,
+    }
+}
+
 /// Assistive technology counts in device pixels.
 pub(crate) fn access_rect(r: Rect, scale: f32) -> accesskit::Rect {
     let k = scale as f64;
@@ -1446,4 +1474,24 @@ fn find_key<S: 'static>(el: &El<S>, k: u64) -> Option<Id> {
         return order.first().copied();
     }
     el.children.iter().find_map(|c| find_key(c, k))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_of_the_menu_that_every_mac_app_has() {
+        let command = |key: &str, mods, repeat| {
+            window_command(&KeyEvent { key: Key::Character(key.into()), text: None, mods, repeat })
+        };
+        let meta = Modifiers { meta: true, ..Modifiers::NONE };
+        let both = Modifiers { ctrl: true, ..meta };
+        assert_eq!(command("w", meta, false), Some(Command::CloseWindow));
+        assert_eq!(command("m", meta, false), Some(Command::Minimize));
+        assert_eq!(command("f", both, false), Some(Command::ToggleFullscreen));
+        assert_eq!(command("w", meta, true), None, "holding it does not close one window after another");
+        assert_eq!(command("w", Modifiers::NONE, false), None);
+        assert_eq!(command("w", Modifiers { shift: true, ..meta }, false), None);
+    }
 }

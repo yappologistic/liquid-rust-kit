@@ -29,8 +29,13 @@ accesskit_consumer = "0.39"
 arboard = { version = "3.7", features = ["wayland-data-control"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 log = "0.4"
+# Text and elements are looked up by their hashes in every frame. Comes with `wgpu` anyway.
+foldhash = "0.2"
 # For the shadow of windows on X11. The same version as in winit.
 x11rb = { version = "0.13", features = ["shape", "xfixes"] }
+# For the shadow of windows on Wayland. The same versions as in winit.
+wayland-client = { version = "0.31.10", features = ["system"] }
+wayland-protocols = { version = "0.32.8", features = ["client"] }
 # For reading what the user has set for all apps.
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 windows-sys = { version = "0.61", features = [
@@ -51,6 +56,7 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSWindow",
     "NSWorkspace",
 ] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSString", "NSUserDefaults"] }
 
 # Text shaping and rasterisation are slow without optimisation, so keep the
 # dependencies optimised even in debug builds.

@@ -1,7 +1,6 @@
 //! Texture atlases for glyphs and icons, and the CPU rasterisers that fill them.
 
-use std::collections::HashMap;
-
+use foldhash::HashMap;
 use swash::scale::{Render, ScaleContext, Source, StrikeWith, image::Content};
 use swash::zeno;
 
@@ -169,9 +168,9 @@ impl Atlas {
         Atlas {
             mask: Page::new(device, 1024.min(max), 1),
             color: Page::new(device, 512.min(max), 4),
-            glyphs: HashMap::new(),
-            icons: HashMap::new(),
-            fonts: HashMap::new(),
+            glyphs: HashMap::default(),
+            icons: HashMap::default(),
+            fonts: HashMap::default(),
             scale: ScaleContext::new(),
             max,
             generation: 0,

@@ -52,6 +52,8 @@ pub enum Command {
     ToggleFullscreen,
     /// Lets the user move the window; valid while the primary button is pressed.
     DragWindow,
+    /// Opens the system's menu for the window at the pointer. macOS has none.
+    ShowWindowMenu,
     /// Lets the user resize the window from an edge or corner.
     ResizeWindow(Option<Edge>, Option<Edge>),
     SetTitle(String),
@@ -104,6 +106,8 @@ pub(crate) struct Core {
     pub margin: f32,
     /// How far into the margin the edges of the window can be grabbed.
     pub grip: f32,
+    /// The window can have a shadow without a margin.
+    pub shadowed: bool,
     /// The radius of the window's corners and the strength of its shadow.
     pub shadow: (f32, f32),
     /// How much a window frame covers of what is behind the window.
@@ -183,6 +187,7 @@ impl Core {
             round_corners: true,
             margin: 0.0,
             grip: 0.0,
+            shadowed: false,
             shadow: (0.0, 0.0),
             frame_opacity: 1.0,
             framed: false,
