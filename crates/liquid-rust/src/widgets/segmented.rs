@@ -5,7 +5,7 @@ use std::rc::Rc;
 use accesskit::{Action, Role};
 
 use crate::widgets::slider::Scale;
-use crate::widgets::toggle::{Drag, INSET, Knob, Slide, also, dim, is_drag, label_style};
+use crate::widgets::toggle::{Drag, INSET, Knob, LENS, Slide, also, dim, is_drag, label_style};
 use crate::words::tr;
 use crate::{
     AccessCx, Animated, Binding, BuildCx, Color, Constraints, Corners, Cx, El, Event, EventCx, Icon, KeyEvent,
@@ -294,7 +294,7 @@ impl<S: 'static> Widget<S> for Segments<S> {
         let target = selected.unwrap_or(st.slide.pos.value() / 100.0);
         let dragging = held.is_some_and(|h| h.dragging);
         let lifted = held.is_some() || (selected.is_some() && st.slide.is_away(target));
-        let spring = if dragging { Spring::INTERACTIVE } else { Spring::new(0.38, 0.8) };
+        let spring = if dragging { Spring::INTERACTIVE } else { Spring::SMOOTH };
         let (pos, lift) = st.slide.animate(cx, target, lifted, spring);
         let shown = cx.animate(&mut st.shown, selected.is_some() as u8 as f32, Spring::QUICK);
 
@@ -308,22 +308,19 @@ impl<S: 'static> Widget<S> for Segments<S> {
         {
             cx.scene.fill(cell_rect(i).expand(-INSET), Corners::CAPSULE, k.tertiary_fill);
         }
-        // The labels lie beneath the selection, where its glass bends them, and once more
-        // on top of it for as long as it is not quite clear.
+        // The labels lie beneath the selection, where its glass bends and enlarges them, and
+        // once more on it, where they are sharp.
         let near = |i: usize| (1.0 - (pos * (n - 1) as f32 - i as f32).abs()).clamp(0.0, 1.0) * shown;
-        let above = |i: usize| near(i) * (1.0 - lift.min(1.0).powi(4));
-        let ink = |i: usize| env.label().fade(0.72 + 0.28 * near(i));
         // On dark glass the selection lets the colours behind through, as the glass does.
         let see_through = dark && env.on_glass && !env.theme.reduce_transparency;
         for i in 0..n {
-            let twice = if see_through { above(i) } else { 0.0 };
-            self.paint_segment(cx, i, cell_rect(i), ink(i).fade(1.0 - twice));
+            let twice = if see_through { near(i) * (1.0 - lift.min(1.0).powi(4)) } else { 0.0 };
+            self.paint_segment(cx, i, cell_rect(i), env.label().fade(0.72 * (1.0 - twice)));
         }
         cx.scene.pop_opacity();
         if shown > 0.01 {
             let rest = rect(r.x + path * pos, r.y, cell, r.h).expand(-INSET);
-            cx.scene.push_opacity(shown);
-            Knob {
+            let knob = Knob {
                 rect: rest,
                 color: match dark {
                     true if see_through => Color::white(0.24),
@@ -335,15 +332,19 @@ impl<S: 'static> Widget<S> for Segments<S> {
                 speed: st.slide.speed(path),
                 vertical: false,
                 bend: 0.26,
-            }
-            .paint(cx);
+                magnify: LENS,
+            };
+            cx.scene.push_opacity(shown);
+            knob.paint(cx);
+            cx.scene.push_opacity(dim(&env));
+            knob.show_through(cx, |cx| {
+                for i in (0..n).filter(|i| near(*i) > 0.0) {
+                    self.paint_segment(cx, i, cell_rect(i), env.label());
+                }
+            });
+            cx.scene.pop_opacity();
             cx.scene.pop_opacity();
         }
-        cx.scene.push_opacity(dim(&env));
-        for i in 0..n {
-            self.paint_segment(cx, i, cell_rect(i), ink(i).fade(above(i)));
-        }
-        cx.scene.pop_opacity();
         cx.paint_children();
     }
 
@@ -538,7 +539,7 @@ impl<S: 'static> Widget<S> for Rating<S> {
         let (r, k) = (cx.bounds(), &env.theme.colors);
         let (star, pitch) = star_size(&env);
         let value = self.scale().clamp(self.value.value as f64) as f32;
-        let fill = cx.animate(&mut st.fill, value, Spring::new(0.3, 0.9));
+        let fill = cx.animate(&mut st.fill, value, Spring::SNAPPY);
         let swell = cx.animate(&mut st.swell, st.held.is_some() as u8 as f32, Spring::BOUNCY);
         // Faded stars would show the overlap of their fill and outline, so mix instead.
         let color = self.color.unwrap_or(if env.theme.is_dark() { k.yellow } else { k.orange });

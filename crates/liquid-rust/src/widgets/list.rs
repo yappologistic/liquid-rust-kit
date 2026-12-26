@@ -1155,7 +1155,7 @@ impl<S: 'static> ListBox<S> {
     fn paint_gone(&self, st: &mut ListState, cx: &mut PaintCx<S>, at: f64, x: f32) {
         let r = cx.bounds();
         for g in &mut st.gone {
-            let t = cx.fade(&mut g.fade, 0.0, Spring::new(0.22, 1.0));
+            let t = cx.fade(&mut g.fade, 0.0, Spring::FADE);
             let Some(el) = g.el.downcast_mut::<El<S>>().filter(|_| t > 0.0) else { continue };
             let y = cx.to_pixels((g.top - at) as f32 + self.list.inset.top);
             cx.scene.push_opacity(t);

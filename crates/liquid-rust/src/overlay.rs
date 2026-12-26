@@ -42,7 +42,8 @@ pub enum Placement {
 /// How an overlay appears and disappears.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Transition {
-    /// Grows out of its anchor.
+    /// Grows out of what it belongs to. A glass panel flows out of a glass button like a drop,
+    /// and back into it. Fades if motion is to be reduced.
     #[default]
     Pop,
     /// Settles from slightly larger, for alerts.
@@ -57,11 +58,10 @@ pub enum Transition {
 impl Transition {
     pub(crate) fn spring(self, leaving: bool) -> Spring {
         match self {
-            _ if leaving => Spring::new(0.22, 1.0),
-            Transition::Pop => Spring::new(0.34, 0.74),
-            Transition::Zoom => Spring::new(0.3, 0.9),
-            Transition::Fade | Transition::None => Spring::new(0.2, 1.0),
-            Transition::Slide(_) => Spring::new(0.42, 0.86),
+            _ if leaving => Spring::FADE,
+            Transition::Pop | Transition::Zoom => Spring::SNAPPY,
+            Transition::Fade | Transition::None => Spring::FADE,
+            Transition::Slide(_) => Spring::PAGE,
         }
     }
 }
@@ -169,10 +169,23 @@ pub(crate) struct Entry<S: 'static> {
     pub shown: f32,
     /// The point the pop transition grows from.
     pub pivot: Point,
+    /// What it belongs to and grows from, in window coordinates.
+    pub from: Rect,
+    /// Whether it flows out of the glass of what it belongs to, once that is known. It stays
+    /// that way until it has arrived.
+    pub flows: Option<bool>,
     pub restore_focus: Option<Id>,
     pub fresh: bool,
     /// Counts up, so that what opened later has a larger number.
     pub opened: u64,
+}
+
+impl<S: 'static> Entry<S> {
+    /// Whether it is on its way out of what it belongs to, or back.
+    pub fn grows(&self) -> bool {
+        let rests = !self.leaving && self.presence.is_settled() && self.presence.value() == 1.0;
+        self.spec.transition == Transition::Pop && !self.env.theme.reduce_motion && !rests
+    }
 }
 
 /// Turns a string into an overlay or element key.
@@ -207,6 +220,18 @@ pub(crate) fn available(p: Placement, anchor: Rect, win: Size) -> Size {
             Edge::Left | Edge::Right => Size::new((win.w - d - MARGIN).max(0.0), (win.h - d * 2.0).max(0.0)),
         },
         _ => full,
+    }
+}
+
+/// What an overlay grows out of, if that is more than a point.
+pub(crate) fn source(p: Placement, anchor: Rect, pivot: Point) -> Option<Rect> {
+    match p {
+        // Beside a row, such as a submenu.
+        Placement::AnchoredTo { side: Edge::Left | Edge::Right, .. } => {
+            Some(Rect::from_center_size(pt(pivot.x, anchor.center().y), Size::new(24.0, anchor.h)))
+        }
+        Placement::Anchored { .. } | Placement::AnchoredTo { .. } => Some(anchor),
+        _ => None,
     }
 }
 

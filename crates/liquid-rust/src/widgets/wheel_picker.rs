@@ -217,8 +217,6 @@ enum Motion {
     Glide(Animated<f32>),
 }
 
-/// Brings a row to the middle.
-const GLIDE: Spring = Spring::new(0.36, 0.92);
 /// How many rows a drum can be turned beyond its ends.
 const BEYOND: f32 = 2.0;
 
@@ -456,7 +454,7 @@ impl<S: 'static> Wheel<S> {
                     self.glide(st, to);
                     if let Motion::Glide(a) = &mut st.motion {
                         a.begin_at(now - (dt - until).max(0.0) as f64);
-                        st.pos = cx.animate(a, to, GLIDE);
+                        st.pos = cx.animate(a, to, Spring::SMOOTH);
                     }
                 }
                 st.last = now;
@@ -464,7 +462,7 @@ impl<S: 'static> Wheel<S> {
             }
             Motion::Glide(a) => {
                 let to = a.target().unwrap_or(st.pos);
-                st.pos = cx.animate(a, to, GLIDE);
+                st.pos = cx.animate(a, to, Spring::SMOOTH);
                 if a.is_settled() {
                     // Turning on and on must not wear out the precision.
                     st.pos = if self.w.looping { to.rem_euclid(self.w.count as f32) } else { to };

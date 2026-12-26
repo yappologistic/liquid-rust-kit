@@ -773,8 +773,8 @@ impl<S: 'static, V: DateValue> Widget<S> for Grid<S, V> {
             n.slide.snap(0.0);
             n.appear = Animated::new(0.0);
         }
-        let slide = cx.animate(&mut n.slide, 0.0, Spring::new(0.36, 0.95));
-        let appear = cx.fade(&mut n.appear, 1.0, Spring::new(0.3, 0.9));
+        let slide = cx.animate(&mut n.slide, 0.0, Spring::SMOOTH);
+        let appear = cx.fade(&mut n.appear, 1.0, Spring::SMOOTH);
         cx.scene.push_opacity(if env.disabled { 0.42 } else { 1.0 } * appear.clamp(0.0, 1.0));
         cx.scene.push_transform(1.0 - 0.08 * cx.swell(1.0 - appear), r.center(), Point::ZERO);
         if n.level == Level::Days {

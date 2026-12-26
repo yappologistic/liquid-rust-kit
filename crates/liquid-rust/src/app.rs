@@ -1543,6 +1543,7 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
                 // The user may just have been to the system's settings.
                 #[cfg(any(windows, target_os = "macos"))]
                 if a {
+                    w.ui.core.double_click = crate::system::double_click_time();
                     self.set_system(el, crate::system::read(self.system.appearance));
                 }
                 Input::WindowActive(a)
@@ -1881,21 +1882,22 @@ mod tests {
     }
 
     #[test]
-    fn a_slow_frame_does_not_break_a_double_click() {
+    fn slow_frames_and_slow_hands_can_double_click() {
         use crate::{Harness, View, button, pt};
-        let second_after = |pause: f64, waited: f64| {
+        let second_after = |pause: f64, waited: f64, allowed: f64| {
             let mut h = Harness::with_size((), 200.0, 100.0, |_: &(), _| button("Press").el());
             h.move_to(pt(100.0, 50.0));
             h.press();
             h.release();
             h.run(pause);
-            h.ui.core.waited = waited;
+            (h.ui.core.waited, h.ui.core.double_click) = (waited, allowed);
             h.press();
             h.ui.clicks()
         };
-        assert_eq!(second_after(0.1, 0.0), 2);
-        assert_eq!(second_after(0.6, 0.0), 1);
-        assert_eq!(second_after(0.6, 0.5), 2);
+        assert_eq!(second_after(0.1, 0.0, 0.4), 2);
+        assert_eq!(second_after(0.6, 0.0, 0.4), 1);
+        assert_eq!(second_after(0.6, 0.5, 0.4), 2);
+        assert_eq!(second_after(0.6, 0.0, 0.9), 2, "the user may want more time");
     }
 
     #[test]

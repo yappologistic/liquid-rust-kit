@@ -20,6 +20,7 @@
 | Swipes on a trackpad, as on rows | Yes | Yes | Yes |
 | Pull to refresh on a trackpad | Yes | No, as the system does not say when fingers leave | Yes |
 | Pinching a trackpad | Yes | Yes | No, but the wheel with Ctrl does the same, as on Windows |
+| Time for a double click | As in the settings | As in the settings | 0.4 seconds |
 | Middle click in text | | | Pastes what was selected last, in any window |
 
 Every change is built and tested on all three by the project's CI, which also opens the

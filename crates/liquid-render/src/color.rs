@@ -56,6 +56,10 @@ impl Color {
         let l = |a: f32, b: f32| a + (b - a) * t;
         Color::rgba(l(self.r, o.r), l(self.g, o.g), l(self.b, o.b), l(self.a, o.a))
     }
+    /// Whether it is nearly the same colour, whatever the alpha.
+    pub(crate) fn resembles(self, o: Color) -> bool {
+        [self.r - o.r, self.g - o.g, self.b - o.b].iter().all(|d| d.abs() < 0.15)
+    }
     /// Mixes in white. The alpha stays.
     pub fn lighten(self, t: f32) -> Self {
         self.mix(Color::WHITE.alpha(self.a), t)

@@ -149,7 +149,7 @@ impl<S: 'static> Widget<S> for Editor<S> {
         let env = cx.env().clone();
         let r = cx.bounds();
         let hovered = cx.is_hovered() && self.0.ed.is_editable();
-        let focus = cx.animate(&mut st.focus, cx.is_focused() as u8 as f32, Spring::new(0.25, 1.0));
+        let focus = cx.animate(&mut st.focus, cx.is_focused() as u8 as f32, Spring::FADE);
         let hover = cx.animate(&mut st.hover, hovered as u8 as f32, Spring::QUICK);
         let radius = self.0.radius.unwrap_or(12.0);
         cx.scene.push_opacity(if env.disabled { 0.42 } else { 1.0 });

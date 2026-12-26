@@ -18,16 +18,18 @@ impl Spring {
     pub const fn new(response: f32, damping: f32) -> Self {
         Spring { response, damping }
     }
-    /// General purpose, no overshoot.
+    /// Content and selections that move or change their size. No overshoot, so they can be read.
     pub const SMOOTH: Spring = Spring::new(0.38, 1.0);
-    /// Slight overshoot, for things that move into place.
-    pub const SNAPPY: Spring = Spring::new(0.32, 0.82);
-    /// Visible overshoot, for playful or glass elements.
+    /// Pages, sheets, sidebars and toolbars, which travel far. No overshoot either.
+    pub const PAGE: Spring = Spring::new(0.42, 1.0);
+    /// Parts of controls, and menus. A slight overshoot, as if they had weight.
+    pub const SNAPPY: Spring = Spring::new(0.34, 0.82);
+    /// Glass that has been let go. A visible overshoot, for small things without much to read.
     pub const BOUNCY: Spring = Spring::new(0.45, 0.62);
     /// Hover and press feedback.
     pub const QUICK: Spring = Spring::new(0.18, 1.0);
-    /// Fading in and out in place of motion.
-    pub const FADE: Spring = Spring::new(0.2, 1.0);
+    /// Whatever comes, goes or changes its colour in place, also instead of motion.
+    pub const FADE: Spring = Spring::new(0.22, 1.0);
     /// Tracks a moving finger or pointer.
     pub const INTERACTIVE: Spring = Spring::new(0.14, 0.86);
 

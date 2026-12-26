@@ -213,6 +213,20 @@ impl TextLayout {
     pub fn baseline(&self) -> f32 {
         self.layout.first_baseline().unwrap_or(0.0)
     }
+    /// Whether it has the same letters in the same places.
+    pub(crate) fn looks_like(&self, other: &TextLayout) -> bool {
+        fn glyphs(l: &TextLayout) -> impl Iterator<Item = (u32, f32, f32)> + '_ {
+            l.layout
+                .lines()
+                .flat_map(|l| l.items())
+                .filter_map(|i| match i {
+                    parley::PositionedLayoutItem::GlyphRun(r) => Some(r),
+                    _ => None,
+                })
+                .flat_map(|r| r.positioned_glyphs().map(|g| (g.id, g.x, g.y)).collect::<Vec<_>>())
+        }
+        std::ptr::eq(self, other) || self.size == other.size && glyphs(self).eq(glyphs(other))
+    }
     /// Whether text was cut off by [`TextOptions::max_lines`].
     pub fn is_truncated(&self) -> bool {
         self.truncated
