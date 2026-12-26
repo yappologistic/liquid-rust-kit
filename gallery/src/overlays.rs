@@ -219,7 +219,7 @@ fn tile(i: usize, s: &State, cx: &ViewCx) -> El<Gallery> {
         }),
         menu_item("Copy link").icon(icons::LINK).on_select(|a, _| say(a, "Link copied")),
         menu_separator(),
-        menu_item("Delete").icon(icons::TRASH).destructive().on_select(move |a: &mut Gallery, _| {
+        menu_item("Delete").icon(icons::TRASH).destructive().shortcut("delete").on_select(move |a: &mut Gallery, _| {
             (a.overlays.chosen, a.overlays.deleting) = (i, true);
         }),
     ]);
