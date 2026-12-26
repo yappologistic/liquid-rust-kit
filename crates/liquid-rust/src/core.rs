@@ -494,7 +494,7 @@ impl Cx<'_> {
         self.update_settings(|s| s.accent = c);
     }
     /// Draws everything larger or smaller, for commands such as "Zoom in". See
-    /// [`Settings::zoom`].
+    /// [`Settings::zoom`](field@Settings::zoom).
     pub fn set_zoom(&mut self, zoom: impl Into<Option<f32>>) {
         self.update_settings(|s| s.zoom = zoom.into());
     }
