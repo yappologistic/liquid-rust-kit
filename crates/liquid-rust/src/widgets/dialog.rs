@@ -444,6 +444,8 @@ impl<S: 'static> Popover<S> {
 }
 
 struct PopoverPanel(Anchor);
+/// Diameter of the drop that makes the bump of a popover.
+const DROP: f32 = 28.0;
 impl PopoverPanel {
     /// A bump in the glass that points at the anchor.
     fn arrow(&self, r: Rect, radius: f32) -> Option<Rect> {
@@ -452,18 +454,21 @@ impl PopoverPanel {
         // It stays clear of the rounded corners.
         let along = |v: f32, lo: f32, hi: f32| v.min(hi - radius - 4.0).max(lo + radius + 4.0);
         let (x, y) = (along(c.x, r.x, r.right()), along(c.y, r.y, r.bottom()));
-        let tip = if r.y >= a.bottom() {
-            pt(x, r.y)
+        // A drop that lies almost all inside the panel. The light in a small one that sat on
+        // the edge would not go together with that of the panel around it.
+        let deep = DROP / 2.0 - 6.5;
+        let middle = if r.y >= a.bottom() {
+            pt(x, r.y + deep)
         } else if r.bottom() <= a.y {
-            pt(x, r.bottom())
+            pt(x, r.bottom() - deep)
         } else if r.x >= a.right() {
-            pt(r.x, y)
+            pt(r.x + deep, y)
         } else if r.right() <= a.x {
-            pt(r.right(), y)
+            pt(r.right() - deep, y)
         } else {
             return None;
         };
-        Some(Rect::from_center_size(tip, Size::square(13.0)))
+        Some(Rect::from_center_size(middle, Size::square(DROP)))
     }
 }
 impl<S: 'static> Widget<S> for PopoverPanel {
@@ -476,7 +481,7 @@ impl<S: 'static> Widget<S> for PopoverPanel {
         let r = cx.bounds();
         let radius = 20f32.min(r.h / 2.0).min(r.w / 2.0);
         let mut shapes = vec![GlassShape { rect: r, radii: radius.into() }];
-        shapes.extend(self.arrow(r, radius).map(|rect| GlassShape { rect, radii: 4.0.into() }));
+        shapes.extend(self.arrow(r, radius).map(|rect| GlassShape { rect, radii: Corners::CAPSULE }));
         let glass = cx.theme().glass_panel;
         cx.scene.glass(Glass::merged(shapes, 9.0, glass));
         cx.scene.push_clip(r, radius);
