@@ -7,7 +7,7 @@ Its glass bends, blurs and tints whatever is behind it, live.
 
 - **Complete.** Around 80 components, from buttons to tables with a million rows, sheets,
   date pickers and charts. 2,212 icons and a typeface are built in.
-- **Native.** One small binary. No browser, no JavaScript, no C++ toolkit to install.
+- **Native.** One file of about 20 MB. No browser, no JavaScript, no C++ toolkit to install.
 - **Fast.** Laying out and drawing a screen of 180 elements takes the processor about
   0.04 ms. An idle window uses no CPU at all.
 - **For everyone.** Keyboard, touch, screen readers, input methods, light and dark,
