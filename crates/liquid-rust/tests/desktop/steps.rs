@@ -144,6 +144,15 @@ impl Test {
         self.focus("field")
     }
 
+    /// Saves a picture of the screen once everything rests.
+    fn photo(&mut self, name: &str) -> Result {
+        self.app.draw()?;
+        // Neither the app nor the system says when animations are over.
+        std::thread::sleep(Duration::from_millis(if MAC { 1200 } else { 400 }));
+        self.desk.photo(name);
+        Ok(())
+    }
+
     fn opens(&mut self) -> Result {
         self.app.numbers::<4>("probe")?;
         let s = self.window("the window to become active", |s| s.active)?;
@@ -312,7 +321,7 @@ impl Test {
         let large = self.window("the window to be maximised", |s| s.maximized && s.w > before.w)?;
         self.app.wait("maximized", "true")?;
         self.app.wait("size", &format!("{} {}", large.w / large.scale, large.h / large.scale))?;
-        self.desk.photo("desktop-maximised");
+        self.photo("desktop-maximised")?;
         self.point_at("title", 0.5, 0.5)?;
         // A third click would not be a double click.
         self.desk.pause_between_clicks();
@@ -389,11 +398,7 @@ impl Test {
         let (w, h) = self.desk.screen();
         self.window("the window to fill the screen", |s| s.fullscreen && (s.w, s.h) == (w, h))?;
         self.app.wait("size", &format!("{} {}", w / before.scale, h / before.scale))?;
-        if MAC {
-            // The size is right long before the animation ends.
-            std::thread::sleep(Duration::from_millis(1500));
-        }
-        self.desk.photo("desktop-full-screen");
+        self.photo("desktop-full-screen")?;
         // macOS does not listen while it is still moving things.
         let mut asked = None::<Instant>;
         until("the window to leave the full screen", || {
@@ -404,7 +409,11 @@ impl Test {
             self.look(TITLE).filter(|s| !s.fullscreen)
         })?;
         let same = |s: &Seen| !s.fullscreen && (s.x, s.y, s.w, s.h) == (before.x, before.y, before.w, before.h);
-        self.window(&format!("the window to be as before, {before:?}"), same).map(|_| ())
+        self.window(&format!("the window to be as before, {before:?}"), same)?;
+        let start = Instant::now();
+        self.app.wait("size", &format!("{} {}", before.w / before.scale, before.h / before.scale))?;
+        println!("        drawn as before after {} ms", start.elapsed().as_millis());
+        self.photo("desktop-after-full-screen")
     }
 
     fn dark(&mut self) -> Result {
@@ -414,7 +423,7 @@ impl Test {
             return Ok(());
         }
         let r = self.app.wait("dark", &(!before).to_string());
-        self.desk.photo("desktop-dark");
+        self.photo("desktop-dark")?;
         self.desk.set_dark(before);
         r.and_then(|_| self.app.wait("dark", &before.to_string()))
     }
@@ -422,7 +431,7 @@ impl Test {
     fn second_window(&mut self) -> Result {
         self.show_other_window()?;
         until("the other window", || self.look(OTHER))?;
-        self.desk.photo("desktop-two-windows");
+        self.photo("desktop-two-windows")?;
         self.desk.close_by_keyboard();
         until("the other window to close", || self.look(OTHER).is_none().then_some(()))?;
         self.app.wait("active", "true")

@@ -80,7 +80,6 @@ impl Widget<S> for Zoomable {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
 #[test]
 fn the_wheel_enlarges_with_control_and_scrolls_without() {
     let mut h = harness(|_, _| {
@@ -91,6 +90,10 @@ fn the_wheel_enlarges_with_control_and_scrolls_without() {
     h.input(Input::Modifiers(Modifiers { ctrl: true, ..Default::default() }));
     notch(&mut h, 60.0);
     h.settle();
+    if cfg!(target_os = "macos") {
+        // There, all of the screen becomes larger.
+        return assert_eq!(h.state.zoom, 0.0);
+    }
     assert!((h.state.zoom - 0.15).abs() < 0.01, "by {}", h.state.zoom);
     assert_eq!(y(&h, "picture"), 0.0, "and it stays where it is");
     notch(&mut h, -60.0);
