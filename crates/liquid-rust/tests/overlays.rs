@@ -731,7 +731,7 @@ fn a_popover_follows_its_view_when_the_page_scrolls() {
             );
             scroll(column((spacer().height(150.0), b, spacer().height(900.0)))).el()
         });
-        h.settings(Settings { direction, ..Default::default() });
+        h.settings(Settings { direction: Some(direction), ..Default::default() });
         h.key(NamedKey::Tab);
         h.move_to(pt(20.0, 20.0));
         h.input(Input::Wheel { delta: pt(0.0, -60.0), precise: false, phase: WheelPhase::Moved });

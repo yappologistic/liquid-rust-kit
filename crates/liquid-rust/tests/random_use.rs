@@ -35,7 +35,7 @@ fn play<S: 'static>(name: &str, state: impl Fn() -> S, view: fn(&S, &ViewCx) -> 
     for seed in number("MONKEY_FROM", 0)..number("MONKEY_FROM", 0) + number("MONKEY", 4) {
         let mut h = Harness::with_size(state(), 1000.0, 700.0, view);
         if seed % 2 == 1 {
-            h.settings(Settings { direction: LayoutDirection::RightToLeft, ..Default::default() });
+            h.settings(Settings { direction: Some(LayoutDirection::RightToLeft), ..Default::default() });
         }
         monkey::play(name, seed, 300, &mut h);
     }

@@ -21,7 +21,7 @@ fn looks_expenses() {
         ("narrow", 390.0, 760.0, Appearance::Light, LayoutDirection::LeftToRight),
     ] {
         let mut h = book(w, h);
-        h.settings(Settings { appearance: Some(look), direction, ..Default::default() });
+        h.settings(Settings { appearance: Some(look), direction: Some(direction), ..Default::default() });
         h.settle();
         h.screenshot(&format!("expenses-overview-{name}"));
         h.update(|app| app.page = Page::Expenses);

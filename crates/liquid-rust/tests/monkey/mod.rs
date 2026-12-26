@@ -267,6 +267,8 @@ fn act<S: 'static>(r: &mut Rng, h: &mut Harness<S>, touches: &mut Vec<(u64, Poin
                 reduce_motion: r.below(3) == 0,
                 reduce_transparency: r.below(4) == 0,
                 increase_contrast: r.below(4) == 0,
+                region: r.pick(&["US", "DE", "EG", "JP"]).to_string(),
+                ..Default::default()
             };
             say(format!("{s:?}"));
             h.input(Input::System(s));
@@ -286,7 +288,7 @@ fn act<S: 'static>(r: &mut Rng, h: &mut Harness<S>, touches: &mut Vec<(u64, Poin
         34 if r.below(3) == 0 => {
             let direction = r.pick(&[LayoutDirection::LeftToRight, LayoutDirection::RightToLeft]);
             say(format!("{direction:?}"));
-            h.settings(Settings { direction, ..Default::default() });
+            h.settings(Settings { direction: Some(direction), ..Default::default() });
         }
         30..=31 => {
             // A screen reader may act on anything, and on what has just gone.

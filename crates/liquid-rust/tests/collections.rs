@@ -1053,7 +1053,7 @@ fn a_column_on_the_move_looks_right() {
             Harness::with_size(s, 420.0, 260.0, |s: &S, _: &ViewCx| sample_table(s).order(bind!(s.order)).zebra().el());
         h.settings(Settings {
             appearance: Some(if dark { Appearance::Dark } else { Appearance::Light }),
-            direction: if rtl { LayoutDirection::RightToLeft } else { LayoutDirection::LeftToRight },
+            direction: rtl.then_some(LayoutDirection::RightToLeft),
             ..Default::default()
         });
         h.wheel(pt(100.0, 150.0), -50.0);
@@ -1308,10 +1308,10 @@ fn the_example_works() {
     assert_eq!(h.state.files.len(), 1200);
     h.click_label("Size");
     h.shortcut("cmd+a");
-    assert!(h.exists("1200 files"), "focus is still in the sidebar");
+    assert!(h.exists("1,200 files"), "focus is still in the sidebar");
     h.click(pt(500.0, 200.0));
     h.key(NamedKey::Delete);
-    assert!(h.exists("1199 files"));
+    assert!(h.exists("1,199 files"));
     for page in ["List", "Options", "Table"] {
         h.click_label(page);
     }
@@ -1481,7 +1481,7 @@ fn sections_look_right() {
         let mut h = Harness::with_size(s, 340.0, 480.0, view);
         h.settings(Settings {
             appearance: Some(if dark { Appearance::Dark } else { Appearance::Light }),
-            direction: if rtl { LayoutDirection::RightToLeft } else { LayoutDirection::LeftToRight },
+            direction: rtl.then_some(LayoutDirection::RightToLeft),
             ..Default::default()
         });
         h.wheel(pt(170.0, 300.0), by);

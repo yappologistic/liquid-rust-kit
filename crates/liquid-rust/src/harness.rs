@@ -105,7 +105,7 @@ impl<S: 'static> Harness<S> {
     }
     /// Changes to light or dark at once, without the transition users see.
     pub fn set_appearance(&mut self, a: Appearance) {
-        self.input(Input::System(crate::SystemSettings { appearance: a, ..self.ui.core.system }));
+        self.input(Input::System(crate::SystemSettings { appearance: a, ..self.ui.core.system.clone() }));
         self.finish_look();
     }
     pub fn settings(&mut self, s: Settings) {
@@ -452,7 +452,7 @@ impl<S: 'static> Harness<S> {
     pub fn unused(&self, state: S) -> Self {
         let (proxy, jobs) = Proxy::new(Arc::new(|| {}));
         let mut ui = Ui::new(self.ui.view(), TEXT.with(Rc::clone), proxy, Clipboard::local());
-        ui.core.system = self.ui.core.system;
+        ui.core.system = self.ui.core.system.clone();
         ui.apply_settings(self.ui.core.settings.clone());
         let mut h = Harness { state, ui, jobs, now: 0.0, size: self.size, scale: self.scale, commands: Vec::new() };
         h.resize(self.size.w, self.size.h);
