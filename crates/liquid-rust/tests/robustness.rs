@@ -203,7 +203,7 @@ fn a_link_may_go_on_for_thousands_of_lines() {
     let start = std::time::Instant::now();
     let long = "line\n".repeat(10_000);
     let mut h = Harness::with_size(0, 300.0, 200.0, move |_: &i32, _| {
-        let link = text(&long).highlights([0..long.len()]).link(0..long.len(), |n: &mut i32, _| *n += 1);
+        let link = text(&long).highlights(std::iter::once(0..long.len())).link(0..long.len(), |n: &mut i32, _| *n += 1);
         scroll(link).el()
     });
     h.click(pt(12.0, 100.0));
