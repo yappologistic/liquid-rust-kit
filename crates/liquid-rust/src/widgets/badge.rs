@@ -706,9 +706,8 @@ impl<S: 'static> View<S> for Card<S> {
     fn el(self) -> El<S> {
         let Card { content, padding, radius, color, label, action } = self;
         let (flex, align, key) = (content.flex, content.align, content.key);
-        let mut e = El::with_children(CardBox { radius, color, label, action }, vec![content.padding(padding)]);
-        (e.flex, e.align, e.key) = (flex, align, key);
-        e
+        let e = El::with_children(CardBox { radius, color, label, action }, vec![content.padding(padding)]);
+        El { flex, align, key, shape: Some(radius.into()), ..e }
     }
 }
 struct CardBox<S: 'static> {

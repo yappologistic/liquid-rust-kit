@@ -86,6 +86,7 @@ pub use widgets::menu::*;
 pub use widgets::modifiers::*;
 pub use widgets::navigation::*;
 pub use widgets::outline::*;
+pub use widgets::palette::{CommandPalette, command_palette};
 pub use widgets::progress::*;
 pub use widgets::scroll::*;
 pub use widgets::segmented::*;

@@ -11,6 +11,10 @@ use crate::{
 
 /// Corner radius of cards that group rows.
 const CARD_RADIUS: f32 = 14.0;
+/// The widest that titles are next to a control that takes all the width it can get.
+const TITLES: f32 = 220.0;
+/// Wider than any control needs to be.
+const HUGE: f32 = 10_000.0;
 /// Space between a row's highlight and the card.
 const HIGHLIGHT_GAP: f32 = 4.0;
 
@@ -66,7 +70,9 @@ pub fn list_row<S: 'static>(title: impl Into<String>) -> ListRow<S> {
         action: None,
     }
 }
-/// A label with a control at the end of the row, for use in a [`section`].
+/// A label with a control at the end of the row, for use in a [`section`]. Text fields and
+/// other controls that fill the row line up with each other unless they have a width of
+/// their own.
 ///
 /// ```
 /// # use liquid_rust::*;
@@ -231,8 +237,16 @@ impl<S: 'static> Widget<S> for RowBox<S> {
         let trailing = self.has_leading as usize;
         let mut trailing_size = Size::ZERO;
         if self.has_trailing {
-            let max = size((room - title_min - m.gap).max(0.0), f32::INFINITY);
-            trailing_size = cx.layout_child(trailing, Constraints::up_to(max));
+            let most = (room - title_min - m.gap).max(0.0);
+            let mut control = |w: f32| cx.layout_child(trailing, Constraints::up_to(size(w, f32::INFINITY)));
+            trailing_size = control(most);
+            if trailing_size.w >= most && title_w > 0.0 {
+                // Text fields and others that take all there is start at the same place in
+                // every row, however long the titles are. Those that are only wide do not.
+                let fills = control(HUGE).w >= HUGE;
+                let own = (room - (room * 0.4).min(TITLES) - m.gap).max(0.0);
+                trailing_size = control(if fills { own } else { most });
+            }
             height = height.max(trailing_size.h + 12.0);
             end -= trailing_size.w;
         }

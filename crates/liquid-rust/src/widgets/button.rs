@@ -51,6 +51,7 @@ impl PressState {
                 self.pressed = true;
                 (self.at, self.from) = (p.pos, p.pos);
                 cx.capture_pointer();
+                cx.core.soft_press = true;
                 cx.stop();
                 cx.request_frame();
             }
