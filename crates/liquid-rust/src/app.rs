@@ -313,6 +313,10 @@ struct Win<S: 'static> {
     mods: Modifiers,
     touches: usize,
     shown: bool,
+    /// Whether the system has said that nothing of the window can be seen.
+    hidden: bool,
+    /// Whether this frame has been put off once to look for newer input.
+    waited: bool,
     window: Arc<Window>,
 }
 
@@ -438,6 +442,8 @@ impl<S: 'static> Shell<S> {
                 mods: Modifiers::NONE,
                 touches: 0,
                 shown: false,
+                hidden: false,
+                waited: false,
                 window,
             },
         );
@@ -511,10 +517,29 @@ impl<S: 'static> Shell<S> {
             }
             return;
         }
+        let start = Instant::now();
+        let Some(w) = self.windows.get_mut(&id) else { return };
+        w.asked = None;
+        let mut ready = false;
+        if let Some((surface, renderer)) = &mut w.graphics
+            && !(w.hidden && w.shown)
+        {
+            ready = match renderer.acquire(surface) {
+                Ok(r) => r,
+                Err(e) => return self.fail(el, AppError::Gpu(e)),
+            };
+        }
+        // This is where the display sets the pace. What the user did in the meantime should
+        // be in this frame and not in the next.
+        if ready && w.shown && !w.waited && start.elapsed() > Duration::from_millis(1) {
+            w.waited = true;
+            w.window.request_redraw();
+            return;
+        }
+        w.waited = false;
         let now = self.now();
         self.update(id, now);
         let Some(w) = self.windows.get_mut(&id) else { return };
-        w.asked = None;
         let clear = if w.ui.core.framed && w.ui.core.round_corners {
             Color::TRANSPARENT
         } else {
@@ -524,10 +549,13 @@ impl<S: 'static> Shell<S> {
         let scale = w.ui.core.scale;
         let window = w.window.clone();
         let Some((surface, renderer)) = &mut w.graphics else { return };
-        let drawn = match renderer.render(surface, w.ui.scene(), scale, clear, || window.pre_present_notify()) {
-            Ok(d) => d,
-            Err(e) => return self.fail(el, AppError::Gpu(e)),
-        };
+        let mut drawn = false;
+        if ready {
+            drawn = match renderer.render(surface, w.ui.scene(), scale, clear, || window.pre_present_notify()) {
+                Ok(d) => d,
+                Err(e) => return self.fail(el, AppError::Gpu(e)),
+            };
+        }
         self.frames += drawn as u64;
         if !w.shown {
             w.shown = true;
@@ -550,10 +578,9 @@ impl<S: 'static> Shell<S> {
                 w.window.set_ime_cursor_area(LogicalPosition::new(r.x, r.y), LogicalSize::new(r.w, r.h));
             }
         }
-        // Presenting waits for the display, which paces animations. A window that cannot
-        // be shown, because it is covered or on a display that sleeps, only checks back
-        // now and then.
-        w.retry = (!drawn).then_some(now + PATIENCE);
+        // A window that cannot be shown, for example because its display sleeps, only checks
+        // back now and then. The system tells when a hidden one can be seen again.
+        w.retry = (!drawn && !w.hidden).then_some(now + PATIENCE);
         if w.ui.needs_frame() && drawn {
             w.window.request_redraw();
         }
@@ -761,12 +788,22 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
                 if let Some((surface, _)) = &mut w.graphics {
                     surface.resize(px.width, px.height);
                 }
+                // The new size should show at once, or the edges lag behind the pointer.
+                w.waited = true;
                 let k = scale as f32;
                 w.window.request_redraw();
                 let maximized = w.window.is_maximized();
                 let size = Size::new(px.width as f32 / k, px.height as f32 / k);
                 self.input(el, id, Input::Maximized(maximized));
                 Input::Resized { size, scale: k }
+            }
+            WindowEvent::Occluded(hidden) => {
+                w.hidden = hidden;
+                match &mut w.graphics {
+                    Some((_, renderer)) if hidden => renderer.release(),
+                    _ => w.window.request_redraw(),
+                }
+                return;
             }
             WindowEvent::ThemeChanged(t) => {
                 return self.set_system(SystemSettings { appearance: appearance(Some(t)), ..self.system });

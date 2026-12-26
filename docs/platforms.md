@@ -53,6 +53,8 @@ app bundle and code signing are up to you; `cargo-bundle` and `cargo-packager` c
 
 - A graphics driver from roughly the last ten years. Without one, Windows and most Linux
   systems fall back to software rendering, which works but is slow.
+- With two graphics cards, the one that saves power is used. Start the app with
+  `WGPU_POWER_PREF=high` to use the other.
 - On Linux: a Vulkan or OpenGL driver, `libxkbcommon`, and `fontconfig` for text in scripts
   the built-in font does not cover. Desktop systems have these already.
 

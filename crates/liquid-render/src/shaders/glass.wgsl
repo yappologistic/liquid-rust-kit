@@ -78,10 +78,10 @@ fn blurred(p: vec2f, lod: f32, plain: vec4f) -> vec4f {
     return mix(a, cubic(p, l + 1.0), f);
 }
 
-fn field(p: vec2f, gl: u32) -> vec3f {
-    let first = glasses[gl].e.x;
-    let n = glasses[gl].e.y;
-    let k = glasses[gl].c.z;
+fn field(p: vec2f, id: u32) -> vec3f {
+    let first = glasses[id].e.x;
+    let n = glasses[id].e.y;
+    let k = glasses[id].c.z;
     var d = sd_rrect(p - shapes[first].c.xy, shapes[first].c.zw, shapes[first].r);
     for (var i = 1u; i < n; i++) {
         let s = shapes[first + i];
@@ -98,9 +98,9 @@ fn luma(c: vec3f) -> f32 {
 }
 
 @fragment fn fs(in: V) -> @location(0) vec4f {
-    let gl = u32(in.misc.y);
+    let id = u32(in.misc.y);
     let clip = clip_cov(in.p, in.clip, in.misc.x);
-    let G = glasses[gl];
+    let G = glasses[id];
 
     if G.e.z == 1u { // progressive edge blur
         let u = (in.p - G.f.xy) / G.f.zw;
@@ -119,11 +119,11 @@ fn luma(c: vec3f) -> f32 {
         return tinted * a;
     }
 
-    let f = field(in.p, gl);
+    let f = field(in.p, id);
     let inside = cov(f.x);
     var out = vec4f(0.0);
     if inside < 1.0 && G.shadow.a > 0.0 {
-        let d = field(in.p - vec2f(0.0, G.c.y), gl).x;
+        let d = field(in.p - vec2f(0.0, G.c.y), id).x;
         let x = d / G.c.x;
         // Close to the integral of a Gaussian, which is how a wide straight edge blurs.
         let s = 1.0 / (1.0 + exp(1.7 * x));

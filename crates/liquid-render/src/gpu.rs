@@ -60,6 +60,9 @@ impl Gpu {
     }
 
     /// Opens the default adapter. Pass a surface to make sure it can present to it.
+    ///
+    /// The one that saves power is preferred, since drawing an interface is little work. The
+    /// environment variable `WGPU_POWER_PREF` can be set to `high` to change that.
     pub fn new(instance: wgpu::Instance, surface: Option<&wgpu::Surface<'_>>) -> Result<Self, GpuError> {
         pollster::block_on(async {
             let mut last = GpuError::NoAdapter(String::new());
@@ -67,7 +70,7 @@ impl Gpu {
             for fallback in [false, true] {
                 let adapter = instance
                     .request_adapter(&wgpu::RequestAdapterOptions {
-                        power_preference: wgpu::PowerPreference::LowPower,
+                        power_preference: wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::LowPower),
                         force_fallback_adapter: fallback,
                         compatible_surface: surface,
                         ..Default::default()
@@ -195,6 +198,8 @@ struct CachedImage {
     bind: wgpu::BindGroup,
     levels: u32,
     source: Weak<ImageData>,
+    /// The number of the last frame it was in.
+    used: u64,
 }
 
 /// Pixels read back from the GPU: tightly packed, premultiplied RGBA.
@@ -225,6 +230,9 @@ pub struct WindowSurface {
     /// The longest side the device can draw to.
     max: u32,
     dirty: bool,
+    /// Where the next frame goes, and whether the surface should be set up again after it.
+    /// See [`Renderer::acquire`].
+    next: Option<(wgpu::SurfaceTexture, bool)>,
 }
 
 impl WindowSurface {
@@ -255,7 +263,8 @@ impl WindowSurface {
             config.format = format;
         }
         config.present_mode = wgpu::PresentMode::AutoVsync;
-        config.desired_maximum_frame_latency = 2;
+        // What is on the screen should follow the pointer closely, so frames never queue up.
+        config.desired_maximum_frame_latency = 1;
         use wgpu::CompositeAlphaMode as M;
         let prefer: &[M] = if transparent { &[M::PreMultiplied, M::PostMultiplied, M::Inherit] } else { &[M::Opaque] };
         if let Some(m) = prefer.iter().find(|m| caps.alpha_modes.contains(m)) {
@@ -263,7 +272,7 @@ impl WindowSurface {
         }
         surface.configure(&gpu.device, &config);
         let blit = renderer.gpu.pipes().blit_pipeline(&gpu.device, format);
-        Ok(WindowSurface { surface, config, blit, max, dirty: false })
+        Ok(WindowSurface { surface, config, blit, max, dirty: false, next: None })
     }
     pub fn resize(&mut self, width: u32, height: u32) {
         let (width, height) = (width.min(self.max), height.min(self.max));
@@ -356,23 +365,26 @@ impl Pipes {
                 source: wgpu::ShaderSource::Wgsl(src.into()),
             })
         };
-        let quad_shader = shader("quad", format!("{common}\n{}", include_str!("shaders/quad.wgsl")));
-        let glass_s = shader("glass", format!("{common}\n{}", include_str!("shaders/glass.wgsl")));
-        let blur_s = shader("blur", include_str!("shaders/blur.wgsl").into());
         let blit_shader = shader("blit", include_str!("shaders/blit.wgsl").into());
 
-        let glass_attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4];
-        let quad = quad_pipeline(device, &quad_layout, &image_layout, &quad_shader, true);
-        let glass = pipeline(
-            device,
-            "glass",
-            &[&glass_layout],
-            &glass_s,
-            Some(instances(size_of::<GlassQuad>(), &glass_attrs)),
-            FORMAT,
-            true,
-        );
-        let blur = pipeline(device, "blur", &[&blur_layout], &blur_s, None, FORMAT, false);
+        // Compiling shaders is a large part of the time until a window first appears.
+        let ((quad_shader, quad), glass, blur) = std::thread::scope(|s| {
+            let glass = s.spawn(|| {
+                let source = shader("glass", format!("{common}\n{}", include_str!("shaders/glass.wgsl")));
+                let attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4];
+                let buffer = instances(size_of::<GlassQuad>(), &attrs);
+                pipeline(device, "glass", &[&glass_layout], &source, Some(buffer), FORMAT, true)
+            });
+            let blur = s.spawn(|| {
+                let source = shader("blur", include_str!("shaders/blur.wgsl").into());
+                pipeline(device, "blur", &[&blur_layout], &source, None, FORMAT, false)
+            });
+            let source = shader("quad", format!("{common}\n{}", include_str!("shaders/quad.wgsl")));
+            let quad = quad_pipeline(device, &quad_layout, &image_layout, &source, true);
+            let done =
+                |t: std::thread::ScopedJoinHandle<'_, _>| t.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
+            ((source, quad), done(glass), done(blur))
+        });
         Pipes {
             quad,
             erase: OnceLock::new(),
@@ -478,6 +490,8 @@ pub struct Renderer {
     glass_bind: Option<wgpu::BindGroup>,
     no_image: wgpu::BindGroup,
     images: HashMap<u64, CachedImage>,
+    /// How many frames have been drawn.
+    frames: u64,
     targets: Option<Targets>,
     /// What `targets` show.
     frame: Frame,
@@ -532,6 +546,7 @@ impl Renderer {
             frame: Frame::default(),
             last: Frame::default(),
             look: None,
+            frames: 0,
             gpu: gpu.clone(),
         }
     }
@@ -543,11 +558,47 @@ impl Renderer {
         self.frame.stats()
     }
 
+    /// Waits until the window can take another frame. Call this before preparing the scene,
+    /// so that it takes everything into account that happened in the meantime.
+    ///
+    /// Returns `false` when the window cannot be drawn to right now, for example because it
+    /// is hidden. Try again when it is next asked to redraw.
+    pub fn acquire(&self, surface: &mut WindowSurface) -> Result<bool, GpuError> {
+        // Losing the device is only noticed while polling.
+        let _ = self.gpu.device.poll(wgpu::PollType::Poll);
+        if self.gpu.is_lost() {
+            return Ok(false);
+        }
+        if surface.dirty {
+            surface.next = None;
+            surface.surface.configure(&self.gpu.device, &surface.config);
+            surface.dirty = false;
+        }
+        if surface.next.is_some() {
+            return Ok(true);
+        }
+        use wgpu::CurrentSurfaceTexture as C;
+        surface.next = match surface.surface.get_current_texture() {
+            C::Success(t) => Some((t, false)),
+            C::Suboptimal(t) => Some((t, true)),
+            C::Outdated | C::Lost => {
+                surface.surface.configure(&self.gpu.device, &surface.config);
+                match surface.surface.get_current_texture() {
+                    C::Success(t) | C::Suboptimal(t) => Some((t, false)),
+                    _ => None,
+                }
+            }
+            C::Timeout | C::Occluded => None,
+            C::Validation => return Err(GpuError::Surface("validation failed".into())),
+        };
+        Ok(surface.next.is_some())
+    }
+
     /// Draws `scene` to a window. `scale` converts logical to device pixels.
     /// `before_present` runs right before the frame is handed to the system.
     ///
-    /// Returns `false` when the window could not be drawn to right now, for example
-    /// because it is hidden. Try again when it is next asked to redraw.
+    /// Returns `false` when the window could not be drawn to right now, as explained at
+    /// [`Renderer::acquire`].
     pub fn render(
         &mut self,
         surface: &mut WindowSurface,
@@ -556,32 +607,11 @@ impl Renderer {
         clear: Color,
         before_present: impl FnOnce(),
     ) -> Result<bool, GpuError> {
-        // Losing the device is only noticed while polling.
-        let _ = self.gpu.device.poll(wgpu::PollType::Poll);
-        if self.gpu.is_lost() {
+        if !self.acquire(surface)? {
             return Ok(false);
         }
-        if surface.dirty {
-            surface.surface.configure(&self.gpu.device, &surface.config);
-            surface.dirty = false;
-        }
-        use wgpu::CurrentSurfaceTexture as C;
-        let tex = match surface.surface.get_current_texture() {
-            C::Success(t) => t,
-            C::Suboptimal(t) => {
-                surface.dirty = true;
-                t
-            }
-            C::Outdated | C::Lost => {
-                surface.surface.configure(&self.gpu.device, &surface.config);
-                match surface.surface.get_current_texture() {
-                    C::Success(t) | C::Suboptimal(t) => t,
-                    _ => return Ok(false),
-                }
-            }
-            C::Timeout | C::Occluded => return Ok(false),
-            C::Validation => return Err(GpuError::Surface("validation failed".into())),
-        };
+        let Some((tex, again)) = surface.next.take() else { return Ok(false) };
+        surface.dirty = again;
         let (w, h) = (surface.config.width, surface.config.height);
         let mut enc = self.gpu.device.create_command_encoder(&Default::default());
         self.draw(&mut enc, scene, w, h, scale, clear);
@@ -618,6 +648,11 @@ impl Renderer {
     /// Draws everything in the next frame, and not only what has changed.
     pub fn forget_frame(&mut self) {
         self.look = None;
+    }
+    /// Frees the memory for the picture of the window, which can be large. For windows that
+    /// cannot be seen. The next frame needs a little longer.
+    pub fn release(&mut self) {
+        (self.targets, self.glass_bind) = (None, None);
     }
     fn wait(&self) -> Result<(), GpuError> {
         let done = self.gpu.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
@@ -682,16 +717,17 @@ impl Renderer {
         let gpu = self.gpu.clone();
         if self.targets.as_ref().is_none_or(|t| (t.width, t.height) != (w, h)) {
             self.targets = Some(self.make_targets(w, h));
-            self.glass_bind = None;
+            (self.glass_bind, self.look) = (None, None);
         }
-        self.images.retain(|_, i| i.source.strong_count() > 0);
+        self.frames += 1;
         for p in &scene.prims {
-            if let PrimKind::Image { image, .. } = &p.kind
-                && !self.images.contains_key(&image.0.id)
-            {
-                self.images.insert(image.0.id, upload_image(&gpu, gpu.pipes(), &image.0));
+            if let PrimKind::Image { image, .. } = &p.kind {
+                let i = self.images.entry(image.0.id).or_insert_with(|| upload_image(&gpu, gpu.pipes(), &image.0));
+                i.used = self.frames;
             }
         }
+        // The app may keep pictures that it has not shown for a long time.
+        self.images.retain(|_, i| i.source.strong_count() > 0 && self.frames - i.used < 1000);
         std::mem::swap(&mut self.frame, &mut self.last);
         // Making room in the atlas moves glyphs, so start over afterwards.
         loop {
@@ -1360,7 +1396,7 @@ fn upload_image(gpu: &Gpu, pipes: &Pipes, data: &Arc<ImageData>) -> CachedImage 
             resource: wgpu::BindingResource::TextureView(&texture.create_view(&Default::default())),
         }],
     });
-    CachedImage { bind, levels, source: Arc::downgrade(data) }
+    CachedImage { bind, levels, source: Arc::downgrade(data), used: 0 }
 }
 
 fn halve(src: &[u8], w: u32, h: u32) -> (Vec<u8>, u32, u32) {
@@ -1538,6 +1574,22 @@ mod tests {
         let max = gpu.device.limits().max_texture_dimension_2d;
         assert!(r.render_to_image(&Scene::new(), max + 1, 1, 1.0, Color::WHITE).is_err());
         assert!(r.render_to_image(&Scene::new(), max, 1, 1.0, Color::WHITE).is_ok());
+    }
+
+    /// Names that begin like that are reserved in OpenGL, where nothing would be drawn at all.
+    #[test]
+    fn shaders_have_no_names_that_begin_with_gl() {
+        for source in [
+            include_str!("shaders/common.wgsl"),
+            include_str!("shaders/quad.wgsl"),
+            include_str!("shaders/glass.wgsl"),
+            include_str!("shaders/blur.wgsl"),
+            include_str!("shaders/blit.wgsl"),
+        ] {
+            let mut words = source.split(|c: char| !c.is_alphanumeric() && c != '_');
+            // A number is added to names that are used twice, which makes `gl` one of them.
+            assert_eq!(words.find(|w| *w == "gl" || w.starts_with("gl_")), None);
+        }
     }
 
     #[test]
