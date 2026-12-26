@@ -80,6 +80,7 @@ impl<S: 'static> Widget<S> for Presenter<S> {
 
 /// What [`View::sheet`] shows. An [`El`] can be used where one is expected; wrap views
 /// with [`sheet`] to change how they are presented.
+#[must_use]
 pub struct Sheet<S: 'static> {
     content: El<S>,
     title: Option<String>,
@@ -413,6 +414,7 @@ impl SheetPanel {
 
 /// What [`View::popover`] shows. An [`El`] can be used where one is expected; wrap views
 /// with [`popover`] to change how they are presented.
+#[must_use]
 pub struct Popover<S: 'static> {
     content: El<S>,
     side: Edge,
@@ -536,6 +538,7 @@ enum DialogRole {
 
 /// A question with a few buttons, for [`View::alert`] and [`View::action_sheet`].
 /// Create one with [`dialog`].
+#[must_use]
 pub struct Dialog<S: 'static> {
     title: String,
     message: String,

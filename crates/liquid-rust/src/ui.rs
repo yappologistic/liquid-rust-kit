@@ -15,12 +15,12 @@ use crate::wheel::{NOTCH, zoom};
 use crate::widgets::scroll::Trace;
 use crate::{
     Animated, Color, Edge, Env, LayoutDirection, Locale, Point, Rect, Scene, Settings, Size, Spring, SystemSettings,
-    TextSystem, Theme, pt, rect,
+    TextSystem, Theme, View, pt, rect,
 };
 
 /// What a view function can know about its surroundings. Rows of lists are built later, so
 /// clone it, or only `cx.theme`, into their closures if they need it.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct ViewCx {
     pub theme: Rc<Theme>,
     /// What the app has chosen, for showing it in the app's own preferences. See

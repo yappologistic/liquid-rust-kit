@@ -23,8 +23,8 @@ use crate::places::{Place, Places};
 use crate::ui::{self, Ui, ViewCx, ViewFn};
 use crate::wheel::{self, Strokes};
 use crate::{
-    Appearance, Color, Edge, El, Gpu, GpuError, Image, Point, Rect, Renderer, Settings, Size, SystemSettings,
-    TextSystem, View, WindowSurface, pt,
+    Appearance, Color, Edge, Gpu, GpuError, Image, Point, Rect, Renderer, Settings, Size, SystemSettings, TextSystem,
+    View, WindowSurface, pt,
 };
 use liquid_render::wgpu;
 
@@ -133,6 +133,7 @@ type Quit<S> = Box<dyn FnOnce(&mut S)>;
 /// .run()
 /// .unwrap();
 /// ```
+#[must_use = "the app starts with `.run()`"]
 pub struct App<S: 'static> {
     state: S,
     main: (ViewFn<S>, WindowOptions),

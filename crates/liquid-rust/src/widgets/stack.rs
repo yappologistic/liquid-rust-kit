@@ -20,6 +20,7 @@ pub enum Justify {
 ///
 /// Children get their natural size. If they do not fit, the largest ones give way
 /// first. Children with [`flex`](View::flex) share whatever space is left.
+#[must_use]
 pub struct Stack<S: 'static> {
     horizontal: bool,
     gap: f32,
@@ -498,6 +499,7 @@ impl<S: 'static> Widget<S> for Masonry {
 pub fn divider() -> Divider {
     Divider { vertical: false, inset: Insets::ZERO, color: None }
 }
+#[must_use]
 pub struct Divider {
     vertical: bool,
     inset: Insets,

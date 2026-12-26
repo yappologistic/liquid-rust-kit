@@ -24,6 +24,7 @@ pub struct TableSort {
 }
 
 /// One column of a [`table`]. Create one with [`table_column`].
+#[must_use]
 pub struct TableColumn<S: 'static> {
     /// Which of the app's columns it is, wherever the user has moved it.
     index: usize,
@@ -102,6 +103,7 @@ impl<S: 'static> TableColumn<S> {
 }
 
 /// Rows of cells below a header that stays in view. Create one with [`table`].
+#[must_use]
 pub struct Table<S: 'static> {
     columns: Rc<Vec<TableColumn<S>>>,
     list: LazyList<S>,

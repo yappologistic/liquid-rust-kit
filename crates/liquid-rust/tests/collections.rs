@@ -841,7 +841,7 @@ fn rows_cope_with_little_space() {
     let long = "word ".repeat(40);
     let mut h = harness(S::default(), move |_, _| {
         let r = list_row(&long).subtitle(&long).detail(&long).icon_tile(icons::BELL, Color::BLACK).chevron();
-        section(&*long, (r.trailing(button("Button")), list_row("").single_line()))
+        section(&*long, (r.trailing(button("Button")), list_row("").single_line())).el()
     });
     for w in [300.0, 120.0, 30.0, 0.0] {
         h.resize(w, 300.0);

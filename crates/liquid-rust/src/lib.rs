@@ -41,6 +41,7 @@ mod overlay;
 mod places;
 mod system;
 mod theme;
+mod too_late;
 mod ui;
 mod view;
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -78,6 +79,8 @@ pub use overlay::{AnchorAlign, Overlay, Placement, Transition, key_of};
 pub use places::data_folder;
 pub use system::SystemSettings;
 pub use theme::{Appearance, Colors, ControlSize, Env, Theme, Typography};
+#[doc(hidden)]
+pub use too_late::Component;
 pub use ui::ViewCx;
 pub use view::{Binding, Children, View, action};
 pub use widgets::badge::*;

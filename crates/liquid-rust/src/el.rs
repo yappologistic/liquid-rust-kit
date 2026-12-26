@@ -322,6 +322,7 @@ impl Node {
 ///     }
 /// }
 /// ```
+#[must_use = "it only appears if the view function returns it"]
 pub struct El<S: 'static> {
     pub(crate) w: Box<dyn AnyWidget<S>>,
     pub(crate) children: Vec<El<S>>,

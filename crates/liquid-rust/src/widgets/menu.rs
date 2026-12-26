@@ -18,6 +18,7 @@ use crate::{
 // ---- data model ----------------------------------------------------------------
 
 /// The contents of a menu. Create one with [`menu`]. Cloning is cheap.
+#[must_use]
 pub struct Menu<S: 'static> {
     pub(super) items: Rc<[MenuItem<S>]>,
 }
@@ -60,6 +61,7 @@ pub(super) enum Mark {
 
 /// One line of a [`Menu`]. Create one with [`menu_item`], [`menu_header`] or
 /// [`menu_separator`].
+#[must_use]
 pub struct MenuItem<S: 'static> {
     pub(super) kind: Kind,
     pub(super) label: String,
@@ -903,6 +905,7 @@ impl<S: 'static> From<Button<S>> for MenuLabel<S> {
 }
 
 /// A button that opens a menu. Create one with [`menu_button`].
+#[must_use]
 pub struct MenuButton<S: 'static> {
     button: Button<S>,
     menu: Menu<S>,
@@ -1164,6 +1167,7 @@ fn title_key(l: &Rc<BarLink>, i: usize) -> u64 {
 }
 
 /// The menus of a window. Create one with [`menu_bar`].
+#[must_use]
 pub struct MenuBar<S: 'static> {
     menus: Vec<(String, Menu<S>)>,
 }

@@ -41,6 +41,7 @@ impl Default for ColorNames {
 }
 
 /// Edits a colour in place. Create one with [`color_panel`].
+#[must_use]
 pub struct ColorPanel<S: 'static> {
     value: Binding<S, Color>,
     opacity: bool,
@@ -63,6 +64,7 @@ pub fn color_panel<S: 'static>(value: impl Into<Binding<S, Color>>) -> ColorPane
 }
 
 /// Shows a colour and opens a panel to change it. Create one with [`color_well`].
+#[must_use]
 pub struct ColorWell<S: 'static> {
     panel: ColorPanel<S>,
     label: String,

@@ -37,6 +37,7 @@ fn polyline<S: 'static>(cx: &mut PaintCx<S>, points: &[Point], width: f32, c: Co
 }
 
 /// A line without axes. Create one with [`sparkline`].
+#[must_use]
 pub struct Sparkline {
     values: Vec<f32>,
     label: String,
@@ -115,6 +116,7 @@ impl ChartValues for Vec<f32> {
 type Format = Rc<dyn Fn(f32) -> String>;
 
 /// Values with names along an axis. Create one with [`bar_chart`] or [`line_chart`].
+#[must_use]
 pub struct Chart {
     names: Vec<String>,
     /// All series of the first name, then of the next one.

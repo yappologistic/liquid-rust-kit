@@ -76,6 +76,7 @@ impl Emphasis {
 }
 
 /// Displays text. Strings can be used as views directly for plain body text.
+#[must_use]
 pub struct Text {
     text: String,
     role: Option<TextRole>,
@@ -398,6 +399,7 @@ fn mark<S: 'static>(cx: &mut PaintCx<S>, l: &TextLayout, rects: impl FnOnce(&mut
 }
 
 /// Text with links in it. Create one with [`Text::link`].
+#[must_use]
 pub struct LinkedText<S: 'static> {
     text: Text,
     links: Vec<(Range<usize>, Action<S>)>,
@@ -614,6 +616,7 @@ impl<S: 'static> Widget<S> for Selectable<S> {
 }
 
 /// Displays an icon from [`icons`](crate::icons).
+#[must_use]
 pub struct IconView {
     icon: Icon,
     size: Option<f32>,

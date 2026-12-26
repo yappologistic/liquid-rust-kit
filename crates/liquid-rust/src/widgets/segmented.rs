@@ -122,6 +122,7 @@ fn step_choice(k: &KeyEvent, at: Option<usize>, n: usize, wrap: bool) -> Option<
 // ---- segmented control -------------------------------------------------------
 
 /// Switches between a few views or options. Create one with [`segmented`].
+#[must_use]
 pub struct Segmented<S: 'static, T> {
     options: Vec<Choice<T>>,
     selected: Binding<S, T>,
@@ -428,6 +429,7 @@ impl<S: 'static> Widget<S> for Segment<S> {
 // ---- rating ------------------------------------------------------------------
 
 /// A score shown as stars. Create one with [`rating`].
+#[must_use]
 pub struct Rating<S: 'static> {
     value: Binding<S, f32>,
     stars: usize,

@@ -17,6 +17,7 @@ use crate::{
 
 /// Edits one line of text. Create one with [`text_field`], [`secure_field`] or
 /// [`search_field`].
+#[must_use]
 pub struct TextField<S: 'static> {
     ed: Editable<S>,
     leading: Option<Icon>,

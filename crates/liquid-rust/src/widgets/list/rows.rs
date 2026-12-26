@@ -27,6 +27,7 @@ enum Leading {
 ///
 /// Works in a [`section`], where it can lead somewhere when pressed, and in a
 /// [`lazy_list`](crate::lazy_list). [`ControlSize`] sets how dense it is.
+#[must_use]
 pub struct ListRow<S: 'static> {
     title: String,
     subtitle: String,

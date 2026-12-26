@@ -14,6 +14,7 @@ use crate::{
 const NARROW: f32 = 620.0;
 
 /// A list and its detail page. Create one with [`list_detail`].
+#[must_use]
 pub struct ListDetail<S: 'static> {
     list: Option<PageView<S>>,
     detail: Option<PageView<S>>,

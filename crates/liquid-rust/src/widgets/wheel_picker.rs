@@ -20,6 +20,7 @@ const MAGNIFY: f32 = 1.12;
 const FRICTION: f32 = 3.4;
 
 /// Picks one of several options by turning a drum. Create one with [`wheel_picker`].
+#[must_use]
 pub struct WheelPicker<S: 'static> {
     count: usize,
     text: Rc<dyn Fn(usize) -> String>,
@@ -106,6 +107,7 @@ impl<S: 'static> View<S> for WheelPicker<S> {
 }
 
 /// Several drums that share one lens. Create one with [`wheel_group`].
+#[must_use]
 pub struct WheelGroup<S: 'static> {
     wheels: Vec<WheelPicker<S>>,
     rows: usize,
@@ -656,6 +658,7 @@ impl<S: 'static> Widget<S> for Wheel<S> {
 }
 
 /// Picks a time of day with drums. Create one with [`time_wheel`].
+#[must_use]
 pub struct TimeWheel<S: 'static> {
     value: Binding<S, Time>,
     locale: Rc<DateLocale>,
@@ -768,6 +771,7 @@ impl<S: 'static> View<S> for TimeWheel<S> {
 }
 
 /// Picks a length of time with drums. Create one with [`duration_wheel`].
+#[must_use]
 pub struct DurationWheel<S: 'static> {
     value: Binding<S, Duration>,
     max_hours: usize,

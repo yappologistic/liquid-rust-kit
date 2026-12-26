@@ -13,6 +13,7 @@ use crate::{
 };
 
 /// Parts of a whole. Create one with [`donut_chart`].
+#[must_use]
 pub struct DonutChart {
     names: Vec<String>,
     values: Vec<f32>,

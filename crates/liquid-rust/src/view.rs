@@ -1,6 +1,7 @@
 //! The [`View`] trait: everything that can be turned into an element, and the
 //! modifiers that work on all of them.
 
+use std::fmt;
 use std::hash::Hash;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -669,6 +670,7 @@ tuples!(A B C D E F G H I J K L M N O P);
 ///     .el()
 /// }
 /// ```
+#[must_use]
 pub struct Binding<S: 'static, T> {
     pub value: T,
     pub set: Option<OnChange<S, T>>,
@@ -676,6 +678,11 @@ pub struct Binding<S: 'static, T> {
 impl<S: 'static, T: Clone> Clone for Binding<S, T> {
     fn clone(&self) -> Self {
         Binding { value: self.value.clone(), set: self.set.clone() }
+    }
+}
+impl<S: 'static, T: fmt::Debug> fmt::Debug for Binding<S, T> {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.debug_struct("Binding").field("value", &self.value).finish_non_exhaustive()
     }
 }
 impl<S: 'static, T> Binding<S, T> {

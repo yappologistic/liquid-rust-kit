@@ -3,6 +3,7 @@
 
 use std::any::Any;
 use std::cell::Cell;
+use std::fmt;
 use std::hash::Hash;
 use std::ops::Range;
 use std::rc::Rc;
@@ -35,6 +36,7 @@ const RADIUS: f32 = 8.0;
 
 /// A scrolling list that only creates the rows on screen, so that it works just as well
 /// with a million rows as with ten. Create one with [`lazy_list`].
+#[must_use]
 pub struct LazyList<S: 'static> {
     pub(crate) count: usize,
     /// Runs before the first layout after a rebuild, for lists whose rows depend on
@@ -476,6 +478,11 @@ struct HandleState {
     request: Cell<Option<(usize, Goal)>>,
     visible: Cell<(usize, usize)>,
 }
+impl fmt::Debug for ListHandle {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.debug_struct("ListHandle").field("visible", &self.visible()).finish()
+    }
+}
 impl ListHandle {
     /// Scrolls just far enough to show row `i`.
     pub fn reveal(&self, i: usize) {
@@ -520,6 +527,7 @@ impl SwipeColor {
 }
 
 /// Something to do with a row, revealed by swiping. See [`LazyList::swipe_actions`].
+#[must_use]
 pub struct SwipeAction<S: 'static> {
     label: String,
     icon: Icon,

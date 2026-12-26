@@ -1,5 +1,6 @@
 //! Toasts: short messages that appear at the edge of the window and leave by themselves.
 
+use std::fmt;
 use std::rc::Rc;
 
 use accesskit::{Live, Role};
@@ -56,6 +57,7 @@ impl ToastKind {
 pub struct ToastId(u64);
 
 /// A short message. Create one with [`toast`] and show it with [`Toasts::push`].
+#[must_use]
 pub struct Toast<S: 'static> {
     title: String,
     message: String,
@@ -140,6 +142,16 @@ impl<S: 'static> Default for Toasts<S> {
         Toasts { list: Vec::new(), next: 0 }
     }
 }
+impl<S: 'static> Clone for Toasts<S> {
+    fn clone(&self) -> Self {
+        Toasts { list: self.list.clone(), next: self.next }
+    }
+}
+impl<S: 'static> fmt::Debug for Toasts<S> {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.debug_list().entries(self.list.iter().map(|(_, t)| &t.title)).finish()
+    }
+}
 impl<S: 'static> Toasts<S> {
     /// Shows a toast, after others if there are many. Strings can be used directly.
     pub fn push(&mut self, t: impl Into<Toast<S>>) -> ToastId {
@@ -174,6 +186,7 @@ impl<S: 'static> Toasts<S> {
 type Access<S> = Rc<dyn Fn(&mut S) -> &mut Toasts<S>>;
 
 /// Shows the app's [`Toasts`] above everything else. Create one with [`toasts`].
+#[must_use]
 pub struct ToastHost<S: 'static> {
     items: Vec<(ToastId, Rc<Toast<S>>)>,
     access: Access<S>,

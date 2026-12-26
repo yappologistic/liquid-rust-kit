@@ -9,6 +9,7 @@ use crate::{
 };
 
 /// Edits text with several lines. Create one with [`text_editor`].
+#[must_use]
 pub struct TextEditor<S: 'static> {
     ed: Editable<S>,
     radius: Option<f32>,

@@ -132,6 +132,7 @@ pub(crate) fn paint_quiet<S: 'static>(cx: &mut PaintCx<S>, r: Rect, radius: f32,
 }
 
 /// Performs an action. Create one with [`button`] or [`icon_button`].
+#[must_use]
 pub struct Button<S: 'static> {
     label: String,
     icon: Option<Icon>,

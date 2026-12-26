@@ -99,6 +99,7 @@ impl<S: 'static, V: DateValue> DateSource<S> for V {
 }
 
 /// Shows a month and lets the user pick days. Create one with [`calendar`].
+#[must_use]
 pub struct Calendar<S: 'static, V> {
     value: Binding<S, V>,
     locale: Rc<DateLocale>,

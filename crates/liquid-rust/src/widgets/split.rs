@@ -26,6 +26,7 @@ const MIN_CONTENT: f32 = 240.0;
 const COMPACT: f32 = 640.0;
 
 /// A sidebar next to content. Create one with [`split_view`].
+#[must_use]
 pub struct SplitView<S: 'static> {
     sidebar: Panel<S>,
     inspector: Option<Panel<S>>,
@@ -644,6 +645,7 @@ impl<S: 'static> Widget<S> for Grip<S> {
 // ---- sidebar -----------------------------------------------------------------
 
 /// A row of a [`sidebar`]. Create one with [`sidebar_item`].
+#[must_use]
 pub struct SidebarItem<T> {
     value: T,
     face: RowFace,
@@ -681,6 +683,7 @@ impl<T> SidebarItem<T> {
 }
 
 /// Rows under a heading. Create one with [`sidebar_section`].
+#[must_use]
 pub struct SidebarSection<T> {
     title: String,
     items: Vec<SidebarItem<T>>,
@@ -704,6 +707,7 @@ pub fn sidebar_section<T>(
 }
 
 /// A list of places to go. Create one with [`sidebar`].
+#[must_use]
 pub struct Sidebar<S: 'static, T> {
     sections: Vec<SidebarSection<T>>,
     selection: Binding<S, T>,

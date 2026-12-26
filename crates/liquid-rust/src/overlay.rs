@@ -73,6 +73,7 @@ impl Transition {
 /// The widget that declares an overlay owns it. When the user presses Escape or clicks
 /// elsewhere, the owner receives [`Event::OverlayDismissed`](crate::Event) and decides
 /// what to do, normally by not declaring the overlay in the next build.
+#[must_use]
 pub struct Overlay<S: 'static> {
     pub(crate) content: El<S>,
     pub(crate) key: u64,

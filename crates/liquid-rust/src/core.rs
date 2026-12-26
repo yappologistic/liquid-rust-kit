@@ -684,6 +684,11 @@ impl<S> Clone for Proxy<S> {
         Proxy { tx: self.tx.clone(), wake: self.wake.clone() }
     }
 }
+impl<S> std::fmt::Debug for Proxy<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.debug_struct("Proxy").finish_non_exhaustive()
+    }
+}
 impl<S> Proxy<S> {
     pub(crate) fn new(wake: Arc<dyn Fn() + Send + Sync>) -> (Self, Receiver<Job<S>>) {
         let (tx, rx) = channel();

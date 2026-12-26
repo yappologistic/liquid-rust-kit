@@ -81,6 +81,7 @@ fn access_progress(cx: &AccessCx, label: &str, fraction: Option<f32>, value: Opt
 // ---- bar ---------------------------------------------------------------------
 
 /// A bar that fills up. Create one with [`progress_bar`].
+#[must_use]
 pub struct ProgressBar {
     fraction: Option<f32>,
     label: String,
@@ -251,6 +252,7 @@ impl<S: 'static> Widget<S> for ProgressBar {
 // ---- spinner -----------------------------------------------------------------
 
 /// Turns while something is going on. Create one with [`spinner`].
+#[must_use]
 pub struct Spinner {
     diameter: Option<f32>,
     label: String,
@@ -345,6 +347,7 @@ pub(super) fn paint_pulled<S: 'static>(cx: &mut PaintCx<S>, r: Rect, pulled: Opt
 // ---- ring --------------------------------------------------------------------
 
 /// A circle that fills up. Create one with [`progress_ring`].
+#[must_use]
 pub struct ProgressRing {
     fraction: f32,
     diameter: Option<f32>,
@@ -469,6 +472,7 @@ pub fn goal(label: impl Into<String>, fraction: f32, color: Color) -> Goal {
     Goal { label: label.into(), fraction: f, color }
 }
 /// Several goals as rings inside each other. Create one with [`goal_rings`].
+#[must_use]
 pub struct GoalRings {
     goals: Vec<Goal>,
     diameter: f32,
@@ -552,6 +556,7 @@ impl<S: 'static> Widget<S> for GoalRings {
 // ---- gauge -------------------------------------------------------------------
 
 /// Shows a value on a scale. Create one with [`gauge`].
+#[must_use]
 pub struct Gauge {
     value: f32,
     lo: f32,

@@ -35,6 +35,7 @@ const RECENT: usize = 5;
 const SPARE: usize = 4;
 
 /// Finds everything an app can do by typing. Create one with [`command_palette`].
+#[must_use]
 pub struct CommandPalette<S: 'static> {
     menus: Vec<(String, Menu<S>)>,
     placeholder: Option<String>,

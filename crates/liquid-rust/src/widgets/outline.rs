@@ -28,6 +28,7 @@ type PerItem<S, T, R> = Rc<dyn Fn(&S, &T) -> R>;
 type Customize<S> = Box<dyn FnOnce(LazyList<S>) -> LazyList<S>>;
 
 /// A tree with branches that open and close. Create one with [`outline`].
+#[must_use]
 pub struct Outline<S: 'static, T: 'static> {
     roots: Vec<T>,
     children: PerItem<S, T, Vec<T>>,
@@ -355,6 +356,7 @@ pub fn disclosure<S: 'static>(
     Disclosure { title: title.into(), open: open.into(), content: Some(content.el()) }
 }
 /// Create one with [`disclosure`].
+#[must_use]
 pub struct Disclosure<S: 'static> {
     title: String,
     open: Binding<S, bool>,

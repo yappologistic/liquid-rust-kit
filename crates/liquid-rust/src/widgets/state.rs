@@ -7,6 +7,7 @@ use crate::{BuildCx, El, View, Widget};
 
 /// A handle to local state. Clone it into callbacks; every callback rebuilds the
 /// interface, so changes show up right away.
+#[derive(Debug)]
 pub struct Local<T>(Rc<RefCell<T>>);
 impl<T> Clone for Local<T> {
     fn clone(&self) -> Self {

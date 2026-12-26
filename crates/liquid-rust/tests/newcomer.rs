@@ -411,3 +411,39 @@ fn one_child_needs_no_tuple() {
     });
     assert!(h.exists("alone") && h.exists("words") && h.exists("Volume") && !h.exists("loud"));
 }
+
+#[test]
+fn what_an_app_keeps_can_be_printed_and_copied() {
+    #[derive(Clone, Debug, Default)]
+    struct App {
+        toasts: Toasts<App>,
+        list: ListHandle,
+        history: History<String>,
+        selected: Selection,
+    }
+    let mut app = App::default();
+    app.toasts.push("Saved");
+    app.history.record(&"before".to_string());
+    app.selected.insert(2);
+    let said = format!("{:?}", app.clone());
+    assert!(said.contains("Saved") && said.contains("visible: 0..0"), "{said}");
+}
+
+#[test]
+fn every_setting_goes_back_to_the_one_of_the_system() {
+    let mut h = Harness::new(false, |_: &bool, _| button("Any component can be a whole interface"));
+    h.with_cx(|_, cx| {
+        cx.set_accent(Color::BLACK);
+        cx.set_appearance(Appearance::Dark);
+        cx.set_language("de");
+        cx.set_zoom(1.5);
+    });
+    h.with_cx(|_, cx| {
+        assert_ne!(*cx.settings(), Settings::default());
+        cx.set_accent(None);
+        cx.set_appearance(None);
+        cx.set_language(None);
+        cx.set_zoom(None);
+        assert_eq!(*cx.settings(), Settings::default());
+    });
+}

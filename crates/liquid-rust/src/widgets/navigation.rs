@@ -80,6 +80,7 @@ impl<S: 'static> Widget<S> for BottomBar {
 // ---- toolbar -----------------------------------------------------------------
 
 /// A bar with a title and floating controls. Create one with [`toolbar`].
+#[must_use]
 pub struct Toolbar<S: 'static> {
     title: String,
     leading: Vec<El<S>>,
@@ -521,6 +522,7 @@ impl<S: 'static> Widget<S> for Bar {
 
 /// A page with a toolbar. Create one with [`scroll_page`], [`list_page`] or
 /// [`fixed_page`].
+#[must_use]
 pub struct PageView<S: 'static> {
     pub(super) toolbar: Toolbar<S>,
     body: Body<S>,
@@ -865,6 +867,7 @@ impl<S: 'static> Widget<S> for LargeTitle {
 // ---- navigation stack --------------------------------------------------------
 
 /// Pages on top of each other. Create one with [`navigation_stack`].
+#[must_use]
 pub struct NavigationStack<S: 'static, P> {
     path: Binding<S, Vec<P>>,
     pages: Vec<(u64, PageView<S>)>,
@@ -1343,6 +1346,7 @@ impl<S: 'static> Widget<S> for SwipeBack<S> {
 // ---- tab bar -----------------------------------------------------------------
 
 /// One entry of a [`tab_bar`]. Create one with [`tab`].
+#[must_use]
 pub struct Tab<T> {
     value: T,
     face: TabFace,
@@ -1377,6 +1381,7 @@ impl<T> Tab<T> {
 }
 
 /// Switches between the main parts of an app. Create one with [`tab_bar`].
+#[must_use]
 pub struct TabBar<S: 'static, T> {
     tabs: Vec<Tab<T>>,
     selection: Binding<S, T>,
@@ -1846,6 +1851,7 @@ impl<S: 'static> Widget<S> for TabAction<S> {
 }
 
 /// The parts of an app behind a [`tab_bar`]. Create one with [`tab_view`].
+#[must_use]
 pub struct TabView<S: 'static, T> {
     bar: TabBar<S, T>,
     content: El<S>,

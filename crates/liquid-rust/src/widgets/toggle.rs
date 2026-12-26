@@ -176,6 +176,7 @@ pub(crate) fn dim(env: &Env) -> f32 {
 // ---- switch ------------------------------------------------------------------
 
 /// Turns something on or off, right away. Create one with [`toggle`].
+#[must_use]
 pub struct Toggle<S: 'static> {
     label: String,
     on: Binding<S, bool>,
@@ -412,6 +413,7 @@ fn paint_well<S: 'static>(cx: &mut PaintCx<S>, r: Rect, radius: f32, on: f32, pr
 }
 /// Selects something that takes effect later, or one of several independent options.
 /// Create one with [`checkbox`].
+#[must_use]
 pub struct Checkbox<S: 'static> {
     label: String,
     on: Binding<S, bool>,
@@ -532,6 +534,7 @@ impl<S: 'static> Widget<S> for Checkbox<S> {
 // ---- radio buttons -----------------------------------------------------------
 
 /// Selects one of a few options that are all visible. Create one with [`radio_group`].
+#[must_use]
 pub struct RadioGroup<S: 'static, T> {
     options: Vec<Choice<T>>,
     selected: Binding<S, T>,

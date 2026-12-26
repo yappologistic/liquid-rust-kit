@@ -153,6 +153,7 @@ struct Look {
 }
 
 /// Chooses a value from a range. Create one with [`slider`].
+#[must_use]
 pub struct Slider<S: 'static, T> {
     range: RangeInclusive<T>,
     value: Binding<S, T>,
@@ -190,6 +191,7 @@ pub fn slider<S: 'static, T: NumericValue>(range: RangeInclusive<T>, value: impl
 }
 
 /// Chooses a part of a range. Create one with [`range_slider`].
+#[must_use]
 pub struct RangeSlider<S: 'static, T> {
     range: RangeInclusive<T>,
     value: Binding<S, (T, T)>,
@@ -681,6 +683,7 @@ impl<S: 'static> Widget<S> for Thumb<S> {
 // ---- stepper -----------------------------------------------------------------
 
 /// Changes a number in small steps. Create one with [`stepper`].
+#[must_use]
 pub struct Stepper<S: 'static, T> {
     range: RangeInclusive<T>,
     value: Binding<S, T>,

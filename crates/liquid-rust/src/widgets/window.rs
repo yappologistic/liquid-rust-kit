@@ -104,6 +104,7 @@ impl WindowControlsStyle {
 }
 
 /// Minimise, maximise and close buttons. Create them with [`window_controls`].
+#[must_use]
 pub struct WindowControls {
     style: WindowControlsStyle,
 }
@@ -272,6 +273,7 @@ impl<S: 'static> Widget<S> for WindowButton {
 }
 
 /// Gives a window without system decorations its shape. Create one with [`window_frame`].
+#[must_use]
 pub struct WindowFrame<S: 'static> {
     content: El<S>,
     radius: f32,

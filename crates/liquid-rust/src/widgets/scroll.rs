@@ -10,6 +10,7 @@ use crate::{
 };
 
 /// Makes content scrollable. Create one with [`scroll`].
+#[must_use]
 pub struct Scroll<S: 'static> {
     child: El<S>,
     x: bool,

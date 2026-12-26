@@ -310,7 +310,6 @@ fn options(app: &Files, theme: &Theme) -> El<Files> {
                     .padding((2.0, 0.0, 6.0, 22.0)),
                 ),
             ),
-            (),
         ),
     ))
     .el()
