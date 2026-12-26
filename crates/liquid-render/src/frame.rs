@@ -385,6 +385,10 @@ impl Frame {
         self.damage.clear();
         self.clear = None;
         let parts = parts(changed, &window);
+        // An empty part still lies within glass that covers the corner of the window.
+        if parts.is_empty() {
+            return;
+        }
         let area = |r: &Rect| r.w * r.h;
         let all = parts.iter().fold(Rect::ZERO, |a, p| a.union(p));
         // Blurring something again for one part could change what another one shows.

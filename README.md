@@ -91,8 +91,8 @@ windows alike: `cargo run --release -p liquid-rust --example mail`.
 - Other parts of the system are up to other crates: file dialogs, notifications and tray icons.
   Printing is not covered either.
 - Views can be dragged within a window, not to other windows or apps.
-- `lazy_list`, `table` and `outline` take any number of rows. Grids build all their cells, so
-  keep them to a few hundred.
+- `lazy_list`, `lazy_grid`, `table` and `outline` take any number of rows or cells. `grid` and
+  `masonry` build everything in them, so keep those to a few hundred.
 - `text_editor` styles parts of a text, but does not hold pictures or tables.
 - Pictures are PNG or JPEG. There is no video, and no view for web pages.
 - Dates follow the Gregorian calendar.

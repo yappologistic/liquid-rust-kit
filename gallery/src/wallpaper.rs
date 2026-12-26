@@ -64,7 +64,7 @@ pub const DUNES: Landscape = Landscape {
 impl<S: 'static> Widget<S> for Landscape {
     type State = ();
     fn layout(&mut self, _: &mut (), _: &mut LayoutCx<S>, c: Constraints) -> Size {
-        c.biggest_or(size(320.0, 240.0))
+        c.biggest_or(size(320.0, c.biggest_or(size(320.0, 240.0)).w * 0.75))
     }
     fn paint(&mut self, _: &mut (), cx: &mut PaintCx<S>) {
         let r = cx.bounds();

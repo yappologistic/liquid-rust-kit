@@ -2,12 +2,14 @@ use std::collections::HashSet;
 
 use liquid_rust::*;
 
+use crate::wallpaper::Landscape;
 use crate::{Gallery, bar, board, page};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
     Form,
     Million,
+    Photos,
     Table,
     Tree,
     Board,
@@ -16,6 +18,7 @@ enum Kind {
 pub struct State {
     kind: Kind,
     selected: Selection,
+    photos: Selection,
     /// By name, so that they stay selected when the table is sorted.
     planets: HashSet<&'static str>,
     sort: Option<TableSort>,
@@ -33,6 +36,7 @@ impl Default for State {
         State {
             kind: Kind::Form,
             selected: Default::default(),
+            photos: Default::default(),
             planets: HashSet::from(["Earth"]),
             sort: None,
             order: (0..PLANETS.len()).collect(),
@@ -60,7 +64,8 @@ const PLANETS: [(&str, f32, u32); 8] = [
 pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
     let kinds = [
         (Kind::Form, "Form"),
-        (Kind::Million, "Long list"),
+        (Kind::Million, "List"),
+        (Kind::Photos, "Grid"),
         (Kind::Table, "Table"),
         (Kind::Tree, "Tree"),
         (Kind::Board, "Board"),
@@ -73,6 +78,7 @@ pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
     }
     let framed = |list: El<Gallery>| list.decor(Decor::new(20.0).fill(cx.theme.colors.surface).clip());
     let main = match app.lists.kind {
+        Kind::Photos => photos(app, cx),
         Kind::Table => framed(planets(app)),
         Kind::Tree => framed(tree(app, cx)),
         Kind::Board => board::view(app, cx),
@@ -133,6 +139,34 @@ fn million(app: &Gallery) -> El<Gallery> {
     .label("A million rows")
     .selection(bind!(app.lists.selected))
     .el()
+}
+
+/// Twelve years of photos, the newest first.
+fn photos(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
+    let taken = |i: usize| Date::clamped(2026, 5, 17).add_days(-(i as i64 / 12));
+    let dates = cx.locale.dates().clone();
+    let width = if cx.is_compact() { 84.0 } else { 118.0 };
+    lazy_grid(width, 10.0, 50_000, |_: &Gallery, i| snapshot(i).clip(10.0))
+        .section_title(move |_, i| dates.format_month(taken(i)))
+        .label("Fifty thousand photos")
+        .selection(bind!(app.lists.photos))
+        .content_inset((0.0, 5.0, 24.0, 5.0))
+        .el()
+}
+/// The same hills, each time in another light.
+fn snapshot(i: usize) -> El<Gallery> {
+    // Steps of the golden ratio, so that neighbours differ.
+    let part = |k: f32| (i as f32 * 0.618_034 * k + k * 0.37).fract();
+    let (hue, sun, warm) = (part(1.0), part(2.0), part(3.0));
+    let sky = |h: f32, s: f32, v: f32| Color::from_hsv((hue + h) * 360.0, s, v);
+    let hex = |c: Color| u32::from_str_radix(&c.to_hex()[1..7], 16).unwrap_or(0);
+    let photo = Landscape {
+        sky: [sky(0.0, 0.62, 0.62), sky(0.06, 0.45, 0.82), sky(0.12, 0.26, 0.93), sky(0.16, 0.22, 1.0)].map(hex),
+        land: [sky(0.3 * warm, 0.42, 0.62), sky(0.3 * warm + 0.04, 0.6, 0.24)].map(hex),
+        sun: (0.2 + 0.6 * sun, 0.35 + 0.35 * warm),
+        stars: false,
+    };
+    photo.el()
 }
 
 fn planets(app: &Gallery) -> El<Gallery> {
