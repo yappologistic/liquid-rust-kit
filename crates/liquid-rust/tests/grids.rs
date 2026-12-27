@@ -425,3 +425,26 @@ fn what_lists_can_do_also_works_in_grids() {
     h.run(1.5);
     assert_eq!((h.state.opened.len(), at(&h, "cell 0")), (1, (0.0, 52.0)), "it waits below the spinner");
 }
+
+#[test]
+fn nobody_is_asked_for_the_section_of_a_cell_that_is_not_there() {
+    let view = |s: &S| grid_of(s).selection(bind!(s.many));
+    let mut h = harness(S { section: 5, ..items(0) }, view);
+    let sweep = |h: &mut Harness<S>| {
+        h.move_to(pt(20.0, 20.0));
+        h.press();
+        h.move_to(pt(200.0, 200.0));
+        h.frame();
+        h.release();
+        h.key(NamedKey::ArrowDown);
+        h.settle();
+    };
+    sweep(&mut h);
+    h.update(|s| s.items = (0..200).collect());
+    h.settle();
+    sweep(&mut h);
+    h.update(|s| s.items.clear());
+    h.settle();
+    assert!(cells(&h).is_empty());
+    sweep(&mut h);
+}

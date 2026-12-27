@@ -121,7 +121,8 @@ impl<S: 'static> ListBox<S> {
     }
     /// The same without looking at the cells there are, which may belong to earlier data.
     pub(super) fn line_anew(&self, app: &S, columns: usize, i: usize) -> Range<usize> {
-        if self.list.cells.is_none() {
+        // Without cells, there is nothing to ask the app for a title of.
+        if self.list.cells.is_none() || i >= self.list.count {
             return i..i + 1;
         }
         self.line_from(app, columns, i - (i - self.section_start(app, i)) % columns.max(1))
