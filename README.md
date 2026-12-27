@@ -1,13 +1,15 @@
 # Liquid-Rust
 
 A native UI toolkit for **macOS, Windows and Linux**, written in Rust and drawn on the GPU.
-Its glass bends, blurs and tints whatever is behind it, live.
+Its glass bends, blurs and tints whatever is behind it, live, and what is on it stays readable.
 
 ![The gallery app in use: lenses of glass are dragged over a sunset, menus and sheets open, a long list scrolls, and light turns into dark](docs/images/film.webp)
 
 - **Complete.** Around 80 components, from buttons to tables with a million rows, sheets,
   date pickers and charts. 2,212 icons and a typeface are built in.
 - **Native.** One file of about 20 MB. No browser, no JavaScript, no C++ toolkit to install.
+- **At home.** On macOS, menus appear at the top of the screen. Files are opened and saved with
+  the dialogs of the system, and windows, shortcuts and scrolling behave as they do elsewhere.
 - **Fast.** Laying out and drawing a screen of 180 elements takes the processor about
   0.05 ms. The graphics card only draws what has changed, and an idle window uses no CPU
   at all.
