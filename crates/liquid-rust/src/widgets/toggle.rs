@@ -6,9 +6,9 @@ use accesskit::{Role, Toggled};
 
 use crate::widgets::segmented::Choices;
 use crate::{
-    AccessCx, Animated, Binding, BuildCx, Choice, Color, Constraints, Corners, Cx, El, Env, Event, EventCx, Glass,
-    GlassStyle, LayoutCx, PaintCx, Point, PointerButton, PointerEvent, PressState, Rect, Size, Spring, TextOptions,
-    TextStyle, View, Widget, column, icons, impl_view, pt, rect, row, size,
+    AccessCx, Animated, Binding, BuildCx, Choice, Color, Constraints, Corners, Cx, El, Emphasis, Env, Event, EventCx,
+    Glass, GlassStyle, LayoutCx, PaintCx, Point, PointerButton, PointerEvent, PressState, Rect, Size, Spring,
+    TextOptions, TextStyle, View, Widget, column, icons, impl_view, pt, rect, row, size,
 };
 
 // ---- shared by the controls with a sliding knob ------------------------------
@@ -48,7 +48,7 @@ impl Slide {
         let pos = cx.animate(&mut self.pos, target * 100.0, spring) / 100.0;
         // Hundredths of the path are far finer than it can show.
         cx.animate(&mut self.speed, self.pos.velocity() / 100.0, INERTIA);
-        let spring = if lifted { Spring::SNAPPY } else { Spring::new(0.4, 0.9) };
+        let spring = if lifted { Spring::SNAPPY } else { Spring::SMOOTH };
         let lift = cx.animate(&mut self.lift, lifted as u8 as f32, spring);
         (pos, lift.max(0.0))
     }
@@ -108,7 +108,15 @@ pub(crate) struct Knob {
     /// How strongly the glass bends what is beneath, relative to its height. Text needs
     /// less than a plain track, or pieces of it would show up at the rim.
     pub bend: f32,
+    /// How large what is beneath looks through the glass.
+    pub magnify: f32,
 }
+/// How much larger labels look through a selection that is held or on its way.
+pub(crate) const LENS: f32 = 1.14;
+/// How wide the curved rim of a knob is, relative to its height.
+const KNOB_RIM: f32 = 0.40;
+/// Blur and offset of the shadow below a knob at rest.
+const KNOB_SHADOW: (f32, f32) = (3.0, 1.4);
 impl Knob {
     /// The rectangle it covers right now.
     pub fn shape(&self) -> Rect {
@@ -118,44 +126,69 @@ impl Knob {
         let s = if self.vertical { size(w * across, h * along) } else { size(w * along, h * across) };
         Rect::from_center_size(self.rect.center(), s)
     }
+    /// Draws `content` as it looks through the knob, where that is flat. On glass it is there
+    /// already, but sharper and brighter this way.
+    pub fn show_through<S: 'static>(&self, cx: &mut PaintCx<S>, content: impl FnOnce(&mut PaintCx<S>)) {
+        let (r, lift) = (self.shape(), self.lift.min(1.0));
+        let clear = !cx.theme().reduce_transparency;
+        let (rim, scale) = if clear { (KNOB_RIM * 0.4, self.magnified()) } else { (0.0, 1.0) };
+        let flat = r.expand(-r.w.min(r.h) * rim * lift);
+        cx.scene.push_clip(flat, flat.w.min(flat.h) / 2.0);
+        cx.scene.push_transform(scale, r.center(), Point::ZERO);
+        content(cx);
+        cx.scene.pop_transform();
+        cx.scene.pop_clip();
+    }
+    fn magnified(&self) -> f32 {
+        1.0 + (self.magnify - 1.0) * self.lift.min(1.0)
+    }
     pub fn paint<S: 'static>(&self, cx: &mut PaintCx<S>) {
         let env = cx.env().clone();
         let (r, radius, t) = (self.shape(), Corners::CAPSULE, &env.theme);
         let (dark, solid) = (t.is_dark(), t.reduce_transparency);
         let lift = self.lift.min(1.0);
+        let dull = if env.disabled { 0.4 } else { 1.0 };
+        // A small shadow close by draws the edge of a white knob on a white card, and a wide
+        // one below lifts it. Glass has an edge of its own.
+        let close = Color::black(if dark { 0.30 } else { 0.20 } * dull * (1.0 - lift));
+        cx.scene.shadow(r, radius, 0.8, pt(0.0, 0.5), close, true);
+        let drop = Color::black(if dark { 0.38 } else { 0.20 } * dull);
+        let (blur, down) = (KNOB_SHADOW.0 + lift * 4.0, KNOB_SHADOW.1 + lift * 2.0);
         if lift < 0.004 || solid {
             // A see-through knob would show the track, so disabled ones are only duller.
-            let (color, dull) =
-                if env.disabled { (self.color.mix(t.colors.background, 0.5), 0.4) } else { (self.color, 1.0) };
-            let drop = if dark { 0.34 } else { 0.17 } * dull;
-            cx.scene.shadow(r, radius, 2.6 + lift * 3.0, pt(0.0, 1.0 + lift * 2.0), Color::black(drop), color.a < 1.0);
+            let color = if env.disabled { self.color.mix(t.colors.background, 0.5) } else { self.color };
+            cx.scene.shadow(r, radius, blur, pt(0.0, down), drop, color.a < 1.0);
             cx.scene.fill(r, radius, color);
-            cx.scene.stroke(r.expand(0.5), radius, 0.5, Color::black(if dark { 0.25 } else { 0.07 }));
+            if t.increase_contrast {
+                cx.scene.stroke(r, radius, 1.0, t.colors.secondary_label);
+            } else {
+                cx.scene.stroke(r.expand(0.5), radius, 0.5, Color::black(if dark { 0.25 } else { 0.10 }));
+            }
             return;
         }
         let short = r.w.min(r.h);
         let clear = t.glass_clear;
         let style = GlassStyle {
             blur: 0.35 * lift,
-            bezel: short * 0.40,
+            bezel: short * KNOB_RIM,
             thickness: short * self.bend,
             dispersion: 0.3,
-            tint: self.color.alpha(self.color.a + (clear.tint.a.max(0.14) - self.color.a) * lift),
+            tint: self.color.alpha(self.color.a + (clear.tint.a.max(0.24) - self.color.a) * lift),
             adapt: 0.0,
             rim: 0.95 * lift,
             edge: clear.edge.max(0.12),
-            shadow: Color::black(if dark { 0.38 } else { 0.20 }),
-            shadow_blur: 2.6 + lift * 4.4,
-            shadow_y: 1.0 + lift * 2.4,
+            shadow: drop,
+            shadow_blur: blur,
+            shadow_y: down,
             ..clear
         };
-        cx.scene.glass(Glass::new(r, radius, style));
+        cx.scene.glass(Glass::new(r, radius, style).magnify(self.magnified()));
     }
 }
 
 /// Text next to a control, in proportion to its size.
 pub(crate) fn label_style(env: &Env) -> TextStyle {
-    env.font.clone().unwrap_or_else(|| env.theme.type_.body.clone().size(env.size.font_size()))
+    env.font.clone().unwrap_or_else(|| env.theme.typography.body.clone().size(env.size.font_size()))
 }
 /// Opacity of a whole control.
 pub(crate) fn dim(env: &Env) -> f32 {
@@ -165,6 +198,7 @@ pub(crate) fn dim(env: &Env) -> f32 {
 // ---- switch ------------------------------------------------------------------
 
 /// Turns something on or off, right away. Create one with [`toggle`].
+#[must_use]
 pub struct Toggle<S: 'static> {
     label: String,
     on: Binding<S, bool>,
@@ -192,6 +226,7 @@ pub fn toggle<S: 'static>(label: impl Into<String>, on: impl Into<Binding<S, boo
 impl_view!(Toggle<S>);
 
 impl<S: 'static> Toggle<S> {
+    /// Runs after the user turned it on or off.
     pub fn on_change(mut self, f: impl Fn(&mut S, bool, &mut Cx) + 'static) -> Self {
         also(&mut self.on, f);
         self
@@ -261,10 +296,10 @@ impl<S: 'static> Widget<S> for Toggle<S> {
         let drag = st.held.as_ref().filter(|h| h.dragging).map(|h| h.at);
         let target = drag.unwrap_or(self.on.value as u8 as f32);
         let lifted = st.held.as_ref().is_some_and(|h| !h.outside) || st.slide.is_away(target);
-        let spring = if drag.is_some() { Spring::INTERACTIVE } else { Spring::new(0.38, 0.78) };
+        let spring = if drag.is_some() { Spring::INTERACTIVE } else { Spring::SNAPPY };
         let (pos, lift) = st.slide.animate(cx, target, lifted, spring);
         let on = drag.map_or(self.on.value, |at| at > 0.5) as u8 as f32;
-        let on = cx.animate(&mut st.tint, on, Spring::new(0.3, 1.0));
+        let on = cx.animate(&mut st.tint, on, Spring::FADE);
 
         cx.scene.push_opacity(dim(&env));
         if !self.label().is_empty() {
@@ -274,18 +309,25 @@ impl<S: 'static> Widget<S> for Toggle<S> {
         let k = &env.theme.colors;
         cx.scene.fill(track, Corners::CAPSULE, k.fill);
         cx.scene.fill(track, Corners::CAPSULE, env.tint.fade(on));
+        if let Some(c) = env.on_own_tint() {
+            cx.scene.stroke(track, Corners::CAPSULE, 1.0, c.fade(0.85));
+        }
         if env.theme.increase_contrast {
             cx.scene.stroke(track, Corners::CAPSULE, 1.0, k.secondary_label);
         }
         cx.scene.pop_opacity();
+        // A white knob would vanish on a white track, which a black accent has in dark mode.
+        let pale = env.tint.contrast(Color::WHITE) < 1.3;
         Knob {
             rect: rect(track.x + INSET + path * pos, track.y + INSET, knob.w, knob.h),
-            color: Color::WHITE,
+            color: if pale { Color::WHITE.mix(k.surface, on) } else { Color::WHITE },
             lift,
             grow: size(knob.h * 0.62, knob.h * 0.58),
             speed: st.slide.speed(path),
             vertical: false,
             bend: 0.5,
+            // All of the track fits into the glass, with some of what is around it.
+            magnify: 0.8,
         }
         .paint(cx);
         cx.focus_ring(track, track.h / 2.0);
@@ -388,7 +430,7 @@ fn paint_well<S: 'static>(cx: &mut PaintCx<S>, r: Rect, radius: f32, on: f32, pr
     let env = cx.env().clone();
     let k = &env.theme.colors;
     cx.scene.fill(r, radius, k.tertiary_fill.mix(k.fill, press.max(hover * 0.5)));
-    let edge = if env.theme.increase_contrast { k.label } else { k.quaternary_label };
+    let edge = if env.theme.increase_contrast { env.label() } else { Emphasis::Tertiary.color(&env) };
     cx.scene.stroke(r, radius, 1.0, edge.fade(1.0 - on.min(1.0)));
     let tint = env.tint.lighten(press * 0.14);
     if on > 0.0 {
@@ -396,9 +438,13 @@ fn paint_well<S: 'static>(cx: &mut PaintCx<S>, r: Rect, radius: f32, on: f32, pr
         let k = 0.5 + 0.5 * on;
         cx.scene.fill(r.scale_centered(k, k), radius * k, tint);
     }
+    if let Some(c) = env.on_own_tint() {
+        cx.scene.stroke(r, radius, 1.0, c.fade(0.85));
+    }
 }
 /// Selects something that takes effect later, or one of several independent options.
 /// Create one with [`checkbox`].
+#[must_use]
 pub struct Checkbox<S: 'static> {
     label: String,
     on: Binding<S, bool>,
@@ -429,6 +475,7 @@ pub fn checkbox<S: 'static>(label: impl Into<String>, on: impl Into<Binding<S, b
 impl_view!(Checkbox<S>);
 
 impl<S: 'static> Checkbox<S> {
+    /// Runs after the user checked or cleared it.
     pub fn on_change(mut self, f: impl Fn(&mut S, bool, &mut Cx) + 'static) -> Self {
         also(&mut self.on, f);
         self
@@ -468,16 +515,16 @@ impl<S: 'static> Widget<S> for Checkbox<S> {
     fn paint(&mut self, st: &mut CheckState, cx: &mut PaintCx<S>) {
         let (press, hover) = st.press.animate(cx);
         let (check, dash) = (self.on.value && !self.mixed, self.mixed);
-        let fill = cx.animate(&mut st.fill, (check || dash) as u8 as f32, Spring::new(0.24, 0.9));
-        let check = cx.animate(&mut st.check, check as u8 as f32, Spring::new(0.3, 1.0));
-        let dash = cx.animate(&mut st.dash, dash as u8 as f32, Spring::new(0.3, 1.0));
+        let fill = cx.animate(&mut st.fill, (check || dash) as u8 as f32, Spring::SNAPPY);
+        let check = cx.animate(&mut st.check, check as u8 as f32, Spring::SMOOTH);
+        let dash = cx.animate(&mut st.dash, dash as u8 as f32, Spring::SMOOTH);
 
         cx.scene.push_opacity(dim(cx.env()));
         let r = paint_marked(cx, self.label());
         cx.scene.push_transform(1.0 - cx.swell(press) * 0.08, r.center(), Point::ZERO);
         let radius = r.w * 0.31;
         paint_well(cx, r, radius, fill.max(0.0), press, hover);
-        let ink = cx.env().tint.on_color();
+        let ink = cx.env().on_tint();
         for (icon, shown) in [(icons::CHECK, check), (icons::MINUS, dash)] {
             // The stroke is revealed from left to right, as if it were drawn.
             let mark = r.scale_centered(0.74, 0.74);
@@ -519,6 +566,7 @@ impl<S: 'static> Widget<S> for Checkbox<S> {
 // ---- radio buttons -----------------------------------------------------------
 
 /// Selects one of a few options that are all visible. Create one with [`radio_group`].
+#[must_use]
 pub struct RadioGroup<S: 'static, T> {
     options: Vec<Choice<T>>,
     selected: Binding<S, T>,
@@ -550,6 +598,7 @@ pub fn radio_group<S: 'static, T: Clone + PartialEq + 'static>(
 }
 
 impl<S: 'static, T: Clone + PartialEq + 'static> RadioGroup<S, T> {
+    /// Runs after the user chose another option.
     pub fn on_change(mut self, f: impl Fn(&mut S, T, &mut Cx) + 'static) -> Self {
         also(&mut self.selected, f);
         self
@@ -608,15 +657,15 @@ impl<S: 'static> Widget<S> for Radio<S> {
     fn paint(&mut self, st: &mut CheckState, cx: &mut PaintCx<S>) {
         let (press, hover) = st.press.animate(cx);
         let on = self.choices.selected == Some(self.index);
-        let fill = cx.animate(&mut st.fill, on as u8 as f32, Spring::new(0.24, 0.9));
-        let dot = cx.animate(&mut st.check, on as u8 as f32, Spring::new(0.36, 0.65));
+        let fill = cx.animate(&mut st.fill, on as u8 as f32, Spring::SNAPPY);
+        let dot = cx.animate(&mut st.check, on as u8 as f32, Spring::BOUNCY);
 
         cx.scene.push_opacity(dim(cx.env()));
         let r = paint_marked(cx, &self.choices.items[self.index].0);
         cx.scene.push_transform(1.0 - cx.swell(press) * 0.08, r.center(), Point::ZERO);
         paint_well(cx, r, r.w / 2.0, fill.max(0.0), press, hover);
         if dot > 0.0 {
-            let ink = cx.env().tint.on_color();
+            let ink = cx.env().on_tint();
             cx.scene.fill(r.scale_centered(0.38 * dot, 0.38 * dot), Corners::CAPSULE, ink);
         }
         cx.scene.pop_transform();

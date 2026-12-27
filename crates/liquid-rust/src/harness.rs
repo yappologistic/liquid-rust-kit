@@ -2,7 +2,7 @@
 //!
 //! ```no_run
 //! # use liquid_rust::*;
-//! let mut h = Harness::new(0, |n: &i32, _| button(format!("{n}")).on_press(|n, _| *n += 1).el());
+//! let mut h = Harness::new(0, |n: &i32, _| button(format!("{n}")).on_press(|n, _| *n += 1));
 //! h.click_label("0");
 //! assert_eq!(h.state, 1);
 //! h.screenshot("counter");
@@ -10,24 +10,50 @@
 
 use std::cell::RefCell;
 use std::mem::ManuallyDrop;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::mpsc::Receiver;
 
-use crate::core::{Clipboard, Command, Cx, Input, Proxy, TouchPhase};
+use crate::core::{Clipboard, Command, Cx, Input, Jobs, Proxy, TouchPhase, Work};
 use crate::event::{ImeEvent, Key, KeyEvent, Modifiers, NamedKey, PointerButton, Shortcut, WheelPhase};
-use crate::ui::{Ui, ViewCx};
+use crate::ui::{self, Ui, ViewCx};
 use crate::{
-    Appearance, Color, El, FrameStats, Gpu, GpuError, Pixels, Point, Rect, Renderer, Scene, Settings, Size, TextSystem,
-    pt, rect,
+    Appearance, Color, FileDialog, FrameStats, Gpu, GpuError, Pixels, Point, Rect, Renderer, Scene, Settings, Size,
+    TextSystem, View, pt, rect,
 };
 
-type Jobs<S> = Receiver<Box<dyn FnOnce(&mut S, &mut Cx) + Send>>;
+/// How long tests wait for work on other threads.
+const PATIENCE: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// A simulated window. Time only advances when told to, so tests are repeatable.
+/// A window that only exists in tests. It finds things by the names that screen readers use,
+/// and does what a user would do. Time only advances when told to, so tests are repeatable.
+///
+/// ```
+/// use liquid_rust::*;
+///
+/// #[derive(Default)]
+/// struct Guests { draft: String, names: Vec<String> }
+///
+/// fn add(app: &mut Guests, _: &mut Cx) {
+///     app.names.push(std::mem::take(&mut app.draft));
+/// }
+/// fn view(app: &Guests, _: &ViewCx) -> El<Guests> {
+///     let field = text_field(bind!(app.draft)).label("Name").on_submit(add);
+///     column((field, text(format!("Guests: {}", app.names.len())))).el()
+/// }
+///
+/// let mut h = Harness::new(Guests::default(), view);
+/// h.click_label("Name");
+/// h.type_text("Ada");
+/// h.key(NamedKey::Enter);
+/// assert_eq!(h.state.names, ["Ada"]);
+/// assert!(h.exists("Guests: 1"));
+/// ```
 pub struct Harness<S: 'static> {
+    /// The state of the app. Change it with [`update`](Harness::update), so that the change
+    /// shows.
     pub state: S,
-    ui: Ui<S>,
+    pub(crate) ui: Ui<S>,
     jobs: Jobs<S>,
     now: f64,
     size: Size,
@@ -45,24 +71,32 @@ thread_local! {
 /// An element as assistive technology sees it.
 #[derive(Clone, Debug)]
 pub struct Found {
+    /// Identifies the element for [`accesskit`].
     pub id: accesskit::NodeId,
+    /// What it is called.
     pub label: String,
+    /// What it shows, such as the text in a field.
     pub value: Option<String>,
+    /// What kind of control it is.
     pub role: accesskit::Role,
     /// In logical window coordinates.
     pub rect: Rect,
+    /// Everything else that screen readers are told.
     pub node: accesskit::Node,
+    /// Whether it has keyboard focus.
     pub focused: bool,
 }
 
 impl<S: 'static> Harness<S> {
     /// Creates an 800 by 600 window.
-    pub fn new(state: S, view: impl Fn(&S, &ViewCx) -> El<S> + 'static) -> Self {
+    pub fn new<V: View<S>>(state: S, view: impl Fn(&S, &ViewCx) -> V + 'static) -> Self {
         Self::with_size(state, 800.0, 600.0, view)
     }
-    pub fn with_size(state: S, w: f32, h: f32, view: impl Fn(&S, &ViewCx) -> El<S> + 'static) -> Self {
+    /// Creates a window of this size, for example a narrow one.
+    pub fn with_size<V: View<S>>(state: S, w: f32, h: f32, view: impl Fn(&S, &ViewCx) -> V + 'static) -> Self {
         let (proxy, jobs) = Proxy::new(Arc::new(|| {}));
-        let ui = Ui::new(Rc::new(view), TEXT.with(Rc::clone), proxy, Clipboard::local());
+        TEXT.with(|t| t.borrow_mut().shaped = 0);
+        let ui = Ui::new(ui::erase(view), TEXT.with(Rc::clone), proxy, Clipboard::local());
         let mut h = Harness { state, ui, jobs, now: 0.0, size: Size::new(w, h), scale: 1.0, commands: Vec::new() };
         h.resize(w, h.size.h);
         h
@@ -73,15 +107,17 @@ impl<S: 'static> Harness<S> {
         self.resize(self.size.w, self.size.h);
         self
     }
+    /// Starts in dark mode.
     pub fn dark(mut self) -> Self {
         self.set_appearance(Appearance::Dark);
         self
     }
     /// Changes to light or dark at once, without the transition users see.
     pub fn set_appearance(&mut self, a: Appearance) {
-        self.input(Input::System(crate::SystemSettings { appearance: a, ..self.ui.core.system }));
+        self.input(Input::System(crate::SystemSettings { appearance: a, ..self.ui.core.system.clone() }));
         self.finish_look();
     }
+    /// Replaces all settings.
     pub fn settings(&mut self, s: Settings) {
         self.ui.apply_settings(s);
         self.frame();
@@ -91,9 +127,11 @@ impl<S: 'static> Harness<S> {
         self.ui.finish_look();
         self.frame();
     }
+    /// The size of the window.
     pub fn size(&self) -> Size {
         self.size
     }
+    /// Changes the size of the window.
     pub fn resize(&mut self, w: f32, h: f32) {
         self.size = Size::new(w, h);
         self.input(Input::Resized { size: self.size, scale: self.scale });
@@ -101,12 +139,15 @@ impl<S: 'static> Harness<S> {
 
     /// Sends raw input and draws one frame.
     pub fn input(&mut self, i: Input) {
+        if let Input::Resized { size, scale } = i {
+            (self.size, self.scale) = (size, scale);
+        }
         self.ui.input(&mut self.state, self.now, i);
         self.frame();
     }
     /// Draws one frame without advancing time.
     pub fn frame(&mut self) {
-        while let Ok(j) = self.jobs.try_recv() {
+        while let Some(j) = self.jobs.next() {
             let state = &mut self.state;
             self.ui.with_cx(self.now, |cx| j(state, cx));
             self.ui.invalidate();
@@ -127,7 +168,8 @@ impl<S: 'static> Harness<S> {
         self.now += seconds;
         self.frame();
     }
-    /// Runs until nothing moves any more. Returns the seconds it took.
+    /// Runs until nothing moves any more, except for what never stops, such as a
+    /// [`spinner`](crate::spinner()). Returns the seconds it took.
     ///
     /// # Panics
     ///
@@ -135,7 +177,7 @@ impl<S: 'static> Harness<S> {
     pub fn settle(&mut self) -> f64 {
         let start = self.now;
         self.frame();
-        while self.ui.needs_frame() {
+        while self.ui.is_moving() {
             assert!(self.now - start < 10.0, "the interface never comes to rest");
             self.run(1.0 / 60.0);
         }
@@ -147,25 +189,48 @@ impl<S: 'static> Harness<S> {
     }
     /// Waits for a background task to report back.
     pub fn wait_for_job(&mut self) {
-        if let Ok(j) = self.jobs.recv_timeout(std::time::Duration::from_secs(10)) {
-            let state = &mut self.state;
-            self.ui.with_cx(self.now, |cx| j(state, cx));
-            self.ui.invalidate();
-            self.frame();
+        if let Ok(j) = self.jobs.wait(PATIENCE) {
+            self.with_cx(j);
         }
     }
+    /// Waits for background work until `done` says that its result has arrived. Real time
+    /// passes, but none of the interface's own: use [`Harness::run`] for timers.
+    ///
+    /// ```
+    /// # use liquid_rust::*;
+    /// # #[derive(Default)] struct App { answer: Option<u32> }
+    /// # fn view(_: &App, _: &ViewCx) -> El<App> { spinner().el() }
+    /// let mut h = Harness::new(App::default(), view);
+    /// h.with_cx(|_, cx| cx.spawn(|| 6 * 7, |app: &mut App, n, _| app.answer = Some(n)));
+    /// h.wait_until(|app| app.answer.is_some());
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// If nothing more happens for 10 seconds.
+    #[track_caller]
+    pub fn wait_until(&mut self, done: impl Fn(&S) -> bool) {
+        while !done(&self.state) {
+            let j = self.jobs.wait(PATIENCE).expect("what the test waits for never happened");
+            self.with_cx(j);
+        }
+    }
+    /// The time in the test in seconds, which only moves when told to.
     pub fn now(&self) -> f64 {
         self.now
     }
 
     // ---- pointer -------------------------------------------------------------
 
+    /// Moves the pointer.
     pub fn move_to(&mut self, p: Point) {
         self.input(Input::PointerMoved(p));
     }
+    /// Presses the primary button where the pointer is.
     pub fn press(&mut self) {
         self.input(Input::PointerButton { button: PointerButton::Primary, pressed: true });
     }
+    /// Releases the primary button.
     pub fn release(&mut self) {
         self.input(Input::PointerButton { button: PointerButton::Primary, pressed: false });
     }
@@ -179,6 +244,7 @@ impl<S: 'static> Harness<S> {
         self.release();
         self.settle();
     }
+    /// Clicks twice and lets things settle.
     pub fn double_click(&mut self, p: Point) {
         self.now += 1.0;
         self.move_to(p);
@@ -189,6 +255,7 @@ impl<S: 'static> Harness<S> {
         }
         self.settle();
     }
+    /// Clicks with the secondary button and lets things settle.
     pub fn right_click(&mut self, p: Point) {
         self.now += 1.0;
         self.move_to(p);
@@ -233,8 +300,46 @@ impl<S: 'static> Harness<S> {
         self.input(Input::Touch { id: 1, phase: TouchPhase::Up, pos: to });
     }
 
+    // ---- files ---------------------------------------------------------------
+
+    /// The dialog for files that is open, for example after a click on "Open…".
+    ///
+    /// ```
+    /// use liquid_rust::*;
+    ///
+    /// fn view(app: &String, _: &ViewCx) -> El<String> {
+    ///     let open = |_: &mut String, cx: &mut Cx| {
+    ///         let pictures = FileDialog::new().filter("Pictures", ["png"]);
+    ///         cx.pick_file(pictures, |app: &mut String, path, _| *app = path.display().to_string());
+    ///     };
+    ///     column((button("Open…").on_press(open), text(app))).el()
+    /// }
+    ///
+    /// let mut h = Harness::new(String::new(), view);
+    /// h.click_label("Open…");
+    /// assert_eq!(h.file_dialog().unwrap().filters[0].0, "Pictures");
+    /// h.choose_files(["cat.png"]);
+    /// assert!(h.exists("cat.png"));
+    /// ```
+    pub fn file_dialog(&self) -> Option<&FileDialog> {
+        self.ui.core.asking.next.as_ref().map(|(dialog, _)| dialog)
+    }
+    /// Answers the [dialog](Self::file_dialog) that is open with these files. None at all cancel
+    /// it. The files need not be there.
+    ///
+    /// # Panics
+    ///
+    /// If no dialog is open.
+    #[track_caller]
+    pub fn choose_files<P: Into<PathBuf>>(&mut self, files: impl IntoIterator<Item = P>) {
+        let (_, chosen) = self.ui.core.asking.next.take().expect("a dialog for files is open");
+        chosen(files.into_iter().map(Into::into).collect());
+        self.frame();
+    }
+
     // ---- keyboard ------------------------------------------------------------
 
+    /// Presses and releases a key while others are held.
     pub fn key_with(&mut self, k: NamedKey, mods: Modifiers) {
         let text = match k {
             NamedKey::Space => Some(" ".to_owned()),
@@ -242,21 +347,38 @@ impl<S: 'static> Harness<S> {
         };
         self.send_key(KeyEvent { key: Key::Named(k), text, mods, repeat: false });
     }
+    /// Presses and releases a key. Animations go on afterwards: see [`settle`](Harness::settle).
     pub fn key(&mut self, k: NamedKey) {
         self.key_with(k, Modifiers::NONE);
     }
     fn send_key(&mut self, e: KeyEvent) {
+        // The keys that are held with it are keys as well.
+        let Modifiers { shift, ctrl, alt, meta } = e.mods;
+        let all = [(ctrl, NamedKey::Control), (alt, NamedKey::Alt), (shift, NamedKey::Shift), (meta, NamedKey::Super)];
+        let held = |k| KeyEvent { key: Key::Named(k), text: None, mods: Modifiers::NONE, repeat: false };
+        let held: Vec<_> = all.into_iter().filter(|(on, _)| *on).map(|(_, k)| held(k)).collect();
+        for k in &held {
+            self.input(Input::Key { event: k.clone(), pressed: true });
+        }
         self.input(Input::Modifiers(e.mods));
         self.input(Input::Key { event: e.clone(), pressed: true });
         self.input(Input::Key { event: e, pressed: false });
+        for event in held {
+            self.input(Input::Key { event, pressed: false });
+        }
         self.input(Input::Modifiers(Modifiers::NONE));
     }
     /// Presses a combination such as `"cmd+a"`.
+    ///
+    /// # Panics
+    ///
+    /// If `s` is not a [`Shortcut`].
     pub fn shortcut(&mut self, s: &str) {
         let s = Shortcut::parse(s).expect("valid shortcut");
         self.send_key(KeyEvent { key: s.key, text: None, mods: s.mods, repeat: false });
     }
-    /// Types text one character at a time.
+    /// Types text one character at a time. Animations go on afterwards: see
+    /// [`settle`](Harness::settle).
     pub fn type_text(&mut self, t: &str) {
         for c in t.chars() {
             let key = match c {
@@ -269,6 +391,7 @@ impl<S: 'static> Harness<S> {
             self.input(Input::Key { event: e, pressed: false });
         }
     }
+    /// Sends what an input method would.
     pub fn ime(&mut self, e: ImeEvent) {
         self.input(Input::Ime(e));
     }
@@ -276,9 +399,11 @@ impl<S: 'static> Harness<S> {
     pub fn ime_area(&self) -> Option<Rect> {
         self.ui.core.ime_area
     }
+    /// The text in the clipboard, which belongs to the test alone.
     pub fn clipboard(&mut self) -> Option<String> {
         self.ui.with_cx(self.now, |cx| cx.clipboard())
     }
+    /// Puts a text into the clipboard of the test.
     pub fn set_clipboard(&mut self, t: &str) {
         self.ui.with_cx(self.now, |cx| cx.set_clipboard(t));
     }
@@ -338,6 +463,7 @@ impl<S: 'static> Harness<S> {
             panic!("nothing is labelled {label:?}; found:\n{}", all.join("\n"))
         })
     }
+    /// Whether something has this label or text.
     pub fn exists(&self, label: &str) -> bool {
         self.find(label).is_some()
     }
@@ -345,10 +471,21 @@ impl<S: 'static> Harness<S> {
     pub fn focused(&self) -> Option<Found> {
         self.nodes().into_iter().find(|n| n.focused && n.role != accesskit::Role::Window)
     }
-    /// Clicks the middle of the element with this label.
+    /// Clicks the middle of the element with this label. If that is on a panel that is still
+    /// opening, or beneath one that is closing, time goes on until it can be clicked.
+    ///
+    /// # Panics
+    ///
+    /// If there is no such element, or if it still cannot be clicked after 2 seconds.
     pub fn click_label(&mut self, label: &str) {
-        let p = self.get(label).rect.center();
-        self.click(p);
+        let start = self.now;
+        loop {
+            let at = self.get(label);
+            let p = at.rect.center();
+            let Some(why) = self.ui.obstacle(at.id, p) else { return self.click(p) };
+            assert!(self.now - start < 2.0, "{label:?} cannot be clicked, because {why}");
+            self.run(1.0 / 60.0);
+        }
     }
     /// Asks for an action the way a screen reader does, on the element with this label.
     pub fn access(&mut self, label: &str, action: accesskit::Action, data: Option<accesskit::ActionData>) {
@@ -367,9 +504,48 @@ impl<S: 'static> Harness<S> {
         self.ui.scene().drawn()
     }
 
+    /// What is wrong with the interface behind the scenes, for tests that use it at random.
+    #[doc(hidden)]
+    pub fn faults(&self) -> Vec<String> {
+        self.ui.faults()
+    }
+    #[doc(hidden)]
+    pub fn offsets(&self) -> Vec<Point> {
+        self.ui.offsets()
+    }
+    /// The number of overlays that the user can close.
+    #[doc(hidden)]
+    pub fn open_overlays(&self) -> usize {
+        self.ui.open_overlays()
+    }
+    /// Whether fingers or a pressed button hold something.
+    #[doc(hidden)]
+    pub fn is_held(&self) -> bool {
+        self.ui.is_held()
+    }
+
+    /// A new window with the same view, size and settings, which nobody has used yet.
+    #[doc(hidden)]
+    pub fn unused(&self, state: S) -> Self {
+        let (proxy, jobs) = Proxy::new(Arc::new(|| {}));
+        let mut ui = Ui::new(self.ui.view(), TEXT.with(Rc::clone), proxy, Clipboard::local());
+        ui.core.system = self.ui.core.system.clone();
+        ui.apply_settings(self.ui.core.settings.clone());
+        let mut h = Harness { state, ui, jobs, now: 0.0, size: self.size, scale: self.scale, commands: Vec::new() };
+        h.resize(self.size.w, self.size.h);
+        h
+    }
+
     /// Renders the current frame. Needs a graphics adapter; software ones will do.
     pub fn render(&mut self) -> Pixels {
         self.with_renderer(|r, scene, (w, h), k, clear| r.render_to_image(scene, w, h, k, clear))
+    }
+    /// What is behind the text and the icons that are on glass, to measure whether they can be
+    /// read. Also says how many things are beneath the first body of glass.
+    #[doc(hidden)]
+    pub fn render_behind_ink(&mut self) -> (Pixels, usize) {
+        let (bare, beneath) = self.ui.scene().without_ink();
+        (self.with_renderer(|r, _, (w, h), k, clear| r.render_to_image(&bare, w, h, k, clear)), beneath)
     }
     /// Draws the whole frame and returns what that cost.
     pub fn draw(&mut self) -> FrameStats {
@@ -397,13 +573,40 @@ impl<S: 'static> Harness<S> {
             f(r, self.ui.scene(), size, self.scale, self.ui.background()).expect("rendering works")
         })
     }
+    /// How long the processor needed to prepare the last frame for the graphics card.
+    #[doc(hidden)]
+    pub fn preparing(&self) -> std::time::Duration {
+        RENDERER.with(|r| r.borrow().as_ref().map(|r| r.preparing()).unwrap_or_default())
+    }
     /// What the last rendered frame cost.
     pub fn stats(&self) -> FrameStats {
         RENDERER.with(|r| r.borrow().as_ref().map(|r| r.stats()).unwrap_or_default())
     }
+    /// What the interface has done since the last call, to find out why something takes long.
+    /// The numbers are the same each time, unlike the times.
+    ///
+    /// ```
+    /// # use liquid_rust::*;
+    /// let rows = |n: &usize, _: &ViewCx| lazy_list(*n, |_, i| text(format!("Row {i}"))).el();
+    /// let mut h = Harness::new(1_000_000, rows);
+    /// assert!(h.work().built < 200);
+    /// ```
+    pub fn work(&mut self) -> Work {
+        let shaped = std::mem::take(&mut self.ui.core.text.borrow_mut().shaped);
+        Work { shaped, ..std::mem::take(&mut self.ui.core.work) }
+    }
     /// Changes the app's state from outside and shows the result.
     pub fn update<R>(&mut self, f: impl FnOnce(&mut S) -> R) -> R {
         let r = f(&mut self.state);
+        self.ui.invalidate();
+        self.frame();
+        r
+    }
+    /// Runs a callback of the app, such as the one given to
+    /// [`App::on_start`](crate::App::on_start), and shows the result.
+    pub fn with_cx<R>(&mut self, f: impl FnOnce(&mut S, &mut Cx) -> R) -> R {
+        let state = &mut self.state;
+        let r = self.ui.with_cx(self.now, |cx| f(state, cx));
         self.ui.invalidate();
         self.frame();
         r
@@ -490,7 +693,7 @@ mod tests {
     fn work_that_arrives_after_a_long_pause_starts_timers_from_now() {
         let mut h = Harness::with_size(0, 300.0, 200.0, |_, _| text("x").el());
         h.settle();
-        let p = h.ui.with_cx(0.0, |cx| cx.proxy::<i32>()).unwrap();
+        let p = h.ui.with_cx(0.0, |cx| cx.proxy::<i32>());
         h.now += 3600.0;
         p.update(|_, cx| cx.after(5.0, |n: &mut i32, _| *n = 1));
         h.frame();
@@ -500,5 +703,25 @@ mod tests {
         h.run(1.1);
         assert_eq!(h.state, 1);
         assert!(h.ui.core.changed, "other windows hear about it");
+    }
+
+    #[test]
+    fn what_cannot_work_is_said_once() {
+        use crate::{table, table_column};
+        let view = |s: &Option<crate::TableSort>, _: &ViewCx| {
+            let columns = [table_column("Name", |_: &_, _| text("Ada"))];
+            let sort = crate::Binding::new(*s, |s: &mut Option<crate::TableSort>, v, _| *s = v);
+            let into = text("Drop here").on_drop(|_: &mut Option<crate::TableSort>, _: String, _| {});
+            column((text("Drag me").draggable("a &str"), into, table(columns, 1).label("People").sort(sort))).el()
+        };
+        let mut h = Harness::new(None, view);
+        for _ in 0..2 {
+            h.update(|_| {});
+            h.drag(h.get("Drag me").rect.center(), h.get("Drop here").rect.center());
+            h.settle();
+        }
+        let said = &h.ui.core.mistakes;
+        assert_eq!(said.len(), 2);
+        assert!(said[0].contains(r#""People" is .sortable()"#) && said[1].contains("`&str`"), "{said:?}");
     }
 }

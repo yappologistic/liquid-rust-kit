@@ -6,6 +6,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+readme = "../../README.md"
 
 [dependencies]
 wgpu.workspace = true
@@ -17,3 +18,4 @@ bytemuck.workspace = true
 pollster.workspace = true
 image.workspace = true
 log.workspace = true
+foldhash.workspace = true

@@ -1,5 +1,6 @@
 //! Rows with a standard layout, and the cards that group them.
 
+use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -11,6 +12,10 @@ use crate::{
 
 /// Corner radius of cards that group rows.
 const CARD_RADIUS: f32 = 14.0;
+/// The widest that titles are next to a control that takes all the width it can get.
+const TITLES: f32 = 220.0;
+/// Wider than any control needs to be.
+const HUGE: f32 = 10_000.0;
 /// Space between a row's highlight and the card.
 const HIGHLIGHT_GAP: f32 = 4.0;
 
@@ -23,6 +28,7 @@ enum Leading {
 ///
 /// Works in a [`section`], where it can lead somewhere when pressed, and in a
 /// [`lazy_list`](crate::lazy_list). [`ControlSize`] sets how dense it is.
+#[must_use]
 pub struct ListRow<S: 'static> {
     title: String,
     subtitle: String,
@@ -66,7 +72,9 @@ pub fn list_row<S: 'static>(title: impl Into<String>) -> ListRow<S> {
         action: None,
     }
 }
-/// A label with a control at the end of the row, for use in a [`section`].
+/// A label with a control at the end of the row, for use in a [`section`]. Text fields and
+/// other controls that fill the row line up with each other unless they have a width of
+/// their own.
 ///
 /// ```
 /// # use liquid_rust::*;
@@ -95,6 +103,7 @@ impl<S: 'static> ListRow<S> {
         self.leading = Some(Leading::Icon(i, None));
         self
     }
+    /// An icon before the title, in a colour of its own.
     pub fn icon_colored(mut self, i: Icon, c: Color) -> Self {
         self.leading = Some(Leading::Icon(i, Some(c)));
         self
@@ -188,7 +197,7 @@ struct RowBox<S: 'static> {
 }
 impl<S: 'static> RowBox<S> {
     fn title_style(&self, env: &crate::Env) -> TextStyle {
-        let base = env.font.clone().unwrap_or_else(|| env.theme.type_.body.clone());
+        let base = env.font.clone().unwrap_or_else(|| env.theme.typography.body.clone());
         base.size(env.size.font_size() + 0.5)
     }
 }
@@ -201,7 +210,7 @@ impl<S: 'static> Widget<S> for RowBox<S> {
         let m = Metrics::of(env.size);
         let row = &self.row;
         let title_style = self.title_style(&env);
-        let small = env.theme.type_.footnote.clone().size(env.size.font_size() - 1.5);
+        let small = env.theme.typography.footnote.clone().size(env.size.font_size() - 1.5);
         let natural =
             |cx: &mut LayoutCx<S>, t: &str, s: &TextStyle| cx.text(t, s, TextOptions::default()).size().w.ceil();
         let title_w = natural(cx, &row.title, &title_style);
@@ -231,8 +240,16 @@ impl<S: 'static> Widget<S> for RowBox<S> {
         let trailing = self.has_leading as usize;
         let mut trailing_size = Size::ZERO;
         if self.has_trailing {
-            let max = size((room - title_min - m.gap).max(0.0), f32::INFINITY);
-            trailing_size = cx.layout_child(trailing, Constraints::up_to(max));
+            let most = (room - title_min - m.gap).max(0.0);
+            let mut control = |w: f32| cx.layout_child(trailing, Constraints::up_to(size(w, f32::INFINITY)));
+            trailing_size = control(most);
+            if trailing_size.w >= most && title_w > 0.0 {
+                // Text fields and others that take all there is start at the same place in
+                // every row, however long the titles are. Those that are only wide do not.
+                let fills = control(HUGE).w >= HUGE;
+                let own = (room - (room * 0.4).min(TITLES) - m.gap).max(0.0);
+                trailing_size = control(if fills { own } else { most });
+            }
             height = height.max(trailing_size.h + 12.0);
             end -= trailing_size.w;
         }
@@ -298,13 +315,14 @@ impl<S: 'static> Widget<S> for RowBox<S> {
             _ if self.has_leading => {}
             Some(Leading::Tile(i, c)) => paint_tile(cx.scene, i, c, slot),
             Some(Leading::Icon(i, c)) => {
-                let c = c.filter(|_| env.foreground.is_none()).unwrap_or(env.foreground.unwrap_or(env.tint));
+                let c = c.filter(|_| env.foreground.is_none()).unwrap_or(env.foreground.unwrap_or(env.tint_ink()));
                 cx.scene.icon(i, Rect::from_center_size(slot.center(), Size::square(m.tile * 0.72 + 1.0)), 2.0, c);
             }
             None => {}
         }
         let secondary = Emphasis::Secondary.color(&env);
-        let title_color = if self.row.destructive && env.foreground.is_none() { colors.red } else { env.label() };
+        let title_color =
+            if self.row.destructive && env.foreground.is_none() { cx.ink(colors.red, r) } else { env.label() };
         for (t, color) in
             [(&self.texts.title, title_color), (&self.texts.subtitle, secondary), (&self.texts.detail, secondary)]
         {
@@ -319,7 +337,7 @@ impl<S: 'static> Widget<S> for RowBox<S> {
             cx.scene.icon(icons::CHEVRON_RIGHT, Rect::from_center_size(at, Size::square(15.0)), 2.8, c);
         }
         if self.row.checked == Some(true) {
-            let c = env.foreground.unwrap_or(env.tint);
+            let c = env.foreground.unwrap_or(env.tint_ink());
             cx.scene.icon(
                 icons::CHECK,
                 Rect::from_center_size(pt(end - 8.0, r.center().y), Size::square(16.0)),
@@ -330,7 +348,7 @@ impl<S: 'static> Widget<S> for RowBox<S> {
         cx.scene.pop_opacity();
         cx.paint_children();
         if cx.is_focus_visible() {
-            cx.scene.stroke(area, radius, 2.5, env.tint.fade(0.65));
+            cx.scene.stroke(area, radius, 2.5, env.ring());
         }
     }
 
@@ -380,8 +398,8 @@ fn paint_tile(scene: &mut Scene, i: Icon, c: Color, r: Rect) {
     scene.icon(i, Rect::from_center_size(r.center(), Size::square(r.w * 0.62)), 2.2, Color::WHITE);
 }
 
-/// A titled card with rows. The header and footer can be strings or other views; use
-/// `()` for none.
+/// A card with rows and a title above it. The title is a string or another view, and `()` if
+/// there is none.
 ///
 /// ```
 /// # use liquid_rust::*;
@@ -390,16 +408,37 @@ fn paint_tile(scene: &mut Scene, i: Icon, c: Color, r: Rect) {
 /// section("Display", (
 ///     form_row("Dark mode", toggle("Dark mode", bind!(app.dark)).hide_label()),
 ///     list_row("Text size").detail("Medium").chevron().on_press(|app: &mut App, _| app.page = 2),
-/// ), "Changes apply to all windows.")
+/// ))
+/// .footer("Changes apply to all windows.")
 /// # }
 /// ```
 ///
 /// Rows are separated by lines that start at their text. Views other than
 /// [`list_row`] and [`form_row`] get the same margins as these.
-pub fn section<S: 'static>(header: impl View<S>, rows: impl Children<S>, footer: impl View<S>) -> El<S> {
-    let mut children = vec![Note { header: true }.wrap(header), Note { header: false }.wrap(footer)];
-    children.extend(rows.into_children());
-    El::with_children(Section { card: Rect::ZERO, lines: Vec::new() }, children)
+pub fn section<S: 'static>(title: impl View<S>, rows: impl Children<S>) -> Section<S> {
+    Section { title: title.el(), rows: rows.into_children(), footer: ().el() }
+}
+/// Rows that belong together. Create one with [`section`].
+#[must_use]
+pub struct Section<S: 'static> {
+    title: El<S>,
+    rows: Vec<El<S>>,
+    footer: El<S>,
+}
+impl<S: 'static> Section<S> {
+    /// Smaller text below the card that explains it. Can be another view as well.
+    pub fn footer(mut self, v: impl View<S>) -> Self {
+        self.footer = v.el();
+        self
+    }
+}
+impl<S: 'static> View<S> for Section<S> {
+    fn el(self) -> El<S> {
+        let mut children = vec![Note { header: true }.wrap(self.title)];
+        children.extend(self.rows);
+        children.push(Note { header: false }.wrap(self.footer));
+        El::with_children(SectionBox { card: Rect::ZERO, lines: Vec::new(), pickers: Rc::default() }, children)
+    }
 }
 
 /// Stacks sections in a scrolling page with comfortable margins, as in settings.
@@ -409,8 +448,8 @@ pub fn section<S: 'static>(header: impl View<S>, rows: impl Children<S>, footer:
 /// # struct App { mute: bool }
 /// # fn view(app: &App) -> impl View<App> {
 /// form((
-///     section("Sound", [toggle("Mute", bind!(app.mute))], ()),
-///     section("Account", [list_row("Sign out").destructive()], "You stay signed in elsewhere."),
+///     section("Sound", toggle("Mute", bind!(app.mute))),
+///     section("Account", list_row("Sign out").destructive()).footer("You stay signed in elsewhere."),
 /// ))
 /// # }
 /// ```
@@ -431,53 +470,78 @@ impl Note {
 impl<S: 'static> Widget<S> for Note {
     type State = ();
     fn env(&self, env: &mut crate::Env) {
-        let t = &env.theme.type_;
+        let t = &env.theme.typography;
         env.font = Some(if self.header { t.callout.clone().weight(600.0) } else { t.footnote.clone() });
         env.foreground = Some(Emphasis::Secondary.color(env));
     }
+    fn access(&self, _: &(), cx: &AccessCx) -> Option<accesskit::Node> {
+        cx.as_one();
+        self.header.then(|| cx.node(accesskit::Role::Heading, ""))
+    }
 }
 
-struct Section {
+struct SectionBox {
     card: Rect,
     /// Separators as `(start, position)` relative to the section.
     lines: Vec<(f32, f32)>,
+    /// See [`crate::Env::pickers`].
+    pickers: Rc<Cell<(f32, bool)>>,
 }
-impl<S: 'static> Widget<S> for Section {
+impl SectionBox {
+    const SIDE: f32 = 14.0;
+
+    /// Places the rows below each other, and returns where they end.
+    fn layout_rows<S: 'static>(&mut self, cx: &mut LayoutCx<S>, rows: &[usize], w: f32) -> f32 {
+        let mut y = self.card.y;
+        self.lines.clear();
+        for i in rows {
+            let full = Constraints::new(size(w, 0.0), size(w, f32::INFINITY));
+            let mut h = cx.layout_child(*i, full).h;
+            let inset = cx.child_text_inset(*i);
+            if inset.is_some() {
+                cx.place_child(*i, pt(0.0, y));
+            } else {
+                // Only rows know their margins.
+                let inner = full.shrink(2.0 * Self::SIDE, 0.0);
+                h = cx.layout_child(*i, inner).h + 20.0;
+                cx.place_child(*i, pt(Self::SIDE, y + 10.0));
+            }
+            y += h;
+            if Some(i) != rows.last() && h > 0.0 {
+                self.lines.push((inset.unwrap_or(Self::SIDE), y));
+            }
+        }
+        y
+    }
+}
+impl<S: 'static> Widget<S> for SectionBox {
     type State = ();
+    fn env(&self, env: &mut crate::Env) {
+        env.pickers = Some(self.pickers.clone());
+    }
     fn layout(&mut self, _: &mut (), cx: &mut LayoutCx<S>, c: Constraints) -> Size {
-        const SIDE: f32 = 14.0;
+        let side = Self::SIDE;
         let w = if c.max.w.is_finite() { c.max.w } else { c.min.w.max(320.0) };
-        let text = Constraints::up_to(size((w - 2.0 * SIDE).max(0.0), f32::INFINITY));
+        let text = Constraints::up_to(size((w - 2.0 * side).max(0.0), f32::INFINITY));
         let mut y = 0.0;
         let header = cx.layout_child(0, text);
-        cx.place_child(0, pt(SIDE, 0.0));
+        cx.place_child(0, pt(side, 0.0));
         // An empty string is as high as a line, but has no width.
         if header.h > 0.0 && header.w > 0.0 {
             y += header.h + 7.0;
         }
         self.card = rect(0.0, y, w, 0.0);
-        self.lines.clear();
-        let rows: Vec<usize> = (2..cx.child_count()).filter(|i| !cx.child_absent(*i)).collect();
-        for &i in &rows {
-            let full = Constraints::new(size(w, 0.0), size(w, f32::INFINITY));
-            let mut h = cx.layout_child(i, full).h;
-            let inset = cx.child_text_inset(i);
-            if inset.is_some() {
-                cx.place_child(i, pt(0.0, y));
-            } else {
-                // Only rows know their margins.
-                let inner = full.shrink(2.0 * SIDE, 0.0);
-                h = cx.layout_child(i, inner).h + 20.0;
-                cx.place_child(i, pt(SIDE, y + 10.0));
-            }
-            y += h;
-            if Some(&i) != rows.last() && h > 0.0 {
-                self.lines.push((inset.unwrap_or(SIDE), y));
-            }
+        let last = cx.child_count() - 1;
+        let rows: Vec<usize> = (1..last).filter(|i| !cx.child_absent(*i)).collect();
+        self.pickers.set((0.0, false));
+        y = self.layout_rows(cx, &rows, w);
+        if self.pickers.get().1 {
+            // Now that the widest picker is known.
+            y = self.layout_rows(cx, &rows, w);
         }
         self.card.h = y - self.card.y;
-        let footer = cx.layout_child(1, text);
-        cx.place_child(1, pt(SIDE, y + 7.0));
+        let footer = cx.layout_child(last, text);
+        cx.place_child(last, pt(side, y + 7.0));
         if footer.h > 0.0 && footer.w > 0.0 {
             y += footer.h + 7.0;
         }

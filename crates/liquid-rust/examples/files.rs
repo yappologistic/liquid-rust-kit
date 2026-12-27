@@ -4,6 +4,7 @@
 //! `cargo run -p liquid-rust --example files`
 
 use std::collections::HashSet;
+use std::ops::Range;
 
 use liquid_rust::*;
 
@@ -17,6 +18,8 @@ pub enum Page {
 /// Names are made from the number when they are needed, because there can be a million.
 pub struct File {
     pub id: u32,
+    /// What the user called it.
+    pub own_name: Option<String>,
     pub kind: usize,
     pub bytes: u64,
     pub days_ago: u32,
@@ -29,13 +32,16 @@ const KINDS: [(&str, &str, Icon); 4] = [
 ];
 impl File {
     pub fn name(&self) -> String {
+        if let Some(name) = &self.own_name {
+            return name.clone();
+        }
         let (kind, extension, _) = KINDS[self.kind];
         format!("{kind} {}.{extension}", self.id)
     }
     fn size(&self) -> String {
         match self.bytes {
             b if b < 1_000_000 => format!("{} KB", b / 1000),
-            b => format!("{:.1} MB", b as f64 / 1.0e6),
+            b => format!("{} MB", Locale::shared().number(b as f64 / 1.0e6, 1)),
         }
     }
     fn modified(&self) -> String {
@@ -61,12 +67,22 @@ const FOLDERS: [Folder; 9] = [
     Folder("Invoices", &[], 48),
 ];
 
+/// A new name while it is typed.
+pub struct Rename {
+    id: u32,
+    pub name: String,
+    pub selected: Range<usize>,
+}
+
 pub struct Files {
     pub page: Page,
+    pub show_sidebar: bool,
     pub folder: Option<usize>,
     pub open: HashSet<usize>,
     pub files: Vec<File>,
-    pub selected: Selection,
+    /// By id, so that sorting and deleting do not select something else.
+    pub selected: HashSet<u32>,
+    pub rename: Option<Rename>,
     pub sort: Option<TableSort>,
     pub list: ListHandle,
     pub zebra: bool,
@@ -77,10 +93,12 @@ impl Default for Files {
     fn default() -> Self {
         let mut app = Files {
             page: Page::Table,
+            show_sidebar: true,
             folder: None,
             open: HashSet::from([0, 1]),
             files: Vec::new(),
-            selected: Selection::new(),
+            selected: HashSet::new(),
+            rename: None,
             sort: None,
             list: ListHandle::default(),
             zebra: false,
@@ -98,7 +116,13 @@ impl Files {
             .map(|id| {
                 // Any numbers that look random will do.
                 let n = id.wrapping_mul(2_654_435_761) >> 8;
-                File { id, kind: n as usize % 4, bytes: 4000 + (n as u64 % 5000).pow(2), days_ago: n % 90 }
+                File {
+                    id,
+                    own_name: None,
+                    kind: n as usize % 4,
+                    bytes: 4000 + (n as u64 % 5000).pow(2),
+                    days_ago: n % 90,
+                }
             })
             .collect();
         self.selected.clear();
@@ -115,25 +139,32 @@ impl Files {
             };
             if descending { order.reverse() } else { order }
         });
-        // Rows are at other places now, so the old selection means nothing.
-        self.selected.clear();
     }
     pub fn delete_selected(&mut self) {
-        let mut i = 0;
-        self.files.retain(|_| {
-            i += 1;
-            !self.selected.contains(i - 1)
-        });
+        self.files.retain(|f| !self.selected.contains(&f.id));
         self.selected.clear();
+    }
+    fn start_rename(&mut self, id: u32, cx: &mut Cx) {
+        let Some(name) = self.files.iter().find(|f| f.id == id).map(File::name) else { return };
+        self.selected = HashSet::from([id]);
+        // Only the name is selected, because the ending seldom changes.
+        let selected = 0..name.rfind('.').unwrap_or(name.len());
+        self.rename = Some(Rename { id, name, selected });
+        cx.focus("rename");
+    }
+    fn finish_rename(&mut self) {
+        let Some(r) = self.rename.take().filter(|r| !r.name.trim().is_empty()) else { return };
+        if let Some(f) = self.files.iter_mut().find(|f| f.id == r.id) {
+            f.own_name = Some(r.name.trim().to_owned());
+        }
     }
     fn reorder(&mut self, r: Reorder) {
         r.apply(&mut self.files);
-        self.selected = self.selected.map(|i| Some(r.map(i)));
         self.sort = None;
     }
 }
 
-fn sidebar(app: &Files) -> El<Files> {
+fn sidebar(app: &Files, compact: bool) -> El<Files> {
     // Rows are built later, from the state at that time, so they receive it instead of
     // borrowing it from here. That is why the closures start with `|app: &Files, ..|`.
     outline(
@@ -147,9 +178,35 @@ fn sidebar(app: &Files) -> El<Files> {
     )
     .expanded(bind!(app.open))
     // A plain `bind!(app.folder)` would do if nothing else had to happen.
-    .selection(Binding::new(app.folder, |app: &mut Files, folder, _| app.show(folder.unwrap_or(0))))
+    .selection(Binding::new(app.folder, move |app: &mut Files, folder, _| {
+        app.show(folder.unwrap_or(0));
+        // In a narrow window it lies over the files and has done its job now.
+        app.show_sidebar &= !compact;
+    }))
+    .type_to_select(|_, folder| FOLDERS[*folder].0.to_owned())
     .rows(|l| l.content_inset((0.0, 8.0)).label("Folders"))
     .el()
+}
+
+fn rename_field(app: &Files) -> El<Files> {
+    text_field(bind!(app.rename?.name))
+        .label("New name")
+        .selection(bind!(app.rename?.selected))
+        .on_submit(|app: &mut Files, cx| {
+            app.finish_rename();
+            cx.focus("files");
+        })
+        .on_focus_change(|app, focused, _| {
+            if !focused {
+                app.finish_rename();
+            }
+        })
+        .control_size(ControlSize::Small)
+        .shortcut("escape", |app: &mut Files, cx| {
+            app.rename = None;
+            cx.focus("files");
+        })
+        .key("rename")
 }
 
 fn file_table(app: &Files) -> El<Files> {
@@ -158,7 +215,11 @@ fn file_table(app: &Files) -> El<Files> {
         [
             table_column("Name", |app: &Files, i| {
                 let f = &app.files[i];
-                row((icon(KINDS[f.kind].2).size(15.0).secondary(), text(f.name()).single_line()))
+                let name = match &app.rename {
+                    Some(r) if r.id == f.id => rename_field(app).flex(1.0),
+                    _ => text(f.name()).truncate_middle().single_line().el(),
+                };
+                row((icon(KINDS[f.kind].2).size(15.0).secondary(), name))
             })
             .flex(2.0)
             .min_width(150.0)
@@ -173,11 +234,29 @@ fn file_table(app: &Files) -> El<Files> {
     )
     .label("Files")
     .sort(bind!(app.sort).and_then(|app, _| app.sort_files()))
-    .selection(bind!(app.selected))
-    .row_key(|app: &Files, i| app.files[i].id)
+    .selection_by_key(|app: &Files, i| app.files[i].id, bind!(app.selected))
+    .type_to_select(|app: &Files, i| app.files[i].name())
     .handle(&app.list)
+    .row_menu(|app: &Files, i| {
+        let id = app.files[i].id;
+        menu([
+            menu_item("Rename").shortcut("f2").on_select(move |app: &mut Files, cx| app.start_rename(id, cx)),
+            menu_item("Delete").destructive().on_select(move |app: &mut Files, _| {
+                // The menu of a row that is not selected is about that row alone.
+                if !app.selected.contains(&id) {
+                    app.selected = HashSet::from([id]);
+                }
+                app.delete_selected();
+            }),
+        ])
+    })
     .rows(|l| l.on_delete(|app: &mut Files, _| app.delete_selected()));
-    if app.zebra { t.zebra().el() } else { t.el() }
+    let t = if app.zebra { t.zebra().el() } else { t.el() };
+    t.key("files").shortcut("f2", |app: &mut Files, cx| {
+        if let Some(id) = app.selected.iter().next().copied() {
+            app.start_rename(id, cx);
+        }
+    })
 }
 
 fn file_list(app: &Files) -> El<Files> {
@@ -189,14 +268,14 @@ fn file_list(app: &Files) -> El<Files> {
     })
     .label("Files")
     .separators()
-    .row_key(|app: &Files, i| app.files[i].id)
-    .selection(bind!(app.selected))
+    .selection_by_key(|app: &Files, i| app.files[i].id, bind!(app.selected))
+    .type_to_select(|app: &Files, i| app.files[i].name())
     .handle(&app.list)
     .on_reorder(|app, r, _| app.reorder(r))
     .on_delete(|app, _| app.delete_selected())
     .swipe_actions(|_, i| {
-        vec![swipe_action(icons::TRASH, "Delete").color(Color::hex(0xFF3B30)).on_press(move |app: &mut Files, _| {
-            app.selected = Selection::from(i..i + 1);
+        [swipe_action(icons::TRASH, "Delete").destructive().on_press(move |app: &mut Files, _| {
+            app.selected = HashSet::from([app.files[i].id]);
             app.delete_selected();
         })]
     })
@@ -213,16 +292,15 @@ fn options(app: &Files, theme: &Theme) -> El<Files> {
                 choice("Plain rows", !app.zebra).on_press(|app: &mut Files, _| app.zebra = false),
                 choice("Alternating rows", app.zebra).on_press(|app: &mut Files, _| app.zebra = true),
             ),
-            "Alternating rows are easier to follow when the window is wide.",
-        ),
+        )
+        .footer("Alternating rows are easier to follow when the window is wide."),
         section(
             "List",
-            (list_row("Size and date")
+            list_row("Size and date")
                 .icon_tile(icons::INFO, c.blue)
                 .subtitle("Shown next to the name of each file")
                 .checked(app.details)
-                .on_press(|app: &mut Files, _| app.details ^= true),),
-            (),
+                .on_press(|app: &mut Files, _| app.details ^= true),
         ),
         section(
             (),
@@ -241,47 +319,48 @@ fn options(app: &Files, theme: &Theme) -> El<Files> {
                     .padding((2.0, 0.0, 6.0, 22.0)),
                 ),
             ),
-            (),
         ),
     ))
     .el()
 }
 
-fn toolbar(app: &Files) -> El<Files> {
-    let page = |label: &str, i: Icon, page: Page| {
-        let b = icon_button(i, label).on_press(move |app: &mut Files, _| app.page = page);
-        if app.page == page { b.prominent() } else { b.bordered() }
-    };
+fn header(app: &Files, compact: bool) -> El<Files> {
+    let pages = [
+        (Page::Table, icons::TABLE_2, "Table"),
+        (Page::List, icons::LIST, "List"),
+        (Page::Options, icons::SLIDERS_HORIZONTAL, "Options"),
+    ];
+    let number = |n: usize| Locale::shared().number(n as f64, 0);
     let count = match (app.selected.len(), app.files.len()) {
-        (0, n) => format!("{n} files"),
-        (s, n) => format!("{s} of {n} files selected"),
+        (0, n) => format!("{} files", number(n)),
+        (s, n) => format!("{} of {} files selected", number(s), number(n)),
     };
+    let folders = icon_button(icons::PANEL_LEFT, "Show folders").on_press(|app: &mut Files, _| app.show_sidebar = true);
     row((
+        (compact || !app.show_sidebar).then(|| folders.padding((0.0, 0.0, 0.0, 4.0))),
         column((
             text(app.folder.map_or("", |f| FOLDERS[f].0)).title3().single_line(),
             text(count).footnote().secondary().tabular().single_line(),
         ))
-        .gap(1.0),
-        spacer(),
-        page("Table", icons::TABLE_2, Page::Table),
-        page("List", icons::LIST, Page::List),
-        page("Options", icons::SLIDERS_HORIZONTAL, Page::Options),
+        .gap(1.0)
+        .flex(1.0),
+        segmented(pages, bind!(app.page)).label("View").icons_only(),
     ))
     .padding((10.0, 14.0, 10.0, 16.0))
 }
 
 pub fn view(app: &Files, cx: &ViewCx) -> El<Files> {
+    let compact = cx.is_compact();
     let content = match app.page {
         Page::Options => options(app, &cx.theme),
-        _ if app.files.is_empty() => text("This folder is empty").secondary().center(),
+        _ if app.files.is_empty() => {
+            empty_state(icons::FOLDER_OPEN, "This folder is empty").message("Screenshots will show up here.").el()
+        }
         Page::Table => file_table(app),
         Page::List => file_list(app),
     };
-    let main = column((toolbar(app), divider(), content.flex(1.0))).gap(0.0).items(Align::Stretch);
-    if cx.is_compact() {
-        return main.el();
-    }
-    row((sidebar(app).width(210.0), divider().vertical(), main.flex(1.0))).gap(0.0).items(Align::Stretch).el()
+    let main = column((header(app, compact), divider(), content.flex(1.0))).gap(0.0).items(Align::Stretch);
+    split_view(sidebar(app, compact), main).shown(bind!(app.show_sidebar)).width(220.0).el()
 }
 
 #[allow(dead_code)]

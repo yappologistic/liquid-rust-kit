@@ -5,16 +5,18 @@ use std::rc::Rc;
 use super::editing::{EditState, Editable, control_height, editable_builders, paint_surface};
 use crate::{
     AccessCx, Animated, Binding, BuildCx, Constraints, Cursor, Cx, El, Event, EventCx, Insets, LayoutCx, PaintCx, Size,
-    Spring, TextAlign, TextFieldStyle, TextStyle, View, Widget, size,
+    Spring, TextAlign, TextFieldStyle, TextSpan, TextStyle, View, Widget, size,
 };
 
 /// Edits text with several lines. Create one with [`text_editor`].
+#[must_use]
 pub struct TextEditor<S: 'static> {
     ed: Editable<S>,
     radius: Option<f32>,
     min_lines: usize,
     max_lines: usize,
     padding: Option<Insets>,
+    spans: Vec<TextSpan>,
 }
 
 /// Edits text with several lines, wrapped to the width of the editor.
@@ -40,6 +42,7 @@ pub fn text_editor<S: 'static>(value: impl Into<Binding<S, String>>) -> TextEdit
         min_lines: 3,
         max_lines: usize::MAX,
         padding: None,
+        spans: Vec::new(),
     }
 }
 impl<S: 'static> View<S> for TextEditor<S> {
@@ -63,7 +66,25 @@ impl<S: 'static> TextEditor<S> {
     }
     /// Space between the edge and the text, which scrolls with the text.
     pub fn content_padding(mut self, i: impl Into<Insets>) -> Self {
-        self.padding = Some(i.into());
+        self.padding = Some(super::stack::insets(i));
+        self
+    }
+    /// Styles parts of the text, such as headings in Markdown or the words of a programming
+    /// language. The app finds them again after every change; only paragraphs in which
+    /// something is different are laid out again.
+    ///
+    /// ```
+    /// # use liquid_rust::*;
+    /// # struct App { note: String }
+    /// # fn view(app: &App, cx: &ViewCx) -> impl View<App> {
+    /// let title = app.note.lines().next().map_or(0, str::len);
+    /// let style = cx.theme.typography.title2.clone();
+    /// text_editor(bind!(app.note)).spans([TextSpan { range: 0..title, style, color: None }])
+    /// # }
+    /// ```
+    pub fn spans(mut self, spans: impl IntoIterator<Item = TextSpan>) -> Self {
+        self.spans = spans.into_iter().collect();
+        self.spans.sort_by_key(|s| s.range.start);
         self
     }
     /// Lets the Tab key insert `indent`, such as `"\t"` or four spaces, and Shift-Tab
@@ -96,6 +117,7 @@ impl<S: 'static> Widget<S> for Editor<S> {
 
     fn build(&mut self, st: &mut EditorState, cx: &mut BuildCx<S>) {
         st.edit.sync(&self.0.ed.value, false, cx.now());
+        st.edit.adopt(&self.0.ed);
         st.edit.show_overlays(cx, &self.0.ed);
     }
 
@@ -107,6 +129,7 @@ impl<S: 'static> Widget<S> for Editor<S> {
         let sys = &mut *sys.borrow_mut();
         st.edit.wrap_at((w - i.horizontal()).max(0.0), style, self.0.ed.align, direction);
         let doc = st.edit.doc_mut();
+        doc.set_spans(&self.0.spans);
         let lines = |n: usize| lh * n as f32 + i.vertical();
         let max = c.max.h.min(lines(self.0.max_lines).max(lines(1)));
         let mut h = c.min.h;
@@ -126,7 +149,7 @@ impl<S: 'static> Widget<S> for Editor<S> {
         let env = cx.env().clone();
         let r = cx.bounds();
         let hovered = cx.is_hovered() && self.0.ed.is_editable();
-        let focus = cx.animate(&mut st.focus, cx.is_focused() as u8 as f32, Spring::new(0.25, 1.0));
+        let focus = cx.animate(&mut st.focus, cx.is_focused() as u8 as f32, Spring::FADE);
         let hover = cx.animate(&mut st.hover, hovered as u8 as f32, Spring::QUICK);
         let radius = self.0.radius.unwrap_or(12.0);
         cx.scene.push_opacity(if env.disabled { 0.42 } else { 1.0 });
@@ -181,8 +204,11 @@ impl<S: 'static> Widget<S> for Editor<S> {
     fn focusable(&self) -> bool {
         true
     }
-    fn cursor(&self, _: &EditorState) -> Option<Cursor> {
-        Some(Cursor::Text)
+    fn is_coasting(&self, st: &EditorState) -> bool {
+        st.edit.scroll.is_coasting()
+    }
+    fn cursor(&self, st: &EditorState) -> Option<Cursor> {
+        st.edit.cursor()
     }
 }
 

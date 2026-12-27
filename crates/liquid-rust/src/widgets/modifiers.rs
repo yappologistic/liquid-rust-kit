@@ -1,11 +1,12 @@
 //! Widgets behind the modifiers on [`View`](crate::View).
 
 use std::cell::Cell;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use crate::{
-    AccessCx, Action, Align, Color, Constraints, Corners, Edge, Env, Event, EventCx, Glass, GlassStyle, Insets,
-    LayoutCx, OnChange, Paint, PaintCx, Point, PointerButton, Shortcut, Size, Widget, pt, size,
+    AccessCx, Action, Align, Animated, Color, Constraints, Corners, Edge, Env, Event, EventCx, Glass, GlassStyle,
+    Insets, LayoutCx, OnChange, Paint, PaintCx, Point, PointerButton, Shortcut, Size, Spring, Widget, pt, size,
 };
 
 pub(crate) struct Empty;
@@ -109,11 +110,14 @@ pub enum GlassKind {
     Regular,
     /// Sheets, sidebars and other large areas.
     Panel,
-    /// Over photos and video.
+    /// Over photos and video. It hides next to nothing, so what stands on it can only be read
+    /// if the picture is calm there, or darkened.
     Clear,
+    /// A recipe of your own.
     Custom(GlassStyle),
 }
 impl GlassKind {
+    /// The recipe for the theme in `env`.
     pub fn style(self, env: &Env) -> GlassStyle {
         match self {
             GlassKind::Regular => env.theme.glass,
@@ -127,8 +131,11 @@ impl GlassKind {
 /// A drop shadow.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shadow {
+    /// Usually black with little alpha.
     pub color: Color,
+    /// How soft it is.
     pub blur: f32,
+    /// How far down it falls.
     pub y: f32,
 }
 impl Shadow {
@@ -151,6 +158,7 @@ pub struct Decor {
     pub(crate) resting: bool,
 }
 impl Decor {
+    /// Nothing yet, in a shape with these corners.
     pub fn new(radius: impl Into<Corners>) -> Self {
         Decor {
             radius: radius.into(),
@@ -162,21 +170,28 @@ impl Decor {
             resting: false,
         }
     }
+    /// Fills the shape with a colour or gradient.
     pub fn fill(mut self, p: impl Into<Paint>) -> Self {
         self.fill = Some(p.into());
         self
     }
+    /// Draws a line just inside the edge.
     pub fn border(mut self, width: f32, c: Color) -> Self {
         self.border = Some((width, c));
         self
     }
+    /// Lets the shape cast a shadow.
     pub fn shadow(mut self, s: Shadow) -> Self {
         self.shadow = Some(s);
         self
     }
+    /// Makes the shape a piece of glass.
     pub fn glass(mut self, g: GlassKind) -> Self {
         self.glass = Some(g);
         self
+    }
+    pub(crate) fn radius(&self) -> Corners {
+        self.radius
     }
     /// Cuts off children outside the shape.
     pub fn clip(mut self) -> Self {
@@ -247,6 +262,12 @@ pub(crate) struct Tap<S: 'static> {
     pub action: Action<S>,
     pub clicks: u32,
 }
+impl<S: 'static> Tap<S> {
+    /// Whether it is a button of its own. The keys that open a row belong to the list.
+    fn by_keys(&self, env: &Env) -> bool {
+        self.clicks == 1 || !env.row
+    }
+}
 impl<S: 'static> Widget<S> for Tap<S> {
     type State = Pressed;
     fn event(&mut self, st: &mut Pressed, cx: &mut EventCx<S>, e: &Event) {
@@ -255,23 +276,46 @@ impl<S: 'static> Widget<S> for Tap<S> {
             return;
         }
         match e {
-            Event::PointerDown(p) if p.button == PointerButton::Primary && p.clicks >= self.clicks => {
+            Event::PointerDown(p) if p.button == PointerButton::Primary && p.clicks % self.clicks == 0 => {
                 st.0 = true;
                 cx.capture_pointer();
+                cx.core.soft_press = true;
                 cx.stop();
             }
             Event::PointerUp(p) => {
                 if std::mem::take(&mut st.0) && cx.bounds().contains(p.pos) {
+                    // The arrow keys go on from here.
+                    if cx.env().grid && !cx.env().row && !p.touch && cx.holds_no_stops() {
+                        cx.focus();
+                    }
                     cx.emit(&self.action);
                 }
             }
             Event::PointerCancel => st.0 = false,
+            Event::KeyDown(k) if k.is_activation() && cx.is_focused() => {
+                cx.stop();
+                if !k.repeat {
+                    cx.emit(&self.action);
+                }
+            }
             Event::Activate => cx.emit(&self.action),
             _ => {}
         }
     }
+    fn paint(&mut self, _: &mut Pressed, cx: &mut PaintCx<S>) {
+        cx.paint_children();
+        cx.focus_ring(cx.bounds(), 8.0);
+    }
+    fn access(&self, _: &Pressed, cx: &AccessCx) -> Option<accesskit::Node> {
+        let mut n = self.by_keys(&cx.node.env).then(|| cx.node(accesskit::Role::Button, ""))?;
+        n.add_action(accesskit::Action::Click);
+        Some(n)
+    }
     fn hit_test(&self) -> bool {
         true
+    }
+    fn focusable_alone(&self, _: &Pressed, env: &Env) -> bool {
+        self.by_keys(env) && !env.disabled
     }
 }
 
@@ -283,6 +327,33 @@ impl<S: 'static> Widget<S> for Hover<S> {
             Event::PointerEnter => cx.change(&self.0, true),
             Event::PointerLeave => cx.change(&self.0, false),
             _ => {}
+        }
+    }
+    fn hit_test(&self) -> bool {
+        true
+    }
+}
+
+pub(crate) struct DropFiles<S: 'static>(pub OnChange<S, Vec<PathBuf>>);
+impl<S: 'static> Widget<S> for DropFiles<S> {
+    type State = Animated<f32>;
+    fn paint(&mut self, lit: &mut Animated<f32>, cx: &mut PaintCx<S>) {
+        cx.paint_children();
+        let over = cx.core.files_over && !cx.env().disabled;
+        let t = cx.fade(lit, over as u8 as f32, Spring::SMOOTH);
+        if t > 0.0 {
+            let (r, c) = (cx.bounds().expand(-4.0), cx.env().tint);
+            let radius = (r.h / 2.0).min(14.0);
+            cx.scene.fill(r, radius, c.alpha(0.1 * t));
+            cx.scene.stroke(r, radius, 3.0, c.alpha(t));
+        }
+    }
+    fn event(&mut self, _: &mut Animated<f32>, cx: &mut EventCx<S>, e: &Event) {
+        if let Event::FilesDropped(_, files) = e
+            && !cx.is_disabled()
+        {
+            cx.stop();
+            cx.change(&self.0, files.clone());
         }
     }
     fn hit_test(&self) -> bool {
@@ -318,6 +389,7 @@ pub(crate) struct AccessLabel(pub String);
 impl<S: 'static> Widget<S> for AccessLabel {
     type State = ();
     fn access(&self, _: &(), cx: &AccessCx) -> Option<accesskit::Node> {
+        cx.as_one();
         Some(cx.node(accesskit::Role::Group, self.0.clone()))
     }
 }

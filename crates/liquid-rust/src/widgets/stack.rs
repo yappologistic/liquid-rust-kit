@@ -1,15 +1,20 @@
 //! Layout containers.
 
+use crate::el::within_reach;
 use crate::{
-    Align, Children, Color, Constraints, El, Insets, LayoutCx, PaintCx, Point, Rect, Size, View, Widget, pt, rect, size,
+    Align, Animated, Children, Color, Constraints, El, Env, Event, EventCx, Insets, Key, LayoutCx, Modifiers, NamedKey,
+    PaintCx, Point, Rect, Size, Spring, View, Widget, pt, rect, size,
 };
 
 /// How children are spread along a row or column.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Justify {
+    /// At the leading or top end.
     #[default]
     Start,
+    /// In the middle.
     Center,
+    /// At the trailing or bottom end.
     End,
     /// The first and last child touch the ends.
     SpaceBetween,
@@ -19,6 +24,7 @@ pub enum Justify {
 ///
 /// Children get their natural size. If they do not fit, the largest ones give way
 /// first. Children with [`flex`](View::flex) share whatever space is left.
+#[must_use]
 pub struct Stack<S: 'static> {
     horizontal: bool,
     gap: f32,
@@ -61,7 +67,7 @@ pub fn column<S: 'static>(children: impl Children<S>) -> Stack<S> {
 impl<S: 'static> Stack<S> {
     /// Space between children. The default is 8.
     pub fn gap(mut self, g: f32) -> Self {
-        self.gap = g;
+        self.gap = or_none(g);
         self
     }
     /// Position of children across the stack.
@@ -74,10 +80,12 @@ impl<S: 'static> Stack<S> {
         self.justify = j;
         self
     }
+    /// Adds a view after the others.
     pub fn child(mut self, v: impl View<S>) -> Self {
         self.children.push(v.el());
         self
     }
+    /// Adds several views after the others.
     pub fn children(mut self, v: impl Children<S>) -> Self {
         self.children.extend(v.into_children());
         self
@@ -287,11 +295,11 @@ impl<S: 'static> Widget<S> for Layers {
 /// wrap_row(8.0, app.tags.iter().map(chip))
 /// # }
 /// ```
-pub fn wrap_row<S: 'static>(gap: f32, children: impl Children<S>) -> El<S> {
-    El::with_children(Flow { gap }, children.into_children())
+pub fn wrap_row<S: 'static>(gap: impl Into<Gaps>, children: impl Children<S>) -> El<S> {
+    El::with_children(Flow { gap: gap.into().or_none() }, children.into_children())
 }
 struct Flow {
-    gap: f32,
+    gap: Gaps,
 }
 impl<S: 'static> Widget<S> for Flow {
     type State = ();
@@ -311,13 +319,13 @@ impl<S: 'static> Widget<S> for Flow {
             }
             if x > 0.0 && x + s.w > c.max.w + 0.01 {
                 finish(cx, &mut line, y, line_h);
-                y += line_h + self.gap;
+                y += line_h + self.gap.lines;
                 (x, line_h) = (0.0, 0.0);
             }
             line.push((i, x));
-            x += s.w + self.gap;
+            x += s.w + self.gap.columns;
             line_h = line_h.max(s.h);
-            w = w.max(x - self.gap);
+            w = w.max(x - self.gap.columns);
         }
         finish(cx, &mut line, y, line_h);
         c.clamp(size(w, y + line_h))
@@ -325,7 +333,8 @@ impl<S: 'static> Widget<S> for Flow {
 }
 
 /// Columns of equal width that adapt to the space: as many as fit with at least
-/// `min_width` each.
+/// `min_width` each. All cells are built, so use [`lazy_grid`](crate::lazy_grid()) for more than
+/// a few hundred.
 ///
 /// ```
 /// # use liquid_rust::*;
@@ -334,8 +343,8 @@ impl<S: 'static> Widget<S> for Flow {
 /// grid(160.0, 12.0, app.photos.iter().map(|p| image(p.clone()).aspect_ratio(1.0)))
 /// # }
 /// ```
-pub fn grid<S: 'static>(min_width: f32, gap: f32, children: impl Children<S>) -> El<S> {
-    El::with_children(Grid { min_width, gap, columns: None }, children.into_children())
+pub fn grid<S: 'static>(min_width: f32, gap: impl Into<Gaps>, children: impl Children<S>) -> El<S> {
+    El::with_children(Grid { min_width, gap: gap.into().or_none(), columns: None }, children.into_children())
 }
 /// A fixed number of columns of equal width.
 ///
@@ -346,25 +355,95 @@ pub fn grid<S: 'static>(min_width: f32, gap: f32, children: impl Children<S>) ->
 /// grid_columns(3, 8.0, (1..=9).map(|n| button(n.to_string()).fill_width()))
 /// # }
 /// ```
-pub fn grid_columns<S: 'static>(columns: usize, gap: f32, children: impl Children<S>) -> El<S> {
-    El::with_children(Grid { min_width: 0.0, gap, columns: Some(columns.max(1)) }, children.into_children())
+pub fn grid_columns<S: 'static>(columns: usize, gap: impl Into<Gaps>, children: impl Children<S>) -> El<S> {
+    El::with_children(
+        Grid { min_width: 0.0, gap: gap.into().or_none(), columns: Some(columns.max(1)) },
+        children.into_children(),
+    )
 }
+/// The space between the cells of a grid, or in a flow: the same in both directions, or `(columns, lines)`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Gaps {
+    /// Between columns.
+    pub columns: f32,
+    /// Between lines.
+    pub lines: f32,
+}
+impl Gaps {
+    fn or_none(self) -> Self {
+        Gaps { columns: or_none(self.columns), lines: or_none(self.lines) }
+    }
+}
+/// No gap instead of one that is not a number or has no end.
+pub(crate) fn or_none(gap: f32) -> f32 {
+    if gap.is_finite() { within_reach(gap) } else { 0.0 }
+}
+pub(crate) fn insets(i: impl Into<Insets>) -> Insets {
+    let i = i.into();
+    Insets::new(or_none(i.top), or_none(i.right), or_none(i.bottom), or_none(i.left))
+}
+impl From<f32> for Gaps {
+    fn from(g: f32) -> Self {
+        Gaps { columns: g, lines: g }
+    }
+}
+impl From<(f32, f32)> for Gaps {
+    fn from((columns, lines): (f32, f32)) -> Self {
+        Gaps { columns, lines }
+    }
+}
+/// Lets the children glide to their new places when the number of columns changes, such as
+/// when a sidebar opens. Otherwise they stay where the layout has put them.
+#[derive(Default)]
+struct Reflow {
+    columns: usize,
+    /// Where the children were when that happened, and where they belong.
+    from: Vec<Point>,
+    to: Vec<Point>,
+    way: Animated<f32>,
+}
+impl Reflow {
+    fn at(&self, i: usize) -> Point {
+        self.from.get(i).map_or(self.to[i], |from| from.lerp(self.to[i], self.way.value()))
+    }
+    fn layout(&mut self, columns: usize, to: Vec<Point>) {
+        if self.columns != columns && self.to.len() == to.len() {
+            self.from = (0..to.len()).map(|i| self.at(i)).collect();
+            self.way.snap(0.0);
+        } else if self.to.len() != to.len() {
+            self.from.clear();
+        }
+        (self.columns, self.to) = (columns, to);
+    }
+    fn paint<S: 'static>(&mut self, cx: &mut PaintCx<S>) {
+        if !self.from.is_empty() {
+            if cx.animate(&mut self.way, 1.0, Spring::SMOOTH) == 1.0 {
+                self.from.clear();
+            }
+            for i in 0..self.to.len() {
+                cx.place_child(i, self.at(i));
+            }
+        }
+        cx.paint_children();
+    }
+}
+
 struct Grid {
     min_width: f32,
-    gap: f32,
+    gap: Gaps,
     columns: Option<usize>,
 }
 impl<S: 'static> Widget<S> for Grid {
-    type State = ();
-    fn layout(&mut self, _: &mut (), cx: &mut LayoutCx<S>, c: Constraints) -> Size {
+    type State = Reflow;
+    fn layout(&mut self, st: &mut Reflow, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         let cells: Vec<usize> = (0..cx.child_count()).filter(|i| !cx.child_absent(*i)).collect();
         let n = cells.len();
-        let g = self.gap;
+        let (g, between) = (self.gap.columns, self.gap.lines);
         let w = if c.max.w.is_finite() { c.max.w } else { (self.min_width.max(80.0) + g) * n as f32 - g };
         let fit = ((w + g) / (self.min_width + g).max(1.0)).floor().max(1.0) as usize;
         let cols = self.columns.unwrap_or(fit);
         let cell = ((w - g * (cols - 1) as f32) / cols as f32).max(0.0);
-        let mut y = 0.0;
+        let (mut y, mut at) = (0.0, vec![Point::ZERO; cx.child_count()]);
         for line in cells.chunks(cols) {
             let mut h = 0f32;
             for &i in line {
@@ -375,11 +454,43 @@ impl<S: 'static> Widget<S> for Grid {
                 if cx.child_size(i).h != h {
                     cx.layout_child(i, Constraints::tight(size(cell, h)));
                 }
-                cx.place_child(i, pt(column as f32 * (cell + g), y));
+                at[i] = pt(column as f32 * (cell + g), y);
+                cx.place_child(i, at[i]);
             }
-            y += h + g;
+            y += h + between;
         }
-        c.clamp(size(w.max(0.0), (y - g).max(0.0)))
+        st.layout(cols, at);
+        c.clamp(size(w.max(0.0), (y - between).max(0.0)))
+    }
+    fn paint(&mut self, st: &mut Reflow, cx: &mut PaintCx<S>) {
+        st.paint(cx);
+    }
+    fn env(&self, env: &mut Env) {
+        env.grid = true;
+    }
+    /// The arrow keys go from cell to cell, unless what is inside uses them itself.
+    fn event(&mut self, st: &mut Reflow, cx: &mut EventCx<S>, e: &Event) {
+        let Event::KeyDown(k) = e else { return };
+        if k.mods != Modifiers::NONE || cx.core.key_taken {
+            return;
+        }
+        let line = st.columns as isize;
+        let by = match k.key {
+            Key::Named(NamedKey::ArrowLeft) => -1,
+            Key::Named(NamedKey::ArrowRight) => 1,
+            Key::Named(NamedKey::ArrowUp) => -line,
+            Key::Named(NamedKey::ArrowDown) => line,
+            _ => return,
+        };
+        let Some(at) = cx.focused_child() else { return };
+        // Past cells without anything to focus.
+        let mut next = at.checked_add_signed(by).filter(|i| *i < cx.children.len());
+        while let Some(i) = next {
+            if cx.enter_child(i) {
+                return cx.stop();
+            }
+            next = i.checked_add_signed(by).filter(|i| *i < cx.children.len());
+        }
     }
 }
 
@@ -394,32 +505,37 @@ impl<S: 'static> Widget<S> for Grid {
 /// masonry(240.0, 16.0, app.notes.iter().map(|n| card(text(n))))
 /// # }
 /// ```
-pub fn masonry<S: 'static>(min_width: f32, gap: f32, children: impl Children<S>) -> El<S> {
-    El::with_children(Masonry { min_width, gap }, children.into_children())
+pub fn masonry<S: 'static>(min_width: f32, gap: impl Into<Gaps>, children: impl Children<S>) -> El<S> {
+    El::with_children(Masonry { min_width, gap: gap.into().or_none() }, children.into_children())
 }
 struct Masonry {
     min_width: f32,
-    gap: f32,
+    gap: Gaps,
 }
 impl<S: 'static> Widget<S> for Masonry {
-    type State = ();
-    fn layout(&mut self, _: &mut (), cx: &mut LayoutCx<S>, c: Constraints) -> Size {
+    type State = Reflow;
+    fn layout(&mut self, st: &mut Reflow, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         let cells: Vec<usize> = (0..cx.child_count()).filter(|i| !cx.child_absent(*i)).collect();
-        let g = self.gap;
+        let (g, lines) = (self.gap.columns, self.gap.lines);
         let w = if c.max.w.is_finite() { c.max.w } else { (self.min_width.max(80.0) + g) * cells.len() as f32 - g };
         let fit = ((w + g) / (self.min_width + g).max(1.0)).floor().max(1.0) as usize;
         let cols = fit.min(cells.len()).max(1);
         let cell = ((w - g * (cols - 1) as f32) / cols as f32).max(0.0);
-        let mut ends = vec![0f32; cols];
+        let (mut ends, mut at) = (vec![0f32; cols], vec![Point::ZERO; cx.child_count()]);
         for i in cells {
             let h = cx.layout_child(i, Constraints::new(size(cell, 0.0), size(cell, f32::INFINITY))).h;
             // Ties go to the first column, so that the first children form the first line.
             let column = (0..cols).fold(0, |best, k| if ends[k] < ends[best] - 0.5 { k } else { best });
-            cx.place_child(i, pt(column as f32 * (cell + g), ends[column]));
-            ends[column] += h + g;
+            at[i] = pt(column as f32 * (cell + g), ends[column]);
+            cx.place_child(i, at[i]);
+            ends[column] += h + lines;
         }
-        let h = ends.iter().fold(0f32, |a, b| a.max(*b)) - g;
+        let h = ends.iter().fold(0f32, |a, b| a.max(*b)) - lines;
+        st.layout(cols, at);
         c.clamp(size(w.max(0.0), h.max(0.0)))
+    }
+    fn paint(&mut self, st: &mut Reflow, cx: &mut PaintCx<S>) {
+        st.paint(cx);
     }
 }
 
@@ -435,6 +551,8 @@ impl<S: 'static> Widget<S> for Masonry {
 pub fn divider() -> Divider {
     Divider { vertical: false, inset: Insets::ZERO, color: None }
 }
+/// A thin line. Create one with [`divider`].
+#[must_use]
 pub struct Divider {
     vertical: bool,
     inset: Insets,
@@ -451,6 +569,7 @@ impl Divider {
         self.inset.left = i;
         self
     }
+    /// Overrides the colour of the theme.
     pub fn color(mut self, c: Color) -> Self {
         self.color = Some(c);
         self

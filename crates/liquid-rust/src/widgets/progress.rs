@@ -2,14 +2,14 @@
 //!
 //! Indicators without an end ([`spinner`], [`indeterminate_bar`] and
 //! [`skeleton`](crate::skeleton())) draw a new frame all the time while they are visible,
-//! and only then. [`Harness::settle`](crate::Harness::settle) therefore panics while one
-//! is on screen. To test an interface around them, turn on
-//! [`Settings::reduce_motion`](crate::Settings): they then change slowly on a timer,
-//! which does not keep the interface busy.
+//! and only then. With [`Settings::reduce_motion`](crate::Settings) they change slowly on a
+//! timer instead.
 
 mod chart;
+mod donut;
 
-pub use chart::{Chart, ChartState, Sparkline, bar_chart, line_chart, sparkline};
+pub use chart::{Chart, ChartState, ChartValues, Sparkline, bar_chart, line_chart, sparkline};
+pub use donut::{DonutChart, DonutState, donut_chart};
 
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use std::ops::RangeInclusive;
@@ -17,8 +17,8 @@ use std::rc::Rc;
 
 use crate::words::tr;
 use crate::{
-    AccessCx, Animated, Color, Constraints, Corners, Env, Gradient, GradientKind, LayoutCx, LayoutDirection, Paint,
-    PaintCx, Point, Rect, Size, Spring, TextOptions, TextStyle, Widget, impl_view, pt, rect, size,
+    AccessCx, Animated, Color, Constraints, Corners, Emphasis, Env, Gradient, GradientKind, LayoutCx, LayoutDirection,
+    Locale, Paint, PaintCx, Point, Rect, Size, Spring, TextOptions, TextStyle, Widget, impl_view, pt, rect, size,
 };
 
 /// Where a repeating animation is, `0..1`, while asking for the next frame if `r` can be
@@ -28,7 +28,7 @@ pub(super) fn phase<S: 'static>(cx: &mut PaintCx<S>, r: Rect, period: f64) -> Op
         return None;
     }
     if is_visible(cx, r) {
-        cx.request_frame();
+        cx.request_endless_frame();
     }
     Some((cx.now() / period).fract() as f32)
 }
@@ -49,7 +49,7 @@ fn unit(f: f32) -> f32 {
     f.clamp(0.0, 1.0).max(0.0)
 }
 fn percent(f: f32) -> String {
-    format!("{:.0}%", f * 100.0)
+    Locale::shared().percent(f as f64)
 }
 /// Colours along an arc, spread over `sweep`. The gradient begins `pad` before the arc
 /// does, so that the round cap at its start gets the first colour and not the last.
@@ -81,6 +81,7 @@ fn access_progress(cx: &AccessCx, label: &str, fraction: Option<f32>, value: Opt
 // ---- bar ---------------------------------------------------------------------
 
 /// A bar that fills up. Create one with [`progress_bar`].
+#[must_use]
 pub struct ProgressBar {
     fraction: Option<f32>,
     label: String,
@@ -100,7 +101,7 @@ pub struct ProgressBar {
 pub fn progress_bar(fraction: f32) -> ProgressBar {
     ProgressBar { fraction: Some(unit(fraction)), label: String::new(), value: None, colors: Vec::new() }
 }
-/// A bar for tasks of unknown length. See the [module](self) about its use in tests.
+/// A bar for tasks of unknown length. It moves only while it is visible.
 ///
 /// ```
 /// # use liquid_rust::*;
@@ -137,7 +138,7 @@ impl ProgressBar {
 impl_view!(ProgressBar);
 
 fn title_styles(env: &Env) -> (TextStyle, TextStyle) {
-    let s = env.theme.type_.callout.clone().size(env.size.font_size() * 0.95);
+    let s = env.theme.typography.callout.clone().size(env.size.font_size() * 0.95);
     (s.clone().weight(500.0), s.tabular())
 }
 /// Height of the line with a title and a value above a bar.
@@ -154,7 +155,7 @@ fn paint_title<S: 'static>(cx: &mut PaintCx<S>, r: Rect, label: &str, value: Opt
     let mut room = r.w;
     if let Some(v) = value {
         let l = cx.text(v, &plain, TextOptions::single_line(r.w));
-        cx.scene.text(&l, pt(r.right() - l.size().w, r.y), env.theme.colors.secondary_label);
+        cx.scene.text(&l, pt(r.right() - l.size().w, r.y), Emphasis::Secondary.color(&env));
         room -= l.size().w + 10.0;
     }
     let l = cx.text(label, &bold, TextOptions::single_line(room.max(0.0)));
@@ -162,6 +163,32 @@ fn paint_title<S: 'static>(cx: &mut PaintCx<S>, r: Rect, label: &str, value: Opt
 }
 fn bar_height(env: &Env) -> f32 {
     (env.size.height() * 0.19).round()
+}
+/// The whole length of a bar, outlined when more contrast is wanted, like a slider's.
+fn paint_track<S: 'static>(cx: &mut PaintCx<S>, track: Rect) {
+    let (more, k) = (cx.theme().increase_contrast, cx.theme().colors.clone());
+    cx.scene.fill(track, Corners::CAPSULE, k.secondary_fill);
+    if more {
+        cx.scene.stroke(track, Corners::CAPSULE, 1.0, k.secondary_label);
+    }
+}
+/// The same along an arc.
+fn paint_arc_track<S: 'static>(cx: &mut PaintCx<S>, c: Point, radius: f32, w: f32, start: f32, sweep: f32) {
+    let (more, k) = (cx.theme().increase_contrast, cx.theme().colors.clone());
+    cx.scene.arc(c, radius, w, start, sweep, k.secondary_fill);
+    if !more {
+        return;
+    }
+    let half = (w - 1.0) / 2.0;
+    for side in [-half, half] {
+        cx.scene.arc(c, radius + side, 1.0, start, sweep, k.secondary_label);
+    }
+    if sweep < TAU {
+        for (end, turn) in [(start, PI), (start + sweep, 0.0)] {
+            let (sin, cos) = end.sin_cos();
+            cx.scene.arc(c + pt(cos, sin) * radius, half, 1.0, end + turn, PI, k.secondary_label);
+        }
+    }
 }
 /// Fills the first part of a track with a slice of colours that span all of it.
 fn paint_fill<S: 'static>(cx: &mut PaintCx<S>, track: Rect, f: f32, colors: &[Color]) {
@@ -172,7 +199,7 @@ fn paint_fill<S: 'static>(cx: &mut PaintCx<S>, track: Rect, f: f32, colors: &[Co
     let w = (track.w * f).max(track.h.min(track.w));
     let fade = (track.w * f / (track.h * 0.5)).min(1.0);
     let paint = match colors {
-        [] => cx.env().tint.into(),
+        [] => cx.env().tint_bar().into(),
         [c] => (*c).into(),
         _ => {
             let kind = GradientKind::Linear { start: pt(0.0, 0.0), end: pt(track.w / w, 0.0) };
@@ -199,7 +226,7 @@ impl<S: 'static> Widget<S> for ProgressBar {
             paint_title(cx, r, &self.label, self.value.as_deref());
         }
         let track = rect(r.x, r.bottom() - h, r.w, h);
-        cx.scene.fill(track, Corners::CAPSULE, env.theme.colors.secondary_fill);
+        paint_track(cx, track);
         if let Some(f) = self.fraction {
             let f = cx.animate(st, f, Spring::SMOOTH);
             paint_fill(cx, track, f, &self.colors);
@@ -209,11 +236,11 @@ impl<S: 'static> Widget<S> for ProgressBar {
             let (a, b) = (ease(t * 1.35 - 0.35), ease(t * 1.35));
             let x = |t: f32| track.x - h + t * (track.w + h);
             cx.scene.push_clip(track, h / 2.0);
-            cx.scene.fill(rect(x(a), track.y, x(b) - x(a), h), Corners::CAPSULE, env.tint);
+            cx.scene.fill(rect(x(a), track.y, x(b) - x(a), h), Corners::CAPSULE, env.tint_bar());
             cx.scene.pop_clip();
         } else {
             let a = breath(cx, track);
-            cx.scene.fill(track, Corners::CAPSULE, env.tint.fade(a * 0.8));
+            cx.scene.fill(track, Corners::CAPSULE, env.tint_bar().fade(a * 0.8));
         }
         cx.scene.pop_opacity();
     }
@@ -225,12 +252,13 @@ impl<S: 'static> Widget<S> for ProgressBar {
 // ---- spinner -----------------------------------------------------------------
 
 /// Turns while something is going on. Create one with [`spinner`].
+#[must_use]
 pub struct Spinner {
     diameter: Option<f32>,
     label: String,
 }
 /// Shows that the app is busy. It takes the foreground colour of its surroundings and
-/// moves only while it is visible. See the [module](self) about its use in tests.
+/// moves only while it is visible, and only every now and then if the user wants less motion.
 ///
 /// ```
 /// # use liquid_rust::*;
@@ -269,27 +297,9 @@ impl<S: 'static> Widget<S> for Spinner {
     fn paint(&mut self, _: &mut (), cx: &mut PaintCx<S>) {
         let env = cx.env().clone();
         let r = cx.bounds();
-        let d = r.w.min(r.h);
-        let w = d * 0.115;
         let color = env.foreground.unwrap_or(env.theme.colors.secondary_label);
         cx.scene.push_opacity(dim(&env));
-        // Eight spokes that stay in place while the light goes round. Without motion they
-        // slowly breathe instead.
-        let (turn, strength) = match phase(cx, r, 1.0) {
-            Some(t) => (t, 1.0),
-            None => (0.0, breath(cx, r)),
-        };
-        for i in 0..8 {
-            let at = i as f32 / 8.0;
-            let age = (turn - at).rem_euclid(1.0);
-            // Bright as the light arrives, then fading. The quick rise avoids a hard switch.
-            let light = if age > 0.94 { (age - 0.94) / 0.06 } else { 1.0 - age / 0.94 };
-            let (sin, cos) = (at * TAU - FRAC_PI_2).sin_cos();
-            let (near, far) = (d * 0.25, (d - w) / 2.0);
-            let from = r.center() + pt(cos * near, sin * near);
-            let to = r.center() + pt(cos * far, sin * far);
-            cx.scene.line(from, to, w, color.fade((0.2 + 0.8 * light * light) * strength));
-        }
+        paint_turning(cx, r, color);
         cx.scene.pop_opacity();
     }
     fn access(&self, _: &(), cx: &AccessCx) -> Option<accesskit::Node> {
@@ -297,9 +307,47 @@ impl<S: 'static> Widget<S> for Spinner {
     }
 }
 
+/// Eight spokes that stay in place while the light goes round. Without motion they slowly
+/// breathe instead.
+fn paint_turning<S: 'static>(cx: &mut PaintCx<S>, r: Rect, color: Color) {
+    let (turn, strength) = match phase(cx, r, 1.0) {
+        Some(t) => (t, 1.0),
+        None => (0.0, breath(cx, r)),
+    };
+    paint_spokes(cx, r, color, |at| {
+        let age = (turn - at).rem_euclid(1.0);
+        // Bright as the light arrives, then fading. The quick rise avoids a hard switch.
+        let light = if age > 0.94 { (age - 0.94) / 0.06 } else { 1.0 - age / 0.94 };
+        (0.2 + 0.8 * light * light) * strength
+    });
+}
+/// `light` returns the opacity of the spoke at a part of the way round.
+fn paint_spokes<S: 'static>(cx: &mut PaintCx<S>, r: Rect, color: Color, light: impl Fn(f32) -> f32) {
+    let d = r.w.min(r.h);
+    let w = d * 0.115;
+    for i in 0..8 {
+        let at = i as f32 / 8.0;
+        let (sin, cos) = (at * TAU - FRAC_PI_2).sin_cos();
+        let (near, far) = (d * 0.25, (d - w) / 2.0);
+        let from = r.center() + pt(cos * near, sin * near);
+        let to = r.center() + pt(cos * far, sin * far);
+        cx.scene.line(from, to, w, color.fade(light(at)));
+    }
+}
+/// A spinner that appears spoke by spoke while the user pulls content down, and turns once
+/// there is something to wait for, when `pulled` is `None`.
+pub(super) fn paint_pulled<S: 'static>(cx: &mut PaintCx<S>, r: Rect, pulled: Option<f32>) {
+    let color = cx.theme().colors.secondary_label;
+    match pulled {
+        None => paint_turning(cx, r, color),
+        Some(k) => paint_spokes(cx, r, color, |at| (k * 8.0 - at * 8.0).clamp(0.0, 1.0)),
+    }
+}
+
 // ---- ring --------------------------------------------------------------------
 
 /// A circle that fills up. Create one with [`progress_ring`].
+#[must_use]
 pub struct ProgressRing {
     fraction: f32,
     diameter: Option<f32>,
@@ -374,9 +422,9 @@ impl<S: 'static> Widget<S> for ProgressRing {
         let radius = (d - w) / 2.0;
         let f = cx.animate(st, self.fraction, Spring::SMOOTH).clamp(0.0, 1.0);
         cx.scene.push_opacity(dim(&env));
-        cx.scene.arc(r.center(), radius, w, 0.0, TAU, env.theme.colors.secondary_fill);
+        paint_arc_track(cx, r.center(), radius, w, 0.0, TAU);
         if f > 0.001 {
-            let tint = [env.tint];
+            let tint = [env.tint_bar()];
             let colors = if self.colors.is_empty() { &tint[..] } else { &self.colors };
             let paint = along_arc(colors, -FRAC_PI_2, TAU, w / radius.max(0.1) * 0.6);
             cx.scene.arc(r.center(), radius, w, -FRAC_PI_2, TAU * f, paint);
@@ -387,7 +435,11 @@ impl<S: 'static> Widget<S> for ProgressRing {
             }
         }
         if self.percent {
-            let font = TextStyle::new((d - w * 2.0) * 0.32, 620.0).tabular();
+            let inner = d - w * 2.0;
+            let mut font = TextStyle::new(inner * 0.32, 620.0).tabular();
+            // As large as the longest one allows, so that the size stays the same all the way.
+            let widest = cx.text(&percent(1.0), &font, TextOptions::default()).size().w;
+            font.size *= (inner * 0.76 / widest.max(1.0)).min(1.0);
             let l = cx.text(&percent(self.fraction), &font, TextOptions::default());
             let s = l.size();
             cx.scene.text(&l, r.center() - pt(s.w / 2.0, s.h / 2.0), env.label());
@@ -424,6 +476,7 @@ pub fn goal(label: impl Into<String>, fraction: f32, color: Color) -> Goal {
     Goal { label: label.into(), fraction: f, color }
 }
 /// Several goals as rings inside each other. Create one with [`goal_rings`].
+#[must_use]
 pub struct GoalRings {
     goals: Vec<Goal>,
     diameter: f32,
@@ -489,7 +542,7 @@ impl<S: 'static> Widget<S> for GoalRings {
                     cx.scene.arc(c, radius, w, 0.0, TAU, Gradient { kind: around, stops });
                 }
                 let k = ((f - 0.93) / 0.07).min(1.0);
-                let shade = [Color::black(0.34 * k), Color::black(0.0)];
+                let shade = [Color::black(0.2 * k), Color::black(0.0)];
                 cx.scene.arc(c, radius, w, head, cap * 1.6, along_arc(&shade, head, cap * 2.4, cap));
                 cx.scene.arc(c, radius, w, head - cap * 1.2, cap * 1.2, light);
             }
@@ -507,6 +560,7 @@ impl<S: 'static> Widget<S> for GoalRings {
 // ---- gauge -------------------------------------------------------------------
 
 /// Shows a value on a scale. Create one with [`gauge`].
+#[must_use]
 pub struct Gauge {
     value: f32,
     lo: f32,
@@ -525,10 +579,10 @@ pub struct Gauge {
 /// # use liquid_rust::*;
 /// # struct App { spent: f32 }
 /// # fn view(app: &App) -> impl View<App> {
-/// gauge(app.spent, 0.0..=500.0).label("Budget").format(|v| format!("${v:.0}"))
+/// gauge(0.0..=500.0, app.spent).label("Budget").format(|v| format!("${v:.0}"))
 /// # }
 /// ```
-pub fn gauge(value: f32, range: RangeInclusive<f32>) -> Gauge {
+pub fn gauge(range: RangeInclusive<f32>, value: f32) -> Gauge {
     let ok = |v: f32| if v.is_finite() { v } else { 0.0 };
     let (a, b) = (ok(*range.start()), ok(*range.end()));
     let (lo, hi) = (a.min(b), a.max(b));
@@ -583,8 +637,7 @@ impl Gauge {
     fn number(&self, v: f32) -> String {
         match &self.format {
             Some(f) => f(v),
-            None if self.hi - self.lo < 10.0 => format!("{v:.1}"),
-            None => format!("{v:.0}"),
+            None => Locale::shared().number(v as f64, (self.hi - self.lo < 10.0) as usize),
         }
     }
     /// Height of the arc in diameters. The gap at the bottom needs no space of its own.
@@ -592,7 +645,7 @@ impl Gauge {
         if self.limits { 1.0 } else { 0.88 }
     }
     fn small(env: &Env) -> TextStyle {
-        env.theme.type_.caption.clone().size(env.size.font_size() * 0.82).tabular()
+        env.theme.typography.caption.clone().size(env.size.font_size() * 0.82).tabular()
     }
 }
 impl_view!(Gauge);
@@ -636,26 +689,25 @@ impl Gauge {
         let (bold, _) = title_styles(env);
         let y = r.y + cx.text("0", &bold, TextOptions::default()).size().h.ceil() + 6.0;
         let track = rect(r.x, y, r.w, bar_height(env) + 2.0);
-        cx.scene.fill(track, Corners::CAPSULE, env.theme.colors.secondary_fill);
+        paint_track(cx, track);
         paint_fill(cx, track, f, &self.colors);
         if self.limits {
             let small = Gauge::small(env);
             let lo = cx.text(&self.number(self.lo), &small, TextOptions::default());
             let hi = cx.text(&self.number(self.hi), &small, TextOptions::default());
-            let (y, c) = (track.bottom() + 4.0, env.theme.colors.tertiary_label);
+            let (y, c) = (track.bottom() + 4.0, Emphasis::Secondary.color(env));
             cx.scene.text(&lo, pt(r.x, y), c);
             cx.scene.text(&hi, pt(r.right() - hi.size().w, y), c);
         }
     }
     fn paint_arc<S: 'static>(&self, cx: &mut PaintCx<S>, env: &Env, f: f32) {
         let b = cx.bounds();
-        let k = &env.theme.colors;
         let d = b.w.min(b.h / self.arc_height());
         let w = d * 0.085;
         let c = pt(b.center().x, b.y + d / 2.0);
         let radius = (d - w) / 2.0;
-        cx.scene.arc(c, radius, w, ARC_START, ARC_SWEEP, k.secondary_fill);
-        let tint = [env.tint];
+        paint_arc_track(cx, c, radius, w, ARC_START, ARC_SWEEP);
+        let tint = [env.tint_bar()];
         let colors = if self.colors.is_empty() { &tint[..] } else { &self.colors };
         cx.scene.arc(c, radius, w, ARC_START, ARC_SWEEP * f, along_arc(colors, ARC_START, ARC_SWEEP, 0.3));
         // A marker, because the end of a gradient is hard to see.
@@ -676,7 +728,7 @@ impl Gauge {
         let small = TextStyle::new((d * 0.095).clamp(9.0, 15.0), 500.0).tabular();
         if labelled {
             let l = cx.text(&self.label, &small, TextOptions::single_line(inner * 0.76));
-            cx.scene.text(&l, pt(c.x - l.size().w / 2.0, y + v.size().h - d * 0.01), k.secondary_label);
+            cx.scene.text(&l, pt(c.x - l.size().w / 2.0, y + v.size().h - d * 0.01), Emphasis::Secondary.color(env));
         }
         if self.limits {
             let small = small.size((d * 0.08).clamp(8.0, 13.0));
@@ -685,7 +737,7 @@ impl Gauge {
                 // Centred below the round ends of the arc.
                 let end = c + pt(side, 1.0) * (radius * std::f32::consts::FRAC_1_SQRT_2);
                 let (x, y) = (end.x - l.size().w / 2.0, end.y + w * 0.75);
-                cx.scene.text(&l, pt(x, y), k.tertiary_label);
+                cx.scene.text(&l, pt(x, y), Emphasis::Secondary.color(env));
             }
         }
     }

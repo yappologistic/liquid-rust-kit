@@ -1,16 +1,19 @@
 //! Toasts: short messages that appear at the edge of the window and leave by themselves.
 
+use std::fmt;
 use std::rc::Rc;
 
 use accesskit::{Live, Role};
 
 use super::menu::on_new_surface;
 use super::scroll::{Trace, rubber, unrubber};
+use crate::el::FAINT;
 use crate::words::tr;
 use crate::{
     AccessCx, Action, Align, Animated, BuildCx, Color, Constraints, ControlSize, Cx, Edge, El, Env, Event, EventCx,
-    Glass, Icon, LayoutCx, Overlay, PaintCx, Placement, Point, PointerButton, Size, Spring, Theme, Transition, View,
-    Widget, button, column, icon, icon_button, icons, impl_view, pt, row, size, text,
+    Glass, Icon, Key, LayoutCx, Modifiers, Overlay, PaintCx, Placement, Point, PointerButton, Shortcut, Size, Spring,
+    Theme, Transition, View, WheelPhase, Widget, button, column, icon, icon_button, icons, impl_view, pt, row, size,
+    text,
 };
 
 /// Toasts on screen at the same time. Others wait for their turn.
@@ -20,6 +23,7 @@ const GAP: f32 = 8.0;
 const MARGIN: f32 = 16.0;
 
 /// What a toast is about, which decides its icon and how urgently it is announced.
+#[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ToastKind {
     #[default]
@@ -41,13 +45,13 @@ impl ToastKind {
     }
     fn color(self, t: &Theme) -> Color {
         let k = &t.colors;
-        match self {
+        t.mark_color(match self {
             ToastKind::Plain => k.label,
             ToastKind::Info => k.accent,
             ToastKind::Success => k.green,
             ToastKind::Warning => k.orange,
             ToastKind::Error => k.red,
-        }
+        })
     }
 }
 
@@ -56,12 +60,14 @@ impl ToastKind {
 pub struct ToastId(u64);
 
 /// A short message. Create one with [`toast`] and show it with [`Toasts::push`].
+#[must_use]
 pub struct Toast<S: 'static> {
     title: String,
     message: String,
     kind: ToastKind,
     icon: Option<Icon>,
     action: Option<(String, Action<S>)>,
+    undo: Option<Action<S>>,
     /// `None` until dismissed.
     seconds: Option<f64>,
 }
@@ -72,7 +78,7 @@ pub struct Toast<S: 'static> {
 /// # struct App { toasts: Toasts<App> }
 /// # impl App { fn undo(&mut self) {} }
 /// # fn delete(app: &mut App, _: &mut Cx) {
-/// app.toasts.push(toast("Photo deleted").icon(icons::TRASH).action("Undo", |app: &mut App, _| app.undo()));
+/// app.toasts.push(toast("Photo deleted").icon(icons::TRASH).undo(|app: &mut App, _| app.undo()));
 /// # }
 /// ```
 pub fn toast<S: 'static>(title: impl Into<String>) -> Toast<S> {
@@ -82,6 +88,7 @@ pub fn toast<S: 'static>(title: impl Into<String>) -> Toast<S> {
         kind: ToastKind::Plain,
         icon: None,
         action: None,
+        undo: None,
         seconds: Some(4.0),
     }
 }
@@ -91,6 +98,7 @@ impl<S: 'static> Toast<S> {
         self.message = m.into();
         self
     }
+    /// What the toast is about, which decides its icon.
     pub fn kind(mut self, k: ToastKind) -> Self {
         self.kind = k;
         self
@@ -107,7 +115,18 @@ impl<S: 'static> Toast<S> {
         self.seconds = self.seconds.map(|s| s.max(7.0));
         self
     }
-    /// How long the toast stays. The default is 4 seconds, or 7 with an action.
+    /// Adds a button that takes back what the toast is about. Ctrl+Z (⌘Z on a Mac) does the
+    /// same, also when the toast is long gone, and then goes on with the ones before it.
+    ///
+    /// `f` has to bring its own copy of what is to be restored. Apps that record every change
+    /// in a [`History`](crate::History) have a shortcut for that already, and use
+    /// [`action`](Toast::action).
+    pub fn undo(mut self, f: impl Fn(&mut S, &mut Cx) + 'static) -> Self {
+        self.undo = Some(Rc::new(f));
+        self.seconds = self.seconds.map(|s| s.max(7.0));
+        self
+    }
+    /// How long the toast stays. The default is 4 seconds, or 7 with a button.
     pub fn seconds(mut self, s: f64) -> Self {
         self.seconds = Some(if s.is_finite() { s.max(0.0) } else { 4.0 });
         self
@@ -134,10 +153,24 @@ impl<S: 'static> From<String> for Toast<S> {
 pub struct Toasts<S: 'static> {
     list: Vec<(ToastId, Rc<Toast<S>>)>,
     next: u64,
+    /// What can be taken back, the last at the end. The toasts themselves may be gone.
+    undo: Vec<(ToastId, Action<S>)>,
 }
+/// Nobody remembers what they did before that.
+const MOST_UNDO: usize = 50;
 impl<S: 'static> Default for Toasts<S> {
     fn default() -> Self {
-        Toasts { list: Vec::new(), next: 0 }
+        Toasts { list: Vec::new(), next: 0, undo: Vec::new() }
+    }
+}
+impl<S: 'static> Clone for Toasts<S> {
+    fn clone(&self) -> Self {
+        Toasts { list: self.list.clone(), next: self.next, undo: self.undo.clone() }
+    }
+}
+impl<S: 'static> fmt::Debug for Toasts<S> {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.debug_list().entries(self.list.iter().map(|(_, t)| &t.title)).finish()
     }
 }
 impl<S: 'static> Toasts<S> {
@@ -145,27 +178,38 @@ impl<S: 'static> Toasts<S> {
     pub fn push(&mut self, t: impl Into<Toast<S>>) -> ToastId {
         let id = ToastId(self.next);
         self.next += 1;
-        self.list.push((id, Rc::new(t.into())));
+        self.update(id, t);
         id
     }
     /// Replaces the contents of a toast, for example when a task has finished, and
     /// starts its time anew. Shows it again if it is gone.
     pub fn update(&mut self, id: ToastId, t: impl Into<Toast<S>>) {
         let t = Rc::new(t.into());
+        self.undo.retain(|u| u.0 != id);
+        if let Some(f) = &t.undo {
+            self.undo.push((id, f.clone()));
+            let old = self.undo.len().saturating_sub(MOST_UNDO);
+            self.undo.drain(..old);
+        }
         match self.list.iter_mut().find(|x| x.0 == id) {
             Some(x) => x.1 = t,
             None => self.list.push((id, t)),
         }
     }
+    /// Takes a toast away, if it is still there.
     pub fn dismiss(&mut self, id: ToastId) {
         self.list.retain(|t| t.0 != id);
     }
+    /// Removes them all, and forgets what could be undone.
     pub fn clear(&mut self) {
         self.list.clear();
+        self.undo.clear();
     }
+    /// How many toasts there are, with those that wait for their turn.
     pub fn len(&self) -> usize {
         self.list.len()
     }
+    /// Whether there are none.
     pub fn is_empty(&self) -> bool {
         self.list.is_empty()
     }
@@ -173,9 +217,24 @@ impl<S: 'static> Toasts<S> {
 
 type Access<S> = Rc<dyn Fn(&mut S) -> &mut Toasts<S>>;
 
+/// Takes back what toast `id` is about, or the last thing that can be.
+fn undo<S: 'static>(access: &Access<S>, id: Option<ToastId>) -> Action<S> {
+    let access = access.clone();
+    Rc::new(move |s, cx| {
+        let toasts = access(s);
+        let i = id.map_or(toasts.undo.len().checked_sub(1), |id| toasts.undo.iter().position(|u| u.0 == id));
+        if let Some((id, f)) = i.map(|i| toasts.undo.remove(i)) {
+            toasts.dismiss(id);
+            f(s, cx);
+        }
+    })
+}
+
 /// Shows the app's [`Toasts`] above everything else. Create one with [`toasts`].
+#[must_use]
 pub struct ToastHost<S: 'static> {
     items: Vec<(ToastId, Rc<Toast<S>>)>,
+    can_undo: bool,
     access: Access<S>,
     edge: Edge,
 }
@@ -191,7 +250,12 @@ pub struct ToastHost<S: 'static> {
 /// # }
 /// ```
 pub fn toasts<S: 'static>(list: &Toasts<S>, access: impl Fn(&mut S) -> &mut Toasts<S> + 'static) -> ToastHost<S> {
-    ToastHost { items: list.list.iter().take(VISIBLE).cloned().collect(), access: Rc::new(access), edge: Edge::Bottom }
+    ToastHost {
+        items: list.list.iter().take(VISIBLE).cloned().collect(),
+        can_undo: !list.undo.is_empty(),
+        access: Rc::new(access),
+        edge: Edge::Bottom,
+    }
 }
 impl_view!(ToastHost<S>);
 impl<S: 'static> ToastHost<S> {
@@ -204,6 +268,10 @@ impl<S: 'static> ToastHost<S> {
 impl<S: 'static> Widget<S> for ToastHost<S> {
     type State = ();
     fn build(&mut self, _: &mut (), cx: &mut BuildCx<S>) {
+        if self.can_undo {
+            let keys = Shortcut { key: Key::Character("z".into()), mods: Modifiers::COMMAND };
+            cx.shortcut(keys, undo(&self.access, None));
+        }
         // Declared even when empty, so that the last toast can animate out.
         let pile = Pile { items: std::mem::take(&mut self.items), access: self.access.clone(), edge: self.edge };
         let mut o = Overlay::new(El::new(pile))
@@ -341,9 +409,9 @@ impl<S: 'static> Widget<S> for Pile<S> {
             }
         }
         for s in &st.slots {
+            let content = s.toast.content(self.remover(s.id), undo(&self.access, Some(s.id)), cx.theme());
             let card = Card { toast: s.toast.clone(), leaving: s.leaving };
-            cx.children
-                .push(El::with_children(card, vec![s.toast.content(self.remover(s.id), cx.theme())]).key(s.id.0));
+            cx.children.push(El::with_children(card, vec![content]).key(s.id.0));
         }
     }
     fn layout(&mut self, st: &mut PileState<S>, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
@@ -375,8 +443,8 @@ impl<S: 'static> Widget<S> for Pile<S> {
         for (i, s) in st.slots.iter_mut().enumerate() {
             let still = cx.reduces_motion();
             let at = cx.animate(&mut s.at, s.target, Spring::SNAPPY);
-            let rise = cx.fade(&mut s.rise, 1.0, Spring::new(0.44, 0.8));
-            let show = cx.fade(&mut s.show, if s.leaving { 0.0 } else { 1.0 }, Spring::new(0.28, 1.0));
+            let rise = cx.fade(&mut s.rise, 1.0, Spring::SNAPPY);
+            let show = cx.fade(&mut s.show, if s.leaving { 0.0 } else { 1.0 }, Spring::FADE);
             if dragged != Some(i) {
                 // It keeps the speed at which the finger let go, back or away.
                 let to = s.thrown.filter(|_| s.leaving).unwrap_or(Point::ZERO);
@@ -393,74 +461,104 @@ impl<S: 'static> Widget<S> for Pile<S> {
             // New ones rise from the edge. They leave in the direction they were thrown, or
             // shrink away.
             let shift = if still { 0.0 } else { outward * (1.0 - rise) * (s.height + MARGIN) };
-            let scale = if still || s.thrown.is_some() { 1.0 } else { 0.8 + 0.2 * show };
+            let scale = if still || s.thrown.is_some() { 1.0 } else { 0.85 + 0.15 * show };
             let pull = pt(cx.to_pixels(s.pull.value().x), cx.to_pixels(s.pull.value().y));
-            cx.place_child(i, pt(((own.w - card.w) / 2.0).round(), top) + pull);
-            cx.scene.push_transform(scale, cx.child_bounds(i).center(), pt(0.0, cx.to_pixels(shift)));
-            cx.scene.push_opacity(show.clamp(0.0, 1.0) * rise.clamp(0.0, 1.0));
+            // Presses have to find it where it is seen, or a new one takes those for the one that
+            // still is where it is going to.
+            cx.place_child(i, pt(((own.w - card.w) / 2.0).round(), top + cx.to_pixels(shift)) + pull);
+            cx.scene.push_transform(scale, cx.child_bounds(i).center(), Point::ZERO);
+            cx.scene.push_appearance(show.clamp(0.0, 1.0) * rise.clamp(0.0, 1.0));
+            // What appears is fainter than that at first.
+            cx.children[i].node.faint = rise < 3.0 * FAINT;
             cx.paint_child(i);
             cx.scene.pop_opacity();
             cx.scene.pop_transform();
         }
     }
     fn event(&mut self, st: &mut PileState<S>, cx: &mut EventCx<S>, e: &Event) {
-        let outward = if self.edge == Edge::Top { -1.0 } else { 1.0 };
         match e {
             Event::PointerDown(p) => {
                 cx.stop();
-                let slot = (0..cx.child_count()).find(|i| cx.child_bounds(*i).contains(p.pos));
-                if let Some(slot) = slot.filter(|_| p.button == PointerButton::Primary) {
-                    let mut pull = st.slots[slot].pull.value();
-                    if pull.y * outward < 0.0 {
-                        pull.y = unrubber(pull.y, INWARD);
-                    }
-                    let trace = Trace::new(p.pos, cx.now());
-                    st.drag = Some(Swipe { slot, from: p.pos - pull, at: p.pos, trace });
+                if p.button == PointerButton::Primary && self.grab(st, cx, p.pos) {
                     cx.lock_pointer();
                 }
             }
-            Event::PointerMove(p) => {
-                let Some(d) = &mut st.drag else { return };
-                d.at = p.pos;
-                d.trace.add(p.pos, cx.now());
-                let mut pull = p.pos - d.from;
-                // It resists being pulled into the window.
-                if pull.y * outward < 0.0 {
-                    pull.y = rubber(pull.y, INWARD);
+            Event::PointerMove(p) if cx.has_pointer() => self.pull(st, cx, |_| p.pos),
+            Event::PointerUp(_) => self.let_go(st, cx, true),
+            Event::PointerCancel => self.let_go(st, cx, false),
+            // Two fingers on a trackpad push a toast aside. Up and down scrolls what is behind.
+            Event::Wheel(w) if w.precise && w.phase == WheelPhase::Began => {
+                if w.delta.x.abs() > w.delta.y.abs() && self.grab(st, cx, w.pos) {
+                    cx.stop();
                 }
-                st.slots[d.slot].pull.snap(pull);
-                cx.request_frame();
             }
-            Event::PointerUp(_) | Event::PointerCancel => {
-                let Some(d) = st.drag.take() else { return };
-                cx.request_frame();
-                let velocity = d.trace.velocity(cx.now());
-                let to = d.at - d.from + velocity * 0.12;
-                let sideways = to.x.abs() > 90.0;
-                let s = &mut st.slots[d.slot];
-                s.pull.set_velocity(velocity);
-                if matches!(e, Event::PointerUp(_)) && (sideways || to.y * outward > 34.0) {
-                    let way = if sideways { pt(to.x.signum(), 0.0) } else { pt(0.0, outward) };
-                    s.thrown = Some(s.pull.value() + way * 260.0);
-                    let id = s.id;
-                    cx.emit(&self.remover(id));
+            Event::Wheel(w) if w.precise && st.drag.is_some() => {
+                cx.stop();
+                match w.phase {
+                    WheelPhase::Ended => self.let_go(st, cx, true),
+                    _ => self.pull(st, cx, |at| at + pt(w.delta.x, 0.0)),
                 }
             }
             _ => {}
         }
     }
 }
+impl<S: 'static> Pile<S> {
+    fn outward(&self) -> f32 {
+        if self.edge == Edge::Top { -1.0 } else { 1.0 }
+    }
+    /// Takes hold of the toast at a position. Returns whether there is one.
+    fn grab(&self, st: &mut PileState<S>, cx: &mut EventCx<S>, at: Point) -> bool {
+        let Some(slot) = (0..cx.child_count()).find(|i| cx.child_bounds(*i).contains(at)) else { return false };
+        let mut pull = st.slots[slot].pull.value();
+        if pull.y * self.outward() < 0.0 {
+            pull.y = unrubber(pull.y, INWARD);
+        }
+        st.drag = Some(Swipe { slot, from: at - pull, at, trace: Trace::new(at, cx.now()) });
+        true
+    }
+    /// Moves the toast. `to` turns the last position of the pointer into the new one.
+    fn pull(&self, st: &mut PileState<S>, cx: &mut EventCx<S>, to: impl FnOnce(Point) -> Point) {
+        let Some(d) = &mut st.drag else { return };
+        d.at = to(d.at);
+        d.trace.add(d.at, cx.now());
+        let mut pull = d.at - d.from;
+        // It resists being pulled into the window.
+        if pull.y * self.outward() < 0.0 {
+            pull.y = rubber(pull.y, INWARD);
+        }
+        st.slots[d.slot].pull.snap(pull);
+        cx.request_frame();
+    }
+    fn let_go(&self, st: &mut PileState<S>, cx: &mut EventCx<S>, may_leave: bool) {
+        let Some(d) = st.drag.take() else { return };
+        cx.request_frame();
+        let velocity = d.trace.velocity(cx.now());
+        let to = d.at - d.from + velocity * 0.12;
+        let sideways = to.x.abs() > 90.0;
+        let s = &mut st.slots[d.slot];
+        s.pull.set_velocity(velocity);
+        if may_leave && (sideways || to.y * self.outward() > 34.0) {
+            let way = if sideways { pt(to.x.signum(), 0.0) } else { pt(0.0, self.outward()) };
+            s.thrown = Some(s.pull.value() + way * 260.0);
+            let id = s.id;
+            cx.emit(&self.remover(id));
+        }
+    }
+}
 
 impl<S: 'static> Toast<S> {
-    fn content(&self, remove: Action<S>, theme: &Theme) -> El<S> {
+    fn content(&self, remove: Action<S>, undo: Action<S>, theme: &Theme) -> El<S> {
         let mark = self.icon.or(self.kind.icon()).map(|i| {
             let i = icon(i).size(19.0).weight(2.1);
             // Without a kind the icon looks like the text.
             if self.kind == ToastKind::Plain { i } else { i.color(self.kind.color(theme)) }
         });
-        let title = text(self.title.clone()).style(theme.type_.body.clone().size(13.5).weight(550.0)).max_lines(2);
+        let title = text(self.title.clone()).style(theme.typography.body.clone().size(13.5).weight(550.0)).max_lines(2);
         let message = (!self.message.is_empty()).then(|| text(self.message.clone()).callout().secondary().max_lines(3));
         let words = if message.is_some() { column((title, message)).gap(1.0).el() } else { title.el() };
+        // The toast itself says this. What announces it would say the parts as well.
+        let words = words.ignore_pointer();
         let end = match &self.action {
             Some((label, a)) => {
                 let a = a.clone();
@@ -468,6 +566,10 @@ impl<S: 'static> Toast<S> {
                     a(s, cx);
                     remove(s, cx);
                 });
+                Some(b.control_size(ControlSize::Small))
+            }
+            None if self.undo.is_some() => {
+                let b = button(tr("Undo")).bordered().on_press(move |s, cx| undo(s, cx));
                 Some(b.control_size(ControlSize::Small))
             }
             None if self.seconds.is_none() => {
@@ -497,7 +599,7 @@ impl<S: 'static> Widget<S> for Card<S> {
         env.size = ControlSize::Regular;
     }
     fn paint(&mut self, _: &mut (), cx: &mut PaintCx<S>) {
-        let (r, glass) = (cx.bounds(), cx.theme().glass_panel);
+        let (r, glass) = (cx.bounds(), cx.theme().glass_bubble());
         cx.scene.glass(Glass::new(r, 24f32.min(r.h / 2.0), glass));
         cx.paint_children();
     }

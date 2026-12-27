@@ -1,12 +1,16 @@
 //! Which rows are selected, and how the user changes that.
 
+use std::collections::HashSet;
+use std::hash::Hash;
 use std::ops::Range;
 
 /// A set of selected rows, for lists in which several can be selected.
 ///
 /// It stores ranges, so selecting everything in a list of a million rows is instant.
 /// Indices refer to positions, so adjust the selection when the data changes: with
-/// [`Selection::map`], [`Reorder::map`], or by clearing it.
+/// [`Selection::map`], [`Reorder::map`], or by clearing it. For data that is sorted,
+/// filtered or added to, [`LazyList::selection_by_key`](crate::LazyList::selection_by_key)
+/// needs none of that.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Selection {
     /// In increasing order, never empty and never touching each other.
@@ -14,6 +18,7 @@ pub struct Selection {
 }
 
 impl Selection {
+    /// Nothing selected.
     pub fn new() -> Self {
         Self::default()
     }
@@ -23,9 +28,11 @@ impl Selection {
         s.insert_range(0..count);
         s
     }
+    /// Whether nothing is selected.
     pub fn is_empty(&self) -> bool {
         self.ranges.is_empty()
     }
+    /// How many rows are selected.
     pub fn len(&self) -> usize {
         self.ranges.iter().map(Range::len).sum()
     }
@@ -33,12 +40,15 @@ impl Selection {
     fn at(&self, i: usize) -> usize {
         self.ranges.partition_point(|r| r.end <= i)
     }
+    /// Whether row `i` is selected.
     pub fn contains(&self, i: usize) -> bool {
         self.ranges.get(self.at(i)).is_some_and(|r| r.start <= i)
     }
+    /// The topmost selected row.
     pub fn first(&self) -> Option<usize> {
         self.ranges.first().map(|r| r.start)
     }
+    /// The last selected row.
     pub fn last(&self) -> Option<usize> {
         self.ranges.last().map(|r| r.end - 1)
     }
@@ -46,21 +56,27 @@ impl Selection {
     pub fn iter(&self) -> impl DoubleEndedIterator<Item = usize> + '_ {
         self.ranges.iter().cloned().flatten()
     }
+    /// The selected rows as ranges, from top to bottom and never touching.
     pub fn ranges(&self) -> &[Range<usize>] {
         &self.ranges
     }
+    /// Selects nothing.
     pub fn clear(&mut self) {
         self.ranges.clear();
     }
+    /// Selects row `i` as well.
     pub fn insert(&mut self, i: usize) {
         self.insert_range(i..i + 1);
     }
+    /// Row `i` is no longer selected.
     pub fn remove(&mut self, i: usize) {
         self.remove_range(i..i + 1);
     }
+    /// Selects row `i`, or no longer if it was.
     pub fn toggle(&mut self, i: usize) {
         if self.contains(i) { self.remove(i) } else { self.insert(i) }
     }
+    /// Selects these rows as well.
     pub fn insert_range(&mut self, r: Range<usize>) {
         if r.is_empty() {
             return;
@@ -72,6 +88,7 @@ impl Selection {
         let end = touched.last().map_or(r.end, |o| o.end.max(r.end));
         self.ranges.splice(a..b, std::iter::once(start..end));
     }
+    /// These rows are no longer selected.
     pub fn remove_range(&mut self, r: Range<usize>) {
         if r.is_empty() {
             return;
@@ -108,8 +125,11 @@ impl FromIterator<usize> for Selection {
 /// App state that can hold what is selected in a list: `Option<usize>` for at most one
 /// row, [`Selection`] for any number.
 pub trait ListSelection: Clone + 'static {
+    /// Whether more than one row can be selected.
     const MULTIPLE: bool;
+    /// The positions that are selected.
     fn to_selection(&self) -> Selection;
+    /// The value for a new selection.
     fn from_selection(s: &Selection) -> Self;
 }
 impl ListSelection for Selection {
@@ -131,9 +151,59 @@ impl ListSelection for Option<usize> {
     }
 }
 
+/// App state that can hold what is selected by something that stays the same when the data
+/// changes, such as an id: `Option<K>` for at most one, `HashSet<K>` for any number. For
+/// [`selection_by_key`](crate::LazyList::selection_by_key) and
+/// [`Outline::selection`](crate::Outline::selection).
+pub trait KeySelection<K>: Clone + 'static {
+    /// Whether more than one can be selected.
+    const MULTIPLE: bool;
+    /// Whether this one is selected.
+    fn is_selected(&self, key: &K) -> bool;
+    /// How many are selected.
+    fn count(&self) -> usize;
+    /// The value for a new selection.
+    fn from_items(keys: Vec<K>) -> Self;
+    /// Adds a key, or removes it if it is already there.
+    fn toggle(&mut self, key: K);
+}
+impl<K: Clone + PartialEq + 'static> KeySelection<K> for Option<K> {
+    const MULTIPLE: bool = false;
+    fn is_selected(&self, key: &K) -> bool {
+        self.as_ref() == Some(key)
+    }
+    fn count(&self) -> usize {
+        self.is_some() as usize
+    }
+    fn from_items(keys: Vec<K>) -> Self {
+        keys.into_iter().next()
+    }
+    fn toggle(&mut self, key: K) {
+        *self = if self.is_selected(&key) { None } else { Some(key) };
+    }
+}
+impl<K: Clone + Eq + Hash + 'static> KeySelection<K> for HashSet<K> {
+    const MULTIPLE: bool = true;
+    fn is_selected(&self, key: &K) -> bool {
+        self.contains(key)
+    }
+    fn count(&self) -> usize {
+        self.len()
+    }
+    fn from_items(keys: Vec<K>) -> Self {
+        keys.into_iter().collect()
+    }
+    fn toggle(&mut self, key: K) {
+        if !self.remove(&key) {
+            self.insert(key);
+        }
+    }
+}
+
 /// A row that the user has moved from one place to another.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Reorder {
+    /// Its index before.
     pub from: usize,
     /// Its index afterwards.
     pub to: usize,

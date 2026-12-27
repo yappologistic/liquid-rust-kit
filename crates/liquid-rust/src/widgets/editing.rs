@@ -12,14 +12,16 @@ use std::rc::Rc;
 
 use super::menu::ContextMenuState;
 use crate::core::Clipboard;
+use crate::el::stroke_ring;
 use crate::words::tr;
 use crate::{
-    AccessCx, Action, Animated, BuildCx, Color, Corners, Env, Event, EventCx, Glass, Icon, ImeEvent, Insets, Key,
-    KeyEvent, LayoutDirection, Menu, Modifiers, NamedKey, OnChange, PaintCx, Point, PointerButton, PointerEvent, Rect,
-    ScrollState, Spring, TextAlign, TextOptions, TextSpan, TextStyle, TextSystem, WheelEvent, icons, menu, menu_item,
-    menu_separator, pt, rect, size,
+    AccessCx, Action, Animated, Binding, BuildCx, Color, Corners, Cursor, Env, Event, EventCx, Glass, Icon, ImeEvent,
+    Insets, Key, KeyEvent, LayoutDirection, Menu, Modifiers, NamedKey, OnChange, PaintCx, Point, PointerButton,
+    PointerEvent, Rect, ScrollState, Shortcut, Spring, TextAlign, TextOptions, TextSpan, TextStyle, TextSystem,
+    WheelEvent, icons, menu, menu_item, menu_separator, pt, rect, size,
 };
-use document::{Caret, Document, Look, Preedit, diff};
+use document::{Caret, Preedit, characters, diff};
+pub(crate) use document::{Document, Look, range_rects, word_rects};
 use handles::{Handles, Pull, Side, Spot};
 use history::{Edit, History, Kind};
 use runs::Run;
@@ -41,7 +43,7 @@ pub enum TextFieldStyle {
 ///
 /// A menu asks [`EditState::can`] which items to enable, and runs one with
 /// [`EditState::run`] from the event handler of the widget that owns the text.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum EditCommand {
     Undo,
     Redo,
@@ -49,6 +51,40 @@ pub(crate) enum EditCommand {
     Copy,
     Paste,
     SelectAll,
+}
+impl EditCommand {
+    pub const ALL: [EditCommand; 6] = {
+        use EditCommand::*;
+        [Undo, Redo, Cut, Copy, Paste, SelectAll]
+    };
+    /// One of the [built-in words](crate::BUILT_IN_WORDS).
+    pub fn name(self) -> &'static str {
+        ["Undo", "Redo", "Cut", "Copy", "Paste", "Select all"][self as usize]
+    }
+    pub fn icon(self) -> Icon {
+        use icons::*;
+        [UNDO_2, REDO_2, SCISSORS, COPY, CLIPBOARD_PASTE, TEXT_CURSOR][self as usize]
+    }
+    pub fn shortcut(self) -> Shortcut {
+        let keys = ["cmd+z", "cmd+shift+z", "cmd+x", "cmd+c", "cmd+v", "cmd+a"][self as usize];
+        Shortcut::parse(keys).expect("a valid shortcut")
+    }
+}
+/// What can be done to the text that has the focus.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Edits([bool; 6]);
+impl Edits {
+    #[cfg(any(test, target_os = "macos"))]
+    pub const ALL: Edits = Edits([true; 6]);
+    pub fn new(can: impl Fn(EditCommand) -> bool) -> Self {
+        Edits(EditCommand::ALL.map(can))
+    }
+    pub fn has(&self, c: EditCommand) -> bool {
+        self.0[c as usize]
+    }
+    pub fn or(self, other: Edits) -> Self {
+        Edits::new(|c| self.has(c) || other.has(c))
+    }
 }
 
 /// The part of a field's or editor's description that concerns the text.
@@ -75,6 +111,10 @@ pub(crate) struct Editable<S: 'static> {
     pub on_focus: Option<OnChange<S, bool>>,
     /// Replaces the menu with Cut, Copy and Paste.
     pub menu: Option<Menu<S>>,
+    /// Lets the app know and change what is selected.
+    pub selection: Option<Binding<S, Range<usize>>>,
+    /// Marked parts of the text, in order.
+    pub highlights: Vec<Range<usize>>,
 }
 impl<S: 'static> Editable<S> {
     pub fn new(b: crate::Binding<S, String>, multiline: bool) -> Self {
@@ -95,6 +135,8 @@ impl<S: 'static> Editable<S> {
             on_submit: None,
             on_focus: None,
             menu: None,
+            selection: None,
+            highlights: Vec::new(),
         }
     }
     pub fn is_editable(&self) -> bool {
@@ -105,7 +147,7 @@ impl<S: 'static> Editable<S> {
     pub fn font(&self, env: &Env, scale: f32) -> TextStyle {
         let mut s = match (&self.text_style, &env.font) {
             (Some(s), _) | (None, Some(s)) => s.clone(),
-            _ => env.theme.type_.body.clone().size(env.size.font_size()),
+            _ => env.theme.typography.body.clone().size(env.size.font_size()),
         };
         s.line_height = (s.size * s.line_height * scale).round() / scale / s.size.max(0.1);
         s
@@ -149,6 +191,38 @@ macro_rules! editable_builders {
             self.ed.menu = Some(m);
             self
         }
+        /// Connects what is selected, as a range of bytes in the text. If nothing is, the
+        /// range is empty and lies where the caret is.
+        ///
+        /// When the app sets another range, that is selected and scrolled into view. It is
+        /// visible even if the focus is elsewhere, such as in a field for searching.
+        ///
+        /// ```
+        /// # use liquid_rust::*;
+        /// # struct App { text: String, selected: std::ops::Range<usize> }
+        /// # impl App {
+        /// fn find(&mut self, word: &str) {
+        ///     let from = self.selected.end.min(self.text.len());
+        ///     if let Some(i) = self.text[from..].find(word) {
+        ///         self.selected = from + i..from + i + word.len();
+        ///     }
+        /// }
+        /// # }
+        /// # fn view(app: &App) -> impl View<App> {
+        /// text_editor(bind!(app.text)).selection(bind!(app.selected))
+        /// # }
+        /// ```
+        pub fn selection(mut self, b: impl Into<Binding<S, std::ops::Range<usize>>>) -> Self {
+            self.ed.selection = Some(b.into());
+            self
+        }
+        /// Marks parts of the text, such as everything that a search has found. Ranges are in
+        /// bytes.
+        pub fn highlights(mut self, ranges: impl IntoIterator<Item = std::ops::Range<usize>>) -> Self {
+            self.ed.highlights = ranges.into_iter().filter(|r| !r.is_empty()).collect();
+            self.ed.highlights.sort_by_key(|r| r.start);
+            self
+        }
         /// Shown while the text is empty.
         pub fn placeholder(mut self, t: impl Into<String>) -> Self {
             self.ed.placeholder = t.into();
@@ -159,7 +233,8 @@ macro_rules! editable_builders {
             self.ed.label = t.into();
             self
         }
-        /// Refuses text beyond this many characters.
+        /// Refuses text beyond this many characters. Without this, a text field takes
+        /// 32,000, and a text editor any number.
         pub fn max_length(mut self, n: usize) -> Self {
             self.ed.max_length = Some(n);
             self
@@ -210,12 +285,20 @@ enum Motion {
     LineEnd,
     ParaStart,
     ParaEnd,
+    /// Like the start and end of the paragraph, but goes on to the next one from there.
+    ParaUp,
+    ParaDown,
     Up,
     Down,
     PageUp,
     PageDown,
     Start,
     End,
+}
+impl Motion {
+    fn is_vertical(self) -> bool {
+        matches!(self, Motion::Up | Motion::Down | Motion::PageUp | Motion::PageDown)
+    }
 }
 const ALL: Do = Do::Command(EditCommand::SelectAll);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -225,6 +308,14 @@ enum Do {
     Move(Motion, bool),
     /// Deletes the selection, or up to where the motion leads.
     Delete(Motion),
+    /// Cuts the rest of the paragraph without touching the clipboard.
+    Kill,
+    /// Inserts what was killed last.
+    Yank,
+    /// Swaps the characters around the caret.
+    Transpose,
+    /// Breaks the line behind the caret.
+    OpenLine,
 }
 
 /// What a key press means in text, by the conventions of macOS or everything else.
@@ -239,7 +330,10 @@ fn binding(k: &KeyEvent, mac: bool) -> Option<Do> {
     let foreign = if mac { ctrl } else { alt || meta };
     Some(match &k.key {
         Key::Named(n) => match n {
-            NamedKey::Backspace if !mac && alt && !ctrl && !meta => Do::Command(Undo),
+            NamedKey::Backspace if !mac && alt && !ctrl && !meta => Do::Command(if shift { Redo } else { Undo }),
+            NamedKey::Backspace if mac && ctrl && !meta => Do::Delete(Left),
+            // Goes from tab to tab.
+            NamedKey::PageUp | NamedKey::PageDown if !mac && ctrl => return None,
             _ if foreign => return None,
             NamedKey::ArrowLeft if mac && meta => Do::Move(LineStart, shift),
             NamedKey::ArrowRight if mac && meta => Do::Move(LineEnd, shift),
@@ -247,8 +341,8 @@ fn binding(k: &KeyEvent, mac: bool) -> Option<Do> {
             NamedKey::ArrowDown if mac && meta => Do::Move(End, shift),
             NamedKey::ArrowLeft => Do::Move(if word { WordLeft } else { Left }, shift),
             NamedKey::ArrowRight => Do::Move(if word { WordRight } else { Right }, shift),
-            NamedKey::ArrowUp => Do::Move(if word { ParaStart } else { Up }, shift),
-            NamedKey::ArrowDown => Do::Move(if word { ParaEnd } else { Down }, shift),
+            NamedKey::ArrowUp => Do::Move(if word { ParaUp } else { Up }, shift),
+            NamedKey::ArrowDown => Do::Move(if word { ParaDown } else { Down }, shift),
             NamedKey::Home => Do::Move(if command { Start } else { LineStart }, shift),
             NamedKey::End => Do::Move(if command { End } else { LineEnd }, shift),
             NamedKey::PageUp => Do::Move(PageUp, shift),
@@ -285,7 +379,11 @@ fn binding(k: &KeyEvent, mac: bool) -> Option<Do> {
                 "n" => Do::Move(Down, shift),
                 "h" => Do::Delete(Left),
                 "d" => Do::Delete(Right),
-                "k" => Do::Delete(ParaEnd),
+                "k" => Do::Kill,
+                "y" => Do::Yank,
+                "t" => Do::Transpose,
+                "o" => Do::OpenLine,
+                "v" => Do::Move(PageDown, shift),
                 _ => return None,
             },
             _ => return None,
@@ -318,9 +416,13 @@ struct Drag {
     handle: Option<Side>,
     /// What the press selected, which stays selected whatever the direction.
     from: Range<usize>,
+    /// Where the press was, if it was on the selection, which then moves instead.
+    carries: Option<Point>,
     pointer: Point,
     last: f64,
 }
+/// The pointer has to move this far before it takes the selection along.
+const PICK_UP: f32 = 4.0;
 
 /// Caret, selection and everything else that lasts between frames.
 #[derive(Default)]
@@ -361,6 +463,16 @@ pub(crate) struct EditState {
     handle_until: f64,
     /// Showing all of the text would move away from what was pressed.
     stay: bool,
+    /// Nothing happened since something was killed, so that more can be added to it.
+    killing: bool,
+    /// What is being composed replaced a selection, which one undo has to bring back.
+    composed_over: bool,
+    /// The selection that the app knows about.
+    told: Option<Range<usize>>,
+    /// The app has selected something that has to be scrolled into view.
+    lead: bool,
+    /// The app has selected something since the last time the text got the focus.
+    given: bool,
     /// Chosen from the menu, to be run once that has closed.
     chosen: Rc<Cell<Option<EditCommand>>>,
 }
@@ -369,6 +481,9 @@ const BLINK: f64 = 0.53;
 /// Stop blinking after this long, so that an abandoned window does not keep waking up.
 const BLINK_FOR: f64 = 20.0;
 const CARET_WIDTH: f32 = 2.0;
+/// Characters that fit into a field without a limit of its own. A single line is laid out as
+/// a whole, which would take too long for a book that was pasted by mistake.
+const LONGEST_LINE: usize = 32_000;
 /// How long a lone caret has a handle.
 const HANDLE_FOR: f64 = 4.0;
 
@@ -405,10 +520,9 @@ impl EditState {
     }
     /// Lays out in one piece, the way text that cannot be selected is.
     pub fn display(&mut self, style: TextStyle, spans: &[TextSpan], opts: TextOptions) {
-        let TextOptions { max_width: wrap, align, max_lines, direction, .. } = opts;
+        let TextOptions { max_width: wrap, align, max_lines, direction, balance, .. } = opts;
         let (spans, direction) = (spans.to_vec(), direction.unwrap_or_default());
-        let look =
-            Look { style, wrap, align, direction, spans, max_lines, verbatim: true, single_line: true, masked: false };
+        let look = Look { style, wrap, align, direction, spans, max_lines, balance, ..Look::verbatim() };
         self.doc.set_look(look);
     }
     fn selection(&self) -> Range<usize> {
@@ -438,6 +552,9 @@ impl EditState {
             }
         };
         let (anchor, caret) = (map(self.anchor), Caret { at: map(self.caret.at), ..self.caret });
+        if let Some(d) = &mut self.drag {
+            d.from = map(d.from.start)..map(d.from.end).max(map(d.from.start));
+        }
         if own {
             let before = (self.anchor, self.caret.at);
             let (removed, inserted) = (old.clone(), new.clone());
@@ -451,8 +568,36 @@ impl EditState {
         self.doc.replace(r, &new);
         self.place(anchor, caret);
     }
+    /// Selects what the app wants to be selected, if that is something new.
+    pub fn adopt<S>(&mut self, o: &Editable<S>) {
+        let Some(b) = o.selection.as_ref().filter(|b| self.told.as_ref() != Some(&b.value)) else { return };
+        let r = &b.value;
+        let [start, end] = [r.start, r.end.max(r.start)].map(|at| {
+            let at = at.min(self.doc.end());
+            (0..=at).rev().find(|i| self.doc.text().is_char_boundary(*i)).unwrap_or(0)
+        });
+        // The first time it may only be where the app starts.
+        let news = self.told.is_some() || !r.is_empty();
+        self.told = Some(r.clone());
+        if (start..end) != self.selection() {
+            self.history.close();
+            self.place(start, Caret { at: end, upstream: end > start });
+            self.goal_x = None;
+        }
+        (self.lead, self.given) = (news, news && !self.focused);
+    }
+    /// Tells the app what is selected now.
+    fn report<S: 'static>(&mut self, cx: &mut EventCx<S>, o: &Editable<S>) {
+        let sel = self.selection();
+        if let Some(set) = o.selection.as_ref().and_then(|b| b.set.as_ref())
+            && self.told.as_ref() != Some(&sel)
+        {
+            self.told = Some(sel.clone());
+            cx.change(set, sel);
+        }
+    }
     fn place(&mut self, anchor: usize, caret: Caret) {
-        (self.anchor, self.caret) = (anchor, caret);
+        (self.anchor, self.caret, self.killing) = (anchor, caret, false);
         if let Some(p) = self.doc.preedit().cloned() {
             self.doc.set_preedit(Some(Preedit { at: caret.at, ..p }));
         }
@@ -468,6 +613,15 @@ impl EditState {
     fn deselect(&mut self) {
         self.place(self.caret.at, self.caret);
     }
+    /// Forgets what was true of the text before the user changed it.
+    fn changed(&mut self, now: f64) {
+        self.goal_x = None;
+        // A selection that is being made starts over from the caret.
+        if let Some(d) = &mut self.drag {
+            d.from = self.caret.at..self.caret.at;
+        }
+        self.touch(now);
+    }
     /// Shows a steady caret and keeps it in view.
     fn touch(&mut self, now: f64) {
         (self.blink_from, self.follow) = (now, true);
@@ -475,7 +629,7 @@ impl EditState {
 
     fn target(&mut self, sys: &mut TextSystem, m: Motion) -> Caret {
         let (d, c) = (&mut self.doc, self.caret);
-        let para = d.para_range(d.para_at(c.at));
+        let para = d.whole_para(c.at);
         match m {
             Motion::Left | Motion::Right => d.step(sys, c, m == Motion::Right),
             Motion::WordLeft | Motion::WordRight => {
@@ -490,6 +644,17 @@ impl EditState {
             Motion::LineStart | Motion::LineEnd => d.line_edge(sys, c, m == Motion::LineEnd),
             Motion::ParaStart => Caret::new(para.start),
             Motion::ParaEnd => Caret { at: para.end, upstream: true },
+            Motion::ParaUp if c.at > para.start => Caret::new(para.start),
+            Motion::ParaUp => {
+                let above = d.before(sys, para.start).start;
+                Caret::new(d.whole_para(above).start)
+            }
+            Motion::ParaDown if cfg!(windows) => Caret::new(d.after(sys, para.end).end),
+            Motion::ParaDown if c.at < para.end => Caret { at: para.end, upstream: true },
+            Motion::ParaDown => {
+                let below = d.after(sys, para.end).end;
+                Caret { at: d.whole_para(below).end, upstream: true }
+            }
             Motion::Start => Caret::new(0),
             Motion::End => Caret { at: d.end(), upstream: true },
             Motion::Up | Motion::Down | Motion::PageUp | Motion::PageDown => {
@@ -507,6 +672,28 @@ impl EditState {
             }
         }
     }
+    /// On macOS, a selection counts as a whole: moving starts from the side it leads to, and
+    /// extending it to an edge never makes it smaller.
+    fn prepare(&mut self, sys: &mut TextSystem, m: Motion, extend: bool) {
+        use Motion::*;
+        let rtl = self.doc.is_rtl(sys, self.caret.at);
+        let back = match m {
+            Left | WordLeft | LineStart => !rtl,
+            Right | WordRight | LineEnd => rtl,
+            Up | PageUp | ParaUp | ParaStart | Start => true,
+            Down | PageDown | ParaDown | ParaEnd | End => false,
+        };
+        let edge = matches!(m, LineStart | LineEnd | ParaUp | ParaDown | ParaStart | ParaEnd | Start | End);
+        if edge || !extend {
+            let (sel, goal) = (self.selection(), self.goal_x);
+            let (anchor, caret) = if back { (sel.end, sel.start) } else { (sel.start, sel.end) };
+            self.place(
+                anchor,
+                Caret { at: caret, upstream: if caret == self.caret.at { self.caret.upstream } else { !back } },
+            );
+            self.goal_x = goal;
+        }
+    }
     fn go(&mut self, sys: &mut TextSystem, m: Motion, extend: bool, now: f64) {
         let sel = self.selection();
         if !extend && !sel.is_empty() && matches!(m, Motion::Left | Motion::Right) {
@@ -516,10 +703,13 @@ impl EditState {
             self.move_to(Caret::new(if to_end { sel.end } else { sel.start }), false, now);
             return;
         }
+        if cfg!(target_os = "macos") && !sel.is_empty() {
+            self.prepare(sys, m, extend);
+        }
         let to = self.target(sys, m);
         let goal = self.goal_x;
         self.move_to(to, extend, now);
-        if matches!(m, Motion::Up | Motion::Down | Motion::PageUp | Motion::PageDown) {
+        if m.is_vertical() {
             self.goal_x = goal;
         }
     }
@@ -537,20 +727,18 @@ impl EditState {
         self.history.record(edit);
         let at = r.start + new.len();
         self.place(at, Caret::new(at));
-        self.goal_x = None;
-        self.touch(now);
+        self.changed(now);
         true
     }
     /// Replaces the selection with text the user typed, pasted or dictated.
-    fn insert<S>(&mut self, o: &Editable<S>, new: &str, kind: Kind, now: f64) -> bool {
+    fn insert<S: 'static>(&mut self, cx: &EventCx<S>, o: &Editable<S>, new: &str, kind: Kind) -> bool {
+        let now = cx.now();
         let new = clean(new, o.multiline);
         let sel = self.selection();
         let mut new = new.as_str();
-        if let Some(max) = o.max_length {
+        if let Some(max) = o.max_length.or((!o.multiline).then_some(LONGEST_LINE)) {
             let used = self.doc.text().chars().count() - self.doc.text()[sel.clone()].chars().count();
-            if let Some((end, _)) = new.char_indices().nth(max.saturating_sub(used)) {
-                new = &new[..end];
-            }
+            new = &new[..cut(&mut cx.text_system().borrow_mut(), new, max.saturating_sub(used))];
         }
         if new.is_empty() && kind == Kind::Typing {
             return false;
@@ -584,15 +772,38 @@ impl EditState {
         };
         self.replace(r, "", kind, now)
     }
+    /// Deletes up to the end of the paragraph, or the line break if that is all there is, and
+    /// returns what that was.
+    fn kill(&mut self, sys: &mut TextSystem, now: f64) -> String {
+        let r = self.caret.at..self.target(sys, Motion::ParaEnd).at;
+        let r = if self.selection().is_empty() { r } else { self.selection() };
+        let r = if r.is_empty() { self.doc.after(sys, r.start) } else { r };
+        let killed = self.doc.text()[r.clone()].to_owned();
+        self.replace(r, "", Kind::Single, now);
+        killed
+    }
+    /// Swaps the characters before and after the caret, or the last two of a paragraph.
+    fn transpose(&mut self, sys: &mut TextSystem, now: f64) -> bool {
+        let (at, para) = (self.caret.at, self.doc.whole_para(self.caret.at));
+        if at == para.start || !self.selection().is_empty() {
+            return false;
+        }
+        let b = if at < para.end { self.doc.after(sys, at) } else { self.doc.character_before(sys, at) };
+        if b.start == para.start {
+            return false;
+        }
+        let a = self.doc.character_before(sys, b.start);
+        let text = self.doc.text();
+        let new = format!("{}{}", &text[b.clone()], &text[a.clone()]);
+        self.replace(a.start..b.end, &new, Kind::Single, now)
+    }
     /// Indents or outdents all paragraphs the selection touches.
     fn shift_lines(&mut self, indent: &str, out: bool, now: f64) -> bool {
         let sel = self.selection();
-        let (a, b) = (self.doc.para_at(sel.start), self.doc.para_at(sel.end));
-        let range = self.doc.para_range(a).start..self.doc.para_range(b).end;
+        let range = self.doc.whole_para(sel.start).start..self.doc.whole_para(sel.end).end;
+        let old = &self.doc.text()[range.clone()];
         let mut new = String::new();
-        for i in a..=b {
-            let line = &self.doc.text()[self.doc.full_para_range(i)];
-            let line = &line[..line.len().min(range.end - self.doc.para_range(i).start)];
+        for line in old.split_inclusive('\n') {
             if out {
                 let spaces = line.bytes().take(indent.len().max(1)).take_while(|b| *b == b' ').count();
                 new.push_str(line.strip_prefix('\t').unwrap_or(&line[spaces..]));
@@ -603,7 +814,7 @@ impl EditState {
                 new.push_str(line);
             }
         }
-        let (start, single, grown) = (range.start, a == b, new.len() as isize - range.len() as isize);
+        let (start, single, grown) = (range.start, !old.contains('\n'), new.len() as isize - range.len() as isize);
         if !self.replace(range, &new, Kind::Single, now) {
             return false;
         }
@@ -631,26 +842,21 @@ impl EditState {
         if let Some(m) = &o.menu {
             return self.menu.show(cx, m);
         }
-        let item = |c: EditCommand, label: &str, icon: Icon, keys: &str| {
+        let item = |c: EditCommand| {
             let chosen = self.chosen.clone();
-            let item = menu_item(tr(label)).icon(icon).shortcut(keys).disabled(!self.can(c, o));
+            let mut item = menu_item(tr(c.name())).icon(c.icon()).disabled(!self.can(c, o));
+            item.shortcut = Some(c.shortcut());
             item.on_select(move |_: &mut S, _| chosen.set(Some(c)))
         };
-        let undo = o.is_editable().then(|| {
-            [
-                item(EditCommand::Undo, "Undo", icons::UNDO_2, "cmd+z"),
-                item(EditCommand::Redo, "Redo", icons::REDO_2, "cmd+shift+z"),
-                menu_separator(),
-                item(EditCommand::Cut, "Cut", icons::SCISSORS, "cmd+x"),
-            ]
-        });
-        let mut items: Vec<_> = undo.into_iter().flatten().collect();
-        items.push(item(EditCommand::Copy, "Copy", icons::COPY, "cmd+c"));
+        let mut items = Vec::new();
         if o.is_editable() {
-            items.push(item(EditCommand::Paste, "Paste", icons::CLIPBOARD_PASTE, "cmd+v"));
+            items.extend([item(EditCommand::Undo), item(EditCommand::Redo), menu_separator(), item(EditCommand::Cut)]);
         }
-        items.push(menu_separator());
-        items.push(item(EditCommand::SelectAll, "Select all", icons::TEXT_CURSOR, "cmd+a"));
+        items.push(item(EditCommand::Copy));
+        if o.is_editable() {
+            items.push(item(EditCommand::Paste));
+        }
+        items.extend([menu_separator(), item(EditCommand::SelectAll)]);
         self.menu.show(cx, &menu(items));
     }
 
@@ -663,6 +869,12 @@ impl EditState {
             EditCommand::Copy => selected && !o.secure,
             EditCommand::Paste => edit,
             EditCommand::SelectAll => self.doc.end() > 0,
+        }
+    }
+    /// Says what a menu can do while the text has the focus.
+    fn tell_edits<S: 'static>(&self, cx: &mut PaintCx<S>, o: &Editable<S>) {
+        if cx.core.focus == Some(cx.id()) && !cx.is_disabled() {
+            cx.core.edits = Edits::new(|c| self.can(c, o));
         }
     }
     /// Deletes everything, as pressing Escape in a search field does.
@@ -689,7 +901,7 @@ impl EditState {
             EditCommand::Copy => false,
             EditCommand::Cut => self.replace(sel, "", Kind::Single, now),
             EditCommand::Paste => match cx.cx().clipboard() {
-                Some(t) => self.insert(o, &t, Kind::Single, now),
+                Some(t) => self.insert(cx, o, &t, Kind::Single),
                 None => false,
             },
             EditCommand::SelectAll => {
@@ -708,8 +920,7 @@ impl EditState {
                 };
                 if let Some((anchor, caret)) = sel {
                     self.place(anchor, Caret::new(caret));
-                    self.goal_x = None;
-                    self.touch(now);
+                    self.changed(now);
                 }
                 sel.is_some()
             }
@@ -766,8 +977,16 @@ impl EditState {
     // ---- events ----------------------------------------------------------------
 
     pub fn event<S: 'static>(&mut self, cx: &mut EventCx<S>, e: &Event, o: &Editable<S>) {
+        self.handle(cx, e, o);
+        self.report(cx, o);
+    }
+    fn handle<S: 'static>(&mut self, cx: &mut EventCx<S>, e: &Event, o: &Editable<S>) {
         if cx.is_disabled() {
-            return;
+            if *e != Event::FocusOut {
+                return;
+            }
+            // Focus leaves all the same, but the text must not change any more.
+            self.doc.set_preedit(None);
         }
         let now = cx.now();
         // Text is the same whichever way the interface runs, so all of this works in real
@@ -829,7 +1048,10 @@ impl EditState {
                     self.press(cx, p, o);
                     self.touched(cx, o);
                 }
-                if self.drag.take().is_some() {
+                if let Some(d) = self.drag.take() {
+                    if let Some(from) = d.carries {
+                        self.put_down(cx, p, o, from);
+                    }
                     self.offer_primary(&cx.core.clipboard, o);
                     if o.display && !p.touch && p.clicks < 2 && !p.mods.shift && self.selection().is_empty() {
                         cx.pass_click(p);
@@ -844,6 +1066,7 @@ impl EditState {
             }
             // The menu borrows the focus. To the user and the app the text keeps it.
             Event::FocusIn if self.focused => {}
+            Event::FocusOut if !self.focused => {}
             Event::FocusOut if self.menu.is_open() => cx.set_ime_area(None),
             Event::FocusIn => {
                 self.focused = true;
@@ -851,7 +1074,9 @@ impl EditState {
                 self.touch(now);
                 let pressed = std::mem::take(&mut self.pressed_focus);
                 self.stay = pressed && o.display;
-                if !pressed && !o.multiline {
+                let given = std::mem::take(&mut self.given);
+                let back = cx.core.focus_back == Some(cx.id());
+                if !pressed && !o.multiline && !given && !back {
                     self.place(0, Caret { at: self.doc.end(), upstream: true });
                 }
                 if let Some(f) = &o.on_focus {
@@ -859,12 +1084,7 @@ impl EditState {
                 }
             }
             Event::FocusOut => {
-                // Text that was being composed is not lost.
-                if let Some(p) = self.doc.preedit().cloned() {
-                    self.doc.set_preedit(None);
-                    let changed = self.insert(o, &p.text, Kind::Single, now);
-                    self.finish(cx, o, changed);
-                }
+                self.end_composing(cx, o);
                 self.focused = false;
                 self.drag = None;
                 self.history.close();
@@ -879,15 +1099,18 @@ impl EditState {
                 cx.request_frame();
             }
             Event::SetValue(v) if o.is_editable() => {
+                self.end_composing(cx, o);
                 self.place(0, Caret::new(self.doc.end()));
-                let changed = self.insert(o, v, Kind::Single, now);
+                let changed = self.insert(cx, o, v, Kind::Single);
                 self.finish(cx, o, changed);
             }
             Event::ReplaceSelection(v) if o.is_editable() => {
-                let changed = self.insert(o, v, Kind::Single, now);
+                self.end_composing(cx, o);
+                let changed = self.insert(cx, o, v, Kind::Single);
                 self.finish(cx, o, changed);
             }
             Event::SelectText(s) => {
+                self.end_composing(cx, o);
                 if let (Some(anchor), Some(caret)) = (self.place_of(cx, s.anchor), self.place_of(cx, s.focus)) {
                     self.history.close();
                     self.goal_x = None;
@@ -912,11 +1135,12 @@ impl EditState {
         }
         let Some(t) = cx.core.clipboard.primary() else { return };
         cx.stop();
+        self.end_composing(cx, o);
         self.hide_handles(cx);
         let hit = self.doc.hit(&mut cx.text_system().borrow_mut(), p.pos - self.origin);
         self.move_to(hit, false, cx.now());
         self.focus(cx);
-        let changed = self.insert(o, &t, Kind::Single, cx.now());
+        let changed = self.insert(cx, o, &t, Kind::Single);
         self.finish(cx, o, changed);
     }
 
@@ -964,7 +1188,14 @@ impl EditState {
             // The finger is beside the line it is about.
             self.grab = spot.line.center() - from;
             let (unit, from) = (Unit::Character, self.anchor..self.anchor);
-            self.drag = Some(Drag { unit, handle: Some(spot.side), from, pointer: spot.line.center(), last: now });
+            self.drag = Some(Drag {
+                unit,
+                handle: Some(spot.side),
+                from,
+                carries: None,
+                pointer: spot.line.center(),
+                last: now,
+            });
             if self.menu.is_open() {
                 self.menu.close();
                 cx.request_rebuild();
@@ -1030,6 +1261,7 @@ impl EditState {
 
     /// Selects what the menu will be about.
     fn secondary_press<S: 'static>(&mut self, cx: &mut EventCx<S>, p: &PointerEvent, o: &Editable<S>) {
+        self.end_composing(cx, o);
         let sys = cx.text_system();
         let sys = &mut *sys.borrow_mut();
         let at = p.pos - self.origin;
@@ -1058,6 +1290,7 @@ impl EditState {
         cx.request_frame();
     }
     fn press<S: 'static>(&mut self, cx: &mut EventCx<S>, p: &PointerEvent, o: &Editable<S>) {
+        self.end_composing(cx, o);
         let now = cx.now();
         let sys = cx.text_system();
         let sys = &mut *sys.borrow_mut();
@@ -1072,10 +1305,14 @@ impl EditState {
         }
         let from = self.unit_at(sys, unit, at);
         let below = o.multiline && at.y > self.doc.height();
-        if p.mods.shift && unit == Unit::Character {
+        let may_carry = self.focused && o.is_editable() && !p.touch && !p.mods.shift && unit == Unit::Character;
+        if may_carry && self.is_on_selection(sys, at) {
+            let (from, carries) = (self.selection(), Some(p.pos));
+            self.drag = Some(Drag { unit, handle: None, from, carries, pointer: p.pos, last: now });
+        } else if p.mods.shift && unit == Unit::Character {
             // Goes on from where the selection started.
             let from = self.anchor..self.anchor;
-            self.drag = Some(Drag { unit, handle: None, from, pointer: p.pos, last: now });
+            self.drag = Some(Drag { unit, handle: None, from, carries: None, pointer: p.pos, last: now });
             self.drag_to(sys, now);
         } else {
             let caret = match unit {
@@ -1088,9 +1325,60 @@ impl EditState {
                 self.anchor = from.start;
             }
             let from = self.selection();
-            self.drag = Some(Drag { unit, handle: None, from, pointer: p.pos, last: now });
+            self.drag = Some(Drag { unit, handle: None, from, carries: None, pointer: p.pos, last: now });
         }
         self.focus(cx);
+    }
+    pub fn cursor(&self) -> Option<Cursor> {
+        let carries = self.drag.as_ref().is_some_and(|d| d.carries.is_some_and(|p| p != d.pointer));
+        Some(if carries { Cursor::Default } else { Cursor::Text })
+    }
+    fn is_on_selection(&mut self, sys: &mut TextSystem, p: Point) -> bool {
+        let (sel, mut on) = (self.selection(), false);
+        let i = self.doc.para_at_y(p.y);
+        self.doc.selection_rects(sys, i, &sel, self.view.w, |r| on |= r.contains(p));
+        on
+    }
+    /// Where the selection would go if it was let go of now.
+    fn target_of_carried(&mut self, sys: &mut TextSystem) -> Option<Caret> {
+        let d = self.drag.as_ref()?;
+        let moved = (d.pointer - d.carries?).length() > PICK_UP;
+        let (p, near) = (d.pointer - self.origin, self.view.expand(12.0).contains(d.pointer));
+        (moved && near).then(|| self.doc.hit(sys, p))
+    }
+    /// Ends a press on the selection by moving or copying it to where the pointer is.
+    fn put_down<S: 'static>(&mut self, cx: &mut EventCx<S>, p: &PointerEvent, o: &Editable<S>, from: Point) {
+        let (now, sel) = (cx.now(), self.selection());
+        let to = self.doc.hit(&mut cx.text_system().borrow_mut(), p.pos - self.origin);
+        if (p.pos - from).length() <= PICK_UP {
+            return self.move_to(to, false, now);
+        }
+        let copy = if cfg!(target_os = "macos") { p.mods.alt } else { p.mods.ctrl };
+        let inside = (sel.start..=sel.end).contains(&to.at);
+        if !self.view.expand(12.0).contains(p.pos) || !copy && inside {
+            return;
+        }
+        self.history.close();
+        let text = self.doc.text()[sel.clone()].to_owned();
+        let (start, changed) = if copy {
+            self.place(to.at, to);
+            (to.at, self.insert(cx, o, &text, Kind::Single))
+        } else {
+            // One change, so that it is undone in one step.
+            let (r, new) = if to.at < sel.start {
+                (to.at..sel.end, format!("{text}{}", &self.doc.text()[to.at..sel.start]))
+            } else {
+                (sel.start..to.at, format!("{}{text}", &self.doc.text()[sel.end..to.at]))
+            };
+            let changed = self.replace(r.clone(), &new, Kind::Single, now);
+            let end = if to.at < sel.start { to.at + text.len() } else { r.end };
+            self.place(end, Caret { at: end, upstream: true });
+            (end - text.len(), changed)
+        };
+        if changed {
+            self.anchor = start;
+        }
+        self.finish(cx, o, changed);
     }
     fn unit_at(&mut self, sys: &mut TextSystem, unit: Unit, p: Point) -> Range<usize> {
         match unit {
@@ -1104,7 +1392,7 @@ impl EditState {
     }
     /// Extends the selection to the pointer, by whole words after a double click.
     fn drag_to(&mut self, sys: &mut TextSystem, now: f64) {
-        let Some(d) = self.drag.clone() else { return };
+        let Some(d) = self.drag.clone().filter(|d| d.carries.is_none()) else { return };
         let p = d.pointer - self.origin;
         let to = self.unit_at(sys, d.unit, p);
         let (anchor, caret) = if to.start < d.from.start {
@@ -1133,6 +1421,7 @@ impl EditState {
             // The input method uses the keys for itself.
             return cx.stop();
         }
+        self.composed_over = false;
         let KeyEvent { mods, .. } = *k;
         let bare = !mods.ctrl && !mods.alt && !mods.meta;
         let edit = o.is_editable();
@@ -1148,11 +1437,11 @@ impl EditState {
         if k.is(NamedKey::Enter) {
             if o.multiline && edit && bare {
                 cx.stop();
-                let line = self.doc.para_range(self.doc.para_at(self.selection().start));
+                let line = self.doc.whole_para(self.selection().start);
                 let line = &self.doc.text()[line.start..self.selection().start];
                 let lead = line.len() - line.trim_start_matches([' ', '\t']).len();
                 let new = format!("\n{}", if o.indent.is_some() { &line[..lead] } else { "" });
-                let changed = self.insert(o, &new, Kind::Typing, now);
+                let changed = self.insert(cx, o, &new, Kind::Typing);
                 self.finish(cx, o, changed);
             } else if let Some(a) = o.on_submit.as_ref().filter(|_| !o.multiline && bare) {
                 cx.stop();
@@ -1162,6 +1451,10 @@ impl EditState {
                 }
             }
             return;
+        }
+        if k.is(NamedKey::Escape) && self.drag.take_if(|d| d.carries.is_some()).is_some() {
+            cx.request_frame();
+            return cx.stop();
         }
         if k.is(NamedKey::Escape) {
             self.tab_free = true;
@@ -1174,10 +1467,14 @@ impl EditState {
                 let changed = if lines || mods.shift {
                     self.shift_lines(indent, mods.shift, now)
                 } else {
-                    self.insert(o, indent, Kind::Typing, now)
+                    self.insert(cx, o, indent, Kind::Typing)
                 };
                 self.finish(cx, o, changed);
             }
+            return;
+        }
+        if k.is(NamedKey::Shift) {
+            // Only the start of Shift+Tab.
             return;
         }
         self.tab_free = false;
@@ -1193,8 +1490,10 @@ impl EditState {
             Some(Do::Move(m, extend)) => {
                 self.go(&mut cx.text_system().borrow_mut(), m, extend, now);
                 // Lists of suggestions around a field are driven by the arrow keys.
-                if o.multiline || !matches!(m, Motion::Up | Motion::Down | Motion::PageUp | Motion::PageDown) {
+                if o.multiline || !m.is_vertical() {
                     cx.stop();
+                } else {
+                    cx.core.key_taken = matches!(m, Motion::Up | Motion::Down);
                 }
                 if extend {
                     self.offer_primary(&cx.core.clipboard, o);
@@ -1207,17 +1506,65 @@ impl EditState {
                 let changed = self.delete(&mut cx.text_system().borrow_mut(), m, now);
                 self.finish(cx, o, changed);
             }
-            Some(Do::Delete(_)) => {}
+            Some(Do::Kill) if edit => {
+                cx.stop();
+                let more = self.killing;
+                let killed = self.kill(&mut cx.text_system().borrow_mut(), now);
+                let changed = !killed.is_empty();
+                if changed && !o.secure {
+                    if !more {
+                        cx.core.killed.clear();
+                    }
+                    cx.core.killed.push_str(&killed);
+                }
+                self.finish(cx, o, changed);
+                self.killing = more || changed;
+            }
+            Some(Do::Yank) if edit => {
+                cx.stop();
+                let killed = cx.core.killed.clone();
+                let changed = !killed.is_empty() && self.insert(cx, o, &killed, Kind::Single);
+                self.finish(cx, o, changed);
+            }
+            Some(Do::Transpose) if edit => {
+                cx.stop();
+                let changed = !o.secure && self.transpose(&mut cx.text_system().borrow_mut(), now);
+                self.finish(cx, o, changed);
+            }
+            Some(Do::OpenLine) if edit && o.multiline => {
+                cx.stop();
+                let changed = self.insert(cx, o, "\n", Kind::Single);
+                let at = self.caret.at - changed as usize;
+                self.place(at, Caret::new(at));
+                self.finish(cx, o, changed);
+            }
+            Some(_) => {}
             None => {
                 if let Some(t) = typed(k, mac).filter(|_| edit) {
                     cx.stop();
-                    let changed = self.insert(o, t, Kind::Typing, now);
+                    let changed = self.insert(cx, o, t, Kind::Typing);
                     self.finish(cx, o, changed);
                 }
             }
         }
     }
 
+    /// Keeps text that was being composed, before something else happens.
+    fn end_composing<S: 'static>(&mut self, cx: &mut EventCx<S>, o: &Editable<S>) {
+        let Some(p) = self.doc.preedit().cloned() else { return };
+        self.doc.set_preedit(None);
+        // The input method must not go on with it elsewhere.
+        cx.core.ime_restart = true;
+        let changed = self.insert_composed(cx, o, &p.text, Kind::Single);
+        self.finish(cx, o, changed);
+    }
+    fn insert_composed<S: 'static>(&mut self, cx: &EventCx<S>, o: &Editable<S>, new: &str, kind: Kind) -> bool {
+        let changed = self.insert(cx, o, new, kind);
+        if std::mem::take(&mut self.composed_over) && changed {
+            self.history.join();
+        }
+        changed
+    }
     fn ime<S: 'static>(&mut self, cx: &mut EventCx<S>, e: &ImeEvent, o: &Editable<S>) {
         let now = cx.now();
         let changed = match e {
@@ -1226,6 +1573,9 @@ impl EditState {
             ImeEvent::Preedit(t, active) if !t.is_empty() => {
                 let sel = self.selection();
                 let changed = !sel.is_empty() && self.replace(sel, "", Kind::Single, now);
+                if self.doc.preedit().is_none() {
+                    self.composed_over = changed;
+                }
                 let n = t.len();
                 let (a, b) = active.unwrap_or((n, n));
                 let valid = a <= b && t.is_char_boundary(a) && t.is_char_boundary(b);
@@ -1240,7 +1590,7 @@ impl EditState {
             }
             ImeEvent::Commit(t) => {
                 self.doc.set_preedit(None);
-                self.insert(o, t, Kind::Typing, now)
+                self.insert_composed(cx, o, t, Kind::Typing)
             }
         };
         cx.request_layout();
@@ -1252,6 +1602,7 @@ impl EditState {
     /// Draws the text into `view`, scrolled so that the caret is visible. `inset` is
     /// space around the text that scrolls with it.
     pub fn paint<S: 'static>(&mut self, cx: &mut PaintCx<S>, o: &Editable<S>, view: Rect, inset: Insets) {
+        self.tell_edits(cx, o);
         let k = cx.scale_factor();
         let snap = |v: f32| (v * k).round() / k;
         let now = cx.now();
@@ -1265,6 +1616,9 @@ impl EditState {
         self.follow_finger(cx, sys, o);
         self.autoscroll(cx, sys, view, o.multiline);
         let shift = if o.multiline { inset.left } else { self.scroll_line(sys, view, o.align, rtl) };
+        if !o.multiline && self.scroll.tick(now) {
+            cx.request_frame();
+        }
         let visible = if o.multiline { self.scroll_lines(cx, sys, view, inset) } else { 0..1 };
         let origin = pt(view.x + shift - self.scroll.offset.x, view.y + inset.top - self.scroll.offset.y);
         self.origin = pt(origin.x, snap(origin.y));
@@ -1276,7 +1630,8 @@ impl EditState {
         if self.is_empty() && !o.placeholder.is_empty() {
             let wrap = o.multiline.then_some((view.w - inset.horizontal()).max(0.0));
             let opts = TextOptions {
-                max_width: wrap,
+                max_width: Some(wrap.unwrap_or(view.w)),
+                max_lines: (!o.multiline).then_some(1),
                 align: if o.multiline { o.align } else { TextAlign::Start },
                 direction: wrap.map(|_| env.direction),
                 ..Default::default()
@@ -1289,12 +1644,14 @@ impl EditState {
                 _ => 0.0,
             };
             let x = if o.multiline { origin.x } else { view.x } + x;
-            let c = env.foreground.map_or(env.theme.colors.tertiary_label, |c| c.fade(0.45));
+            let c = env.foreground.map_or(env.theme.colors.secondary_label, |c| c.fade(0.7));
             cx.scene.text(&l, pt(x, origin.y), c);
         }
 
-        self.paint_selection(cx, sys, visible.clone(), (view.w - inset.horizontal()).max(0.0));
-        self.doc.preedit_rects(sys, |r| cx.scene.fill(r.translate(origin), 3.0, env.tint.alpha(0.18)));
+        let width = (view.w - inset.horizontal()).max(0.0);
+        self.paint_highlights(cx, sys, visible.clone(), &o.highlights);
+        self.paint_selection(cx, sys, visible.clone(), width, o.selection.is_some());
+        self.doc.preedit_rects(sys, |r| cx.scene.fill(r.translate(origin), 3.0, env.tint_bar().alpha(0.18)));
         for i in visible.clone() {
             let mut l = self.doc.layout(sys, i);
             if !o.multiline && !self.focused && !o.secure && l.size().w > view.w && !l.parley().is_rtl() {
@@ -1304,8 +1661,12 @@ impl EditState {
             cx.scene.text(&l, pt(origin.x, snap(origin.y + self.doc.para_y(i))), env.label());
         }
         self.doc.trim(visible);
-        if self.focused {
+        if self.focused && !cx.is_disabled() {
             self.paint_caret(cx, sys, o, now);
+        } else if self.focused {
+            // Focus stays here in case the text becomes available again.
+            self.doc.set_preedit(None);
+            cx.set_ime_area(None);
         }
         self.place_handles(cx, sys);
         cx.scene.pop_clip();
@@ -1314,6 +1675,7 @@ impl EditState {
 
     /// Draws text that is only there to be read, at the place of its element.
     pub fn paint_display<S: 'static>(&mut self, cx: &mut PaintCx<S>, o: &Editable<S>, color: Color) {
+        self.tell_edits(cx, o);
         let sys = cx.text_system();
         let sys = &mut *sys.borrow_mut();
         let l = self.doc.layout(sys, 0);
@@ -1323,7 +1685,8 @@ impl EditState {
         let mirror = cx.scene.set_mirror(None);
         (self.view, self.origin, self.follow) = (r, origin, false);
         self.follow_finger(cx, sys, o);
-        self.paint_selection(cx, sys, 0..1, r.right() - origin.x);
+        self.paint_highlights(cx, sys, 0..1, &o.highlights);
+        self.paint_selection(cx, sys, 0..1, r.right() - origin.x, false);
         // Just as text that cannot be selected does it, to the last bit.
         cx.scene.set_mirror(mirror);
         cx.scene.text(&l, cx.bounds().origin(), color);
@@ -1332,15 +1695,33 @@ impl EditState {
         cx.scene.set_mirror(mirror);
     }
 
+    fn paint_highlights<S: 'static>(
+        &mut self,
+        cx: &mut PaintCx<S>,
+        sys: &mut TextSystem,
+        visible: Range<usize>,
+        all: &[Range<usize>],
+    ) {
+        let c = cx.theme().highlight();
+        for i in visible {
+            let para = self.doc.para_range(i);
+            let from = all.partition_point(|r| r.end <= para.start);
+            for r in all[from..].iter().take_while(|r| r.start < para.end) {
+                let origin = self.origin;
+                self.doc.match_rects(sys, i, r, |r| cx.scene.fill(r.translate(origin), 3.0, c));
+            }
+        }
+    }
     fn paint_selection<S: 'static>(
         &mut self,
         cx: &mut PaintCx<S>,
         sys: &mut TextSystem,
         visible: Range<usize>,
         width: f32,
+        always: bool,
     ) {
         let sel = self.selection();
-        if !self.focused || sel.is_empty() {
+        if !self.focused && !always || sel.is_empty() {
             return;
         }
         let k = cx.scale_factor();
@@ -1354,8 +1735,8 @@ impl EditState {
                 rects.push(rect(r.x, top, r.w, bottom - top));
             });
         }
-        let c = if cx.is_window_active() {
-            env.tint.alpha(if env.theme.is_dark() { 0.42 } else { 0.24 })
+        let c = if cx.is_window_active() && self.focused {
+            env.tint_bar().alpha(if env.theme.is_dark() { 0.42 } else { 0.24 })
         } else {
             env.theme.colors.fill
         };
@@ -1368,8 +1749,17 @@ impl EditState {
     fn paint_caret<S: 'static>(&mut self, cx: &mut PaintCx<S>, sys: &mut TextSystem, o: &Editable<S>, now: f64) {
         let r = self.caret_rect(sys);
         let input = o.is_editable() && !o.secure && cx.is_window_active();
-        let area = cx.node.to_window(rect(r.x, r.y, CARET_WIDTH, r.h).translate(self.origin));
+        let at = self.doc.active_rect(sys).unwrap_or(rect(r.x, r.y, CARET_WIDTH, r.h));
+        let area = cx.node.to_window(at.translate(self.origin));
         cx.set_ime_area(input.then_some(area));
+        if let Some(c) = self.target_of_carried(sys) {
+            let r = self.doc.caret_rect(sys, c).translate(self.origin);
+            return cx.scene.fill(
+                rect(r.x - CARET_WIDTH / 2.0, r.y, CARET_WIDTH, r.h),
+                Corners::CAPSULE,
+                cx.env().tint_bar(),
+            );
+        }
         let to = r.origin();
         // The caret glides along a line, but jumps between lines and over long distances.
         if self.caret_at.target().is_none_or(|t| t.y != to.y || (t.x - to.x).abs() > r.h * 2.0) {
@@ -1393,7 +1783,7 @@ impl EditState {
         if o.multiline {
             x = x.min(self.view.right() - CARET_WIDTH).max(self.view.x);
         }
-        let c = cx.env().tint;
+        let c = cx.env().tint_bar();
         cx.scene.fill(rect(x, p.y + (r.h - h) / 2.0, CARET_WIDTH, h), Corners::CAPSULE, c);
     }
 
@@ -1403,17 +1793,17 @@ impl EditState {
         let (w, rtl) = (l.parley().full_width(), l.parley().is_rtl());
         let free = view.w - w;
         self.scroll.set_sizes(view.size(), size(w + CARET_WIDTH, view.h));
-        if !self.focused {
+        if !self.focused && !self.lead {
             // Shows the beginning again once editing is over.
             let x = if rtl { self.scroll.max_offset().x } else { 0.0 };
-            self.scroll.scroll_to(pt(x, 0.0), true);
-        } else if std::mem::take(&mut self.follow) {
+            self.scroll.jump_to(pt(x, 0.0));
+        } else if std::mem::take(&mut self.follow) | std::mem::take(&mut self.lead) {
             let x = self.caret_rect(sys).x;
             let off = self.scroll.offset.x;
             // Leaves some of the text beyond the caret visible.
             let margin = (view.w * 0.2).min(24.0);
             let to = off.min(x - margin).max(x + margin - view.w);
-            self.scroll.scroll_to(pt(to, 0.0), true);
+            self.scroll.jump_to(pt(to, 0.0));
         }
         let mut end = align == TextAlign::End || (rtl && matches!(align, TextAlign::Start | TextAlign::Justify));
         if rtl_interface {
@@ -1440,14 +1830,21 @@ impl EditState {
         if self.scroll.tick(cx.now()) {
             cx.request_frame();
         }
-        if self.focused && self.follow {
+        if self.focused && self.follow || self.lead {
             let r = self.caret_rect(sys).translate(pt(0.0, inset.top));
             self.scroll.set_sizes(view.size(), content(&self.doc));
-            self.scroll.reveal(rect(0.0, r.y, 0.0, r.h), inset.top.max(4.0));
+            let y = r.y - self.scroll.offset.y;
+            if self.lead && (self.scroll.is_moving() || y < 0.0 || y + r.h > view.h) {
+                // What the app leads to comes with some of what is around it.
+                self.scroll.scroll_to(pt(0.0, r.y - view.h * 0.35));
+            } else {
+                self.scroll.reveal(rect(0.0, r.y, 0.0, r.h), inset.top.max(4.0));
+            }
             // Paragraphs on the way may turn out larger than estimated, so keep
-            // checking until the caret has been reached.
-            self.follow = self.scroll.is_moving();
-            if self.follow {
+            // checking until the caret has been reached. Fingers go where they want.
+            let moving = self.scroll.is_moving() && !self.scroll.is_held();
+            (self.follow, self.lead) = (moving, moving && self.lead);
+            if moving {
                 cx.request_frame();
             }
         }
@@ -1490,7 +1887,7 @@ impl EditState {
         // Faster the further away the pointer is.
         let to = self.scroll.offset + axis * ((past * 10.0).clamp(-1500.0, 1500.0) * dt);
         let from = self.scroll.offset;
-        self.scroll.scroll_to(to, true);
+        self.scroll.jump_to(to);
         let moved = self.scroll.offset - from;
         self.origin -= moved;
         self.follow = false;
@@ -1577,11 +1974,14 @@ impl EditState {
         let mut count = shown.len();
         let mut parts = std::collections::VecDeque::from([(middle, own, shown)]);
         let (mut lo, mut hi) = (middle, middle + 1);
-        while count < MOST_RUNS && (lo > first || hi < end) {
+        'around: while lo > first || hi < end {
             for i in [(hi < end).then_some(hi), (lo > first).then(|| lo - 1)].into_iter().flatten() {
                 let runs = d.runs(sys, i, o.secure);
                 let all = 0..runs.len();
                 count += all.len();
+                if count > MOST_RUNS {
+                    break 'around;
+                }
                 if i >= hi {
                     parts.push_back((i, runs, all));
                     hi += 1;
@@ -1597,7 +1997,7 @@ impl EditState {
     /// Paragraph, run and character of a place in the text. Places outside of `parts` are
     /// moved to the nearest end, unless nobody is using the text.
     fn run_of(&self, parts: &[Part], c: Caret) -> Option<(usize, usize, usize)> {
-        let i = self.doc.para_at(c.at);
+        let i = self.doc.para_of(c);
         let k = self.doc.to_layout(i, c.at);
         let (first, last) = (parts.first()?, parts.last()?);
         let end = |r: &Run| r.stops.last().copied().unwrap_or(0);
@@ -1631,9 +2031,27 @@ impl EditState {
     }
 }
 
+/// How much of a text fits into so many characters without taking apart what looks like a
+/// single one, such as a flag.
+fn cut(sys: &mut TextSystem, t: &str, max: usize) -> usize {
+    let Some((end, _)) = t.char_indices().nth(max) else { return t.len() };
+    // Only what is near the end matters.
+    let nearby = |mut i: std::str::CharIndices, n| i.nth(n).map(|(i, _)| i);
+    let from = t[..end].char_indices().nth_back(63).map_or(0, |(i, _)| i);
+    let to = nearby(t[end..].char_indices(), 64).map_or(t.len(), |i| end + i);
+    let stops = characters(sys, &t[from..to]);
+    from + stops[stops.partition_point(|s| from + s <= end) - 1]
+}
+
 /// Prepares text from outside for insertion.
 fn clean(t: &str, multiline: bool) -> String {
     if multiline {
+        // Long documents are pasted often, and nearly all of them are fine. The control characters
+        // from U+0080 on begin with 0xc2.
+        let odd = |b: u8| b < b' ' && !matches!(b, b'\n' | b'\t') || matches!(b, 0x7f | 0xc2);
+        if !t.bytes().any(odd) {
+            return t.to_owned();
+        }
         let t = t.replace("\r\n", "\n").replace('\r', "\n");
         t.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect()
     } else {
@@ -1663,7 +2081,9 @@ pub(crate) fn paint_surface<S: 'static>(
 ) {
     let env = cx.env().clone();
     let k = &env.theme.colors;
-    let accent = env.tint.mix(k.red, error);
+    let ring = env.ring();
+    let red = if env.on_own_tint().is_some() { env.ink(k.red) } else { k.red };
+    let ring = ring.mix(red, error);
     match surface {
         TextFieldStyle::Plain => return,
         TextFieldStyle::Glass if !env.on_glass => {
@@ -1671,23 +2091,24 @@ pub(crate) fn paint_surface<S: 'static>(
         }
         _ => {
             cx.scene.fill(r, radius, k.tertiary_fill.mix(k.secondary_fill, hover * (1.0 - focus)));
-            if !env.theme.is_dark() {
+            // What is typed can be read on it, unless its ink was meant for a colour behind.
+            if !env.theme.is_dark() && env.label_on(k.surface) == env.label() {
                 cx.scene.fill(r, radius, k.surface.fade(focus * 0.85));
             }
             if env.theme.increase_contrast {
-                cx.scene.stroke(r, radius, 1.0, k.separator);
+                cx.scene.stroke(r, radius, 1.0, k.tertiary_label);
             }
         }
     }
-    cx.scene.stroke(r, radius, 1.5, k.red.fade(error * (1.0 - focus) * 0.9));
+    cx.scene.stroke(r, radius, 1.5, red.fade(error * (1.0 - focus) * 0.9));
     // The ring closes in on the field as it appears.
     let gap = 3.0 + 3.0 * (1.0 - focus);
-    cx.scene.stroke(r.expand(gap), radius + gap, 3.0, accent.fade(0.5 * focus));
+    stroke_ring(cx.scene, &env.theme, r.expand(gap), radius + gap, 3.0, ring.fade(focus));
 }
 
 /// The size of the surface around text: line height plus the padding of the control size.
 pub(crate) fn control_height(env: &Env, line: f32) -> f32 {
-    env.size.height().max((line + 8.0).ceil())
+    env.size.height().max((line + 6.0).ceil())
 }
 
 #[cfg(test)]
@@ -1726,6 +2147,8 @@ mod tests {
         assert_eq!(ch(false, "y", "C"), Some(Do::Command(Redo)));
         assert_eq!(ch(false, "Z", "CS"), Some(Do::Command(Redo)));
         assert_eq!(ch(false, "e", "C"), None);
+        assert_eq!(on(false, Backspace, "AS"), Some(Do::Command(Redo)));
+        assert_eq!(on(false, NamedKey::PageDown, "C"), None, "goes to the next tab");
 
         assert_eq!(on(true, ArrowRight, "A"), Some(Do::Move(WordRight, false)));
         assert_eq!(on(true, ArrowRight, "MS"), Some(Do::Move(LineEnd, true)));
@@ -1735,7 +2158,86 @@ mod tests {
         assert_eq!(on(true, Backspace, "A"), Some(Do::Delete(WordLeft)));
         assert_eq!(ch(true, "Z", "MS"), Some(Do::Command(Redo)));
         assert_eq!(ch(true, "e", "C"), Some(Do::Move(ParaEnd, false)));
+        assert_eq!(on(true, Backspace, "C"), Some(Do::Delete(Left)));
+        assert_eq!((ch(true, "k", "C"), ch(true, "y", "C")), (Some(Do::Kill), Some(Do::Yank)));
         assert_eq!(ch(true, "c", "C"), None);
+    }
+
+    fn state(text: &str, anchor: usize, caret: usize) -> (EditState, TextSystem) {
+        let (mut st, mut sys) = (EditState::default(), TextSystem::new());
+        st.wrap_at(500.0, TextStyle::new(14.0, 400.0), TextAlign::Start, LayoutDirection::LeftToRight);
+        st.replace(0..0, text, Kind::Single, 0.0);
+        st.place(anchor, Caret::new(caret));
+        st.doc.layout(&mut sys, 0);
+        (st, sys)
+    }
+
+    #[test]
+    fn paragraphs_are_passed_one_by_one() {
+        let (mut st, mut sys) = state("one\ntwo\n\nfour", 10, 10);
+        let mut stops = |m, n| {
+            let mut to = || {
+                st.go(&mut sys, m, false, 0.0);
+                st.caret.at
+            };
+            (0..n).map(|_| to()).collect::<Vec<_>>()
+        };
+        assert_eq!(stops(Motion::ParaUp, 5), [9, 8, 4, 0, 0]);
+        let down = if cfg!(windows) { [4, 8, 9, 13, 13] } else { [3, 7, 8, 13, 13] };
+        assert_eq!(stops(Motion::ParaDown, 5), down);
+    }
+
+    #[test]
+    fn selections_on_macos_only_grow_towards_edges() {
+        let after = |anchor, caret, m, extend| {
+            let (mut st, mut sys) = state("one two\nthree four\nfive", anchor, caret);
+            st.prepare(&mut sys, m, extend);
+            let to = st.target(&mut sys, m);
+            st.move_to(to, extend, 0.0);
+            (st.anchor, st.caret.at)
+        };
+        // From the middle of a line to its start, and then to its end.
+        assert_eq!(after(12, 8, Motion::LineEnd, true), (8, 18));
+        assert_eq!(after(12, 15, Motion::LineStart, true), (15, 8));
+        assert_eq!(after(8, 12, Motion::Start, true), (12, 0));
+        // The caret goes back and forth as everywhere else.
+        assert_eq!(after(8, 13, Motion::WordLeft, true), (8, 8));
+        // Without extending, motion starts from the side it goes to.
+        assert_eq!(after(4, 10, Motion::LineStart, false), (0, 0));
+        assert_eq!(after(10, 4, Motion::LineEnd, false), (18, 18));
+        assert_eq!(after(0, 10, Motion::Up, false), (0, 0));
+        assert!(after(10, 2, Motion::Down, false).1 > 18);
+    }
+
+    #[test]
+    fn killing_and_transposing() {
+        let (mut st, mut sys) = state("one two\nthree", 3, 3);
+        assert_eq!(st.kill(&mut sys, 0.0), " two");
+        assert_eq!(st.kill(&mut sys, 0.0), "\n");
+        assert_eq!(st.text(), "onethree");
+        assert!(st.transpose(&mut sys, 0.0));
+        assert_eq!((st.text(), st.caret.at), ("ontehree", 4));
+        let (mut st, mut sys) = state("a👨\u{200d}👩e\u{301}\nb", 15, 15);
+        assert!(st.transpose(&mut sys, 0.0));
+        assert_eq!(st.text(), "ae\u{301}👨\u{200d}👩\nb");
+        for (text, at) in [("ab", 0), ("a", 1), ("a\nb", 2), ("", 0)] {
+            let (mut st, mut sys) = state(text, at, at);
+            assert!(!st.transpose(&mut sys, 0.0), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn limits_do_not_cut_characters_apart() {
+        let sys = &mut TextSystem::new();
+        assert_eq!(cut(sys, "abc", 5), 3);
+        assert_eq!(cut(sys, "abc", 2), 2);
+        assert_eq!(cut(sys, "e\u{301}x", 1), 0);
+        assert_eq!(cut(sys, "e\u{301}x", 2), 3);
+        let family = "👨\u{200d}👩\u{200d}👧";
+        assert_eq!(cut(sys, &format!("a{family}"), 4), 1);
+        assert_eq!(cut(sys, &format!("a{family}b"), 6), 1 + family.len());
+        assert_eq!(cut(sys, &"ab".repeat(1000), 999), 999);
+        assert_eq!(cut(sys, "ab", 0), 0);
     }
 
     #[test]
@@ -1747,5 +2249,14 @@ mod tests {
         }
         assert!(types("CA", false) && !types("A", false), "Control and Alt are AltGr");
         assert!(types("A", true) && !types("CA", true));
+    }
+    #[test]
+    fn no_control_character_can_be_pasted() {
+        for c in (0..0x300).filter_map(char::from_u32) {
+            let kept = clean(&format!("a{c}b"), true);
+            let stays = !c.is_control() || matches!(c, '\n' | '\t' | '\r');
+            let c = if c == '\r' { '\n' } else { c };
+            assert_eq!(kept, if stays { format!("a{c}b") } else { "ab".into() }, "{c:?}");
+        }
     }
 }

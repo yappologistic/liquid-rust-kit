@@ -3,23 +3,29 @@
 
 use std::any::Any;
 use std::cell::Cell;
+use std::fmt;
 use std::hash::Hash;
 use std::ops::Range;
 use std::rc::Rc;
 
 use super::menu::{ContextMenu, menu, menu_item};
 use super::navigation::Lead;
-use super::scroll::{Trace, catch_up, rubber, unrubber};
+use super::scroll::{Refresh, Trace, catch_up, rubber, unrubber};
+use crate::el::{FAINT, Keep};
+use crate::fold::{fold, letters};
 use crate::{
     AccessCx, Action, Animated, BuildCx, Color, Constraints, Corners, Cx, El, Env, Event, EventCx, Icon, Id, Insets,
     KeyEvent, LayoutCx, Modifiers, NamedKey, OnChange, PaintCx, Point, PointerButton, PointerEvent, Rect, ScrollState,
-    Size, Spring, TextOptions, View, WheelEvent, WheelPhase, Widget, key_of, pt, rect, size,
+    ScrollStep, Size, Spring, TextOptions, View, WheelEvent, WheelPhase, Widget, key_of, pt, rect, size,
 };
 
+mod cells;
 mod heights;
 mod rows;
 mod selection;
 
+pub use cells::lazy_grid;
+use cells::{Band, Cells, Way};
 use heights::Heights;
 pub use rows::*;
 pub use selection::*;
@@ -31,9 +37,13 @@ const PART: f64 = 100_000.0;
 /// Space between a row's highlight and the edge of the row.
 const MARGIN: f32 = 6.0;
 const RADIUS: f32 = 8.0;
+/// Space around a selected cell in which its colour can be seen, if there is that much.
+const FRAME: f32 = 3.0;
 
 /// A scrolling list that only creates the rows on screen, so that it works just as well
-/// with a million rows as with ten. Create one with [`lazy_list`].
+/// with a million rows as with ten. Create one with [`lazy_list`], or with [`lazy_grid`] for
+/// several cells in a row.
+#[must_use]
 pub struct LazyList<S: 'static> {
     pub(crate) count: usize,
     /// Runs before the first layout after a rebuild, for lists whose rows depend on
@@ -44,7 +54,11 @@ pub struct LazyList<S: 'static> {
     pub(crate) picker: Option<Picker<S>>,
     pub(crate) on_activate: Option<OnChange<S, usize>>,
     pub(crate) on_key: Option<KeyHook<S>>,
+    /// The words that typing looks for.
+    pub(crate) words: Option<PerRow<S, String>>,
     pub(crate) wide: Option<Wide>,
+    /// Puts several next to each other.
+    cells: Option<Cells>,
     /// Height at the top that a header covers. On glass, where the header cannot be
     /// another layer of glass, rows end below it.
     pub(crate) header: f32,
@@ -59,19 +73,112 @@ pub struct LazyList<S: 'static> {
     on_reorder: Option<OnChange<S, Reorder>>,
     on_delete: Option<Action<S>>,
     on_end: Option<Action<S>>,
+    on_start: Option<Action<S>>,
+    from_end: bool,
+    pub(crate) refresh: Option<Refresh<S>>,
+    /// The title of the section that a row belongs to.
+    section: Option<PerRow<S, String>>,
     swipe: Option<PerRow<S, Vec<SwipeAction<S>>>>,
     handle: Option<ListHandle>,
     /// What a page shows above the rows.
     pub(crate) lead: Option<Lead>,
 }
-pub(crate) type Prepare<S> = Box<dyn Fn(&S) -> (usize, Selection)>;
+pub(crate) type Prepare<S> = Box<dyn Fn(&S) -> usize>;
 /// Computes something for the row at an index.
 pub(crate) type PerRow<S, T> = Box<dyn Fn(&S, usize) -> T>;
 
+/// Which rows are selected, and how that changes.
 pub(crate) struct Picker<S: 'static> {
-    pub current: Selection,
-    pub multiple: bool,
-    pub set: Option<OnChange<S, Selection>>,
+    chosen: Chosen<S>,
+    multiple: bool,
+    set: Option<OnChange<S, Pick>>,
+}
+enum Chosen<S> {
+    Rows(Selection),
+    /// Known by keys, so only asked for rows that matter.
+    Keys {
+        contains: PerRow<S, bool>,
+        count: usize,
+    },
+}
+/// What the user does to the selection.
+enum Pick {
+    Rows(Selection),
+    /// Selects these as well.
+    Add(Range<usize>),
+    Toggle(usize),
+}
+impl<S: 'static> Picker<S> {
+    fn by_index<T: ListSelection>(b: crate::Binding<S, T>) -> Self {
+        let now = b.value.to_selection();
+        let set = b.set.map(|set| -> OnChange<S, Pick> {
+            let now = now.clone();
+            Rc::new(move |app, pick, cx| {
+                let rows = match pick {
+                    Pick::Rows(rows) => rows,
+                    Pick::Add(more) => {
+                        let mut rows = now.clone();
+                        rows.insert_range(more);
+                        rows
+                    }
+                    Pick::Toggle(i) => {
+                        let mut rows = now.clone();
+                        rows.toggle(i);
+                        rows
+                    }
+                };
+                set(app, T::from_selection(&rows), cx)
+            })
+        });
+        Picker { chosen: Chosen::Rows(now), multiple: T::MULTIPLE, set }
+    }
+    /// `key` may return `None` for rows that are gone.
+    pub fn by_key<K: 'static, T: KeySelection<K>>(
+        key: impl Fn(&S, usize) -> Option<K> + 'static,
+        b: crate::Binding<S, T>,
+    ) -> Self {
+        let (key, now) = (Rc::new(key), Rc::new(b.value));
+        let set = b.set.map(|set| -> OnChange<S, Pick> {
+            let (key, now) = (key.clone(), now.clone());
+            Rc::new(move |app, pick, cx| {
+                let next = match pick {
+                    Pick::Rows(rows) => T::from_items(rows.iter().filter_map(|i| key(app, i)).collect()),
+                    // What is selected but not in the list right now stays selected.
+                    Pick::Add(more) => {
+                        let mut next = T::clone(&now);
+                        for k in more.filter_map(|i| key(app, i)) {
+                            if !next.is_selected(&k) {
+                                next.toggle(k);
+                            }
+                        }
+                        next
+                    }
+                    Pick::Toggle(i) => {
+                        let mut next = T::clone(&now);
+                        key(app, i).into_iter().for_each(|k| next.toggle(k));
+                        next
+                    }
+                };
+                set(app, next, cx)
+            })
+        });
+        let count = now.count();
+        let contains = Box::new(move |app: &S, i| count > 0 && key(app, i).is_some_and(|k| now.is_selected(&k)));
+        Picker { chosen: Chosen::Keys { contains, count }, multiple: T::MULTIPLE, set }
+    }
+    fn contains(&self, app: &S, i: usize) -> bool {
+        match &self.chosen {
+            Chosen::Rows(s) => s.contains(i),
+            Chosen::Keys { contains, .. } => contains(app, i),
+        }
+    }
+    /// Whether exactly these rows are selected.
+    fn is(&self, app: &S, rows: &Selection) -> bool {
+        match &self.chosen {
+            Chosen::Rows(s) => s == rows,
+            Chosen::Keys { contains, count } => rows.len() == *count && rows.iter().all(|i| contains(app, i)),
+        }
+    }
 }
 /// Content that can be wider than the list.
 pub(crate) struct Wide {
@@ -79,6 +186,8 @@ pub(crate) struct Wide {
     pub fit: Rc<dyn Fn(f32) -> f32>,
     /// Receives the scroll position for whatever moves along.
     pub offset: Rc<Cell<Point>>,
+    /// Scrolls sideways, in pixels per second.
+    pub push: Rc<Cell<f32>>,
 }
 /// Sees key presses before the list, together with the current row.
 pub(crate) type KeyHook<S> = Rc<dyn Fn(&mut S, usize, &KeyEvent, &mut Cx) -> KeyReply>;
@@ -126,7 +235,8 @@ pub(crate) struct RowSpec<S: 'static> {
 ///
 /// The list fills the height it is given, or is as tall as its rows if there are few.
 /// In a column, let it take the remaining space with [`flex`](View::flex). Rows may
-/// have different heights, which need not be known in advance.
+/// have different heights, which need not be known in advance. A list shows a billion rows
+/// at most.
 ///
 /// # State of rows
 ///
@@ -137,6 +247,9 @@ pub(crate) struct RowSpec<S: 'static> {
 pub fn lazy_list<S: 'static, V: View<S>>(count: usize, row: impl Fn(&S, usize) -> V + 'static) -> LazyList<S> {
     LazyList::from_spec(count, move |app, i| RowSpec::item(row(app, i).el()))
 }
+
+/// Beyond that, finding a row would take longer than a frame.
+const MOST_ROWS: usize = 1_000_000_000;
 
 impl<S: 'static> RowSpec<S> {
     fn item(el: El<S>) -> Self {
@@ -154,7 +267,9 @@ impl<S: 'static> LazyList<S> {
             picker: None,
             on_activate: None,
             on_key: None,
+            words: None,
             wide: None,
+            cells: None,
             header: 0.0,
             role: accesskit::Role::List,
             label: String::new(),
@@ -167,10 +282,17 @@ impl<S: 'static> LazyList<S> {
             on_reorder: None,
             on_delete: None,
             on_end: None,
+            on_start: None,
+            from_end: false,
+            refresh: None,
+            section: None,
             swipe: None,
             handle: None,
             lead: None,
         }
+    }
+    pub(crate) fn is_grid(&self) -> bool {
+        self.cells.is_some()
     }
     /// Identifies rows by something that stays the same when the data changes, such as
     /// a database id.
@@ -187,9 +309,39 @@ impl<S: 'static> LazyList<S> {
     /// Lets the user select rows. The binding holds an `Option<usize>` for one row or a
     /// [`Selection`] for several.
     pub fn selection<T: ListSelection>(mut self, b: crate::Binding<S, T>) -> Self {
-        let set =
-            b.set.map(|set| -> OnChange<S, Selection> { Rc::new(move |s, v, cx| set(s, T::from_selection(&v), cx)) });
-        self.picker = Some(Picker { current: b.value.to_selection(), multiple: T::MULTIPLE, set });
+        self.picker = Some(Picker::by_index(b));
+        self
+    }
+    /// Lets the user select rows, which are known by a key such as a database id instead of
+    /// their index. The same things stay selected when rows are sorted, filtered, added or
+    /// removed. The binding holds an `Option` of a key for one row, or a `HashSet` of keys for
+    /// several.
+    ///
+    /// ```
+    /// # use liquid_rust::*;
+    /// # struct App { files: Vec<File>, selected: std::collections::HashSet<u64> }
+    /// # struct File { id: u64, name: String }
+    /// # fn view(app: &App) -> impl View<App> {
+    /// lazy_list(app.files.len(), |app: &App, i| list_row(&app.files[i].name))
+    ///     .selection_by_key(|app: &App, i| app.files[i].id, bind!(app.selected))
+    ///     .on_delete(|app, _| app.files.retain(|f| !app.selected.contains(&f.id)))
+    /// # }
+    /// ```
+    ///
+    /// Every row needs a key of its own. It is the [`row_key`](LazyList::row_key) as well,
+    /// unless there is another. Keys that are not in the list right now do no harm, and stay
+    /// selected until the user selects something else.
+    pub fn selection_by_key<K: Hash + 'static, T: KeySelection<K>>(
+        mut self,
+        key: impl Fn(&S, usize) -> K + 'static,
+        b: crate::Binding<S, T>,
+    ) -> Self {
+        let key = Rc::new(key);
+        if self.key.is_none() {
+            let key = key.clone();
+            self.key = Some(Box::new(move |app, i| key_of(key(app, i))));
+        }
+        self.picker = Some(Picker::by_key(move |app, i| Some(key(app, i)), b));
         self
     }
     /// Runs `f` with the index of a row that is double clicked, tapped or confirmed with
@@ -205,7 +357,25 @@ impl<S: 'static> LazyList<S> {
         self.on_reorder = Some(Rc::new(f));
         self
     }
-    /// Runs `f` when Delete or Backspace is pressed in the list.
+    /// Lets the user find a row by typing how its text begins, while the list has the focus.
+    /// Typing one letter again and again goes through all rows that begin with it. The rows
+    /// have to be selectable.
+    ///
+    /// ```
+    /// # use liquid_rust::*;
+    /// # struct App { files: Vec<String>, selected: Option<usize> }
+    /// # fn view(app: &App) -> impl View<App> {
+    /// lazy_list(app.files.len(), |app: &App, i| list_row(&app.files[i]))
+    ///     .selection(bind!(app.selected))
+    ///     .type_to_select(|app, i| app.files[i].clone())
+    /// # }
+    /// ```
+    pub fn type_to_select(mut self, text: impl Fn(&S, usize) -> String + 'static) -> Self {
+        self.words = Some(Box::new(text));
+        self
+    }
+    /// Runs `f` when Delete or Backspace is pressed in the list. If nothing is selected once
+    /// the rows are gone, the list selects the next one.
     pub fn on_delete(mut self, f: impl Fn(&mut S, &mut Cx) + 'static) -> Self {
         self.on_delete = Some(Rc::new(f));
         self
@@ -216,12 +386,63 @@ impl<S: 'static> LazyList<S> {
         self.on_end = Some(Rc::new(f));
         self
     }
+    /// For conversations and logs: the list starts at its last row, and stays there while more
+    /// is added unless the user has scrolled up. Together with a [`row_key`](Self::row_key),
+    /// older rows can be added at the start without moving what is visible.
+    ///
+    /// ```
+    /// # use liquid_rust::*;
+    /// # struct App { messages: Vec<Message> }
+    /// # struct Message { id: u64, text: String }
+    /// # impl App { fn load_older(&mut self) {} }
+    /// # fn view(app: &App) -> impl View<App> {
+    /// lazy_list(app.messages.len(), |app: &App, i| text(&app.messages[i].text).padding(12.0))
+    ///     .row_key(|app: &App, i| app.messages[i].id)
+    ///     .starts_at_end()
+    ///     .on_start_reached(|app, _| app.load_older())
+    /// # }
+    /// ```
+    pub fn starts_at_end(mut self) -> Self {
+        self.from_end = true;
+        self
+    }
+    /// Like [`on_end_reached`](Self::on_end_reached), at the start of the list.
+    pub fn on_start_reached(mut self, f: impl Fn(&mut S, &mut Cx) + 'static) -> Self {
+        self.on_start = Some(Rc::new(f));
+        self
+    }
+    /// Divides the list into sections: rows next to each other belong together if `title`
+    /// returns the same for them, and it stands above the first of them. While a section
+    /// scrolls past, its title stays at the top.
+    ///
+    /// ```
+    /// # use liquid_rust::*;
+    /// # struct App { people: Vec<String> }
+    /// # fn view(app: &App) -> impl View<App> {
+    /// // Sorted by name.
+    /// lazy_list(app.people.len(), |app: &App, i| list_row(&app.people[i]))
+    ///     .section_title(|app, i| app.people[i].chars().take(1).collect())
+    /// # }
+    /// ```
+    pub fn section_title(mut self, title: impl Fn(&S, usize) -> String + 'static) -> Self {
+        self.section = Some(Box::new(title));
+        self
+    }
+    /// Runs `f` when the user pulls the list down beyond its first row. See
+    /// [`Scroll::on_refresh`](crate::Scroll::on_refresh).
+    pub fn on_refresh(mut self, refreshing: bool, f: impl Fn(&mut S, &mut Cx) + 'static) -> Self {
+        self.refresh = Some(Refresh { active: refreshing, run: Rc::new(f) });
+        self
+    }
     /// Actions that appear when a row is swiped to the left on a touch screen or
     /// trackpad. Swiping all the way runs the first one. For everyone who cannot swipe, a
     /// right click and the menu key offer them in a menu, unless the row has a
     /// [context menu](crate::View::context_menu) of its own, which should then include them.
-    pub fn swipe_actions(mut self, f: impl Fn(&S, usize) -> Vec<SwipeAction<S>> + 'static) -> Self {
-        self.swipe = Some(Box::new(f));
+    pub fn swipe_actions<A: IntoIterator<Item = SwipeAction<S>>>(
+        mut self,
+        f: impl Fn(&S, usize) -> A + 'static,
+    ) -> Self {
+        self.swipe = Some(Box::new(move |app, i| f(app, i).into_iter().collect()));
         self
     }
     /// Lets the app scroll the list.
@@ -237,7 +458,7 @@ impl<S: 'static> LazyList<S> {
     /// Empty space around the rows that scrolls with them, like
     /// [`Scroll::content_inset`](crate::Scroll::content_inset).
     pub fn content_inset(mut self, i: impl Into<Insets>) -> Self {
-        self.inset = i.into();
+        self.inset = super::stack::insets(i);
         self
     }
     /// Blurs rows close to the top and bottom, like
@@ -246,6 +467,7 @@ impl<S: 'static> LazyList<S> {
         self.fades = (top, bottom);
         self
     }
+    /// Hides the scroll bar. The list can still be scrolled.
     pub fn hide_indicators(mut self) -> Self {
         self.indicators = false;
         self
@@ -258,9 +480,10 @@ impl<S: 'static> LazyList<S> {
 }
 impl<S: 'static> View<S> for LazyList<S> {
     fn el(self) -> El<S> {
-        let mut e = El::new(ListBox { list: self, ready: false, actions: Vec::new() });
+        let top = self.inset.top;
+        let mut e = El::new(ListBox { list: self, top, ready: false, actions: Vec::new(), section: Cell::new((0, 0)) });
         // Rows that are removed stay for a moment to fade.
-        e.keep = true;
+        e.keep = Keep::Children;
         e
     }
 }
@@ -273,6 +496,11 @@ pub struct ListHandle(Rc<HandleState>);
 struct HandleState {
     request: Cell<Option<(usize, Goal)>>,
     visible: Cell<(usize, usize)>,
+}
+impl fmt::Debug for ListHandle {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.debug_struct("ListHandle").field("visible", &self.visible()).finish()
+    }
 }
 impl ListHandle {
     /// Scrolls just far enough to show row `i`.
@@ -298,14 +526,33 @@ enum Goal {
     Nearest,
     Top,
     Bottom,
+    /// The end of the list, even if the last row is taller than the view.
+    End,
     Jump,
 }
 
+#[derive(Clone, Copy)]
+enum SwipeColor {
+    Tint,
+    Destructive,
+    Own(Color),
+}
+impl SwipeColor {
+    fn get(self, env: &Env) -> Color {
+        match self {
+            SwipeColor::Tint => env.tint,
+            SwipeColor::Destructive => env.theme.colors.red,
+            SwipeColor::Own(c) => c,
+        }
+    }
+}
+
 /// Something to do with a row, revealed by swiping. See [`LazyList::swipe_actions`].
+#[must_use]
 pub struct SwipeAction<S: 'static> {
     label: String,
     icon: Icon,
-    color: Option<Color>,
+    color: SwipeColor,
     action: Option<Action<S>>,
 }
 /// An action for [`LazyList::swipe_actions`]. The label is below the icon in rows that are
@@ -316,19 +563,27 @@ pub struct SwipeAction<S: 'static> {
 /// # struct App { mail: Vec<String> }
 /// # fn view(app: &App) -> impl View<App> {
 /// lazy_list(app.mail.len(), |app: &App, i| list_row(&app.mail[i])).swipe_actions(|_, i| {
-///     vec![swipe_action(icons::TRASH, "Delete").on_press(move |app: &mut App, _| { app.mail.remove(i); })]
+///     [swipe_action(icons::TRASH, "Delete").destructive().on_press(move |app: &mut App, _| {
+///         app.mail.remove(i);
+///     })]
 /// })
 /// # }
 /// ```
 pub fn swipe_action<S: 'static>(icon: Icon, label: impl Into<String>) -> SwipeAction<S> {
-    SwipeAction { label: label.into(), icon, color: None, action: None }
+    SwipeAction { label: label.into(), icon, color: SwipeColor::Tint, action: None }
 }
 impl<S: 'static> SwipeAction<S> {
     /// The default is the tint colour.
     pub fn color(mut self, c: Color) -> Self {
-        self.color = Some(c);
+        self.color = SwipeColor::Own(c);
         self
     }
+    /// Marks an action that deletes something, in red.
+    pub fn destructive(mut self) -> Self {
+        self.color = SwipeColor::Destructive;
+        self
+    }
+    /// Runs `f` when the action is chosen.
     pub fn on_press(mut self, f: impl Fn(&mut S, &mut Cx) + 'static) -> Self {
         self.action = Some(Rc::new(f));
         self
@@ -340,9 +595,7 @@ fn swipe_menu<S: 'static>(row: El<S>, actions: Vec<SwipeAction<S>>) -> El<S> {
     let items = actions.into_iter().filter_map(|a| {
         let run = a.action?;
         let item = menu_item(a.label).icon(a.icon).on_select(move |s: &mut S, cx: &mut Cx| run(s, cx));
-        // Red stands for deleting here as it does in menus.
-        let red = a.color.is_some_and(|c| c.r > 0.75 && c.g.max(c.b) < 0.45);
-        Some(if red { item.destructive() } else { item })
+        Some(if let SwipeColor::Destructive = a.color { item.destructive() } else { item })
     });
     // A resting finger may be about to move the row.
     crate::view::wrap(row, ContextMenu { menu: menu(items), touch: false })
@@ -352,10 +605,14 @@ fn swipe_menu<S: 'static>(row: El<S>, actions: Vec<SwipeAction<S>>) -> El<S> {
 
 struct ListBox<S: 'static> {
     list: LazyList<S>,
+    /// Where the first row starts when there is no spinner above it.
+    top: f32,
     /// Whether rows have been created since the last rebuild.
     ready: bool,
     /// Actions of the row that is being swiped.
     actions: Vec<SwipeAction<S>>,
+    /// The first item of a section and one further on in it, once that is known.
+    section: Cell<(usize, usize)>,
 }
 
 #[derive(Default)]
@@ -365,6 +622,13 @@ struct ListState {
     /// Index of the first row that exists. Rows are the first children, in order.
     start: usize,
     rows: Vec<Row>,
+    /// How many cells there are in a line, and how wide each is. 0 if it is not a grid.
+    columns: usize,
+    cell: f32,
+    /// What was at the top before the number of columns changed, and the position since.
+    kept: Option<(usize, f64)>,
+    /// Where the arrow keys go up and down, also past lines that are shorter.
+    column: Option<usize>,
     /// Position of the first existing row in the content.
     first_top: f64,
     /// Where the last part that [`ScrollState`] can describe starts.
@@ -375,14 +639,33 @@ struct ListState {
     /// Distance scrolled in the last frame.
     step: f32,
     goal: Option<(usize, Goal)>,
+    /// Which row that is, to follow it when others arrive or go.
+    goal_key: Option<(usize, u64)>,
     /// The goal has been turned into motion.
     gliding: bool,
     /// The row that the keyboard acts on, and the other end of a range selection.
     cursor: Option<usize>,
     pivot: Option<usize>,
     cursor_key: Option<u64>,
+    /// The key of row `pivot`, as long as that is this index.
+    pivot_key: Option<(usize, u64)>,
+    /// The current row has been moved without selecting it.
+    roams: bool,
+    /// What took the place of the current row when that was removed. The keyboard goes on
+    /// from here.
+    resume: Option<usize>,
+    /// The Delete key was pressed, and nothing has gone yet. The app may be asking first.
+    deleting: bool,
+    typed: TypeAhead,
     active: Option<Id>,
     press: Option<Press>,
+    /// The pointer selects all rows that it passes. This is where it is, from the corner of
+    /// the list.
+    sweep: Option<Point>,
+    /// The row it has reached.
+    reached: Option<usize>,
+    /// The other corner of the rectangle that selects cells.
+    band: Option<Band>,
     /// The row that shows press feedback.
     glow: Option<u64>,
     glow_alpha: Animated<f32>,
@@ -401,10 +684,14 @@ struct ListState {
     /// Rows have been given new keys because the user moved one.
     moved: bool,
     swipe: Option<Swipe>,
-    /// Row under a gesture that has not chosen a direction yet.
-    maybe_swipe: Option<usize>,
-    /// Number of rows for which the end has been reported.
+    /// The first row below the top if its section began earlier, and where the title is that
+    /// stays there.
+    pinned: Option<(usize, f32)>,
+    /// The list shows its end or is on the way there, and follows it.
+    at_end: bool,
+    /// Numbers of rows for which the end and the start have been reported.
     end_seen: Option<usize>,
+    start_seen: Option<usize>,
     last_frame: f64,
 }
 
@@ -412,33 +699,109 @@ struct Row {
     key: u64,
     /// Relative to the first existing row.
     top: f32,
+    /// Together with the title above it and the space below.
     h: f32,
+    /// Height of the title above its line, and of the space below.
+    lead: f32,
+    below: f32,
+    /// Its place in the line, and how far that is from the edge.
+    column: usize,
+    x: f32,
+    /// The title of its section, and whether that begins with this row.
+    section: Option<(String, bool)>,
     text_inset: Option<f32>,
-    /// Where it was last drawn, from the top of the list. `NaN` if it was not.
+    selected: bool,
+    /// Where it was last drawn, from the corner of the list. `NaN` if it was not.
     drawn: f32,
+    drawn_x: f32,
     /// Distance from its place while it moves there.
+    dx: Animated<f32>,
     dy: Animated<f32>,
     fade: Animated<f32>,
 }
+impl Row {
+    /// The title above the row.
+    fn title(&self) -> Option<&str> {
+        self.section.as_ref().filter(|s| s.1).map(|s| s.0.as_str())
+    }
+    /// Height without the title and the space around it.
+    fn own(&self) -> f32 {
+        self.h - self.lead - self.below
+    }
+    /// How far the title is from its place. It moves along with a row that stays below it.
+    fn title_dy(&self) -> f32 {
+        if self.dx.value().abs() < 0.5 { self.dy.value() } else { 0.0 }
+    }
+    /// Lets it move to its new place from where it was drawn. `x` and `base` are where the
+    /// first row is.
+    fn depart(&mut self, x: f32, base: f32, view: f32) {
+        let (vx, vy) = (self.dx.velocity(), self.dy.velocity());
+        self.dx.snap(self.drawn_x - x - self.x);
+        self.dy.snap((self.drawn - base - self.top).clamp(-view, view));
+        self.dx.set_velocity(vx);
+        self.dy.set_velocity(vy);
+    }
+}
+/// Height of a section's title.
+const TITLE: f32 = 32.0;
 /// A row that was removed and has not faded yet.
 struct Gone {
     el: Box<dyn Any>,
     /// Position in the content.
     top: f64,
+    x: f32,
     h: f32,
     fade: Animated<f32>,
     /// It had been swiped away, so that only its action was left to see.
-    swiped: Option<Option<Color>>,
+    swiped: Option<SwipeColor>,
+}
+/// What has just been typed, to find something that begins with it.
+#[derive(Default)]
+pub(crate) struct TypeAhead {
+    text: String,
+    at: f64,
+}
+impl TypeAhead {
+    /// Whether the next key goes on with a word.
+    pub fn is_typing(&self, now: f64) -> bool {
+        !self.text.is_empty() && now - self.at < 1.0
+    }
+    /// Adds what was typed. Returns the index of an item among `n` that begins with it,
+    /// looking from `current` on. Typing one letter repeatedly goes through all that begin
+    /// with it.
+    pub fn find(
+        &mut self,
+        typed: &str,
+        now: f64,
+        current: Option<usize>,
+        n: usize,
+        mut text: impl FnMut(usize) -> Option<String>,
+    ) -> Option<usize> {
+        if !self.is_typing(now) {
+            self.text.clear();
+        }
+        self.at = now;
+        self.text.push_str(&fold(typed));
+        let first = self.text.chars().next()?;
+        let repeated = self.text.chars().all(|c| c == first);
+        let word = if repeated { first.to_string() } else { self.text.clone() };
+        let from = current.map_or(0, |i| i + repeated as usize);
+        let begins = |t: String| {
+            let mut own = letters(&t).map(|(_, c)| c);
+            word.chars().all(|c| own.next() == Some(c))
+        };
+        (0..n).map(|d| (from + d) % n).find(|i| text(*i).is_some_and(begins))
+    }
 }
 /// How far a mouse has to move to pick a row up.
-const LIFT: f32 = 4.0;
+pub(crate) const LIFT: f32 = 4.0;
 struct Press {
     index: usize,
     at: PointerEvent,
-    /// Where it began, from the top of the list.
-    start: f32,
-    /// Where the pointer is now, from the top of the list.
-    y: f32,
+    /// Where it began, from the corner of the list.
+    start: Point,
+    /// Where the pointer is now, from the corner of the list.
+    now: Point,
     since: f64,
     /// Select only this row on release, because pressing might have started a drag.
     collapse: bool,
@@ -446,13 +809,13 @@ struct Press {
 struct Drag {
     from: usize,
     to: usize,
-    /// Where the pointer took hold of the row, from the top of the row and of the list.
-    grab: f32,
-    start: f32,
+    /// Where the pointer took hold of the row, from the corner of the row and of the list.
+    grab: Point,
+    start: Point,
     /// How far it went before the row came along.
-    slack: f32,
-    /// Where the pointer is, from the top of the list.
-    y: f32,
+    slack: Point,
+    /// Where the pointer is, from the corner of the list.
+    now: Point,
 }
 struct Swipe {
     key: u64,
@@ -465,7 +828,7 @@ struct Swipe {
     pressed: Option<usize>,
     full: Animated<f32>,
     /// Colour of the first action.
-    color: Option<Color>,
+    color: SwipeColor,
 }
 impl Swipe {
     /// How far a row can be pulled to the side without actions.
@@ -493,9 +856,10 @@ impl ListState {
         self.lifted = self.row(p.index).map(|r| r.key);
         self.lift.snap(0.0);
         self.glow = None;
-        let grab = p.start - self.row(p.index).map_or(0.0, |r| r.drawn);
-        let slack = (p.y - p.start).clamp(-LIFT, LIFT);
-        self.drag = Some(Drag { from: p.index, to: p.index, grab, start: p.start, slack, y: p.y });
+        let grab = p.start - self.row(p.index).map_or(Point::ZERO, |r| pt(r.drawn_x, r.drawn));
+        let way = p.now - p.start;
+        let slack = pt(way.x.clamp(-LIFT, LIFT), way.y.clamp(-LIFT, LIFT));
+        self.drag = Some(Drag { from: p.index, to: p.index, grab, start: p.start, slack, now: p.now });
     }
     fn range(&self) -> Range<usize> {
         self.start..self.start + self.rows.len()
@@ -503,8 +867,15 @@ impl ListState {
     fn row(&self, i: usize) -> Option<&Row> {
         i.checked_sub(self.start).and_then(|k| self.rows.get(k))
     }
-    fn row_at(&self, y: f32) -> Option<usize> {
-        self.rows.iter().position(|r| y >= r.drawn && y < r.drawn + r.h).map(|k| self.start + k)
+    /// The row or cell at a place, counted from the corner of the list.
+    fn row_at(&self, p: Point) -> Option<usize> {
+        if self.pinned.is_some_and(|(_, top)| (top..top + TITLE).contains(&p.y)) {
+            return None;
+        }
+        let beside = |r: &Row| self.columns > 0 && !(r.drawn_x..r.drawn_x + self.cell).contains(&p.x);
+        let there = |r: &Row| p.y >= r.drawn + r.lead && p.y < r.drawn + r.h - r.below && !beside(r);
+        // Where rows pass each other, the last one is on top.
+        self.rows.iter().rposition(|r| there(r) && r.fade.value() >= FAINT).map(|k| self.start + k)
     }
     /// How far ahead rows must exist so that the next frame can show them.
     fn margin(&self, view: f32) -> f32 {
@@ -544,7 +915,7 @@ impl ListState {
 impl<S: 'static> ListBox<S> {
     /// The scroll indicators also go along a title that scrolls.
     fn bar_inset(&self) -> Insets {
-        Insets { top: self.list.lead.as_ref().map_or(self.list.inset.top, Lead::base), ..self.list.inset }
+        Insets { top: self.list.lead.as_ref().map_or(self.top, Lead::base), ..self.list.inset }
     }
     fn interactive(&self) -> bool {
         self.list.picker.is_some() || self.list.on_activate.is_some()
@@ -552,22 +923,37 @@ impl<S: 'static> ListBox<S> {
     fn key(&self, app: &S, i: usize) -> u64 {
         self.list.key.as_ref().map_or(i as u64, |k| k(app, i))
     }
-    fn is_selected(&self, i: usize) -> bool {
-        self.list.picker.as_ref().is_some_and(|p| p.current.contains(i))
+    /// Whether several rows can be selected.
+    fn is_multiple(&self) -> bool {
+        self.list.picker.as_ref().is_some_and(|p| p.multiple)
+    }
+    fn is_selected(&self, app: &S, i: usize) -> bool {
+        self.list.picker.as_ref().is_some_and(|p| p.contains(app, i))
+    }
+    /// Lets the keyboard continue from the selected row, wherever that is by now. Rows on
+    /// screen are found by themselves, and looking through all others can wait until a key
+    /// is pressed.
+    fn find_cursor(&self, st: &mut ListState, app: &S) {
+        let Some(p) = &self.list.picker else { return };
+        let Chosen::Keys { contains, count } = &p.chosen else { return };
+        let lost = match st.cursor {
+            Some(i) => *count == 1 && !contains(app, i),
+            None => *count > 0,
+        };
+        if lost && let Some(i) = (0..self.list.count).find(|i| contains(app, *i)) {
+            (st.cursor, st.pivot) = (Some(i), Some(i));
+        }
     }
 
     /// Adapts to new data after a rebuild and returns the rows that used to exist.
     fn refresh(&mut self, st: &mut ListState, app: &S) -> Vec<Row> {
         self.ready = true;
         if let Some(p) = &self.list.prepare {
-            let (count, current) = p(app);
-            self.list.count = count;
-            if let Some(p) = &mut self.list.picker {
-                p.current = current;
-            }
+            self.list.count = p(app);
         }
+        self.list.count = self.list.count.min(MOST_ROWS);
         let n = self.list.count;
-        st.heights.set_estimate(self.list.estimate);
+        st.heights.set_estimate(self.estimate(st.columns));
         let at = st.scroll.position();
         // Looks for a row close to where it used to be. Rows that went somewhere else
         // entirely, as when sorting, are not followed.
@@ -577,36 +963,81 @@ impl<S: 'static> ListBox<S> {
         if let Some((old, key, next)) = st.anchor.take() {
             let next_is = |i: usize| next.is_none_or(|k| i < n && self.key(app, i) == k);
             // The view stays at the top if it was there, and otherwise with its rows.
-            let found = (at > 0.5).then(|| find(old, &|i| self.key(app, i) == key && (i == old || next_is(i + 1))));
+            let found = (at > 0.5 || self.list.from_end)
+                .then(|| find(old, &|i| self.key(app, i) == key && (i == old || next_is(i + 1))));
             if let Some(new) = found.flatten().filter(|new| *new != old) {
-                let within = at - st.heights.top(old);
+                let line = old - st.row(old).map_or(0, |r| r.column);
+                let within = at - st.heights.top(line);
                 st.heights.reset(n);
-                let to = st.heights.top(new) + within;
+                let to = st.heights.top(self.line_anew(app, st.columns, new).start) + within;
                 st.place(to, st.heights.total().max(to), st.scroll.viewport, st.scroll.content.w);
             }
         }
         if let Some((i, key)) = st.cursor.zip(st.cursor_key) {
             let new = find(i, &|i| self.key(app, i) == key);
             if new != st.cursor {
-                (st.cursor, st.pivot) = (new, new);
+                let pivot = st.pivot_key.filter(|p| st.pivot == Some(p.0));
+                let pivot = pivot.and_then(|(i, key)| find(i, &|i| self.key(app, i) == key));
+                (st.cursor, st.pivot) = (new, new.and(pivot).or(new));
             }
+            if new.is_none() {
+                let after = st.rows.iter().skip((i + 1).saturating_sub(st.start));
+                let next = after.into_iter().find_map(|r| find(i, &|i| self.key(app, i) == r.key));
+                st.resume = Some(next.unwrap_or(n));
+            }
+        }
+        if let Some((g, (i, key))) = st.goal.as_mut().zip(st.goal_key).filter(|(g, k)| g.0 == k.0)
+            && let Some(new) = find(i, &|i| self.key(app, i) == key)
+        {
+            g.0 = new;
         }
         if st.heights.len() != n {
             st.heights.resize(n);
         }
-        if let Some(p) = &self.list.picker
-            && p.current.len() == 1
-            && st.cursor != p.current.first()
+        if let Some(Picker { chosen: Chosen::Rows(s), .. }) = &self.list.picker
+            && s.len() == 1
+            && st.cursor != s.first()
         {
-            st.cursor = p.current.first();
+            st.cursor = s.first();
             st.pivot = st.cursor;
         }
         st.cursor = st.cursor.filter(|i| *i < n);
         st.pivot = st.pivot.filter(|i| *i < n);
-        if st.drag.as_ref().is_some_and(|d| d.from.max(d.to) >= n) {
+        // So does the pointer: it may have gone down on a row that is now elsewhere.
+        let follow = |i: usize| st.row(i).and_then(|r| find(i, &|new| self.key(app, new) == r.key));
+        let press = st.press.as_ref().and_then(|p| follow(p.index));
+        let drag = st.drag.as_ref().and_then(|d| follow(d.from));
+        if let (Some(p), Some(i)) = (&mut st.press, press) {
+            p.index = i;
+        } else {
+            (st.press, st.glow) = (None, None);
+            st.sweep = st.sweep.filter(|_| st.band.is_some());
+        }
+        if let (Some(d), Some(i)) = (&mut st.drag, drag) {
+            (d.from, d.to) = (i, (i + d.to).saturating_sub(d.from).min(n - 1));
+        } else {
             st.drag = None;
         }
         std::mem::take(&mut st.rows)
+    }
+
+    /// After the selected rows have been deleted, the next one is selected, so that the keys
+    /// go on working and there is something to see next to the list. Apps can have chosen
+    /// another one themselves.
+    fn select_neighbour(&self, st: &mut ListState, cx: &mut LayoutCx<S>) {
+        let Some((picker, set)) = self.list.picker.as_ref().and_then(|p| Some((p, p.set.clone()?))) else { return };
+        let (n, app) = (self.list.count, cx.app());
+        if n == 0 || (0..n).any(|i| picker.contains(app, i)) {
+            return;
+        }
+        let i = st.cursor.or(st.resume).unwrap_or(0).min(n - 1);
+        (st.cursor, st.pivot) = (Some(i), Some(i));
+        (st.goal, st.gliding) = (Some((i, Goal::Nearest)), false);
+        cx.before_paint(move |app, cx| set(app, Pick::Rows((i..i + 1).into()), cx));
+    }
+
+    fn begins_section(&self, app: &S, i: usize) -> bool {
+        self.list.section.as_ref().is_some_and(|title| i == 0 || title(app, i - 1) != title(app, i))
     }
 
     fn make(&self, app: &S, i: usize, focused: bool) -> (El<S>, Row) {
@@ -617,34 +1048,47 @@ impl<S: 'static> ListBox<S> {
         };
         let key = self.key(app, i);
         let picker = self.list.picker.as_ref();
+        let section = self.list.section.as_ref().map(|title| (title(app, i), self.begins_section(app, i)));
+        let row = Row {
+            key,
+            top: 0.0,
+            h: 0.0,
+            lead: if section.as_ref().is_some_and(|s| s.1) { TITLE } else { 0.0 },
+            below: 0.0,
+            column: 0,
+            x: 0.0,
+            section,
+            text_inset: None,
+            selected: picker.is_some_and(|p| p.contains(app, i)),
+            drawn: f32::NAN,
+            drawn_x: f32::NAN,
+            dx: Animated::default(),
+            dy: Animated::default(),
+            fade: Animated::default(),
+        };
         let shell = Shell {
             index: i,
             role,
             level,
             expanded,
             place,
-            selected: picker.map(|p| p.current.contains(i)),
+            title: row.title().map(str::to_owned),
+            selected: picker.map(|_| row.selected),
             focused,
             select: picker.and_then(|p| p.set.clone()),
             activate: self.list.on_activate.clone(),
         };
         let mut el = El::with_children(shell, vec![el]);
         el.key = Some(key);
-        let row = Row {
-            key,
-            top: 0.0,
-            h: 0.0,
-            text_inset: None,
-            drawn: f32::NAN,
-            dy: Animated::default(),
-            fade: Animated::default(),
-        };
         (el, row)
     }
 
     fn measure(&self, st: &mut ListState, cx: &mut LayoutCx<S>, rows: Range<usize>, c: Constraints) {
+        if self.list.cells.is_some() {
+            return self.measure_cells(st, cx, rows);
+        }
         for k in rows {
-            let h = cx.layout_child(k, c).h;
+            let h = cx.layout_child(k, c).h + st.rows[k].lead;
             st.heights.set(st.start + k, h);
             st.rows[k].h = st.heights.get(st.start + k);
             st.rows[k].text_inset = cx.child_text_inset(k);
@@ -660,6 +1104,7 @@ impl<S: 'static> ListBox<S> {
             let (els, rows) = make(want.clone());
             cx.splice_children(0..have.len(), els);
             (st.rows, st.start) = (rows, want.start);
+            self.arrange(st);
             self.measure(st, cx, 0..want.len(), c);
             return;
         }
@@ -671,6 +1116,7 @@ impl<S: 'static> ListBox<S> {
             let (els, rows) = make(have.end..want.end);
             cx.splice_children(have.len()..have.len(), els);
             st.rows.extend(rows);
+            self.arrange(st);
             self.measure(st, cx, have.len()..st.rows.len(), c);
         }
         if want.start > have.start {
@@ -684,6 +1130,7 @@ impl<S: 'static> ListBox<S> {
             cx.splice_children(0..0, els);
             st.rows.splice(0..0, rows);
             st.start = want.start;
+            self.arrange(st);
             self.measure(st, cx, 0..k, c);
         }
     }
@@ -719,8 +1166,15 @@ impl<S: 'static> ListBox<S> {
                 want.end = want.end.max(have.end.min(keep.end));
             }
             if let Some(d) = &st.drag {
-                want = want.start.min(d.from)..want.end.max(d.from + 1);
+                let all = want.start.min(d.from)..want.end.max(d.from + 1);
+                if all.len() <= want.len() + MAX_ROWS {
+                    want = all;
+                } else {
+                    // A key or the app has jumped far away, and the row stays behind.
+                    st.drag = None;
+                }
             }
+            want = self.whole_lines(st, cx.app(), want);
             if want == have {
                 break;
             }
@@ -731,16 +1185,33 @@ impl<S: 'static> ListBox<S> {
     }
 
     /// The scroll position that shows row `i` as asked.
-    fn goal_position(&self, st: &ListState, (i, goal): (usize, Goal), view: f32) -> f64 {
-        let (top, room) = (st.heights.top(i), view - self.list.inset.vertical());
+    fn goal_position(&self, st: &ListState, app: &S, (i, goal): (usize, Goal), view: f32) -> f64 {
+        let ((top, h), room) = (self.line_place(st, app, i), view - self.list.inset.vertical());
+        let highest = top - self.covered(st, app, i) as f64;
         let to = match goal {
-            Goal::Bottom => (top + (st.heights.get(i) - room) as f64).min(top),
-            _ => top,
+            Goal::Bottom => (top + (h - room) as f64).min(highest),
+            Goal::End => f64::INFINITY,
+            _ => highest,
         };
         to.clamp(0.0, self.max_position(st, view))
     }
+    /// Follows the end of the list from the position `at`. A new row that is taller than the
+    /// view stops with its beginning at the top, but whoever has read on stays at the end.
+    fn follow(&self, st: &mut ListState, app: &S, at: f64, view: f32) {
+        let last = self.list.count - 1;
+        let read = at > self.goal_position(st, app, (last, Goal::Top), view) + 1.0;
+        (st.goal, st.gliding) = (Some((last, if read { Goal::End } else { Goal::Bottom })), false);
+    }
+    /// Height of the title that covers row `i` when that is at the top.
+    fn covered(&self, st: &ListState, app: &S, i: usize) -> f32 {
+        if self.list.section.is_some() && !self.begins_section(app, self.line(st, app, i).start) { TITLE } else { 0.0 }
+    }
+    /// Height of all rows, without the space around them.
+    fn total(&self, st: &ListState) -> f64 {
+        (st.heights.total() - self.below() as f64).max(0.0)
+    }
     fn max_position(&self, st: &ListState, view: f32) -> f64 {
-        (st.heights.total() + (self.list.inset.vertical() - view) as f64).max(0.0)
+        (self.total(st) + (self.list.inset.vertical() - view) as f64).max(0.0)
     }
 
     /// Lets rows that are no longer in the data fade instead of vanishing.
@@ -769,8 +1240,9 @@ impl<S: 'static> ListBox<S> {
             let swipe = st.swipe.as_ref().filter(|s| s.key == o.key && -s.raw >= cx.bounds().w);
             st.gone.push(Gone {
                 el: Box::new(el),
-                top: (o.drawn - self.list.inset.top) as f64 + st.scroll.position(),
-                h: o.h,
+                top: (o.drawn + o.lead - self.list.inset.top) as f64 + st.scroll.position(),
+                x: o.drawn_x - self.list.inset.left + st.scroll.offset.x,
+                h: o.own(),
                 fade: Animated::new(1.0),
                 swiped: swipe.map(|s| s.color),
             });
@@ -779,15 +1251,15 @@ impl<S: 'static> ListBox<S> {
     fn paint_gone(&self, st: &mut ListState, cx: &mut PaintCx<S>, at: f64, x: f32) {
         let r = cx.bounds();
         for g in &mut st.gone {
-            let t = cx.fade(&mut g.fade, 0.0, Spring::new(0.22, 1.0));
+            let t = cx.fade(&mut g.fade, 0.0, Spring::FADE);
             let Some(el) = g.el.downcast_mut::<El<S>>().filter(|_| t > 0.0) else { continue };
             let y = cx.to_pixels((g.top - at) as f32 + self.list.inset.top);
             cx.scene.push_opacity(t);
             if let Some(color) = g.swiped {
                 let b = rect(r.x + 4.0, r.y + y + 4.0, r.w - 8.0, ((g.h - 8.0) * t).max(0.0));
-                cx.scene.fill(b, (b.h / 2.0).min(16.0), color.unwrap_or(cx.env().tint));
+                cx.scene.fill(b, (b.h / 2.0).min(16.0), color.get(cx.env()));
             } else {
-                el.node.pos = pt(x, y);
+                el.node.pos = pt(x + g.x, y);
                 el.do_paint(cx.node.origin, cx.core, cx.scene);
             }
             cx.scene.pop_opacity();
@@ -808,16 +1280,18 @@ impl<S: 'static> ListBox<S> {
         let base = (st.first_top + self.list.inset.top as f64 - st.scroll.position()) as f32;
         let view = st.scroll.viewport.h;
         let start = st.start;
+        let x = self.list.inset.left - st.scroll.offset.x;
+        let cells = self.list.cells.is_some();
         let matches: Vec<_> = st.rows.iter().map(|r| old.iter().position(|o| o.key == r.key)).collect();
         for (k, (row, m)) in st.rows.iter_mut().zip(&matches).enumerate() {
             if let Some(o) = m.map(|j| &mut old[j]) {
+                std::mem::swap(&mut row.dx, &mut o.dx);
                 std::mem::swap(&mut row.dy, &mut o.dy);
                 std::mem::swap(&mut row.fade, &mut o.fade);
-                row.drawn = o.drawn;
-                if animate && old_start + m.unwrap_or(0) != start + k && !row.drawn.is_nan() {
-                    let v = row.dy.velocity();
-                    row.dy.snap((row.drawn - base - row.top).clamp(-view, view));
-                    row.dy.set_velocity(v);
+                (row.drawn, row.drawn_x) = (o.drawn, o.drawn_x);
+                let elsewhere = old_start + m.unwrap_or(0) != start + k || o.column != row.column;
+                if animate && elsewhere && !row.drawn.is_nan() {
+                    row.depart(x, base, view);
                 }
             }
         }
@@ -825,6 +1299,11 @@ impl<S: 'static> ListBox<S> {
             return;
         }
         self.see_off(st, cx, &old, old_start, &matches);
+        if cells {
+            // New ones appear where they belong.
+            st.rows.iter_mut().zip(&matches).filter(|m| m.1.is_none()).for_each(|m| m.0.fade.snap(0.0));
+            return;
+        }
         let last = matches.iter().rposition(Option::is_some);
         // Inserted rows unfold from below the row before them. Rows that come into view
         // because others were removed move together with their neighbours.
@@ -848,17 +1327,16 @@ impl<S: 'static> ListBox<S> {
     fn select(&self, cx: &mut EventCx<S>, s: Selection) {
         if let Some(p) = &self.list.picker
             && let Some(set) = &p.set
-            && s != p.current
+            && !p.is(cx.app, &s)
         {
-            cx.change(set, s);
+            cx.change(set, Pick::Rows(s));
         }
     }
     /// Makes `i` the current row. `extend` selects everything from the last row that
     /// was chosen without it.
     fn go_to(&self, st: &mut ListState, cx: &mut EventCx<S>, i: usize, extend: bool) {
-        (st.cursor, st.cursor_key) = (Some(i), None);
-        let multiple = self.list.picker.as_ref().is_some_and(|p| p.multiple);
-        if extend && multiple {
+        (st.cursor, st.cursor_key, st.roams, st.column) = (Some(i), None, false, None);
+        if extend && self.is_multiple() {
             let p = *st.pivot.get_or_insert(i);
             self.select(cx, (p.min(i)..p.max(i) + 1).into());
         } else {
@@ -866,6 +1344,24 @@ impl<S: 'static> ListBox<S> {
             self.select(cx, (i..i + 1).into());
         }
         cx.request_layout();
+    }
+    /// Selects or deselects one row, or selects everything up to it as well.
+    fn toggle(&self, st: &mut ListState, cx: &mut EventCx<S>, i: usize, extend: bool) {
+        let from = st.pivot.filter(|_| extend).unwrap_or(i);
+        (st.cursor, st.pivot, st.cursor_key) = (Some(i), Some(from), None);
+        let pick = if extend { Pick::Add(from.min(i)..from.max(i) + 1) } else { Pick::Toggle(i) };
+        if let Some(set) = self.list.picker.as_ref().and_then(|p| p.set.as_ref()) {
+            cx.change(set, pick);
+        }
+    }
+    /// The row that the pointer has reached while it selects one after another.
+    fn swept(&self, st: &ListState) -> Option<usize> {
+        let y = st.sweep?.y;
+        let last = st.range().end.checked_sub(1)?;
+        let shown = |r: &Row| r.drawn + r.h > 0.0 && r.drawn < st.scroll.viewport.h;
+        let first = st.rows.iter().position(shown)?;
+        let below = st.rows.iter().rposition(|r| shown(r) && r.drawn <= y);
+        Some((st.start + below.unwrap_or(first)).min(last))
     }
     fn activate(&self, cx: &mut EventCx<S>, i: usize) {
         if let Some(f) = &self.list.on_activate {
@@ -876,7 +1372,7 @@ impl<S: 'static> ListBox<S> {
     fn pointer_down(&mut self, st: &mut ListState, cx: &mut EventCx<S>, p: &PointerEvent) {
         let r = cx.bounds();
         if let Some(s) = &mut st.swipe {
-            let row = st.rows.iter().find(|r| r.key == s.key).map(|w| rect(r.x, r.y + w.drawn, r.w, w.h));
+            let row = st.rows.iter().find(|r| r.key == s.key).map(|w| rect(r.x, r.y + w.drawn + w.lead, r.w, w.own()));
             s.pressed = row.and_then(|row| s.buttons(row, self.actions.len()).position(|b| b.contains(p.pos)));
             if s.pressed.is_none() {
                 s.raw = 0.0;
@@ -892,10 +1388,15 @@ impl<S: 'static> ListBox<S> {
             cx.focus();
         }
         cx.stop();
-        let multiple = self.list.picker.as_ref().is_some_and(|k| k.multiple);
-        let Some(i) = st.row_at(p.pos.y - r.y) else {
+        let multiple = self.is_multiple();
+        let at = p.pos - r.origin();
+        let Some(i) = st.row_at(at) else {
             if multiple && !p.touch {
                 self.select(cx, Selection::new());
+                if self.list.cells.is_some() {
+                    st.band = Some(self.band(st, cx.app, at));
+                    cx.capture_pointer();
+                }
             }
             return;
         };
@@ -905,37 +1406,55 @@ impl<S: 'static> ListBox<S> {
         // A touch may still turn into scrolling, so it selects when it ends.
         if self.list.picker.is_some() && !p.touch {
             if multiple && p.mods.command() {
-                (st.cursor, st.pivot, st.cursor_key) = (Some(i), Some(i), None);
-                if let Some(k) = &self.list.picker {
-                    let mut s = k.current.clone();
-                    s.toggle(i);
-                    self.select(cx, s);
-                }
+                self.toggle(st, cx, i, p.mods.shift);
             } else if multiple && p.mods.shift {
                 self.go_to(st, cx, i, true);
-            } else if self.is_selected(i) {
+            } else if self.is_selected(cx.app, i) {
                 collapse = true;
             } else {
                 self.go_to(st, cx, i, false);
             }
         }
         st.glow = st.row(i).filter(|_| p.touch || self.list.picker.is_none()).map(|r| r.key);
-        let y = p.pos.y - r.y;
         st.trace = Trace::new(p.pos, cx.now());
-        st.press = Some(Press { index: i, at: *p, start: y, y, since: cx.now(), collapse });
+        st.press = Some(Press { index: i, at: *p, start: at, now: at, since: cx.now(), collapse });
     }
 
     fn pointer_move(&mut self, st: &mut ListState, cx: &mut EventCx<S>, p: &PointerEvent) {
-        let y = p.pos.y - cx.bounds().y;
+        let at = p.pos - cx.bounds().origin();
         st.trace.add(p.pos, cx.now());
         if let Some(d) = &mut st.drag {
-            d.y = y;
+            d.now = at;
             cx.request_frame();
+        } else if let Some(b) = &st.band {
+            if st.sweep.is_some() || b.from.distance(at) > LIFT {
+                st.sweep = Some(at);
+                self.select_band(st, cx);
+            }
         } else if let Some(press) = &mut st.press {
-            press.y = y;
-            if self.list.on_reorder.is_some() && !p.touch && press.at.pos.distance(p.pos) > LIFT {
+            press.now = at;
+            if p.touch || st.sweep.is_none() && press.at.pos.distance(p.pos) <= LIFT {
+                return;
+            }
+            if self.list.on_reorder.is_some() {
                 st.lift();
                 cx.lock_pointer();
+                cx.request_frame();
+            } else if self.is_multiple() && !press.at.mods.command() && !cx.core.can_carry {
+                if self.list.cells.is_some() && !press.at.mods.shift {
+                    let from = press.start;
+                    (st.press, st.sweep) = (None, Some(at));
+                    st.band = Some(self.band(st, cx.app, from));
+                    return self.select_band(st, cx);
+                }
+                if st.sweep.replace(at).is_none() && !press.at.mods.shift {
+                    st.pivot = Some(press.index);
+                }
+                press.collapse = false;
+                st.reached = self.swept(st);
+                if let Some(i) = st.reached {
+                    self.go_to(st, cx, i, true);
+                }
                 cx.request_frame();
             }
         }
@@ -943,7 +1462,7 @@ impl<S: 'static> ListBox<S> {
 
     fn pointer_up(&mut self, st: &mut ListState, cx: &mut EventCx<S>, p: &PointerEvent) {
         cx.request_frame();
-        st.glow = None;
+        (st.glow, st.band) = (None, None);
         if let Some(s) = &mut st.swipe {
             // Any click puts the row back, whether or not it hit a button.
             s.raw = 0.0;
@@ -952,9 +1471,11 @@ impl<S: 'static> ListBox<S> {
             }
         } else if let Some(d) = st.drag.take() {
             self.drop_row(st, cx, d);
+        } else if st.sweep.take().is_some() {
+            st.press = None;
         } else if let Some(press) = st.press.take() {
             let i = press.index;
-            if st.row_at(p.pos.y - cx.bounds().y) != Some(i) || !cx.bounds().contains(p.pos) {
+            if st.row_at(p.pos - cx.bounds().origin()) != Some(i) || !cx.bounds().contains(p.pos) {
                 return;
             }
             let single = self.list.picker.is_none();
@@ -973,9 +1494,13 @@ impl<S: 'static> ListBox<S> {
     fn drop_row(&mut self, st: &mut ListState, cx: &mut EventCx<S>, d: Drag) {
         let Drag { from, to, .. } = d;
         let base = (st.first_top + self.list.inset.top as f64 - st.scroll.position()) as f32;
+        let x = self.list.inset.left - st.scroll.offset.x;
         if let Some(row) = from.checked_sub(st.start).and_then(|k| st.rows.get_mut(k)) {
+            let v = st.trace.velocity(cx.now());
+            row.dx.snap(row.drawn_x - x - row.x);
             row.dy.snap(row.drawn - base - row.top);
-            row.dy.set_velocity(st.trace.velocity(cx.now()).y);
+            row.dx.set_velocity(if self.list.cells.is_some() { v.x } else { 0.0 });
+            row.dy.set_velocity(v.y);
         }
         if from == to {
             return;
@@ -1012,27 +1537,12 @@ impl<S: 'static> ListBox<S> {
             cx.request_frame();
             return cx.stop();
         }
-        let page = |st: &ListState, i: usize, dir: f64| {
-            let y = st.heights.top(i) + dir * (st.scroll.viewport.h - self.list.inset.vertical()).max(1.0) as f64;
-            let j = st.heights.index_at(y);
-            if j == i { i.saturating_add_signed(dir as isize).min(n - 1) } else { j }
-        };
         if !cx.is_focused() || !self.interactive() {
-            // A control inside a row has the focus, or nothing at all: only scroll.
-            if k.mods != Default::default() {
-                return;
-            }
-            let now = st.heights.index_at(st.scroll.position());
-            st.goal = Some(match &k.key {
-                crate::Key::Named(NamedKey::PageUp) => (page(st, now, -1.0), Goal::Top),
-                crate::Key::Named(NamedKey::PageDown) => (page(st, now, 1.0), Goal::Top),
-                crate::Key::Named(NamedKey::Home) => (0, Goal::Top),
-                crate::Key::Named(NamedKey::End) => (n - 1, Goal::Bottom),
-                _ => return,
-            });
-            st.gliding = false;
-            cx.request_layout();
-            return cx.stop();
+            // A control inside a row has the focus.
+            return;
+        }
+        if matches!(k.key, crate::Key::Named(_)) {
+            self.find_cursor(st, cx.app);
         }
         if let (Some(hook), Some(i)) = (&self.list.on_key, st.cursor) {
             match hook(cx.app, i, k, &mut Cx { core: cx.core }) {
@@ -1054,8 +1564,19 @@ impl<S: 'static> ListBox<S> {
             // The row may have a menu of its own.
             return cx.offer_key(row, k);
         }
-        let multiple = self.list.picker.as_ref().is_some_and(|p| p.multiple);
+        let multiple = self.is_multiple();
         let plain = !(k.mods.ctrl || k.mods.alt || k.mods.meta);
+        if let Some(words) = &self.list.words
+            && let Some(typed) = k.text.as_deref().filter(|t| plain && !t.contains(char::is_control))
+            && (!k.is(NamedKey::Space) || st.typed.is_typing(cx.now()))
+        {
+            self.find_cursor(st, cx.app);
+            let (now, app) = (cx.now(), &*cx.app);
+            if let Some(i) = st.typed.find(typed, now, st.cursor, n, |i| Some(words(app, i))) {
+                self.move_to(st, cx, i, false);
+            }
+            return cx.stop();
+        }
         let crate::Key::Named(named) = &k.key else {
             if multiple && matches!(&k.key, crate::Key::Character(c) if c.eq_ignore_ascii_case("a")) && k.mods.command()
             {
@@ -1067,27 +1588,47 @@ impl<S: 'static> ListBox<S> {
         let cursor = st.cursor;
         // Without a current row, the first press chooses the first one on screen.
         let first = st.heights.index_at(st.scroll.position());
+        // What a search has found is looked through from the top.
+        let resume = st.resume.filter(|_| cursor.is_none() && !cx.core.leaves_search);
+        let by = Way::of(*named, self.list.cells.is_some());
+        let up_or_down = matches!(by, Some(Way::Line(_))) || matches!(named, NamedKey::PageUp | NamedKey::PageDown);
         let next = match named {
-            NamedKey::ArrowUp | NamedKey::ArrowDown if k.mods.alt && self.list.on_reorder.is_some() => {
-                let down = *named == NamedKey::ArrowDown;
-                if let Some(from) = cursor
-                    && let Some(to) = from.checked_add_signed(if down { 1 } else { -1 }).filter(|i| *i < n)
-                {
-                    self.reorder(st, cx, Reorder { from, to });
-                    self.show(st, cx, to);
+            // The usual way on Windows and Linux to select rows that are not next to each other.
+            _ if multiple
+                && k.mods == Modifiers::COMMAND
+                && !cfg!(target_os = "macos")
+                && (*named == NamedKey::Space || by.is_some()) =>
+            {
+                if let Some(i) = cursor {
+                    if let Some(by) = by {
+                        let to = self.next_to(st, cx.app, i, by);
+                        (st.cursor, st.pivot, st.cursor_key, st.roams) = (Some(to), Some(to), None, true);
+                        self.show(st, cx, to);
+                    } else {
+                        self.toggle(st, cx, i, false);
+                    }
+                    cx.request_frame();
+                }
+                return cx.stop();
+            }
+            _ if by.is_some() && k.mods.alt && self.list.on_reorder.is_some() => {
+                if let (Some(from), Some(by)) = (cursor, by) {
+                    let to = self.next_to(st, cx.app, from, by);
+                    if to != from {
+                        self.reorder(st, cx, Reorder { from, to });
+                        self.show(st, cx, to);
+                    }
                 }
                 return cx.stop();
             }
             _ if !plain => return,
-            NamedKey::ArrowUp => cursor.map_or(first, |i| i.saturating_sub(1)),
-            NamedKey::ArrowDown => cursor.map_or(first, |i| (i + 1).min(n - 1)),
             NamedKey::Home => 0,
             NamedKey::End => n - 1,
-            NamedKey::PageUp => page(st, cursor.unwrap_or(first), -1.0),
-            NamedKey::PageDown => page(st, cursor.unwrap_or(first), 1.0),
+            NamedKey::PageUp => self.a_page_from(st, cx.app, cursor.unwrap_or(first), -1),
+            NamedKey::PageDown => self.a_page_from(st, cx.app, cursor.unwrap_or(first), 1),
             NamedKey::Enter | NamedKey::Space => {
                 let Some(i) = cursor else { return };
-                if *named == NamedKey::Space && self.list.picker.is_some() && !self.is_selected(i) {
+                if *named == NamedKey::Space && self.list.picker.is_some() && !self.is_selected(cx.app, i) {
                     self.go_to(st, cx, i, false);
                 } else if self.list.on_activate.is_some() && !k.repeat {
                     self.activate(cx, i);
@@ -1098,14 +1639,44 @@ impl<S: 'static> ListBox<S> {
             }
             NamedKey::Delete | NamedKey::Backspace => {
                 if let Some(f) = &self.list.on_delete {
+                    st.deleting = true;
                     cx.emit(f);
                     cx.stop();
                 }
                 return;
             }
-            _ => return,
+            _ => match (by, resume) {
+                (None, _) => return,
+                // This is what comes after the one that was removed.
+                (Some(Way::Line(1) | Way::Item(1)), Some(i)) => i.min(n - 1),
+                (Some(by), _) => cursor.or(resume).map_or(first, |i| self.next_to(st, cx.app, i, by)),
+            },
         };
+        let column = up_or_down.then(|| self.column(st, cx.app, cursor.unwrap_or(next)));
         self.move_to(st, cx, next, k.mods.shift);
+        st.column = column;
+        cx.stop();
+    }
+    /// Scrolls by keyboard, unless the keys are for choosing rows.
+    fn step(&self, st: &mut ListState, cx: &mut EventCx<S>, s: ScrollStep) {
+        let n = self.list.count;
+        if n == 0 || cx.is_focused() && self.interactive() {
+            return;
+        }
+        // Rows that were never seen may not be as high as they are thought to be, so the ends
+        // are places in the list and not offsets.
+        st.goal = match s {
+            ScrollStep::Start => Some((0, Goal::Top)),
+            ScrollStep::End => Some((n - 1, Goal::Bottom)),
+            _ => None,
+        };
+        if st.goal.is_some() {
+            st.gliding = false;
+            cx.request_layout();
+        } else if !st.scroll.step(s, self.list.inset) {
+            return;
+        }
+        cx.request_frame();
         cx.stop();
     }
     fn move_to(&self, st: &mut ListState, cx: &mut EventCx<S>, i: usize, extend: bool) {
@@ -1119,27 +1690,27 @@ impl<S: 'static> ListBox<S> {
 
     /// Returns whether a horizontal gesture on a row used the event.
     fn swipe(&mut self, st: &mut ListState, cx: &mut EventCx<S>, w: &WheelEvent) -> bool {
-        let Some(actions) = &self.list.swipe else { return false };
+        let Some(actions) = self.list.swipe.as_ref().filter(|_| self.list.cells.is_none()) else { return false };
         let (now, width) = (cx.now(), cx.bounds().w);
         if w.phase == WheelPhase::Began {
-            st.maybe_swipe = st.row_at(w.pos.y - cx.bounds().y);
+            let row = st.row_at(w.pos - cx.bounds().origin());
             // A swipe that continues on the same row picks it up where it is.
             if let Some(s) = &mut st.swipe
-                && st.maybe_swipe.and_then(|i| i.checked_sub(st.start)).is_none_or(|k| st.rows[k].key != s.key)
+                && row.and_then(|i| i.checked_sub(st.start)).is_none_or(|k| st.rows[k].key != s.key)
             {
                 s.raw = 0.0;
-                st.maybe_swipe = None;
                 cx.request_frame();
+                return false;
             }
-            return false;
-        }
-        if w.phase == WheelPhase::Moved
-            && w.delta != Point::ZERO
-            && let Some(i) = st.maybe_swipe.take()
-            && w.delta.x.abs() > w.delta.y.abs()
-        {
+            let sideways = w.delta.x.abs() > w.delta.y.abs();
+            // Not while a button holds a row.
+            let Some(i) = row.filter(|_| sideways && st.press.is_none() && st.drag.is_none()) else { return false };
             let key = self.key(cx.app, i);
-            if st.swipe.as_ref().is_none_or(|s| s.key != key) {
+            if st.swipe.is_none() {
+                // There is nothing on the other side, but maybe around the list.
+                if w.delta.x > 0.0 {
+                    return false;
+                }
                 self.actions = actions(cx.app, i);
                 if self.actions.is_empty() {
                     return false;
@@ -1164,6 +1735,7 @@ impl<S: 'static> ListBox<S> {
             // The list had already been told that a gesture started.
             let end = WheelEvent { delta: Point::ZERO, phase: WheelPhase::Ended, ..*w };
             st.scroll.wheel(&end, true, true, now);
+            return true;
         }
         let Some(s) = st.swipe.as_mut().filter(|s| s.held) else { return false };
         cx.request_frame();
@@ -1198,15 +1770,16 @@ impl<S: 'static> ListBox<S> {
 
     // ---- drawing -----------------------------------------------------------------
 
-    /// Scrolls while a row is dragged near an edge.
+    /// Scrolls while a row is dragged or rows are selected near an edge.
     fn auto_scroll(&self, st: &mut ListState, cx: &mut PaintCx<S>, dt: f32) {
-        let Some(d) = &st.drag else { return };
         const ZONE: f32 = 40.0;
+        let Some(y) = st.drag.as_ref().map(|d| d.now).or(st.sweep).map(|p| p.y) else { return };
         let (top, bottom) = (self.list.inset.top + ZONE, st.scroll.viewport.h - self.list.inset.bottom - ZONE);
-        let over = if d.y < top { d.y - top } else { (d.y - bottom).max(0.0) };
+        let over = if y < top { y - top } else { (y - bottom).max(0.0) };
         // All rows from the dragged one to here exist, so do not go too far.
         let range = st.range();
-        if over == 0.0 || (over < 0.0 && d.from > range.start + 400) || (over > 0.0 && d.from + 400 < range.end) {
+        let too_far = |d: &Drag| if over < 0.0 { d.from > range.start + 400 } else { d.from + 400 < range.end };
+        if over == 0.0 || st.drag.as_ref().is_some_and(too_far) {
             return;
         }
         let y = st.scroll.offset.y + over.clamp(-ZONE, ZONE) * 14.0 * dt;
@@ -1218,38 +1791,48 @@ impl<S: 'static> ListBox<S> {
     }
 
     /// Finds where the dragged row would go and returns its position.
-    fn drag_target(&self, st: &mut ListState, base: f32) -> Option<f32> {
+    fn drag_target(&self, st: &mut ListState, x: f32, base: f32) -> Option<Point> {
+        if self.list.cells.is_some() {
+            return self.drag_target_of_cell(st, x, base);
+        }
         let start = st.start;
         let view = st.scroll.viewport.h;
         let d = st.drag.as_mut()?;
-        let h = st.rows.get(d.from.checked_sub(start)?)?.h;
-        let y = (d.start + catch_up(d.y - d.start, d.slack) - d.grab).clamp(-h * 0.5, view - h * 0.5);
+        let (h, lead) = st.rows.get(d.from.checked_sub(start)?).map(|r| (r.h, r.lead))?;
+        let y = (d.start.y + catch_up(d.now.y - d.start.y, d.slack.y) - d.grab.y).clamp(-h * 0.5, view - h * 0.5);
         d.to = d.from;
         for (k, r) in st.rows.iter().enumerate() {
-            let (i, middle) = (start + k, base + r.top + r.h / 2.0);
+            let (i, middle) = (start + k, base + r.top + (r.lead + r.h) / 2.0);
             if i > d.from && y + h > middle {
                 d.to = i;
-            } else if i < d.from && y < middle {
+            } else if i < d.from && y + lead < middle {
                 d.to = d.to.min(i);
             }
         }
-        Some(y)
+        Some(pt(x, y))
     }
 
-    fn paint_row(&self, st: &mut ListState, cx: &mut PaintCx<S>, k: usize, x: f32, lift: f32) {
+    fn paint_row(&self, st: &mut ListState, cx: &mut PaintCx<S>, k: usize, lift: f32) {
         let list = &self.list;
         let r = cx.bounds();
         let (i, row) = (st.start + k, &st.rows[k]);
-        let (y, h, key) = (row.drawn, row.h, row.key);
+        let (x, y, h, key) = (row.drawn_x, row.drawn + row.lead, row.own(), row.key);
+        let begins = |k: usize| st.rows.get(k).is_some_and(|r| r.title().is_some());
+        let (first, last) = (begins(k), begins(k + 1));
         let area = rect(r.x + x, r.y + y, cx.child_bounds(k).w, h);
-        let mark = area.expand_xy(-MARGIN, 0.0);
+        let frame = list.cells.map(|c| c.frame(list.inset));
+        let mark = frame.map_or(area.expand_xy(-MARGIN, 0.0), |f| area.expand(f));
         let c = cx.theme().colors.clone();
         let fade = row.fade.value();
+        cx.children[k].node.faint = fade < FAINT;
         cx.scene.push_opacity(fade);
 
         let slide = self.paint_swipe(st, cx, key, area);
         let mark = mark.translate(pt(slide, 0.0));
-        let selected = self.is_selected(i);
+        let is_selected = |k: Option<usize>| k.and_then(|k| st.rows.get(k)).is_some_and(|r| r.selected);
+        let selected = is_selected(Some(k));
+        let above = frame.is_none() && !first && is_selected(k.checked_sub(1));
+        let below = frame.is_none() && !last && is_selected(Some(k + 1));
         // It has to cover other rows as soon as it can touch them.
         let solid = (lift * 4.0).min(1.0);
         if lift > 0.0 {
@@ -1267,10 +1850,9 @@ impl<S: 'static> ListBox<S> {
         }
         if selected {
             // Neighbouring selected rows form one shape.
-            let (above, below) = (i > 0 && self.is_selected(i - 1), self.is_selected(i + 1));
             let corner = |joined: bool| if joined { RADIUS * solid } else { RADIUS };
             let (t, b) = (corner(above), corner(below));
-            let color = if cx.is_focused() { cx.env().tint } else { c.fill };
+            let color = if cx.is_focused() { cx.theme().fill_color(cx.env().tint).0 } else { c.fill };
             cx.scene.fill(mark, Corners::new(t, t, b, b), color);
         } else if list.zebra && i % 2 == 1 && solid < 1.0 {
             cx.scene.fill(mark, RADIUS, c.tertiary_fill.fade(0.6 * (1.0 - solid)));
@@ -1278,10 +1860,11 @@ impl<S: 'static> ListBox<S> {
         if st.glow == Some(key) || st.glow_alpha.value() > 0.0 && st.last_glow == Some(key) {
             cx.scene.fill(mark, RADIUS, c.fill.fade(0.7 * st.glow_alpha.value()));
         }
-        if st.cursor == Some(i) && !selected && cx.is_focus_visible() {
-            cx.scene.stroke(mark.expand_xy(0.0, -1.0), RADIUS, 2.0, cx.env().tint.fade(0.65));
+        if st.cursor == Some(i) && (!selected || st.roams) && cx.is_focus_visible() {
+            let ink = if selected { cx.theme().fill_color(cx.env().tint).1.fade(0.7) } else { cx.env().ring() };
+            cx.scene.stroke(mark.expand(if selected { -2.0 } else { 0.0 }).expand_xy(0.0, -1.0), RADIUS, 2.0, ink);
         }
-        if list.separators && i + 1 < list.count && !selected && !self.is_selected(i + 1) && solid < 1.0 {
+        if list.separators && frame.is_none() && i + 1 < list.count && !last && !selected && !below && solid < 1.0 {
             let px = 1.0 / cx.scale_factor();
             let inset = st.rows[k].text_inset.unwrap_or(14.0);
             let line = rect(area.x + inset + slide, area.bottom() - px, area.w - inset - 14.0, px);
@@ -1289,10 +1872,72 @@ impl<S: 'static> ListBox<S> {
         }
         cx.place_child(k, pt(x + slide, y));
         cx.paint_child(k);
+        if selected && frame.is_some_and(|f| f < FRAME) {
+            // There is no space to see it behind something like a photo.
+            let color = cx.theme().fill_color(cx.env().tint).0;
+            cx.scene.stroke(area, 4.0, 3.0, if cx.is_focused() { color } else { c.tertiary_label });
+        }
         if lift > 0.0 {
             cx.scene.pop_transform();
         }
         cx.scene.pop_opacity();
+    }
+
+    /// Where titles stay, from the top of the list.
+    fn pin(&self) -> f32 {
+        self.list.lead.as_ref().map_or(self.top, Lead::pinned)
+    }
+    fn paint_title(&self, cx: &mut PaintCx<S>, title: &str, x: f32, y: f32) {
+        let r = cx.bounds();
+        let style = cx.theme().typography.subheadline.clone().weight(650.0);
+        let indent = if self.list.cells.is_some() { 0.0 } else { 14.0 };
+        let t = cx.text(title, &style, TextOptions::single_line((r.w - x - 2.0 * indent).max(0.0)));
+        let at = pt(r.x + x + indent, r.y + y + ((TITLE - t.size().h) / 2.0).round() + 2.0);
+        cx.scene.text(&t, at, cx.theme().colors.secondary_label);
+    }
+    /// Draws the titles of sections above their first rows, except for the one that has
+    /// reached the top.
+    fn paint_titles(&self, st: &ListState, cx: &mut PaintCx<S>, base: f32, x: f32) {
+        for (k, r) in st.rows.iter().enumerate() {
+            let Some(title) = r.title().filter(|_| st.pinned.is_none_or(|p| p.0 != k)) else { continue };
+            // It stays while its first row is dragged away.
+            let stays = st.lifted == Some(r.key) || self.list.cells.is_some() && st.drag.is_some();
+            let y = cx.to_pixels(base + r.top + if stays { 0.0 } else { r.title_dy() });
+            if y > self.pin() - 1.0 && y < cx.bounds().h {
+                cx.scene.push_opacity(r.fade.value());
+                self.paint_title(cx, title, x, y);
+                cx.scene.pop_opacity();
+            }
+        }
+    }
+    fn pinned(&self, st: &ListState, base: f32) -> Option<(usize, f32)> {
+        self.list.section.as_ref()?;
+        let top = self.pin();
+        let at = |r: &Row| base + r.top + r.title_dy();
+        // Between two rows of a section as well, whichever side rounding puts them on.
+        let k = st.rows.iter().position(|r| at(r) + r.h > top + 0.01)?;
+        if st.rows[k].title().is_some() && at(&st.rows[k]) > top - 0.01 {
+            return None;
+        }
+        // The next title pushes this one out.
+        let next = st.rows[k + 1..].iter().find(|r| r.title().is_some());
+        Some((k, next.map_or(top, |r| top.min(at(r) - TITLE))))
+    }
+    /// Draws the title of the section that scrolls past.
+    fn paint_pinned(&self, st: &ListState, cx: &mut PaintCx<S>, x: f32) {
+        let Some((k, y)) = st.pinned else { return };
+        let Some((title, _)) = &st.rows[k].section else { return };
+        let (r, top, y) = (cx.bounds(), self.pin(), cx.to_pixels(y));
+        cx.scene.push_clip(rect(r.x, r.y + top, r.w, (r.h - top).max(0.0)), 0.0);
+        if !cx.env().on_glass {
+            let c = cx.theme().colors.background;
+            let c = c.alpha(if cx.theme().reduce_transparency { 1.0 } else { 0.94 });
+            let h = TITLE - 4.0;
+            cx.scene.fill(rect(r.x, r.y + y, r.w, h), 0.0, c);
+            cx.scene.fill(rect(r.x, r.y + y + h, r.w, 10.0), 0.0, crate::Gradient::vertical(&[c, c.alpha(0.0)]));
+        }
+        self.paint_title(cx, title, x, y);
+        cx.scene.pop_clip();
     }
 
     /// Draws the actions next to a row that has been swiped, and returns how far the row
@@ -1313,16 +1958,15 @@ impl<S: 'static> ListBox<S> {
             if shown <= 0.05 {
                 continue;
             }
-            let color = a.color.unwrap_or(cx.env().tint);
+            let (color, ink) = cx.theme().fill_color(a.color.get(cx.env()));
             let color = if s.pressed == Some(i) { color.darken(0.12) } else { color };
             cx.scene.push_opacity(shown);
             cx.scene.fill(b, (b.h / 2.0).min(16.0), color);
             let tall = b.h >= 40.0 && b.w >= Swipe::BUTTON * 0.7;
-            let ink = color.on_color();
             let icon_y = b.center().y - if tall { 7.0 } else { 0.0 };
             cx.scene.icon(a.icon, Rect::from_center_size(pt(b.center().x, icon_y), Size::square(17.0)), 2.1, ink);
             if tall {
-                let style = cx.theme().type_.caption.clone().size(10.0);
+                let style = cx.theme().typography.caption.clone().size(10.0);
                 let t = cx.text(&a.label, &style, TextOptions::single_line(b.w - 8.0));
                 cx.scene.text(&t, pt(b.center().x - t.size().w / 2.0, icon_y + 10.0), ink);
             }
@@ -1341,13 +1985,23 @@ impl<S: 'static> Widget<S> for ListBox<S> {
     fn layout(&mut self, st: &mut ListState, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         st.scroll.tick(cx.now());
         if let Some(l) = &self.list.lead {
-            self.list.inset.top = l.top();
+            self.top = l.top();
         }
+        self.list.inset.top = self.top + st.scroll.set_refresh(self.list.refresh.as_ref());
         let old_count = st.heights.len();
         let old_start = st.start;
+        if cx.is_disabled() {
+            // Nothing tells a disabled list when the pointer goes up.
+            (st.press, st.glow, st.drag, st.sweep, st.band) = (None, None, None, None, None);
+            st.scroll.let_go();
+        }
         let old = (!self.ready).then(|| self.refresh(st, cx.app()));
 
         let (n, inset) = (self.list.count, self.list.inset);
+        if st.deleting && n < old_count {
+            st.deleting = false;
+            self.select_neighbour(st, cx);
+        }
         let window = cx.window_size();
         let room = c.biggest_or(window);
         let visible_w = (room.w - inset.horizontal()).max(0.0);
@@ -1358,18 +2012,24 @@ impl<S: 'static> Widget<S> for ListBox<S> {
         if !st.scroll.is_moving() {
             at = at.clamp(0.0, self.max_position(st, st.scroll.viewport.h.min(room.h)));
         }
+        let app = cx.app();
         let anchor = |st: &ListState, at: f64| {
-            let i = st.heights.index_at(at);
+            // The row that begins here, even if the position is off by a rounding error.
+            let i = self.line(st, app, st.heights.index_at(at + 0.5)).start;
             (i, st.heights.top(i))
         };
+        let flows = self.fit_cells(st, cx, visible_w, &mut at);
         let mut fixed = anchor(st, at);
         self.measure(st, cx, 0..st.rows.len(), rc);
         st.heights.update_estimate();
 
         let height = |st: &ListState| {
-            let content = (st.heights.total() + inset.vertical() as f64).min(room.h as f64) as f32;
+            let content = (self.total(st) + inset.vertical() as f64).min(room.h as f64) as f32;
             c.clamp(size(room.w, content))
         };
+        if st.gliding && !st.scroll.is_moving() {
+            st.goal = None;
+        }
         if n > 0 {
             if let Some(h) = &self.list.handle
                 && let Some(r) = h.0.request.take()
@@ -1377,37 +2037,55 @@ impl<S: 'static> Widget<S> for ListBox<S> {
                 (st.goal, st.gliding) = (Some(r), false);
             }
             let view = height(st).h;
-            if let Some((i, goal)) = st.goal.as_mut().filter(|_| !st.gliding) {
-                *i = (*i).min(n - 1);
-                if *goal == Goal::Nearest {
-                    // Relative to where an earlier request is still heading.
-                    let dest = st.scroll.destination();
-                    let top = st.heights.top(*i);
-                    let end = dest + (view - inset.vertical()) as f64;
-                    *goal = if top < dest { Goal::Top } else { Goal::Bottom };
-                    if top >= dest && top + st.heights.get(*i) as f64 <= end {
-                        st.goal = None;
-                    }
+            let leaves = st.goal.is_some() && !st.gliding;
+            let follows = self.list.from_end && st.at_end && !leaves && !st.scroll.is_held();
+            if self.list.from_end && old_count == 0 {
+                (st.goal, st.gliding) = (Some((n - 1, Goal::Jump)), false);
+            } else if follows {
+                let end = self.max_position(st, view);
+                if st.scroll.viewport.h != view && st.goal.is_none() {
+                    at = end;
+                    fixed = anchor(st, at);
+                } else if end > at + 1.0 && st.goal.is_none_or(|g| g.0 != n - 1) {
+                    self.follow(st, cx.app(), at, view);
+                }
+            }
+            // There may be fewer rows than when it was set.
+            st.goal.iter_mut().for_each(|g| g.0 = g.0.min(n - 1));
+            if let Some((i, Goal::Nearest)) = st.goal.filter(|_| !st.gliding) {
+                // Relative to where an earlier request is still heading.
+                let dest = st.scroll.destination();
+                let (top, h) = self.line_place(st, app, i);
+                let end = dest + (view - inset.vertical()) as f64;
+                let hidden = top - (self.covered(st, app, i) as f64) < dest;
+                st.goal = Some((i, if hidden { Goal::Top } else { Goal::Bottom }));
+                if !hidden && top + h as f64 <= end {
+                    st.goal = None;
                 }
             }
             if let Some((i, goal)) = st.goal.filter(|_| !st.gliding) {
-                let to = self.goal_position(st, (i, goal), view);
+                let to = self.goal_position(st, cx.app(), (i, goal), view);
                 let far = (to - at).abs() > view as f64 * 2.5;
                 if goal == Goal::Jump || far {
                     // Glide over the last bit only; nobody can follow more than that.
                     let short = if goal == Goal::Jump { 0.0 } else { view as f64 * (to - at).signum() };
-                    st.scroll.scroll_to(st.scroll.offset, true);
+                    st.scroll.jump_to(st.scroll.offset);
                     at = to - short;
-                    fixed = if goal == Goal::Jump { (i, st.heights.top(i)) } else { anchor(st, at) };
+                    fixed =
+                        anchor(st, if goal == Goal::Jump { st.heights.top(self.line(st, app, i).start) } else { at });
                     st.step = 0.0;
                 }
             }
             at = self.cover(st, cx, rc, view, at, fixed);
             if let Some((i, Goal::Jump)) = st.goal {
                 st.goal = None;
-                let to = self.goal_position(st, (i, Goal::Jump), view);
+                let to = self.goal_position(st, cx.app(), (i, Goal::Jump), view);
                 let fixed = anchor(st, to);
                 at = self.cover(st, cx, rc, view, to, fixed);
+            }
+            if follows && st.goal.is_none() && self.max_position(st, view) > at + 1.0 {
+                // The last rows have become taller.
+                self.follow(st, cx.app(), at, view);
             }
         } else {
             cx.set_children(Vec::new());
@@ -1416,27 +2094,29 @@ impl<S: 'static> Widget<S> for ListBox<S> {
         }
 
         let own = height(st);
-        let total = st.heights.total() + inset.vertical() as f64;
+        let total = self.total(st) + inset.vertical() as f64;
         st.place(at, total, own, row_w + inset.horizontal());
         st.first_top = st.heights.top(st.start);
-        let mut top = 0.0;
+        let (mut top, mut line) = (0.0, 0.0);
         for r in &mut st.rows {
+            if r.column == 0 {
+                top += std::mem::replace(&mut line, r.h);
+            }
             r.top = top;
-            top += r.h;
         }
         if let Some(g) = st.goal {
             // Rows on the way may have changed where the goal is.
-            if st.gliding && !st.scroll.is_moving() {
-                st.goal = None;
+            let to = self.goal_position(st, cx.app(), g, own.h) - (st.scroll.position() - st.scroll.offset.y as f64);
+            let to = pt(st.scroll.offset.x, to as f32);
+            if cx.theme().reduce_motion {
+                st.scroll.jump_to(to)
             } else {
-                let to = self.goal_position(st, g, own.h) - (st.scroll.position() - st.scroll.offset.y as f64);
-                let to = pt(st.scroll.offset.x, to as f32);
-                st.scroll.scroll_to(to, cx.theme().reduce_motion);
-                st.gliding = true;
+                st.scroll.scroll_to(to)
             }
+            st.gliding = true;
         }
         if let Some(old) = old {
-            let moved = std::mem::take(&mut st.moved) || self.list.key.is_some();
+            let moved = std::mem::take(&mut st.moved) || self.list.key.is_some() || flows;
             self.animate_changes(st, cx, old, old_start, old_count, moved);
             st.before = None;
             if let Some(s) = &st.swipe {
@@ -1447,9 +2127,34 @@ impl<S: 'static> Widget<S> for ListBox<S> {
                     None => st.swipe = None,
                 }
             }
+        } else if flows {
+            let base = (st.first_top + inset.top as f64 - st.scroll.position()) as f32;
+            for r in &mut st.rows {
+                if r.drawn.is_nan() {
+                    r.fade.snap(0.0);
+                } else {
+                    r.depart(inset.left - st.scroll.offset.x, base, own.h);
+                }
+            }
+        }
+        st.kept = st.kept.map(|k| (k.0, st.scroll.position()));
+        if let Some(Picker { chosen: Chosen::Keys { count: 1, .. }, .. }) = &self.list.picker
+            && !st.cursor.is_some_and(|i| self.is_selected(cx.app(), i))
+            && let Some(k) = st.rows.iter().position(|r| r.selected)
+        {
+            st.cursor = Some(st.start + k);
+            st.pivot = st.cursor;
         }
         st.cursor_key = st.cursor.map(|i| self.key(cx.app(), i));
+        st.pivot_key = st.pivot.map(|i| (i, self.key(cx.app(), i)));
+        st.goal_key = st.goal.map(|g| (g.0, self.key(cx.app(), g.0)));
         st.active = st.cursor.filter(|i| st.range().contains(i)).map(|i| cx.children[i - st.start].node.id);
+        // Drawing places the rows again, but the pointer looks for them before that.
+        let base = (st.first_top + inset.top as f64 - st.scroll.position()) as f32;
+        for (k, r) in st.rows.iter().enumerate() {
+            let x = inset.left - st.scroll.offset.x + r.x + r.dx.value();
+            cx.place_child(k, pt(x, base + r.top + r.dy.value() + r.lead));
+        }
 
         own
     }
@@ -1474,6 +2179,14 @@ impl<S: 'static> Widget<S> for ListBox<S> {
             }
         }
         self.auto_scroll(st, cx, dt);
+        if let Some(w) = self.list.wide.as_ref().filter(|w| w.push.get() != 0.0) {
+            let to = st.scroll.clamp(st.scroll.offset + pt(w.push.get() * dt, 0.0));
+            // Without time passed, it is only about to move.
+            if to != st.scroll.offset || dt == 0.0 {
+                st.scroll.offset = to;
+                cx.request_frame();
+            }
+        }
 
         let (r, inset, k) = (cx.bounds(), self.list.inset, cx.scale_factor());
         let at = st.scroll.position();
@@ -1483,16 +2196,17 @@ impl<S: 'static> Widget<S> for ListBox<S> {
         if fast || st.needs_layout(self.list.count, inset, st.margin(r.h)) {
             cx.request_layout();
         }
-        // Whole device pixels keep text sharp while it rests.
-        let snap = |v: f32| (v * k).round() / k;
+        // Whole device pixels keep text sharp while it rests. Positions are often halfway
+        // between two, and must not go to the other one with the next rounding error.
+        let snap = |v: f32| (v * k + 0.01).round() / k;
         let base = (st.first_top + inset.top as f64 - at) as f32;
         let x = snap(inset.left - st.scroll.offset.x);
         if let Some(w) = &self.list.wide {
             w.offset.set(st.scroll.offset);
         }
 
-        let held = self.drag_target(st, base);
-        let drag = st.drag.as_ref().map(|d| (d.from, d.to, st.row(d.from).map_or(0.0, |r| r.h)));
+        let held = self.drag_target(st, x, base);
+        let drag = st.drag.as_ref().map(|d| (d.from, d.to, st.row(d.from).map_or(0.0, Row::own)));
         let lift = cx.animate(&mut st.lift, held.is_some() as u8 as f32, Spring::SNAPPY).max(0.0);
         if held.is_none() && lift <= 0.0 {
             st.lifted = None;
@@ -1502,27 +2216,38 @@ impl<S: 'static> Widget<S> for ListBox<S> {
             st.last_glow = st.glow;
         }
 
-        let header = if cx.env().on_glass { self.list.header.min(r.h) } else { 0.0 };
+        st.pinned = self.pinned(st, base);
+        // On glass, nothing can cover the rows without being seen.
+        let header = match st.pinned {
+            _ if !cx.env().on_glass => 0.0,
+            Some((_, y)) => (y + TITLE).min(r.h),
+            None => self.list.header.min(r.h),
+        };
         cx.scene.push_clip(rect(r.x, r.y + header, r.w, r.h - header), 0.0);
         if let Some(l) = &self.list.lead {
-            l.paint(cx, at);
+            l.paint(cx, at - (inset.top - self.top) as f64);
         }
+        st.scroll.paint_refresh(cx, self.bar_inset().top);
         self.paint_gone(st, cx, at, x);
         let mut on_top = None;
         let (mut first, mut last) = (None, 0);
         for k in 0..st.rows.len() {
             let i = st.start + k;
-            let row = &mut st.rows[k];
             let aside = match drag {
-                Some((from, to, h)) if i > from && i <= to => -h,
-                Some((from, to, h)) if i < from && i >= to => h,
-                _ => 0.0,
+                Some((from, to, h)) if i > from && i <= to => self.aside(st, k, k - 1, -h),
+                Some((from, to, h)) if i < from && i >= to => self.aside(st, k, k + 1, h),
+                _ => Point::ZERO,
             };
-            cx.animate(&mut row.dy, aside, Spring::SNAPPY);
+            let row = &mut st.rows[k];
+            if self.list.cells.is_some() {
+                cx.animate(&mut row.dx, aside.x, Spring::SNAPPY);
+            }
+            cx.animate(&mut row.dy, aside.y, Spring::SNAPPY);
             cx.fade(&mut row.fade, 1.0, Spring::SMOOTH);
             row.drawn = snap(base + row.top + row.dy.value());
-            if let (Some(y), true) = (held, drag.is_some_and(|d| d.0 == i)) {
-                row.drawn = snap(y);
+            row.drawn_x = snap(x + row.x + row.dx.value());
+            if let (Some(p), true) = (held, drag.is_some_and(|d| d.0 == i)) {
+                (row.drawn_x, row.drawn) = (snap(p.x), snap(p.y));
             }
             let on_screen = row.drawn + row.h > 0.0 && row.drawn < r.h;
             if on_screen && row.drawn + row.h > inset.top {
@@ -1532,16 +2257,26 @@ impl<S: 'static> Widget<S> for ListBox<S> {
             if st.lifted == Some(row.key) {
                 on_top = Some(k);
             } else if on_screen {
-                self.paint_row(st, cx, k, x, 0.0);
+                self.paint_row(st, cx, k, 0.0);
             } else {
                 // Not drawn, but the pointer must not find it where it was before.
-                let at = pt(x, row.drawn);
+                let at = pt(row.drawn_x, row.drawn + row.lead);
                 cx.place_child(k, at);
                 cx.children[k].position(r.origin());
             }
         }
         if let Some(k) = on_top {
-            self.paint_row(st, cx, k, x, lift);
+            self.paint_row(st, cx, k, lift);
+        }
+        self.paint_titles(st, cx, base, x);
+        let moved = match &st.band {
+            Some(b) => b.at != at,
+            None => self.swept(st) != st.reached,
+        };
+        self.paint_band(st, cx, x);
+        if st.sweep.is_some() && moved {
+            // The rows have moved beneath the pointer that selects them.
+            cx.core.point_again = Some(cx.node.id);
         }
         cx.scene.pop_clip();
 
@@ -1553,6 +2288,17 @@ impl<S: 'static> Widget<S> for ListBox<S> {
             let f = f.clone();
             cx.cx().after(0.0, move |s: &mut S, cx| f(s, cx));
         }
+        if let Some(f) = &self.list.on_start
+            && st.start_seen != Some(self.list.count)
+            && at <= r.h as f64
+        {
+            st.start_seen = Some(self.list.count);
+            let f = f.clone();
+            cx.cx().after(0.0, move |s: &mut S, cx| f(s, cx));
+        }
+        // On its way to another row, it leaves the end.
+        let to_end = st.goal.is_none_or(|g| g.0 + 1 == self.list.count);
+        st.at_end = to_end && (at + 1.0 >= self.max_position(st, r.h) || st.at_end && st.goal.is_some());
         let first = first.unwrap_or(last);
         let key = |i: usize| st.row(i).map(|r| r.key);
         st.anchor = key(first).map(|k| (first, k, key(first + 1)));
@@ -1563,11 +2309,12 @@ impl<S: 'static> Widget<S> for ListBox<S> {
             st.swipe = None;
         }
         st.scroll.paint_fades(cx, r, self.list.fades);
+        self.paint_pinned(st, cx, x);
         if self.list.indicators {
             st.scroll.paint_bars(cx, r, self.bar_inset());
         }
-        if self.interactive() && st.cursor.is_none() && cx.is_focus_visible() {
-            cx.scene.stroke(r.expand(-1.0), RADIUS, 2.0, cx.env().tint.fade(0.65));
+        if (st.cursor.is_none() || !self.interactive()) && cx.is_focus_visible() {
+            cx.scene.stroke(r.expand(-1.0), RADIUS, 2.0, cx.env().ring());
         }
     }
 
@@ -1586,14 +2333,25 @@ impl<S: 'static> Widget<S> for ListBox<S> {
                     cx.request_frame();
                     cx.stop();
                 }
+                if let Some(r) = self.list.refresh.as_ref().filter(|_| st.scroll.takes_pull()) {
+                    cx.emit(&r.run);
+                }
             }
+            Event::Scroll(s) => self.step(st, cx, *s),
             Event::ScrollIntoView(t) if !t.is_empty() && !cx.is_own_place(*t) => {
                 let y = (t.y - r.y) as f64;
-                let shown = t.y >= r.y + inset.top && t.bottom() <= r.bottom() - inset.bottom;
+                let title = if self.list.section.is_some() { TITLE } else { 0.0 };
+                let shown = t.y >= r.y + inset.top + title && t.bottom() <= r.bottom() - inset.bottom;
                 if !shown {
                     let row = st.heights.index_at(st.scroll.position() + y - inset.top as f64 + 1.0);
                     self.show(st, cx, row);
                 }
+            }
+            // Rows look different while the list has the focus.
+            Event::FocusIn | Event::FocusOut => {
+                // Back from being asked, whatever the answer was.
+                st.deleting &= *e == Event::FocusOut;
+                cx.request_rebuild()
             }
             _ if cx.is_disabled() => {}
             _ if self.list.indicators && st.scroll.bar_event(cx, e, r, self.bar_inset()) => {
@@ -1603,7 +2361,7 @@ impl<S: 'static> Widget<S> for ListBox<S> {
             Event::PointerDown(p) if p.button == PointerButton::Secondary => {
                 // A context menu acts on the selection, so it should include this row.
                 if self.list.picker.is_some()
-                    && let Some(i) = st.row_at(p.pos.y - r.y).filter(|i| !self.is_selected(*i))
+                    && let Some(i) = st.row_at(p.pos - r.origin()).filter(|i| !self.is_selected(cx.app, *i))
                 {
                     self.go_to(st, cx, i, false);
                 }
@@ -1611,19 +2369,20 @@ impl<S: 'static> Widget<S> for ListBox<S> {
             Event::PointerMove(p) if cx.has_pointer() => self.pointer_move(st, cx, p),
             Event::PointerUp(p) if cx.has_pointer() => self.pointer_up(st, cx, p),
             Event::PointerCancel => {
-                (st.press, st.glow) = (None, None);
+                (st.press, st.glow, st.sweep, st.band) = (None, None, None, None);
                 if let Some(d) = st.drag.take() {
                     let from = d.from;
                     self.drop_row(st, cx, Drag { to: from, ..d });
                 }
                 if let Some(s) = &mut st.swipe {
                     s.pressed = None;
+                    if std::mem::take(&mut s.held) {
+                        s.raw = 0.0;
+                    }
                 }
                 cx.request_frame();
             }
             Event::KeyDown(k) => self.key_down(st, cx, k),
-            // Rows look different while the list has the focus.
-            Event::FocusIn | Event::FocusOut => cx.request_rebuild(),
             _ => {}
         }
         if st.needs_layout(self.list.count, inset, 0.0) {
@@ -1643,6 +2402,15 @@ impl<S: 'static> Widget<S> for ListBox<S> {
         n.set_scroll_y(st.scroll.position());
         n.set_scroll_y_min(0.0);
         n.set_scroll_y_max(self.max_position(st, st.scroll.viewport.h));
+        let wide = st.scroll.max_offset().x;
+        if wide > 0.0 {
+            n.set_scroll_x(st.scroll.offset.x as f64);
+            n.set_scroll_x_min(0.0);
+            n.set_scroll_x_max(wide as f64);
+        }
+        if self.list.refresh.as_ref().is_some_and(|r| r.active) {
+            n.set_busy();
+        }
         Some(n)
     }
     fn hit_test(&self) -> bool {
@@ -1651,8 +2419,17 @@ impl<S: 'static> Widget<S> for ListBox<S> {
     fn focusable(&self) -> bool {
         self.interactive()
     }
+    fn follows_search(&self) -> bool {
+        self.interactive()
+    }
+    fn focusable_alone(&self, st: &ListState, _: &Env) -> bool {
+        st.scroll.max_offset().y > 0.0
+    }
     fn clips(&self) -> bool {
         true
+    }
+    fn is_coasting(&self, st: &ListState) -> bool {
+        st.scroll.is_coasting()
     }
 }
 
@@ -1663,10 +2440,12 @@ struct Shell<S: 'static> {
     level: usize,
     expanded: Option<bool>,
     place: Option<(usize, usize)>,
+    /// The title of the section that begins here.
+    title: Option<String>,
     /// `None` if rows cannot be selected.
     selected: Option<bool>,
     focused: bool,
-    select: Option<OnChange<S, Selection>>,
+    select: Option<OnChange<S, Pick>>,
     activate: Option<OnChange<S, usize>>,
 }
 impl<S: 'static> Widget<S> for Shell<S> {
@@ -1674,7 +2453,7 @@ impl<S: 'static> Widget<S> for Shell<S> {
     fn env(&self, env: &mut Env) {
         env.row = true;
         if self.focused && self.selected == Some(true) {
-            env.foreground = Some(env.tint.on_color());
+            env.foreground = Some(env.on_tint());
         }
     }
     fn event(&mut self, _: &mut (), cx: &mut EventCx<S>, e: &Event) {
@@ -1683,13 +2462,18 @@ impl<S: 'static> Widget<S> for Shell<S> {
         }
         // The first activation selects, as a click does, and the next one opens.
         match (&self.select, &self.activate) {
-            (Some(f), _) if self.selected == Some(false) => cx.change(f, (self.index..self.index + 1).into()),
+            (Some(f), _) if self.selected == Some(false) => {
+                cx.change(f, Pick::Rows((self.index..self.index + 1).into()))
+            }
             (_, Some(f)) => cx.change(f, self.index),
             _ => {}
         }
     }
     fn access(&self, _: &(), cx: &AccessCx) -> Option<accesskit::Node> {
         let mut n = cx.node(self.role, "");
+        if let Some(t) = &self.title {
+            n.set_description(t.clone());
+        }
         if let Some(s) = self.selected {
             n.set_selected(s);
         }

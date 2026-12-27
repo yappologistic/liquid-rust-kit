@@ -41,7 +41,7 @@ fn buttons_work_with_pointer_keyboard_and_assistive_technology() {
 
 #[test]
 fn disabled_views_ignore_input_and_focus() {
-    let mut h = harness(|_, _| add().disabled(true));
+    let mut h = harness(|_, _| add().disabled(true).el());
     h.click_label("Add");
     h.key(NamedKey::Tab);
     assert!(h.focused().is_none());
@@ -569,8 +569,8 @@ fn part_of_a_window_can_have_its_own_appearance() {
     h.screenshot("appearance");
     let (light, dark) = (Theme::light(), Theme::dark());
     let v = seen.borrow();
-    let contrast = |t: Theme| t.accessibility(false, false, true).colors.label;
-    assert_eq!(v[0], (contrast(light.clone()), light.colors.accent, true));
-    assert_eq!(v[1], (contrast(dark.clone()), dark.colors.accent, true));
-    assert_eq!(v[2].1, Color::BLACK, "a tint set inside stays");
+    let [light, dark] = [light, dark].map(Theme::increase_contrast);
+    assert_eq!(v[0], (light.colors.label, light.colors.accent, true));
+    assert_eq!(v[1], (dark.colors.label, dark.colors.accent, true));
+    assert_eq!(v[2].1, dark.fill_color(Color::BLACK).0, "a tint set inside stays, in a shade that can be seen");
 }

@@ -14,8 +14,8 @@ use super::scroll::{Trace, rubber, unrubber};
 use crate::words::tr;
 use crate::{
     AccessCx, Action, AnchorAlign, Animated, BuildCx, Constraints, ControlSize, Corners, Cx, Edge, El, Env, Event,
-    EventCx, Glass, GlassShape, Icon, Insets, LayoutCx, NamedKey, Overlay, PaintCx, Placement, Point, PointerButton,
-    Rect, Size, Spring, TextOptions, TextStyle, Transition, View, WheelPhase, Widget, button, column, icon,
+    EventCx, Glass, GlassShape, Icon, Insets, LayoutCx, NamedKey, Overlay, PaintCx, Placement, PointerButton, Rect,
+    Shortcut, Size, Spring, TextOptions, TextStyle, Transition, View, WheelPhase, Widget, button, column, icon,
     icon_button, icons, impl_view, pt, rect, scroll, size, text,
 };
 
@@ -80,6 +80,7 @@ impl<S: 'static> Widget<S> for Presenter<S> {
 
 /// What [`View::sheet`] shows. An [`El`] can be used where one is expected; wrap views
 /// with [`sheet`] to change how they are presented.
+#[must_use]
 pub struct Sheet<S: 'static> {
     content: El<S>,
     title: Option<String>,
@@ -129,7 +130,7 @@ impl<S: 'static> Sheet<S> {
     }
     /// Space around the content. The default is 20 on all sides.
     pub fn inset(mut self, i: impl Into<Insets>) -> Self {
-        self.inset = i.into();
+        self.inset = super::stack::insets(i);
         self
     }
     /// Heights at which the sheet can rest in narrow windows, as shares of the window
@@ -204,6 +205,8 @@ struct Drag {
     /// Extent at the start, had nothing resisted.
     height: f32,
     trace: Trace,
+    /// The grabber was pressed, unlike when two fingers rest on the sheet.
+    pressed: bool,
 }
 impl SheetState {
     fn range(&self) -> (f32, f32) {
@@ -225,10 +228,10 @@ impl SheetState {
             _ => to,
         }
     }
-    fn begin(&mut self, y: f32, now: f64) {
+    fn begin(&mut self, y: f32, now: f64, pressed: bool) {
         let (at, (_, hi)) = (self.extent.value(), self.range());
         let height = if at > hi { hi + unrubber(at - hi, STRETCH) } else { at };
-        self.drag = Some(Drag { from: y, at: y, height, trace: Trace::new(pt(0.0, y), now) });
+        self.drag = Some(Drag { from: y, at: y, height, trace: Trace::new(pt(0.0, y), now), pressed });
     }
     fn move_to(&mut self, y: f32, now: f64) {
         if let Some(d) = &mut self.drag {
@@ -241,7 +244,7 @@ impl SheetState {
     fn end(&mut self, now: f64) -> Option<f32> {
         let d = self.drag.take()?;
         let v = d.trace.velocity(now).y;
-        if d.at == d.from && v == 0.0 {
+        if d.pressed && d.at == d.from && v == 0.0 {
             // A tap on the grabber goes to the next height.
             self.detent = (self.detent + 1) % self.heights.len().max(1);
             return None;
@@ -272,6 +275,7 @@ impl<S: 'static> Widget<S> for SheetPanel {
     fn env(&self, env: &mut Env) {
         on_new_surface(env);
         env.size = ControlSize::Regular;
+        env.sheet = true;
     }
     fn layout(&mut self, st: &mut SheetState, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         let head = self.header();
@@ -280,6 +284,9 @@ impl<S: 'static> Widget<S> for SheetPanel {
         let mut h = 0.0;
         if self.detents.is_empty() || !self.compact {
             h = head + cx.layout_child(0, Constraints::new(size(w, 0.0), size(w, room))).h;
+        }
+        if cx.core.grows == Some(cx.node.id) {
+            cx.core.grows = None;
         }
         if self.compact {
             st.heights.clear();
@@ -296,13 +303,18 @@ impl<S: 'static> Widget<S> for SheetPanel {
                     cx.animate(&mut st.extent, st.heights[st.detent], Spring::SNAPPY);
                 }
             }
+            cx.core.grows = (st.detent + 1 < st.heights.len()).then_some(cx.node.id);
             let (lo, hi) = st.range();
             h = st.extent.value().min(hi).max(lo);
             // The window becomes lighter as the sheet is pulled down.
             cx.core.overlay_shown = 1.0 - (st.shift() / lo.max(1.0)).clamp(0.0, 1.0);
+            cx.core.overlay_shift = cx.core.to_pixels(st.shift());
             if !self.detents.is_empty() {
                 cx.layout_child(0, Constraints::tight(size(w, (h - head).max(0.0))));
             }
+        } else {
+            // The window has become wide beneath the finger.
+            st.drag = None;
         }
         cx.place_child(0, pt(0.0, head));
         if self.title.is_some() {
@@ -317,12 +329,11 @@ impl<S: 'static> Widget<S> for SheetPanel {
         c.clamp(size(w, h))
     }
     fn paint(&mut self, st: &mut SheetState, cx: &mut PaintCx<S>) {
-        let shift = cx.to_pixels(if self.compact { st.shift() } else { 0.0 });
         // The lower edge stays in place while the rest is pulled up.
+        let pulled = if self.compact { cx.to_pixels(-st.shift()).max(0.0) } else { 0.0 };
         let r = cx.bounds();
-        let r = rect(r.x, r.y, r.w, r.h + (-shift).max(0.0));
+        let r = rect(r.x, r.y, r.w, r.h + pulled);
         let radius = 28f32.min(r.h / 2.0);
-        cx.scene.push_transform(1.0, Point::ZERO, pt(0.0, shift));
         let glass = cx.theme().glass_panel;
         cx.scene.glass(Glass::new(r, radius, glass));
         cx.scene.push_clip(r, radius);
@@ -332,7 +343,6 @@ impl<S: 'static> Widget<S> for SheetPanel {
             cx.scene.fill(rect(r.center().x - 18.0, r.y + 6.0, 36.0, 5.0), Corners::CAPSULE, c);
         }
         cx.scene.pop_clip();
-        cx.scene.pop_transform();
     }
     fn event(&mut self, st: &mut SheetState, cx: &mut EventCx<S>, e: &Event) {
         let now = cx.now();
@@ -343,7 +353,7 @@ impl<S: 'static> Widget<S> for SheetPanel {
                 cx.stop();
                 let grabbed = p.pos.y < cx.bounds().y + self.header().max(28.0);
                 if self.compact && grabbed && p.button == PointerButton::Primary {
-                    st.begin(p.pos.y, now);
+                    st.begin(p.pos.y, now, true);
                     cx.lock_pointer();
                 }
             }
@@ -354,8 +364,13 @@ impl<S: 'static> Widget<S> for SheetPanel {
             Event::PointerUp(_) | Event::PointerCancel if st.drag.is_some() => self.release(st, cx),
             // Swipes that nothing inside can use for scrolling move the sheet.
             Event::Wheel(w) if self.compact && w.precise => {
+                // At its full height, there is nothing to gain from pulling it up.
+                let up = w.delta.y < 0.0 && st.detent + 1 >= st.heights.len();
+                if w.phase == WheelPhase::Began && (up || w.delta.x.abs() > w.delta.y.abs()) {
+                    return;
+                }
                 match w.phase {
-                    WheelPhase::Began => st.begin(w.pos.y, now),
+                    WheelPhase::Began => st.begin(w.pos.y, now, false),
                     WheelPhase::Moved => {
                         if let Some(y) = st.drag.as_ref().map(|d| d.at) {
                             st.move_to(y + w.delta.y, now);
@@ -373,6 +388,10 @@ impl<S: 'static> Widget<S> for SheetPanel {
         let mut n = cx.node(Role::Dialog, self.title.clone().unwrap_or_default());
         n.set_modal();
         Some(n)
+    }
+    fn focusable_alone(&self, _: &SheetState, _: &Env) -> bool {
+        // Otherwise screen readers would not notice a sheet with nothing but text.
+        true
     }
     fn hit_test(&self) -> bool {
         true
@@ -398,6 +417,7 @@ impl SheetPanel {
 
 /// What [`View::popover`] shows. An [`El`] can be used where one is expected; wrap views
 /// with [`popover`] to change how they are presented.
+#[must_use]
 pub struct Popover<S: 'static> {
     content: El<S>,
     side: Edge,
@@ -432,7 +452,7 @@ impl<S: 'static> Popover<S> {
     }
     /// Space around the content. The default is 16 on all sides.
     pub fn inset(mut self, i: impl Into<Insets>) -> Self {
-        self.inset = i.into();
+        self.inset = super::stack::insets(i);
         self
     }
     fn overlay(self, anchor: &Anchor) -> Overlay<S> {
@@ -442,6 +462,8 @@ impl<S: 'static> Popover<S> {
 }
 
 struct PopoverPanel(Anchor);
+/// Diameter of the drop that makes the bump of a popover.
+const DROP: f32 = 28.0;
 impl PopoverPanel {
     /// A bump in the glass that points at the anchor.
     fn arrow(&self, r: Rect, radius: f32) -> Option<Rect> {
@@ -450,18 +472,21 @@ impl PopoverPanel {
         // It stays clear of the rounded corners.
         let along = |v: f32, lo: f32, hi: f32| v.min(hi - radius - 4.0).max(lo + radius + 4.0);
         let (x, y) = (along(c.x, r.x, r.right()), along(c.y, r.y, r.bottom()));
-        let tip = if r.y >= a.bottom() {
-            pt(x, r.y)
+        // A drop that lies almost all inside the panel. The light in a small one that sat on
+        // the edge would not go together with that of the panel around it.
+        let deep = DROP / 2.0 - 6.5;
+        let middle = if r.y >= a.bottom() {
+            pt(x, r.y + deep)
         } else if r.bottom() <= a.y {
-            pt(x, r.bottom())
+            pt(x, r.bottom() - deep)
         } else if r.x >= a.right() {
-            pt(r.x, y)
+            pt(r.x + deep, y)
         } else if r.right() <= a.x {
-            pt(r.right(), y)
+            pt(r.right() - deep, y)
         } else {
             return None;
         };
-        Some(Rect::from_center_size(tip, Size::square(13.0)))
+        Some(Rect::from_center_size(middle, Size::square(DROP)))
     }
 }
 impl<S: 'static> Widget<S> for PopoverPanel {
@@ -474,7 +499,7 @@ impl<S: 'static> Widget<S> for PopoverPanel {
         let r = cx.bounds();
         let radius = 20f32.min(r.h / 2.0).min(r.w / 2.0);
         let mut shapes = vec![GlassShape { rect: r, radii: radius.into() }];
-        shapes.extend(self.arrow(r, radius).map(|rect| GlassShape { rect, radii: 4.0.into() }));
+        shapes.extend(self.arrow(r, radius).map(|rect| GlassShape { rect, radii: Corners::CAPSULE }));
         let glass = cx.theme().glass_panel;
         cx.scene.glass(Glass::merged(shapes, 9.0, glass));
         cx.scene.push_clip(r, radius);
@@ -490,6 +515,9 @@ impl<S: 'static> Widget<S> for PopoverPanel {
         let mut n = cx.node(Role::Dialog, "");
         n.set_modal();
         Some(n)
+    }
+    fn focusable_alone(&self, _: &(), _: &Env) -> bool {
+        true
     }
     fn hit_test(&self) -> bool {
         true
@@ -513,6 +541,7 @@ enum DialogRole {
 
 /// A question with a few buttons, for [`View::alert`] and [`View::action_sheet`].
 /// Create one with [`dialog`].
+#[must_use]
 pub struct Dialog<S: 'static> {
     title: String,
     message: String,
@@ -538,10 +567,12 @@ pub fn dialog<S: 'static>(title: impl Into<String>) -> Dialog<S> {
     Dialog { title: title.into(), message: String::new(), icon: None, content: None, buttons: Vec::new() }
 }
 impl<S: 'static> Dialog<S> {
+    /// Smaller text below the title.
     pub fn message(mut self, m: impl Into<String>) -> Self {
         self.message = m.into();
         self
     }
+    /// An icon above the title.
     pub fn icon(mut self, i: Icon) -> Self {
         self.icon = Some(i);
         self
@@ -555,6 +586,7 @@ impl<S: 'static> Dialog<S> {
         self.buttons.push((l.into(), role, a));
         self
     }
+    /// A button that runs `f`.
     pub fn action(self, label: impl Into<String>, f: impl Fn(&mut S, &mut Cx) + 'static) -> Self {
         self.button(label, DialogRole::Normal, Some(Rc::new(f)))
     }
@@ -573,7 +605,7 @@ impl<S: 'static> Dialog<S> {
 
     fn panel(mut self, dismissed: &Action<S>, width: f32, glass: bool) -> El<S> {
         if self.buttons.is_empty() {
-            self = self.button("OK", DialogRole::Default, None);
+            self = self.button(tr("OK"), DialogRole::Default, None);
         }
         if !glass && self.buttons.len() > 1 {
             // Popovers are cancelled by clicking elsewhere.
@@ -582,6 +614,8 @@ impl<S: 'static> Dialog<S> {
         // The most important one comes first, leaving always comes last.
         self.buttons.sort_by_key(|b| if b.1 == DialogRole::Destructive { DialogRole::Normal } else { b.1 });
         let mut enter = None;
+        let labels = self.buttons.iter().map(|b| b.0.clone());
+        let question = std::iter::once(self.title.clone()).chain(labels).collect();
         let buttons: Vec<El<S>> = self
             .buttons
             .into_iter()
@@ -610,22 +644,24 @@ impl<S: 'static> Dialog<S> {
         if let Some(i) = self.icon {
             head = head.child(icon(i).size(30.0).weight(1.8).el().padding((0.0, 0.0, 6.0, 0.0)));
         }
-        head = head.child(text(self.title.clone()).headline());
+        head = head.child(text(self.title.clone()).headline().balanced());
         if !self.message.is_empty() {
             // Scrolls only if the window is too small for all of it.
-            head = head.child(scroll(text(self.message.clone()).callout().secondary()));
+            head = head.child(scroll(text(self.message.clone()).callout().secondary().balanced()));
         }
         let mut body = column((head.padding((4.0, 6.0, 0.0, 6.0)),));
         if let Some(c) = self.content {
             body = body.child(c);
         }
-        body = body.child(El::with_children(Buttons, buttons));
+        let count = buttons.len();
+        body = body.child(El::with_children(Buttons { question }, buttons));
         let panel = DialogPanel {
             title: self.title,
             message: self.message,
             width,
             glass,
             has_content,
+            buttons: count,
             enter,
             escape: dismissed.clone(),
         };
@@ -634,18 +670,33 @@ impl<S: 'static> Dialog<S> {
 }
 
 /// Buttons next to each other if two of them fit, otherwise one below the other.
-struct Buttons;
+struct Buttons {
+    /// The title and what the buttons say.
+    question: Vec<String>,
+}
+#[derive(Default)]
+struct ButtonsState {
+    side_by_side: bool,
+    question: Vec<String>,
+}
 impl<S: 'static> Widget<S> for Buttons {
-    type State = ();
+    type State = ButtonsState;
     fn env(&self, env: &mut Env) {
         env.size = ControlSize::Large;
     }
-    fn layout(&mut self, _: &mut (), cx: &mut LayoutCx<S>, c: Constraints) -> Size {
+    fn layout(&mut self, st: &mut ButtonsState, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         const GAP: f32 = 8.0;
+        if st.question != self.question {
+            st.question.clone_from(&self.question);
+            // A press is an answer to the question that was there when it began.
+            let pressed = cx.core.capture;
+            cx.core.not_meant |= pressed.is_some_and(|p| cx.children.iter().any(|c| c.find(p).is_some()));
+        }
         let n = cx.child_count();
         let w = c.max.w;
         let half = (w - GAP) / 2.0;
         let fits = n == 2 && (0..n).all(|i| cx.layout_child(i, Constraints::UNBOUNDED).w <= half);
+        st.side_by_side = fits;
         let mut y = 0.0;
         for i in 0..n {
             let width = if fits { half } else { w };
@@ -661,6 +712,22 @@ impl<S: 'static> Widget<S> for Buttons {
         }
         c.clamp(size(w, (y - GAP).max(0.0)))
     }
+    fn event(&mut self, st: &mut ButtonsState, cx: &mut EventCx<S>, e: &Event) {
+        let Event::KeyDown(k) = e else { return };
+        // The first one is on the trailing side or at the top.
+        let (first, last) = match st.side_by_side {
+            true => (NamedKey::ArrowRight, NamedKey::ArrowLeft),
+            false => (NamedKey::ArrowUp, NamedKey::ArrowDown),
+        };
+        let at = cx.core.focus.and_then(|f| cx.children.iter().position(|c| c.find(f).is_some()));
+        let to = match at {
+            Some(i) if k.is(first) => i.saturating_sub(1),
+            Some(i) if k.is(last) => (i + 1).min(cx.child_count() - 1),
+            _ => return,
+        };
+        cx.stop();
+        cx.focus_child(to);
+    }
 }
 
 struct DialogPanel<S: 'static> {
@@ -670,6 +737,7 @@ struct DialogPanel<S: 'static> {
     /// Off when the panel is part of a popover.
     glass: bool,
     has_content: bool,
+    buttons: usize,
     enter: Option<Action<S>>,
     escape: Action<S>,
 }
@@ -698,6 +766,14 @@ impl<S: 'static> Widget<S> for DialogPanel<S> {
                 }
             }
             Event::KeyDown(k) if k.is(NamedKey::Escape) => cx.emit(&self.escape),
+            // From the dialog itself, the arrow keys go to the button that is safe to press.
+            Event::KeyDown(k) if cx.is_focused() && k.is_arrow() => {
+                let mut stops = Vec::new();
+                cx.children[0].focus_order(None, &mut stops);
+                let first = stops.len() - self.buttons;
+                let safe = if self.enter.is_some() { first } else { stops.len() - 1 };
+                cx.core.set_focus(Some(stops[safe]), true);
+            }
             Event::PointerDown(_) => {}
             _ => return,
         }
@@ -727,7 +803,21 @@ thread_local! {
 }
 
 /// Behind [`View::tooltip`].
-pub(crate) struct Tooltip(pub String);
+pub(crate) struct Tooltip {
+    text: String,
+    shortcut: Option<Shortcut>,
+    /// It comes with a control, and the app may have said something better around that.
+    fallback: bool,
+}
+impl Tooltip {
+    pub fn new(text: String) -> Self {
+        Tooltip { text, shortcut: None, fallback: false }
+    }
+    /// What a control says about itself.
+    pub fn fallback(text: String, shortcut: Option<Shortcut>) -> Self {
+        Tooltip { text, shortcut, fallback: true }
+    }
+}
 #[derive(Default)]
 pub(crate) struct TooltipState {
     entered: f64,
@@ -736,10 +826,16 @@ pub(crate) struct TooltipState {
 }
 impl<S: 'static> Widget<S> for Tooltip {
     type State = TooltipState;
+    fn env(&self, env: &mut Env) {
+        env.explained |= !self.fallback;
+    }
     fn build(&mut self, st: &mut TooltipState, cx: &mut BuildCx<S>) {
-        if st.shown && !self.0.is_empty() {
+        let silent = self.fallback && cx.env().explained || self.text.is_empty() && self.shortcut.is_none();
+        if st.shown && !silent {
+            let tip =
+                Tip { text: self.text.clone(), keys: self.shortcut.as_ref().map_or(String::new(), Shortcut::label) };
             let below = Placement::Anchored { side: Edge::Bottom, align: AnchorAlign::Center, gap: 7.0 };
-            let o = Overlay::new(Tip(self.0.clone()).el()).placement(below).transition(Transition::Fade);
+            let o = Overlay::new(tip.el()).placement(below).transition(Transition::Fade);
             cx.overlay(o.modal(false).dismissable(false).take_focus(false));
         }
     }
@@ -781,7 +877,7 @@ impl<S: 'static> Widget<S> for Tooltip {
         }
     }
     fn access(&self, _: &TooltipState, cx: &AccessCx) -> Option<accesskit::Node> {
-        cx.describe(&self.0);
+        cx.describe(&self.text);
         None
     }
     fn hit_test(&self) -> bool {
@@ -790,11 +886,18 @@ impl<S: 'static> Widget<S> for Tooltip {
 }
 
 /// The bubble. It is not hit by the pointer and cannot take focus.
-struct Tip(String);
+struct Tip {
+    text: String,
+    /// The keys that do the same.
+    keys: String,
+}
 impl_view!(Tip);
 impl Tip {
     fn font(env: &Env) -> TextStyle {
-        env.theme.type_.footnote.clone().weight(450.0)
+        env.theme.typography.footnote.clone().weight(450.0)
+    }
+    fn options(wrap: f32) -> TextOptions {
+        TextOptions { balance: true, ..TextOptions::width(wrap) }
     }
 }
 impl<S: 'static> Widget<S> for Tip {
@@ -805,17 +908,26 @@ impl<S: 'static> Widget<S> for Tip {
     fn layout(&mut self, wrap: &mut f32, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         *wrap = (c.max.w - 20.0).clamp(0.0, 260.0);
         let font = Self::font(cx.env());
-        let s = cx.text(&self.0, &font, TextOptions::width(*wrap)).size();
-        c.clamp(size(s.w.ceil() + 20.0, s.h.ceil() + 11.0))
+        let keys = cx.text(&self.keys, &font, TextOptions::default()).size();
+        let s = cx.text(&self.text, &font, Self::options(*wrap)).size();
+        let gap = if self.text.is_empty() || self.keys.is_empty() { 0.0 } else { 10.0 };
+        c.clamp(size(s.w.ceil() + gap + keys.w.ceil() + 20.0, s.h.max(keys.h).ceil() + 11.0))
     }
     fn paint(&mut self, wrap: &mut f32, cx: &mut PaintCx<S>) {
         let env = cx.env().clone();
         let r = cx.bounds();
-        cx.scene.glass(Glass::new(r, 10f32.min(r.h / 2.0), env.theme.glass_panel));
-        let l = cx.text(&self.0, &Self::font(&env), TextOptions::width(*wrap));
+        cx.scene.glass(Glass::new(r, 10f32.min(r.h / 2.0), env.theme.glass_bubble()));
+        let l = cx.text(&self.text, &Self::font(&env), Self::options(*wrap));
         cx.scene.text(&l, pt(r.x + 10.0, r.center().y - l.size().h / 2.0), env.label());
+        let keys = cx.text(&self.keys, &Self::font(&env), TextOptions::default());
+        let at = pt(r.right() - 10.0 - keys.size().w, r.center().y - keys.size().h / 2.0);
+        cx.scene.text(&keys, at, env.theme.colors.secondary_label);
     }
     fn access(&self, _: &f32, cx: &AccessCx) -> Option<accesskit::Node> {
-        Some(cx.node(Role::Tooltip, self.0.clone()))
+        let mut n = cx.node(Role::Tooltip, self.text.clone());
+        if !self.keys.is_empty() {
+            n.set_keyboard_shortcut(self.keys.clone());
+        }
+        Some(n)
     }
 }

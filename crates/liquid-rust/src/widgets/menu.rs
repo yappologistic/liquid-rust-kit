@@ -5,19 +5,23 @@ use std::rc::Rc;
 
 use accesskit::{HasPopup, Role};
 
+use super::button::paint_quiet;
+use super::editing::{EditCommand, Edits};
+use super::list::TypeAhead;
 use crate::words::tr;
 use crate::{
     AccessCx, Action, AnchorAlign, Binding, BuildCx, Button, Choice, Color, Constraints, ControlSize, Cx, Edge, El,
-    Env, Event, EventCx, Glass, Icon, Id, Insets, Key, KeyEvent, LayoutCx, Modifiers, NamedKey, OnChange, Overlay,
-    PaintCx, Placement, Point, PointerButton, PressState, Rect, ScrollState, Shortcut, Size, TextOptions, TextStyle,
-    Transition, View, Widget, button, icons, impl_view, key_of, pt, rect, size,
+    Emphasis, Env, Event, EventCx, Glass, Icon, Id, Insets, Key, KeyEvent, LayoutCx, Modifiers, NamedKey, OnChange,
+    Overlay, PaintCx, Placement, Point, PointerButton, PressState, Rect, ScrollState, Shortcut, Size, TextOptions,
+    TextStyle, Transition, View, Widget, button, icons, impl_view, key_of, pt, rect, size,
 };
 
 // ---- data model ----------------------------------------------------------------
 
 /// The contents of a menu. Create one with [`menu`]. Cloning is cheap.
+#[must_use]
 pub struct Menu<S: 'static> {
-    items: Rc<[MenuItem<S>]>,
+    pub(crate) items: Rc<[MenuItem<S>]>,
 }
 impl<S: 'static> Clone for Menu<S> {
     fn clone(&self) -> Self {
@@ -44,31 +48,35 @@ pub fn menu<S: 'static>(items: impl IntoIterator<Item = MenuItem<S>>) -> Menu<S>
     Menu { items: items.into_iter().collect() }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
     Item,
     Separator,
     Header,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Mark {
+pub(crate) enum Mark {
     Check(bool),
     Radio(bool),
 }
 
 /// One line of a [`Menu`]. Create one with [`menu_item`], [`menu_header`] or
 /// [`menu_separator`].
+#[must_use]
 pub struct MenuItem<S: 'static> {
-    kind: Kind,
-    label: String,
-    icon: Option<Icon>,
-    shortcut: Option<Shortcut>,
-    mark: Option<Mark>,
-    destructive: bool,
-    disabled: bool,
-    keep_open: bool,
-    action: Option<Action<S>>,
-    submenu: Option<Menu<S>>,
+    pub(crate) kind: Kind,
+    pub(crate) label: String,
+    pub(crate) icon: Option<Icon>,
+    pub(crate) shortcut: Option<Shortcut>,
+    pub(crate) mark: Option<Mark>,
+    pub(super) destructive: bool,
+    pub(crate) disabled: bool,
+    pub(super) keep_open: bool,
+    pub(crate) about: bool,
+    /// What it does to the text that has the focus, in place of `action`.
+    pub(crate) edit: Option<EditCommand>,
+    pub(crate) action: Option<Action<S>>,
+    pub(crate) submenu: Option<Menu<S>>,
 }
 
 /// Something that can be chosen from a menu.
@@ -90,10 +98,41 @@ pub fn menu_item<S: 'static>(label: impl Into<String>) -> MenuItem<S> {
         destructive: false,
         disabled: false,
         keep_open: false,
+        about: false,
+        edit: None,
         action: None,
         submenu: None,
     }
 }
+/// Undo, Redo, Cut, Copy, Paste and Select all, for the text that has the keyboard focus. They
+/// are pale while there is nothing for them to do.
+///
+/// Undo and Redo also run an app's own shortcuts for `cmd+z` and `cmd+shift+z` while no text
+/// wants them. See [`History`](crate::History).
+///
+/// ```
+/// # use liquid_rust::*;
+/// # struct App;
+/// # fn find(app: &mut App, cx: &mut Cx) {}
+/// # fn view(app: &App) -> MenuBar<App> {
+/// menu_bar([
+///     ("File", menu([menu_item("New").shortcut("cmd+n")])),
+///     ("Edit", edit_menu().and([menu_separator(), menu_item("Find…").shortcut("cmd+f").on_select(find)])),
+/// ])
+/// # }
+/// ```
+pub fn edit_menu<S: 'static>() -> Menu<S> {
+    let item = |c: EditCommand| MenuItem {
+        icon: Some(c.icon()),
+        shortcut: Some(c.shortcut()),
+        edit: Some(c),
+        ..menu_item(tr(c.name()))
+    };
+    use EditCommand::*;
+    let undo = [item(Undo), item(Redo), menu_separator()];
+    menu(undo.into_iter().chain([item(Cut), item(Copy), item(Paste), item(SelectAll)]))
+}
+
 /// A small title above a group of items.
 ///
 /// ```
@@ -125,6 +164,7 @@ impl<S: 'static> MenuItem<S> {
         self.action = Some(Rc::new(f));
         self
     }
+    /// An icon before the label.
     pub fn icon(mut self, i: Icon) -> Self {
         self.icon = Some(i);
         self
@@ -155,8 +195,15 @@ impl<S: 'static> MenuItem<S> {
         self.destructive = true;
         self
     }
+    /// Pales the item and keeps it from being chosen, also with its shortcut.
     pub fn disabled(mut self, d: bool) -> Self {
         self.disabled = d;
+        self
+    }
+    /// Marks the item that tells about the app. On macOS it moves from the [`menu_bar`] into the
+    /// menu of the app, in place of the one that shows what the system knows.
+    pub fn about(mut self) -> Self {
+        self.about = true;
         self
     }
     /// Leaves the menu open after the item was chosen, to change several settings.
@@ -170,7 +217,7 @@ impl<S: 'static> MenuItem<S> {
         self
     }
 
-    fn enabled(&self) -> bool {
+    pub(crate) fn enabled(&self) -> bool {
         self.kind == Kind::Item && !self.disabled && self.submenu.as_ref().is_none_or(|m| !m.items.is_empty())
     }
     fn height(&self, m: &Metrics) -> f32 {
@@ -182,8 +229,32 @@ impl<S: 'static> MenuItem<S> {
     }
 }
 
+impl<S: 'static> Clone for MenuItem<S> {
+    fn clone(&self) -> Self {
+        let MenuItem { kind, icon, mark, destructive, disabled, keep_open, about, edit, .. } = *self;
+        let (label, shortcut) = (self.label.clone(), self.shortcut.clone());
+        let (action, submenu) = (self.action.clone(), self.submenu.clone());
+        MenuItem { kind, label, icon, shortcut, mark, destructive, disabled, keep_open, about, edit, action, submenu }
+    }
+}
+
 impl<S: 'static> Menu<S> {
-    /// Visits every enabled item with a shortcut, including those in submenus.
+    /// The same menu with more items at its end.
+    pub fn and(self, items: impl IntoIterator<Item = MenuItem<S>>) -> Self {
+        menu(self.items.iter().cloned().chain(items))
+    }
+    /// Pales what cannot be done to the text that has the focus.
+    fn resolved(&self, can: &Edits) -> Self {
+        if self.items.iter().all(|i| i.edit.is_none()) {
+            return self.clone();
+        }
+        menu(self.items.iter().cloned().map(|mut i| {
+            i.disabled |= i.edit.is_some_and(|c| !can.has(c));
+            i
+        }))
+    }
+    /// Visits every enabled item with a shortcut, including those in submenus. Those of
+    /// [`edit_menu`] only tell what the text does by itself.
     fn shortcuts(&self, f: &mut dyn FnMut(&Shortcut, &Action<S>)) {
         for i in self.items.iter().filter(|i| i.enabled()) {
             if let (Some(s), Some(a)) = (&i.shortcut, &i.action) {
@@ -194,7 +265,7 @@ impl<S: 'static> Menu<S> {
             }
         }
     }
-    fn register(&self, cx: &mut BuildCx<S>) {
+    pub(super) fn register(&self, cx: &mut BuildCx<S>) {
         self.shortcuts(&mut |s, a| cx.shortcut(s.clone(), a.clone()));
     }
 }
@@ -202,13 +273,13 @@ impl<S: 'static> Menu<S> {
 // ---- geometry ------------------------------------------------------------------
 
 /// Space between the edge of a menu and its rows.
-const INSET: f32 = 6.0;
-const RADIUS: f32 = 14.0;
+pub(super) const INSET: f32 = 6.0;
+pub(super) const RADIUS: f32 = 14.0;
 /// Space inside a row, before and after its contents.
-const PAD: f32 = 9.0;
+pub(super) const PAD: f32 = 9.0;
 
-struct Metrics {
-    row: f32,
+pub(super) struct Metrics {
+    pub row: f32,
     icon: f32,
     /// Width of the checkmark column.
     check: f32,
@@ -216,7 +287,7 @@ struct Metrics {
     icon_column: f32,
 }
 impl Metrics {
-    fn new(cs: ControlSize) -> Self {
+    pub fn new(cs: ControlSize) -> Self {
         let row = match cs {
             ControlSize::Small => 24.0,
             ControlSize::Regular => 28.0,
@@ -227,8 +298,8 @@ impl Metrics {
         Metrics { row, icon, check: icon + 3.0, icon_column: icon + 8.0 }
     }
 }
-fn item_font(env: &Env) -> TextStyle {
-    env.theme.type_.body.clone().size(env.size.font_size()).weight(450.0)
+pub(super) fn item_font(env: &Env) -> TextStyle {
+    env.theme.typography.body.clone().size(env.size.font_size()).weight(450.0)
 }
 
 /// Whether the pointer, going from `a` to `p`, is on its way to `target` next to it.
@@ -295,6 +366,8 @@ struct Link {
 /// The floating part of a menu.
 struct Panel<S: 'static> {
     menu: Menu<S>,
+    /// What screen readers call it: the button or the title it belongs to.
+    name: String,
     start: Start,
     /// Replaces the inherited control size.
     size: Option<ControlSize>,
@@ -317,15 +390,18 @@ struct PanelState {
     /// When the row under the pointer opens its submenu or closes another one.
     timer: Option<f64>,
     pressed: bool,
-    typed: String,
-    typed_at: f64,
+    typed: TypeAhead,
+    /// Where a mouse was seen last, unless the keyboard has been used since.
+    mouse: Option<Point>,
+    /// The scroll offset and time of the last frame.
+    drawn: (f32, f64),
 }
 
 /// Declares the overlay of a menu that was opened by a control.
-fn show<S: 'static>(cx: &mut BuildCx<S>, menu: &Menu<S>, o: &Opened, start: Start, placement: Placement) {
+fn show<S: 'static>(cx: &mut BuildCx<S>, menu: &Menu<S>, name: &str, o: &Opened, start: Start, placement: Placement) {
     let size = (o.how == How::Touch).then(|| cx.env().size.max(ControlSize::Large));
     let start = if start == Start::Nowhere && o.how == How::Keys { Start::First } else { start };
-    let panel = Panel { menu: menu.clone(), start, size, parent: None, bar: None };
+    let panel = Panel { menu: menu.clone(), name: name.to_owned(), start, size, parent: None, bar: None };
     let mut overlay = Overlay::new(panel.el()).placement(placement).menu();
     if let Start::Row(_) = start {
         overlay = overlay.grow_from(o.at.center()).match_width(true);
@@ -359,6 +435,7 @@ impl<S: 'static> Panel<S> {
     /// Highlights by keyboard, which also scrolls and closes a submenu.
     fn go(&self, st: &mut PanelState, cx: &mut EventCx<S>, i: Option<usize>) {
         let Some(i) = i else { return };
+        st.mouse = None;
         self.highlight(st, cx, Some(i));
         let origin = cx.bounds().origin() - st.scroll.offset;
         st.scroll.reveal(cx.child_bounds(i).translate(-origin), INSET);
@@ -386,9 +463,43 @@ impl<S: 'static> Panel<S> {
         if let Some(a) = &item.action {
             cx.emit(a);
         }
+        if let Some(c) = item.edit {
+            cx.core.edit = Some(c);
+        }
         if !item.keep_open {
             cx.dismiss_overlay_chain();
         }
+    }
+    /// Scrolls a menu that is too long while the pointer is at its edge, which also works
+    /// with the button held, and highlights the row that comes under the pointer.
+    fn scroll_at_edge(&self, st: &mut PanelState, cx: &mut PaintCx<S>, m: &Metrics) {
+        let (last, then) = std::mem::replace(&mut st.drawn, (st.scroll.offset.y, cx.now()));
+        let Some(p) = st.mouse.filter(|_| st.scroll.max_offset().y > 0.0) else { return };
+        let r = cx.bounds();
+        let zone = m.row * 0.8;
+        let deep = |d: f32| (1.0 - d / zone).clamp(0.0, 1.0);
+        let pull = deep(r.bottom() - p.y) - deep(p.y - r.y);
+        // A menu that has just opened under the pointer stays where it is.
+        if pull != 0.0 && st.travel > 6.0 && !st.scroll.is_moving() {
+            let dt = Some(cx.now() - then).filter(|t| *t < 0.1).unwrap_or(0.0) as f32;
+            let to = st.scroll.offset.y + (pull.signum() * 120.0 + pull * 480.0) * dt;
+            let to = st.scroll.clamp(pt(0.0, to));
+            if to != st.scroll.offset || dt == 0.0 {
+                st.scroll.offset = to;
+                cx.request_frame();
+            }
+        }
+        if st.scroll.offset.y != last && st.link.open.get().is_none() {
+            let y = p.y - r.y + st.scroll.offset.y;
+            let mut end = INSET;
+            let row = self.menu.items.iter().position(|i| {
+                end += i.height(m);
+                y < end
+            });
+            st.over = row.filter(|i| self.menu.items[*i].enabled());
+            st.link.active.set(st.over);
+        }
+        st.drawn.0 = st.scroll.offset.y;
     }
     fn hover(&self, st: &mut PanelState, cx: &mut EventCx<S>, p: Point) {
         let open = st.link.open.get();
@@ -414,23 +525,13 @@ impl<S: 'static> Panel<S> {
             cx.request_frame();
         }
     }
-    /// Finds the row that starts with what was typed. Typing one letter repeatedly
-    /// goes through all rows that start with it.
+    /// Finds the row that starts with what was typed.
     fn type_ahead(&self, st: &mut PanelState, cx: &mut EventCx<S>, t: &str) {
-        if cx.now() - st.typed_at > 1.0 {
-            st.typed.clear();
-        }
-        st.typed_at = cx.now();
-        st.typed.push_str(&t.to_lowercase());
-        let first = st.typed.chars().next();
-        let repeated = st.typed.chars().all(|c| Some(c) == first);
-        let word = if repeated { first.map(String::from).unwrap_or_default() } else { st.typed.clone() };
-        let n = self.menu.items.len();
-        let from = st.link.active.get().map_or(0, |a| if repeated { a + 1 } else { a });
-        let hit = (0..n).map(|d| (from + d) % n).find(|i| {
-            let item = &self.menu.items[*i];
-            item.enabled() && item.label.to_lowercase().starts_with(&word)
-        });
+        let text = |i: usize| {
+            let item = &self.menu.items[i];
+            item.enabled().then(|| item.label.clone())
+        };
+        let hit = st.typed.find(t, cx.now(), st.link.active.get(), self.menu.items.len(), text);
         self.go(st, cx, hit);
     }
     /// Returns whether the key was used.
@@ -484,10 +585,13 @@ impl<S: 'static> Widget<S> for Panel<S> {
         env.size = self.size.unwrap_or(env.size);
     }
     fn build(&mut self, st: &mut PanelState, cx: &mut BuildCx<S>) {
+        self.menu = self.menu.resolved(&cx.core.edits.or(cx.core.own_edits));
         // The menu may have changed while it is open.
         let valid = |i: &usize| self.menu.items.get(*i).is_some_and(MenuItem::enabled);
         st.link.active.set(st.link.active.get().filter(valid));
-        st.link.open.set(st.link.open.get().filter(valid));
+        let opens = |i: &usize| valid(i) && self.menu.items[*i].submenu.is_some();
+        st.link.open.set(st.link.open.get().filter(opens));
+        st.over = st.over.filter(|i| *i < self.menu.items.len());
         let checks = self.menu.items.iter().any(|i| i.mark.is_some());
         let icons = self.menu.items.iter().any(|i| i.icon.is_some());
         for index in 0..self.menu.items.len() {
@@ -530,7 +634,7 @@ impl<S: 'static> Widget<S> for Panel<S> {
             st.since = Some(cx.now());
             if let Start::Row(i) = self.start {
                 st.link.active.set(Some(i));
-                st.scroll.scroll_to(pt(0.0, start - own.h / 2.0), true);
+                st.scroll.jump_to(pt(0.0, start - own.h / 2.0));
             }
         }
         self.place(st.scroll.offset.y, &m, |i, at| cx.place_child(i, at));
@@ -560,6 +664,7 @@ impl<S: 'static> Widget<S> for Panel<S> {
             p.sub.set(r);
         }
         let m = Metrics::new(cx.env().size);
+        self.scroll_at_edge(st, cx, &m);
         self.place(st.scroll.offset.y, &m, |i, at| cx.place_child(i, at));
         let glass = cx.theme().glass_panel;
         cx.scene.glass(Glass::new(r, RADIUS, glass));
@@ -576,7 +681,9 @@ impl<S: 'static> Widget<S> for Panel<S> {
     fn event(&mut self, st: &mut PanelState, cx: &mut EventCx<S>, e: &Event) {
         let used = match e {
             Event::PointerMove(p) => {
+                st.mouse = (!p.touch).then_some(p.pos);
                 self.hover(st, cx, p.pos);
+                cx.request_frame();
                 true
             }
             Event::PointerDown(p) => {
@@ -604,7 +711,7 @@ impl<S: 'static> Widget<S> for Panel<S> {
                 false
             }
             Event::PointerLeave => {
-                (st.over, st.timer) = (None, None);
+                (st.over, st.timer, st.mouse) = (None, None, None);
                 st.link.active.set(st.link.open.get());
                 cx.request_frame();
                 false
@@ -637,7 +744,7 @@ impl<S: 'static> Widget<S> for Panel<S> {
         }
     }
     fn access(&self, _: &PanelState, cx: &AccessCx) -> Option<accesskit::Node> {
-        Some(cx.node(Role::Menu, ""))
+        Some(cx.node(Role::Menu, self.name.clone()))
     }
     fn hit_test(&self) -> bool {
         true
@@ -663,8 +770,10 @@ impl<S: 'static> Panel<S> {
 pub(crate) fn on_new_surface(env: &mut Env) {
     env.foreground = None;
     env.font = None;
-    env.on_glass = true;
+    (env.on_glass, env.grouped) = (true, false);
     env.safe_area = Insets::ZERO;
+    (env.explained, env.sheet, env.grid) = (false, false, false);
+    env.area = None;
 }
 
 /// One line of an open menu. The panel around it handles input.
@@ -688,7 +797,7 @@ impl<S: 'static> Row<S> {
     }
     fn style(&self, env: &Env) -> TextStyle {
         match self.item().kind {
-            Kind::Header => env.theme.type_.caption.clone().size(env.size.font_size() - 2.5).weight(600.0),
+            Kind::Header => env.theme.typography.caption.clone().size(env.size.font_size() - 2.5).weight(600.0),
             _ => item_font(env),
         }
     }
@@ -704,6 +813,7 @@ impl<S: 'static> Widget<S> for Row<S> {
         {
             let panel = Panel {
                 menu: m.clone(),
+                name: self.item().label.clone(),
                 start: Start::First,
                 size: self.size,
                 parent: Some(self.link.clone()),
@@ -753,11 +863,13 @@ impl<S: 'static> Widget<S> for Row<S> {
             Kind::Item => {}
         }
         let active = self.link.active.get() == Some(self.index);
-        let accent = if item.destructive { k.red } else { env.tint };
-        let (mut label, mut detail) = (if item.destructive { k.red } else { env.label() }, k.secondary_label);
+        let t = &env.theme;
+        let (mut label, mut detail) =
+            (if item.destructive { cx.ink(k.red, r) } else { env.label() }, k.secondary_label);
         if active {
-            cx.scene.fill(r, RADIUS - INSET, accent);
-            label = accent.on_color();
+            let (fill, ink) = t.fill_color(if item.destructive { k.red } else { env.tint });
+            cx.scene.fill(r, RADIUS - INSET, fill);
+            label = ink;
             detail = label.fade(0.78);
         }
         if env.disabled {
@@ -866,6 +978,7 @@ impl<S: 'static> From<Button<S>> for MenuLabel<S> {
 }
 
 /// A button that opens a menu. Create one with [`menu_button`].
+#[must_use]
 pub struct MenuButton<S: 'static> {
     button: Button<S>,
     menu: Menu<S>,
@@ -891,6 +1004,7 @@ pub fn menu_button<S: 'static>(label: impl Into<MenuLabel<S>>, menu: Menu<S>) ->
 impl_view!(MenuButton<S>);
 
 /// Press feedback of a control together with the menu it has open.
+#[doc(hidden)]
 #[derive(Default)]
 pub struct MenuButtonState {
     press: PressState,
@@ -944,7 +1058,7 @@ impl<S: 'static> Widget<S> for MenuButton<S> {
         self.menu.register(cx);
         if let Some(o) = st.shown(cx) {
             let below = Placement::Anchored { side: Edge::Bottom, align: AnchorAlign::Start, gap: 6.0 };
-            show(cx, &self.menu, &o, Start::Nowhere, below);
+            show(cx, &self.menu, self.button.name(), &o, Start::Nowhere, below);
         }
     }
     fn layout(&mut self, st: &mut MenuButtonState, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
@@ -953,7 +1067,9 @@ impl<S: 'static> Widget<S> for MenuButton<S> {
     fn paint(&mut self, st: &mut MenuButtonState, cx: &mut PaintCx<S>) {
         // The button stays lit while its menu is open.
         let pressed = st.press.pressed;
-        st.press.pressed |= st.open.is_some();
+        if st.open.is_some() {
+            st.press.stay_pressed();
+        }
         self.button.paint(&mut st.press, cx);
         st.press.pressed = pressed;
     }
@@ -965,6 +1081,9 @@ impl<S: 'static> Widget<S> for MenuButton<S> {
         n.set_has_popup(HasPopup::Menu);
         n.set_expanded(st.open.is_some());
         Some(n)
+    }
+    fn adapts(&self) -> bool {
+        Widget::<S>::adapts(&self.button)
     }
     fn hit_test(&self) -> bool {
         true
@@ -1014,7 +1133,7 @@ impl ContextMenuState {
             }
             How::Keys => Placement::AnchoredTo { rect: o.at, side: Edge::Bottom, align: AnchorAlign::Start, gap: 4.0 },
         };
-        show(cx, menu, &o, Start::Nowhere, placement);
+        show(cx, menu, &tr("Context menu"), &o, Start::Nowhere, placement);
     }
     /// Opens the menu if the event asks for it and closes it once it was dismissed. `at`
     /// is where it appears for the keyboard. Returns whether that was all there is to do.
@@ -1028,16 +1147,19 @@ impl ContextMenuState {
             _ if cx.is_disabled() => return false,
             Event::PointerDown(p) if p.button == PointerButton::Secondary => {
                 let how = if p.touch { How::Touch } else { How::Mouse };
-                self.0 = Some(Opened::new(cx, how, Rect::from_origin_size(p.pos, Size::ZERO)));
+                self.open(cx, how, Rect::from_origin_size(p.pos, Size::ZERO));
             }
             Event::KeyDown(k) if k.is(NamedKey::ContextMenu) || (k.is(NamedKey::F10) && k.mods == Modifiers::SHIFT) => {
-                self.0 = Some(Opened::new(cx, How::Keys, at(cx)));
+                self.open(cx, How::Keys, at(cx));
             }
             _ => return false,
         }
+        true
+    }
+    fn open<S: 'static>(&mut self, cx: &mut EventCx<S>, how: How, at: Rect) {
+        self.0 = Some(Opened::new(cx, how, at));
         cx.stop();
         cx.request_rebuild();
-        true
     }
 }
 
@@ -1067,8 +1189,9 @@ impl<S: 'static> Widget<S> for ContextMenu<S> {
         cx.paint_children();
         if st.is_open() && cx.env().row {
             // Shows which row the menu is about, whatever is selected.
-            cx.scene.stroke(cx.bounds().expand_xy(-6.0, -1.0), 8.0, 2.0, cx.env().tint.fade(0.65));
+            cx.scene.stroke(cx.bounds().expand_xy(-6.0, -1.0), 8.0, 2.0, cx.env().ring());
         }
+        cx.focus_ring(cx.bounds(), 8.0);
     }
     fn event(&mut self, st: &mut ContextMenuState, cx: &mut EventCx<S>, e: &Event) {
         if self.menu.items.is_empty() && !matches!(e, Event::OverlayDismissed(_)) {
@@ -1081,12 +1204,33 @@ impl<S: 'static> Widget<S> for ContextMenu<S> {
             let focused = cx.core.focus.and_then(|f| cx.children.iter().find_map(|c| c.find(f)));
             focused.map_or(cx.bounds(), |f| f.node.rect())
         };
-        if !st.event(cx, e, at) {
+        let pressed = match e {
+            Event::KeyDown(k) => k.is_activation() && !k.repeat && cx.is_focused(),
+            _ => *e == Event::Activate,
+        };
+        if pressed && !cx.is_disabled() {
+            st.open(cx, How::Keys, cx.bounds());
+        } else if !st.event(cx, e, at) {
             self.menu.run_shortcut(cx, e);
         }
     }
+    fn access(&self, _: &ContextMenuState, cx: &AccessCx) -> Option<accesskit::Node> {
+        // Only shows up if the keyboard stops here.
+        if cx.node.env.row {
+            return None;
+        }
+        let mut n = cx.node(accesskit::Role::Button, "");
+        n.set_has_popup(HasPopup::Menu);
+        n.add_action(accesskit::Action::Click);
+        Some(n)
+    }
     fn hit_test(&self) -> bool {
         true
+    }
+    /// The menu of something without controls would otherwise be out of reach. In rows, the
+    /// list opens it.
+    fn focusable_alone(&self, _: &ContextMenuState, env: &Env) -> bool {
+        !self.menu.items.is_empty() && !env.row && !env.disabled
     }
 }
 
@@ -1102,6 +1246,8 @@ struct BarLink {
     current: Cell<usize>,
     /// What had focus before the keyboard moved into the bar.
     before: Cell<Option<Id>>,
+    /// The title that got the focus last.
+    focused: Cell<Option<Id>>,
 }
 impl BarLink {
     fn show(&self, i: usize, by_keys: bool) {
@@ -1123,14 +1269,26 @@ fn title_key(l: &Rc<BarLink>, i: usize) -> u64 {
 }
 
 /// The menus of a window. Create one with [`menu_bar`].
+#[must_use]
 pub struct MenuBar<S: 'static> {
-    menus: Vec<(String, Menu<S>)>,
+    menus: Rc<Menus<S>>,
 }
-/// A row of menus for the top of a window. Shortcuts in the menus work everywhere in
-/// the window. On Windows and Linux, F10 or tapping Alt moves the keyboard to the bar,
-/// and Alt with the first letter of a title opens that menu.
+/// Menus with their titles.
+pub(crate) type Menus<S> = [(String, Menu<S>)];
+
+/// The menus of a window: a row at the top of it on Windows and Linux, and the bar at the top of
+/// the screen on macOS. Shortcuts in the menus work everywhere in the window.
 ///
-/// When there is not enough room for all titles, they move into a single menu.
+/// On Windows and Linux, F10 or tapping Alt moves the keyboard to the bar, and Alt with the first
+/// letter of a title opens that menu. When there is not enough room for all titles, they move
+/// into a single menu.
+///
+/// On macOS, the bar takes no room in the window. It shows the menus of the active window, or
+/// those of the main window if that one has none. What every app has there need not be written:
+/// the menu of the app, Edit, Window and Quit are added. What belongs into the menu of the app
+/// moves there: settings, which are the item with the shortcut `cmd+,`, quitting, which has
+/// `cmd+q`, and the item that is marked with [`about`](MenuItem::about). So write the menus once,
+/// as they are right for Windows and Linux.
 ///
 /// ```
 /// # use liquid_rust::*;
@@ -1138,7 +1296,15 @@ pub struct MenuBar<S: 'static> {
 /// # impl App { fn new_file(&mut self) {} }
 /// # fn view(app: &App) -> impl View<App> {
 /// menu_bar([
-///     ("File", menu([menu_item("New").shortcut("cmd+n").on_select(|app: &mut App, _| app.new_file())])),
+///     (
+///         "File",
+///         menu([
+///             menu_item("New").shortcut("cmd+n").on_select(|app: &mut App, _| app.new_file()),
+///             menu_item("Settings…").shortcut("cmd+,").on_select(|_, cx| cx.open_window("settings")),
+///             menu_item("Quit").shortcut("cmd+q").on_select(|_, cx| cx.close_window()),
+///         ]),
+///     ),
+///     ("Edit", edit_menu()),
 ///     ("View", menu([menu_item("Zoom in").shortcut("cmd+plus")])),
 /// ])
 /// # }
@@ -1148,6 +1314,7 @@ pub fn menu_bar<S: 'static, T: Into<String>>(menus: impl IntoIterator<Item = (T,
 }
 impl_view!(MenuBar<S>);
 
+#[doc(hidden)]
 #[derive(Default)]
 pub struct MenuBarState {
     link: Rc<BarLink>,
@@ -1164,8 +1331,11 @@ impl<S: 'static> MenuBar<S> {
 impl<S: 'static> Widget<S> for MenuBar<S> {
     type State = MenuBarState;
     fn build(&mut self, st: &mut MenuBarState, cx: &mut BuildCx<S>) {
-        for (_, m) in &self.menus {
+        for (_, m) in self.menus.iter() {
             m.register(cx);
+        }
+        if cx.core.system_menus {
+            return;
         }
         let link = &st.link;
         let all;
@@ -1178,13 +1348,15 @@ impl<S: 'static> Widget<S> for MenuBar<S> {
         };
         if !cfg!(target_os = "macos") {
             let l = link.clone();
-            let enter: Action<S> = Rc::new(move |_, cx| match l.before.take() {
-                Some(f) => cx.core.set_focus(Some(f), true),
-                None => {
-                    l.before.set(cx.core.focus);
-                    l.current.set(0);
-                    cx.focus(title_key(&l, 0));
+            let enter: Action<S> = Rc::new(move |_, cx| {
+                // The user may also have left the bar with the pointer or the Tab key.
+                let inside = cx.core.focus.is_some() && cx.core.focus == l.focused.get();
+                if let Some(f) = l.before.take().filter(|_| inside) {
+                    return cx.core.set_focus(Some(f), true);
                 }
+                l.before.set(cx.core.focus);
+                l.current.set(0);
+                cx.focus(title_key(&l, 0));
             });
             for key in [NamedKey::Alt, NamedKey::F10] {
                 cx.shortcut(Shortcut { key: Key::Named(key), mods: Modifiers::NONE }, enter.clone());
@@ -1212,12 +1384,16 @@ impl<S: 'static> Widget<S> for MenuBar<S> {
             let watcher = Overlay::new(El::new(Watcher(link.clone()))).placement(Placement::Fill);
             cx.overlay(watcher.transition(Transition::None).dismissable(false).take_focus(false));
             let start = if link.by_keys.get() { Start::First } else { Start::Nowhere };
-            let panel = Panel { menu: m.clone(), start, size: None, parent: None, bar: Some(link.clone()) };
+            let (menu, name, bar) = (m.clone(), t.clone(), Some(link.clone()));
+            let panel = Panel { menu, name, start, size: None, parent: None, bar };
             let below = Placement::AnchoredTo { rect, side: Edge::Bottom, align: AnchorAlign::Start, gap: 5.0 };
             cx.overlay(Overlay::new(panel.el()).key(i as u64 + 1).placement(below).modal(false).menu());
         }
     }
     fn layout(&mut self, st: &mut MenuBarState, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
+        if cx.core.system_menus {
+            return c.min;
+        }
         let all: f32 = self.menus.iter().map(|(t, _)| self.title_width(cx, t)).sum();
         let collapsed = all > c.max.w && self.menus.len() > 1;
         if collapsed != st.collapsed {
@@ -1249,7 +1425,10 @@ impl<S: 'static> Widget<S> for MenuBar<S> {
         }
     }
     fn access(&self, _: &MenuBarState, cx: &AccessCx) -> Option<accesskit::Node> {
-        Some(cx.node(Role::MenuBar, ""))
+        (!cx.core.system_menus).then(|| cx.node(Role::MenuBar, tr("Menu bar")))
+    }
+    fn menus(&self) -> Option<Rc<Menus<S>>> {
+        Some(self.menus.clone())
     }
 }
 
@@ -1278,6 +1457,10 @@ struct Title {
     link: Rc<BarLink>,
 }
 impl_view!(Title);
+/// Tells a title from other elements.
+pub(crate) fn title_type() -> std::any::TypeId {
+    std::any::TypeId::of::<(Title, ())>()
+}
 impl<S: 'static> Widget<S> for Title {
     type State = ();
     fn layout(&mut self, _: &mut (), cx: &mut LayoutCx<S>, c: Constraints) -> Size {
@@ -1310,6 +1493,7 @@ impl<S: 'static> Widget<S> for Title {
             return;
         }
         match e {
+            Event::FocusIn => return self.link.focused.set(Some(cx.id())),
             Event::PointerDown(p) if p.button == PointerButton::Primary => self.link.show(self.index, false),
             Event::Activate => self.link.show(self.index, true),
             Event::KeyDown(k) if k.is_activation() || k.is(NamedKey::ArrowDown) || k.is(NamedKey::ArrowUp) => {
@@ -1422,8 +1606,8 @@ impl<S: 'static, T: Clone + PartialEq + 'static> View<S> for Picker<S, T> {
     }
 }
 
-/// Space before the label in the closed picker.
-const PICKER_PAD: f32 = 12.0;
+/// Space after the arrows in the closed picker.
+const PICKER_END: f32 = 9.0;
 
 impl<S: 'static, T: Clone + PartialEq + 'static> Widget<S> for Picker<S, T> {
     type State = MenuButtonState;
@@ -1436,7 +1620,7 @@ impl<S: 'static, T: Clone + PartialEq + 'static> Widget<S> for Picker<S, T> {
         }));
         let Some(i) = current else {
             let below = Placement::Anchored { side: Edge::Bottom, align: AnchorAlign::Start, gap: 6.0 };
-            show(cx, &m, &o, Start::Nowhere, below);
+            show(cx, &m, &self.label, &o, Start::Nowhere, below);
             return;
         };
         let cs = if o.how == How::Touch { cx.env().size.max(ControlSize::Large) } else { cx.env().size };
@@ -1446,10 +1630,10 @@ impl<S: 'static, T: Clone + PartialEq + 'static> Widget<S> for Picker<S, T> {
         let top = o.at.center().y - INSET - metrics.row * (i as f32 + 0.5);
         let top = top.min(o.window.h - 8.0 - h).max(8.0);
         // Labels line up with the one in the button.
-        let x = o.at.x + PICKER_PAD - INSET - PAD - metrics.check;
+        let x = o.at.x + cx.env().size.padding() - INSET - PAD - metrics.check;
         let rect = rect(x, top, o.at.right() - x, 0.0);
         let over = Placement::AnchoredTo { rect, side: Edge::Bottom, align: AnchorAlign::Start, gap: 0.0 };
-        show(cx, &m, &o, Start::Row(i), over);
+        show(cx, &m, &self.label, &o, Start::Row(i), over);
     }
     fn layout(&mut self, _: &mut MenuButtonState, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         let env = cx.env().clone();
@@ -1463,32 +1647,36 @@ impl<S: 'static, T: Clone + PartialEq + 'static> Widget<S> for Picker<S, T> {
         let l = cx.text("x", &font, TextOptions::default());
         let h = env.size.height();
         cx.set_baseline(Some(((h - l.size().h) / 2.0).round() + l.baseline()));
-        c.clamp(size(PICKER_PAD + icon + widest + 8.0 + env.size.icon_size() + 8.0, h))
+        let mut w = env.size.padding() + icon + widest + 6.0 + env.size.icon_size() + PICKER_END;
+        // Below each other in a form, all of them end up as wide as the widest.
+        if let Some(shared) = env.pickers.as_ref().filter(|_| c.min.w < w) {
+            let (widest, narrower) = shared.get();
+            shared.set((widest.max(w), narrower || widest > 0.0 && w > widest));
+            w = w.max(widest);
+        }
+        c.clamp(size(w, h))
     }
     fn paint(&mut self, st: &mut MenuButtonState, cx: &mut PaintCx<S>) {
         let (press, hover) = st.press.animate(cx);
         let env = cx.env().clone();
-        let (r, k, m) = (cx.bounds(), &env.theme.colors, Metrics::new(env.size));
-        let radius = r.h * 0.32;
+        let (r, m) = (cx.bounds(), Metrics::new(env.size));
+        let radius = r.h / 2.0;
         let mid = r.center().y;
         cx.scene.push_opacity(if env.disabled { 0.42 } else { 1.0 });
-        cx.scene.fill(r, radius, k.tertiary_fill.mix(k.fill, hover * 0.4 + press * 0.6));
-        if env.theme.increase_contrast {
-            cx.scene.stroke(r, radius, 1.0, k.separator);
-        }
+        paint_quiet(cx, r, radius, press, hover);
         let current = self.current().map(|i| &self.choices[i]);
-        let mut x = r.x + PICKER_PAD;
+        let mut x = r.x + env.size.padding();
         if let Some(i) = current.and_then(|c| c.icon) {
             cx.scene.icon(i, rect(x, mid - m.icon / 2.0, m.icon, m.icon), 2.0, env.label());
         }
         x += if self.has_icons() { m.icon_column } else { 0.0 };
         let s = env.size.icon_size() - 2.0;
-        let end = r.right() - 8.0 - s;
+        let end = r.right() - PICKER_END - s;
         let (label, color): (_, Color) =
-            current.map_or((&self.placeholder, k.secondary_label), |c| (&c.label, env.label()));
+            current.map_or((&self.placeholder, Emphasis::Secondary.color(&env)), |c| (&c.label, env.label()));
         let l = cx.text(label, &item_font(&env), TextOptions::single_line((end - 4.0 - x).max(0.0)));
         cx.scene.text(&l, pt(x, mid - l.size().h / 2.0), color);
-        cx.scene.icon(icons::CHEVRONS_UP_DOWN, rect(end, mid - s / 2.0, s, s), 2.2, k.secondary_label);
+        cx.scene.icon(icons::CHEVRONS_UP_DOWN, rect(end, mid - s / 2.0, s, s), 2.2, Emphasis::Secondary.color(&env));
         cx.scene.pop_opacity();
         cx.focus_ring(r, radius);
     }

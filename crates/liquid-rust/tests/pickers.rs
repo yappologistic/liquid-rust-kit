@@ -57,7 +57,7 @@ fn gallery(s: &Everything, cx: &ViewCx) -> El<Everything> {
         progress_bar(0.4).colors([k.green, k.yellow, k.red]),
         progress_bar(0.01),
         indeterminate_bar(),
-        gauge(320.0, 0.0..=500.0).linear().label("Budget").format(|v| format!("${v:.0}")).show_limits(),
+        gauge(0.0..=500.0, 320.0).linear().label("Budget").format(|v| format!("${v:.0}")).show_limits(),
         row((
             progress_ring(0.3),
             progress_ring(0.7).size(56.0).show_percent(),
@@ -66,8 +66,8 @@ fn gallery(s: &Everything, cx: &ViewCx) -> El<Everything> {
         ))
         .gap(14.0),
         row((
-            gauge(72.0, 0.0..=100.0).label("Speed").show_limits(),
-            gauge(21.5, 10.0..=30.0)
+            gauge(0.0..=100.0, 72.0).label("Speed").show_limits(),
+            gauge(10.0..=30.0, 21.5)
                 .colors([k.blue, k.green, k.orange, k.red])
                 .label("°C")
                 .format(|v| format!("{v:.1}")),
@@ -302,7 +302,6 @@ fn looks_states() {
 }
 
 #[allow(dead_code)]
-#[path = "../examples/planner.rs"]
 mod planner;
 
 fn planner_app(w: f32, h: f32) -> Harness<planner::Planner> {
@@ -574,6 +573,109 @@ fn midnight_and_noon_on_a_twelve_hour_clock() {
 }
 
 #[test]
+fn a_date_can_be_missing() {
+    let view = |d: &Option<Date>, _: &ViewCx| {
+        column([date_picker(own(d)).label("Day").placeholder("Never").today(day(2026, 3, 12))]).el()
+    };
+    let mut h = one(None, view);
+    let value = |h: &Harness<Option<Date>>| h.get("Day").value.unwrap();
+    assert_eq!(value(&h), "Never");
+    assert!(!h.exists("Clear"), "nothing to clear yet");
+    let width = h.get("Day").rect.w;
+    h.click_label("Day");
+    h.settle();
+    assert_eq!(h.state, None, "a click does not choose");
+    // Typing fills in the rest from today.
+    h.type_text("jul");
+    h.key(NamedKey::ArrowRight);
+    h.type_text("42027");
+    assert_eq!(h.state, Some(day(2027, 7, 4)));
+    assert_eq!(h.get("Day").rect.w, width, "nothing moves");
+    h.click_label("Clear");
+    h.settle();
+    assert_eq!((h.state, value(&h).as_str()), (None, "Never"));
+    assert_eq!(h.focused().map(|f| f.label), Some("Day".into()));
+    h.key(NamedKey::ArrowUp);
+    assert_eq!(h.state, Some(day(2026, 3, 12)), "stepping begins with today");
+    h.key(NamedKey::Delete);
+    assert_eq!(h.state, None);
+    // The calendar shows today, with nothing selected.
+    h.key(NamedKey::Enter);
+    h.settle();
+    assert!(h.exists("March 2026"));
+    assert_eq!(h.state, None);
+    h.click_label("Friday, March 20, 2026");
+    h.settle();
+    assert_eq!(h.state, Some(day(2026, 3, 20)));
+    h.access("Day", Action::SetValue, say("2026-05-06"));
+    assert_eq!(h.state, Some(day(2026, 5, 6)));
+    h.access("Day", Action::SetValue, say(""));
+    assert_eq!(h.state, None);
+    h.set_clipboard("2025-05-06");
+    h.shortcut("cmd+c");
+    assert_eq!(h.clipboard().as_deref(), Some("2025-05-06"), "nothing to copy");
+    h.shortcut("cmd+v");
+    assert_eq!(h.state, Some(day(2025, 5, 6)));
+
+    // Fields that need a date have no such button, and keep what they have.
+    let mut h = date_field(day(2026, 3, 18));
+    h.key(NamedKey::Tab);
+    h.key(NamedKey::Delete);
+    h.access("Day", Action::SetValue, say(""));
+    assert!(!h.exists("Clear"));
+    assert_eq!(h.state, day(2026, 3, 18));
+}
+
+#[test]
+fn a_time_can_be_missing() {
+    let view = |t: &Option<Time>, _: &ViewCx| time_picker(own(t)).label("Time").hour12(false).el().padding(20.0);
+    let mut h = one(None, view);
+    assert_eq!(h.get("Time").value.as_deref(), Some("No time"));
+    h.key(NamedKey::Tab);
+    h.type_text("0930");
+    assert_eq!(h.state, Some(Time::hm(9, 30)));
+    h.click_label("Clear");
+    assert_eq!(h.state, None);
+    h.key(NamedKey::Enter);
+    h.settle();
+    assert!(h.state.is_some(), "the drums show a time, so that is chosen");
+    // An empty field lets Tab pass.
+    let mut h =
+        one(None, |t: &Option<Time>, _: &ViewCx| column((time_picker(own(t)).label("Time"), button("next"))).el());
+    h.key(NamedKey::Tab);
+    h.key(NamedKey::Tab);
+    assert_eq!(h.focused().map(|f| f.label), Some("next".into()));
+    assert_eq!(h.state, None);
+}
+
+/// With and without a value, at every size, for looking at.
+#[test]
+fn looks_optional() {
+    for dark in [false, true] {
+        let mut h = Harness::with_size((), 900.0, 260.0, |_, _| {
+            let sizes = [ControlSize::Small, ControlSize::Regular, ControlSize::Large, ControlSize::ExtraLarge];
+            let line = |s| {
+                row((
+                    date_picker(None::<Date>).label("a"),
+                    date_picker(Binding::<(), _>::new(Some(day(2026, 9, 18)), |_, _, _| {})),
+                    time_picker(None::<Time>),
+                    time_picker(Binding::<(), _>::new(Some(Time::hm(17, 30)), |_, _, _| {})),
+                ))
+                .control_size(s)
+            };
+            column(sizes.map(line)).gap(12.0).items(Align::Start).padding(20.0)
+        })
+        .scale(2.0);
+        if dark {
+            h = h.dark();
+        }
+        h.key(NamedKey::Tab);
+        h.settle();
+        h.screenshot(if dark { "optional-dark" } else { "optional-light" });
+    }
+}
+
+#[test]
 fn names_can_be_translated() {
     let mut l = DateLocale::international();
     l.months[2] = "März".into();
@@ -777,8 +879,8 @@ fn progress_survives_strange_numbers() {
                 progress_bar(*f).label("bar").show_percent(),
                 progress_ring(*f).show_percent().colors([Color::BLACK, Color::WHITE]),
                 goal_rings([goal("a", *f, Color::BLACK), goal("b", *f, Color::WHITE)]),
-                gauge(*f, 5.0..=-5.0).label("gauge").colors(vec![]),
-                gauge(*f, f32::NAN..=*f).linear().show_limits(),
+                gauge(5.0..=-5.0, *f).label("gauge").colors(vec![]),
+                gauge(f32::NAN..=*f, *f).linear().show_limits(),
                 sparkline([*f, 1.0, *f]),
                 bar_chart([("a", *f), ("b", 1.0)]),
                 line_chart([("a", *f), ("b", 1.0), ("c", *f)]),
@@ -824,6 +926,239 @@ fn charts_are_read_with_pointer_and_keys() {
     assert_eq!(h.get("Work").value.as_deref(), Some("Tue 5.5 h"));
     h.access("Work", Action::Decrement, None);
     assert_eq!(h.get("Work").value.as_deref(), Some("Mon 3 h"));
+}
+
+type Rows = Vec<(&'static str, [f32; 2])>;
+const BLUE: Color = Color::rgb(0.1, 0.2, 0.9);
+const RED: Color = Color::rgb(0.9, 0.2, 0.1);
+/// Everything filled in one colour, from left to right.
+fn filled<T: 'static>(h: &Harness<T>, c: Color) -> Vec<Rect> {
+    // The first eight pixels are the spot in the legend.
+    let mine = |d: &Drawn| d.kind == "fill" && d.color == c && d.rect.size() != Size::square(8.0);
+    let mut all: Vec<_> = h.drawn().into_iter().filter(mine).map(|d| d.rect).collect();
+    all.sort_by(|a, b| a.x.total_cmp(&b.x));
+    all
+}
+fn two(rows: Rows, f: impl Fn(Chart) -> Chart + 'static) -> Harness<Rows> {
+    let mut h = Harness::with_size(rows, 400.0, 240.0, move |rows: &Rows, _| {
+        f(bar_chart(rows.clone()).series(["In", "Out"]).colors([BLUE, RED]).label("Flow")).height(200.0)
+    });
+    h.settle();
+    h
+}
+
+#[test]
+fn bars_of_several_series_are_grouped_or_stacked() {
+    let rows = vec![("a", [40.0, 20.0]), ("b", [10.0, -20.0])];
+    let h = two(rows.clone(), |c| c);
+    let (blue, red) = (filled(&h, BLUE), filled(&h, RED));
+    assert_eq!((blue.len(), red.len()), (2, 2));
+    assert!(red[0].x - blue[0].right() > 1.0 && red[0].x - blue[0].right() < 3.0, "next to each other with a gap");
+    assert_eq!(blue[0].bottom(), red[0].bottom(), "on the same line");
+    assert!((blue[0].h / red[0].h - 2.0).abs() < 0.01);
+    assert!((red[1].y - blue[1].bottom()).abs() < 0.01, "negative values go down from zero");
+
+    let h = two(rows, Chart::stacked);
+    let (blue, red) = (filled(&h, BLUE), filled(&h, RED));
+    assert_eq!(blue[0].x, red[0].x);
+    assert!(red[0].bottom() < blue[0].y + 2.0 && red[0].bottom() >= blue[0].y - 2.0, "on top of each other");
+    assert!((1.0..2.5).contains(&(red[1].y - blue[1].bottom())), "above and below zero");
+}
+
+#[test]
+fn charts_move_from_old_values_to_new_ones() {
+    let mut h = two(vec![("a", [40.0, 20.0]), ("b", [40.0, 40.0])], |c| c);
+    let height = |h: &Harness<Rows>| filled(h, BLUE)[0].h;
+    let before = height(&h);
+    h.update(|rows| rows[0].1[0] = 10.0);
+    assert!((height(&h) - before).abs() < 0.5, "{} {before}", height(&h));
+    h.run(0.1);
+    let between = height(&h);
+    assert!(between < before - 2.0 && between > before / 4.0 + 2.0, "{between} of {before}");
+    h.settle();
+    assert!((height(&h) - before / 4.0).abs() < 0.01);
+    // Another row makes room for itself and grows.
+    h.update(|rows| rows.push(("c", [40.0, 40.0])));
+    assert!(filled(&h, BLUE).get(2).is_none_or(|r| r.h < 1.0));
+    h.settle();
+    assert!((filled(&h, BLUE)[2].h - before).abs() < 0.01);
+    h.settings(Settings { reduce_motion: true, ..Settings::default() });
+    h.update(|rows| rows[0].1[0] = 40.0);
+    assert!((height(&h) - before).abs() < 0.01, "at once with reduced motion");
+    assert!(!h.is_animating());
+    h.update(Vec::clear);
+    h.settle();
+    assert!(filled(&h, BLUE).is_empty());
+}
+
+#[test]
+fn every_value_of_a_chart_can_be_read() {
+    let rows = vec![("Mon", [3.0, 1.5]), ("Tue", [f32::NAN, 2.0]), ("Wed", [4.0, 0.0])];
+    let mut h = two(rows, |c| c.stacked().format(|v| format!("{v} km")));
+    assert_eq!(h.get("Flow").value.unwrap(), "Mon: In 3 km, Out 1.5 km; Tue: In –, Out 2 km; Wed: In 4 km, Out 0 km");
+    // Each group is an element of its own, at its place.
+    let (mon, wed) = (h.get("Mon"), h.get("Wed"));
+    assert_eq!(mon.value.as_deref(), Some("In 3 km, Out 1.5 km"));
+    assert!(mon.rect.right() < wed.rect.x && h.get("Flow").rect.contains_rect(&wed.rect));
+    h.key(NamedKey::Tab);
+    h.key(NamedKey::End);
+    assert_eq!(h.get("Flow").value.as_deref(), Some("Wed: In 4 km, Out 0 km"));
+    h.key(NamedKey::ArrowLeft);
+    assert_eq!(h.get("Flow").value.as_deref(), Some("Tue: In –, Out 2 km"));
+    h.key(NamedKey::Escape);
+    assert!(h.get("Flow").value.unwrap().starts_with("Mon"), "back to the whole");
+
+    // Long ones are read with the keys.
+    let mut h = one((), |_, _| line_chart((0..5000).map(|i| (i.to_string(), i as f32))).label("Long").el());
+    h.key(NamedKey::Tab);
+    h.key(NamedKey::Home);
+    h.key(NamedKey::PageDown);
+    assert_eq!(h.get("Long").value.as_deref(), Some("500 500"));
+    h.key(NamedKey::End);
+    assert_eq!(h.get("Long").value.as_deref(), Some("4999 4,999"));
+}
+
+#[test]
+fn a_finger_reads_a_chart_or_scrolls_past_it() {
+    let mut h = Harness::with_size((), 300.0, 300.0, |_, _| {
+        let chart = line_chart([("a", 1.0), ("b", 2.0), ("c", 3.0)]).label("Line");
+        scroll(column((chart, gap(800.0)))).el()
+    });
+    h.settle();
+    // The panel with the value is the only thing with a shadow.
+    let shown = |h: &Harness<()>| h.drawn().iter().find(|d| d.kind == "shadow").map(|d| d.rect.center().x);
+    let y = |h: &Harness<()>| h.get("Line").rect.y;
+    let (r, top) = (h.get("Line").rect, y(&h));
+    let touch = |h: &mut Harness<()>, phase, x: f32, y: f32| {
+        h.input(Input::Touch { id: 1, phase, pos: pt(x, y) });
+        h.run(0.05);
+    };
+    touch(&mut h, TouchPhase::Down, r.x + 20.0, 80.0);
+    let first = shown(&h).unwrap();
+    touch(&mut h, TouchPhase::Move, r.x + 60.0, 82.0);
+    touch(&mut h, TouchPhase::Move, r.x + 200.0, 140.0);
+    assert!(shown(&h).unwrap() > first + 50.0);
+    assert_eq!(y(&h), top, "it does not scroll");
+    touch(&mut h, TouchPhase::Up, r.x + 200.0, 140.0);
+    h.settle();
+    assert_eq!(shown(&h), None);
+    touch(&mut h, TouchPhase::Down, 150.0, 80.0);
+    touch(&mut h, TouchPhase::Move, 152.0, 50.0);
+    touch(&mut h, TouchPhase::Move, 152.0, 20.0);
+    assert!(y(&h) < top, "up and down still scrolls");
+    assert_eq!(shown(&h), None);
+}
+
+#[test]
+fn a_legend_leaves_room_for_its_chart() {
+    let mut h = Harness::with_size((), 300.0, 400.0, |_, _| {
+        let many = || (0..90).map(|i| (format!("Part {i}"), 1.0 + i as f32));
+        let series = (0..90).map(|i| format!("Series {i}"));
+        let lines = line_chart([("Mon", [1.0; 90]), ("Tue", [2.0; 90])]).series(series);
+        column((donut_chart(many()).height(130.0), lines.height(130.0), text("Below"))).gap(20.0).el()
+    });
+    h.settle();
+    h.screenshot("legend-many");
+    let texts = h.drawn().into_iter().filter(|d| d.kind == "text").map(|d| d.rect);
+    let (donut, lines): (Vec<_>, Vec<_>) = texts.take_while(|r| r.y < 285.0).partition(|r| r.y < 140.0);
+    assert!(donut.iter().all(|r| r.bottom() <= 131.0) && donut.len() > 4, "{donut:?}");
+    assert!(lines.iter().all(|r| r.bottom() <= 281.0) && lines.len() > 4, "{lines:?}");
+}
+
+#[test]
+fn a_donut_shows_shares() {
+    let view = |v: &Vec<(&'static str, f32)>, _: &ViewCx| {
+        donut_chart(v.clone()).label("Storage").format(|v| format!("{v} GB")).el()
+    };
+    let mut h = Harness::with_size(vec![("Photos", 75.0), ("Music", 25.0), ("Odd", f32::NAN)], 400.0, 200.0, view);
+    h.settle();
+    assert_eq!(h.get("Storage").value.unwrap(), "Photos 75 GB, 75%; Music 25 GB, 25%; Odd 0 GB, 0%");
+    assert_eq!(h.get("Music").value.as_deref(), Some("25 GB, 25%"));
+    h.key(NamedKey::Tab);
+    h.key(NamedKey::ArrowRight);
+    h.key(NamedKey::ArrowRight);
+    assert_eq!(h.get("Storage").value.as_deref(), Some("Music 25 GB, 25%"));
+    // Without space for values next to it, the parts are found in the ring itself.
+    h.resize(200.0, 200.0);
+    h.settle();
+    h.key(NamedKey::Escape);
+    let there = h.get("Music").rect;
+    assert!(there.w < 30.0 && there.center().x < 100.0 && there.center().y < 100.0, "{there:?}");
+    let texts = |h: &Harness<_>| h.drawn().iter().filter(|d| d.kind == "text").count();
+    let before = texts(&h);
+    h.move_to(there.center());
+    h.settle();
+    assert_eq!(texts(&h), before, "the part is in the middle instead of the sum");
+    // Little space, nothing in it, and nothing at all.
+    for (w, rows) in
+        [(120.0, vec![("a", 1.0), ("b", 2.0)]), (300.0, vec![("a", 0.0)]), (300.0, vec![]), (0.0, vec![("a", 1.0)])]
+    {
+        h.resize(w, w);
+        h.update(|v| *v = rows);
+        h.settle();
+        h.render();
+    }
+}
+
+/// Several series in all their forms, for looking at.
+#[test]
+fn looks_series() {
+    let quarters = ["Q1", "Q2", "Q3", "Q4"];
+    let view = move |_: &(), _: &ViewCx| {
+        let three = [[42.0, 30.0, 12.0], [55.0, 28.0, 18.0], [38.0, 41.0, 9.0], [61.0, 35.0, 24.0]];
+        let mixed = [[12.0, -4.0, 5.0], [9.0, -7.5, 3.0], [-3.0, -2.0, 6.0], [14.0, -5.0, 2.0]];
+        let names = ["Europe", "Asia", "Americas"];
+        let hours = |k: f32| {
+            (0..48).map(move |i| {
+                (format!("{i}"), [0.0, 1.0, 2.0].map(|s| ((i as f32 + s * 9.0) * 0.16).sin() * k + 8.0 - s * 2.0))
+            })
+        };
+        let money = |v: f32| format!("€{v:.0}");
+        grid_columns(
+            3,
+            16.0,
+            (
+                card(bar_chart(quarters.into_iter().zip(three)).series(names).label("Grouped").format(money)),
+                card(bar_chart(quarters.into_iter().zip(three)).series(names).stacked().label("Stacked").format(money)),
+                card(bar_chart(quarters.into_iter().zip(mixed)).series(names).stacked().label("Above and below")),
+                card(line_chart(hours(3.0)).series(names).label("Lines").format(|v| format!("{v:.1}°"))),
+                card(line_chart(hours(6.0)).series(names).area().label("Areas")),
+                card(line_chart(hours(1.5)).series(names).stacked().label("Stacked areas")),
+                card(
+                    donut_chart([("Photos", 48.0), ("Apps", 21.0), ("Music", 9.0), ("Mail", 4.5), ("Other", 1.0)])
+                        .label("Donut")
+                        .format(|v| format!("{v} GB")),
+                ),
+                card(donut_chart([("Rent", 900.0), ("Food", 410.0), ("Fun", 160.0)]).label("Narrow").width(170.0)),
+                card(
+                    line_chart((2015..2027).map(|y| (y.to_string(), 980.0 + ((y * 7) % 11) as f32 * 4.0)))
+                        .label("Not from zero"),
+                ),
+            ),
+        )
+        .padding(24.0)
+    };
+    for (name, dark, direction, at) in [
+        ("series-light", false, LayoutDirection::LeftToRight, Some("Grouped")),
+        ("series-dark", true, LayoutDirection::LeftToRight, Some("Stacked")),
+        ("series-lines", false, LayoutDirection::LeftToRight, Some("Lines")),
+        ("series-narrow", false, LayoutDirection::RightToLeft, Some("Food")),
+        ("series-donut", true, LayoutDirection::LeftToRight, Some("Apps")),
+        ("series-rtl", false, LayoutDirection::RightToLeft, Some("Areas")),
+    ] {
+        let mut h = Harness::with_size((), 1080.0, 780.0, view).scale(2.0);
+        if dark {
+            h = h.dark();
+        }
+        let appearance = if dark { Some(Appearance::Dark) } else { None };
+        h.settings(Settings { direction: Some(direction), appearance, ..Settings::default() });
+        h.settle();
+        if let Some(at) = at {
+            h.move_to(h.get(at).rect.center() - pt(if ["Apps", "Food"].contains(&at) { 0.0 } else { 20.0 }, 0.0));
+        }
+        h.settle();
+        h.screenshot(name);
+    }
 }
 
 // ---- small components --------------------------------------------------------
@@ -916,7 +1251,7 @@ fn everything_fits_into_nothing_and_can_be_disabled() {
     }
 }
 
-// ---- the example -------------------------------------------------------------
+// ---- together ----------------------------------------------------------------
 
 #[test]
 fn the_planner_works() {
@@ -934,4 +1269,61 @@ fn the_planner_works() {
     // At rest nothing is left to draw.
     h.settle();
     assert!(!h.is_animating());
+}
+
+#[test]
+fn a_disabled_field_forgets_what_was_half_typed() {
+    let mut h = one((Color::hex(0x3E9BFF), false), |s: &(Color, bool), _| {
+        color_panel(bind!(s.0)).el().disabled(s.1).padding(20.0)
+    });
+    h.click_label("Hex code");
+    h.type_text("34c7");
+    assert_eq!(h.get("Hex code").value.as_deref(), Some("#34C7"), "read as it is typed");
+    h.state.1 = true;
+    h.input(Input::WindowActive(true));
+    h.settle();
+    assert_eq!(h.get("Hex code").value.as_deref(), Some("#3E9BFF"));
+    h.state.1 = false;
+    h.input(Input::WindowActive(true));
+    h.click_label("Hex code");
+    assert_eq!(h.get("Hex code").value.as_deref(), Some("#3E9BFF"));
+
+    let mut h = one((day(2026, 3, 18), false), |s: &(Date, bool), _| {
+        date_picker(bind!(s.0)).label("Due").el().disabled(s.1).padding(20.0)
+    });
+    h.key(NamedKey::Tab);
+    h.key(NamedKey::ArrowRight);
+    h.key(NamedKey::ArrowRight);
+    h.type_text("19");
+    h.state.1 = true;
+    h.input(Input::WindowActive(true));
+    h.settle();
+    assert_eq!(h.state.0, day(2026, 3, 18));
+}
+
+#[test]
+fn the_parts_of_a_date_are_read_one_by_one() {
+    use accesskit_consumer::Tree;
+    let heard = |h: &Harness<Date>| {
+        let t = Tree::new(h.access_tree(), true);
+        let f = t.state().focus().unwrap();
+        (f.label().unwrap_or_default(), f.value().unwrap_or_default())
+    };
+    let is = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+    let mut h =
+        one(day(2026, 3, 18), |d, _| date_picker(own(d)).label("Due").today(day(2026, 3, 12)).el().padding(20.0));
+    h.key(NamedKey::Tab);
+    assert_eq!(heard(&h), is("Month", "March"));
+    h.key(NamedKey::ArrowUp);
+    assert_eq!(heard(&h), is("Month", "April"));
+    h.key(NamedKey::ArrowRight);
+    assert_eq!(heard(&h), is("Day", "18"));
+    h.access("Day", Action::Increment, None);
+    assert_eq!((h.state, heard(&h)), (day(2026, 4, 19), is("Day", "19")));
+    // Digits of any script, and dates as people write them.
+    h.type_text("٢٧");
+    assert_eq!(h.state, day(2026, 4, 27));
+    h.set_clipboard("Saturday, February 7, 2026");
+    h.shortcut("cmd+v");
+    assert_eq!(h.state, day(2026, 2, 7));
 }

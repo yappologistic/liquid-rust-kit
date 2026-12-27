@@ -2,8 +2,8 @@
 
 Most interfaces only need to combine existing views in functions that return `El<S>`.
 Write a widget when you need custom drawing, layout or input. The built-in components
-use nothing but the API described here; `widgets/button.rs` and `widgets/scroll.rs`
-are good examples to read.
+use the API described here, and in places something that only they can reach.
+`widgets/button.rs` and `widgets/scroll.rs` are good examples to read.
 
 ## The life of a widget
 
@@ -85,24 +85,47 @@ impl<S: 'static> Widget<S> for Dot<S> {
 | `access` | Describe the element to screen readers and to tests. Return `None` for purely visual elements. `cx.child(..)` adds parts that are drawn but are not elements, such as the bars of a chart. |
 
 `hit_test` says whether the element receives pointer events, `focusable` whether Tab
-reaches it, `clips` whether children outside the bounds can be hit, `inert` whether the
+reaches it, `focusable_alone` whether it does so if there is nothing inside to stop at,
+`clips` whether children outside the bounds can be hit, `inert` whether the
 pointer passes through it with everything inside, and `cursor` which cursor to show.
+`adapts` says that the element is small glass, which turns light or dark with what is beneath
+it: `cx.env().theme` in `paint` is then the theme for the side it is on.
 
 ## Rules that keep an interface fast and steady
 
 - **Nothing runs while nothing changes.** `cx.animate(..)` asks for the next frame by
   itself for as long as it moves. Never call `request_frame` unconditionally in `paint`.
+  What moves without end, such as a spinner, asks with `request_endless_frame`, so that
+  tests do not wait for it.
 - **Animate with springs**, with `Animated<T>` in the state. Interrupting one keeps its
   velocity. With *reduce motion* on, `cx.animate` jumps to the target. Use `cx.fade` for
   the opacity of something that comes or goes: it goes on fading then, but briefly.
+  Things of the same kind move alike, so take one of the springs that the kit uses itself:
+
+  | Spring | For | Overshoot |
+  |---|---|---|
+  | `INTERACTIVE` | What follows a finger | hardly any |
+  | `QUICK` | Hover and press feedback | none |
+  | `FADE` | What comes, goes or changes its colour in place | none |
+  | `SNAPPY` | Parts of controls, and menus | slight |
+  | `SMOOTH` | Content and selections that move or change their size | none |
+  | `PAGE` | Pages, sheets, sidebars and toolbars | none |
+  | `BOUNCY` | Small glass that has been let go | visible |
 - **Moving something in `paint`** is much cheaper than running layout again: use
   `cx.place_child` or `cx.scene.push_transform`. If size changes over time, use
   `LayoutCx::animate`, which keeps layout running until it settles.
+- **What cannot be seen is not painted** while content scrolls or something else moves: an
+  element that is scrolled out of sight is left out as long as it asked for nothing the last
+  time, such as another frame. It is painted again after each rebuild, layout or key press.
 - **Text** comes from `cx.text(..)`, which caches. Use the same options in `layout` and
   `paint` to hit the cache.
 - **Colours** come from `cx.theme().colors`, and `cx.env().label()` for the main text
   colour, so that light, dark and tinted places all work. Do not hard-code them.
+  `cx.theme().text_color(..)` and `fill_color(..)` keep text in any accent colour legible.
 - **Glass on glass looks muddy.** Check `cx.env().on_glass` and use a plain fill there.
+- **Glass that comes or goes** belongs between `cx.scene.push_appearance(..)` and
+  `pop_opacity`. Unlike `push_opacity`, it shows what is on the glass only while the glass
+  hides what is beneath, so that no text ever lies on other text.
 - Glass elements that can be drawn from the same captured backdrop are nearly free;
   each layer of glass *above other glass* costs another capture.
 - **Only what looks different is drawn again**, so something small may move all the time.
@@ -140,7 +163,7 @@ impl<S: 'static> Widget<S> for Clock {
 ```
 
 `cx.env().direction` tells which way it goes, for the rare case that something else depends
-on it. To test a widget, give the `Harness` `Settings { direction, ..Default::default() }`.
+on it. To test a widget, give the `Harness` `Settings { direction: Some(direction), ..Default::default() }`.
 `Found::rect`, clicks and screenshots are always in real window coordinates.
 
 ## Overlays

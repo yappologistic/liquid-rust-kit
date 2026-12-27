@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use crate::view::wrap;
 use crate::widgets::badge::also;
+use crate::widgets::drag::{Target, drop_zone};
 use crate::widgets::modifiers::{Cover, EnvMod};
 use crate::widgets::navigation::{BAR_HEIGHT, EDGE, Swipe, SwipeStep};
 use crate::widgets::window::{controls_lead, sidebar_strip};
@@ -25,6 +26,7 @@ const MIN_CONTENT: f32 = 240.0;
 const COMPACT: f32 = 640.0;
 
 /// A sidebar next to content. Create one with [`split_view`].
+#[must_use]
 pub struct SplitView<S: 'static> {
     sidebar: Panel<S>,
     inspector: Option<Panel<S>>,
@@ -197,6 +199,8 @@ struct SplitState {
     covered: Rc<Cell<bool>>,
     /// What the content was told about the panels at both sides that lie above it.
     insets: (f32, f32),
+    /// Fingers that push out a drawer.
+    swipe: Swipe,
 }
 impl SplitState {
     /// Space the panels take up at both sides once nothing moves any more.
@@ -281,6 +285,12 @@ impl<S: 'static> Widget<S> for SplitBox<S> {
             });
             parts.extend([grip(true), body, handle, grip(false)]);
         }
+        let is_open_drawer = |s: &Shared| s.borrow().open && s.borrow().drawer == Some(true);
+        if st.swipe.is_active() && !st.panels.iter().any(is_open_drawer) {
+            // The app was quicker, so there is nothing left to push out.
+            st.swipe = Swipe::default();
+            st.panels.iter().for_each(|s| s.borrow_mut().dragged = false);
+        }
         if self.full_bleed {
             st.insets = st.resting_insets();
         }
@@ -301,6 +311,9 @@ impl<S: 'static> Widget<S> for SplitBox<S> {
     fn first_read(&self) -> usize {
         self.sidebar_at
     }
+    fn pane(&self, i: usize) -> bool {
+        i == 1 || i >= 2 && (i - 2) % PER_PANEL == PANEL
+    }
     fn layout(&mut self, st: &mut SplitState, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         let own = c.biggest_or(size(960.0, 640.0));
         let sidebar_min = self.panels[1].as_ref().map_or(0.0, |p| p.limits.0);
@@ -317,7 +330,7 @@ impl<S: 'static> Widget<S> for SplitBox<S> {
             }
             let target = if s.open { 1.0 } else { 0.0 };
             if !s.dragged {
-                cx.animate(&mut s.shown, target, Spring::new(0.4, 1.0));
+                cx.animate(&mut s.shown, target, Spring::PAGE);
             }
             s.yields &= !s.shown.is_settled() && !s.open;
             let wish = if p.width.set.is_some() { p.width.value } else { s.width.unwrap_or(p.width.value) };
@@ -376,6 +389,7 @@ impl<S: 'static> Widget<S> for SplitBox<S> {
         cx.scene.push_clip(cx.bounds(), 0.0);
         cx.paint_child(0);
         cx.paint_child(1);
+        cx.children[1].node.covered = None;
         let mut at = 2;
         for (panel, shared) in self.panels.iter().zip(&st.panels) {
             if panel.is_none() {
@@ -384,10 +398,12 @@ impl<S: 'static> Widget<S> for SplitBox<S> {
             let (t, drawer, alpha) = {
                 let mut s = shared.borrow_mut();
                 let (t, open) = (s.shown.value(), s.open as u8 as f32);
-                if s.dragged {
+                let fade = if s.dragged {
                     s.fade.snap(1.0);
-                }
-                let fade = cx.fade(&mut s.fade, open, Spring::FADE);
+                    1.0
+                } else {
+                    cx.fade(&mut s.fade, open, Spring::FADE)
+                };
                 let drawer = s.drawer == Some(true) && !s.yields;
                 if cx.reduces_motion() && !s.dragged { (fade, drawer, fade) } else { (t, drawer, 1.0) }
             };
@@ -397,14 +413,34 @@ impl<S: 'static> Widget<S> for SplitBox<S> {
                     let r = cx.child_bounds(at + SCRIM);
                     cx.scene.fill(r, 0.0, Color::black(if dark { 0.45 } else { 0.22 } * t.min(1.0)));
                 }
-                cx.scene.push_opacity(alpha);
+                cx.scene.push_appearance(alpha);
                 cx.paint_child(at + PANEL);
                 cx.paint_child(at + HANDLE);
+                if !shared.borrow().open && alpha > 0.5 {
+                    cx.children[1].node.covered = Some(cx.child_bounds(at + PANEL));
+                }
                 cx.scene.pop_opacity();
             }
             at += PER_PANEL;
         }
         cx.scene.pop_clip();
+    }
+
+    /// An open drawer can be pushed out from anywhere, unless what is there scrolls sideways.
+    fn event(&mut self, st: &mut SplitState, cx: &mut EventCx<S>, e: &Event) {
+        let is_open = |s: &Shared| s.borrow().open && s.borrow().drawer == Some(true);
+        let Some(i) = st.panels.iter().position(is_open) else { return };
+        let Some(set) = self.panels[i].as_ref().and_then(|p| p.shown.set.as_ref()) else { return };
+        let step = match e {
+            Event::Wheel(w) if w.precise => st.swipe.wheel(cx, w, -SIDES[i].sign()),
+            Event::PointerCancel => st.swipe.event(cx, e),
+            _ => None,
+        };
+        let Some(step) = step else { return };
+        cx.request_layout();
+        if !follow(&st.panels[i], SIDES[i], true, step) {
+            cx.change(set, false);
+        }
     }
 }
 
@@ -549,6 +585,28 @@ impl<S: 'static> Widget<S> for Handle<S> {
     }
 }
 
+/// Moves a drawer with fingers. Returns whether it should be open.
+fn follow(shared: &Shared, side: Side, was_open: bool, step: SwipeStep) -> bool {
+    let mut s = shared.borrow_mut();
+    let w = (s.actual + INSET).max(1.0);
+    if !std::mem::replace(&mut s.dragged, matches!(step, SwipeStep::Moved(_))) {
+        s.caught = s.shown.value();
+    }
+    match step {
+        SwipeStep::Moved(d) => {
+            let at = s.caught + d * side.sign() / w;
+            s.shown.snap(at.clamp(0.0, 1.0));
+            was_open
+        }
+        SwipeStep::Ended(v) => {
+            let v = v * side.sign();
+            s.shown.set_velocity(v / w);
+            v > 300.0 || (v > -300.0 && s.shown.value() > 0.5)
+        }
+        SwipeStep::Cancelled => was_open,
+    }
+}
+
 /// Moves a drawer with the finger: from the edge of the window to open it, or anywhere
 /// outside it to close it, where a tap does the same.
 struct Grip<S: 'static> {
@@ -565,34 +623,13 @@ impl<S: 'static> Widget<S> for Grip<S> {
     }
     fn event(&mut self, st: &mut Swipe, cx: &mut EventCx<S>, e: &Event) {
         let Some(set) = &self.shown.set else { return };
-        let was_active = st.is_active();
-        let tap = matches!(e, Event::PointerUp(_)) && !was_active;
+        let tap = matches!(e, Event::PointerUp(_)) && !st.is_active();
         let step = st.event(cx, e);
         if self.scrim && (tap || matches!(e, Event::Activate)) {
             return cx.change(set, false);
         }
         let Some(step) = step else { return };
-        let open = {
-            let mut s = self.shared.borrow_mut();
-            let w = (s.actual + INSET).max(1.0);
-            s.dragged = matches!(step, SwipeStep::Moved(_));
-            if !was_active {
-                s.caught = s.shown.value();
-            }
-            let start = s.caught;
-            match step {
-                SwipeStep::Moved(d) => {
-                    s.shown.snap((start + d * self.side.sign() / w).clamp(0.0, 1.0));
-                    self.scrim
-                }
-                SwipeStep::Ended(v) => {
-                    let v = v * self.side.sign();
-                    s.shown.set_velocity(v / w);
-                    v > 300.0 || (v > -300.0 && s.shown.value() > 0.5)
-                }
-                SwipeStep::Cancelled => self.scrim,
-            }
-        };
+        let open = follow(&self.shared, self.side, self.scrim, step);
         cx.request_layout();
         if open != self.scrim {
             cx.change(set, open);
@@ -620,6 +657,7 @@ impl<S: 'static> Widget<S> for Grip<S> {
 // ---- sidebar -----------------------------------------------------------------
 
 /// A row of a [`sidebar`]. Create one with [`sidebar_item`].
+#[must_use]
 pub struct SidebarItem<T> {
     value: T,
     face: RowFace,
@@ -645,6 +683,7 @@ pub fn sidebar_item<T>(value: T, label: impl Into<String>) -> SidebarItem<T> {
     SidebarItem { value, face: RowFace { label: label.into(), icon: None, badge: None } }
 }
 impl<T> SidebarItem<T> {
+    /// An icon before the label.
     pub fn icon(mut self, i: Icon) -> Self {
         self.face.icon = Some(i);
         self
@@ -657,6 +696,7 @@ impl<T> SidebarItem<T> {
 }
 
 /// Rows under a heading. Create one with [`sidebar_section`].
+#[must_use]
 pub struct SidebarSection<T> {
     title: String,
     items: Vec<SidebarItem<T>>,
@@ -680,10 +720,14 @@ pub fn sidebar_section<T>(
 }
 
 /// A list of places to go. Create one with [`sidebar`].
+#[must_use]
 pub struct Sidebar<S: 'static, T> {
     sections: Vec<SidebarSection<T>>,
     selection: Binding<S, T>,
+    targets: Vec<RowTarget<S, T>>,
 }
+/// What the row that stands for a value does with things that are dropped on it.
+type RowTarget<S, T> = Box<dyn Fn(&T) -> Target<S>>;
 /// A scrolling list for choosing what the rest of the window shows. The arrow keys move
 /// the selection.
 ///
@@ -709,12 +753,45 @@ pub fn sidebar<S: 'static, T: Clone + PartialEq + 'static>(
     sections: impl IntoIterator<Item = SidebarSection<T>>,
     selection: impl Into<Binding<S, T>>,
 ) -> Sidebar<S, T> {
-    Sidebar { sections: sections.into_iter().collect(), selection: selection.into() }
+    Sidebar { sections: sections.into_iter().collect(), selection: selection.into(), targets: Vec::new() }
 }
 impl<S: 'static, T: Clone + PartialEq + 'static> Sidebar<S, T> {
     /// Runs after the user chose something else, in addition to what a binding does.
     pub fn on_change(mut self, f: impl Fn(&mut S, T, &mut Cx) + 'static) -> Self {
         also(&mut self.selection, f);
+        self
+    }
+    /// Runs `f` with the value of a row and with what was dropped on it, from a view that is
+    /// [`draggable`](View::draggable). `accepts` says which rows take what, and those light up.
+    /// Call it once for each type of thing that can be dropped.
+    ///
+    /// ```
+    /// # use liquid_rust::*;
+    /// # #[derive(Clone, PartialEq)] enum Place { Inbox, List(u32) }
+    /// # #[derive(Clone)] struct Tasks(Vec<u32>);
+    /// # struct App { place: Place }
+    /// # impl App { fn move_to(&mut self, _: Tasks, _: u32) {} }
+    /// # fn view(app: &App, sections: Vec<SidebarSection<Place>>) -> impl View<App> {
+    /// sidebar(sections, bind!(app.place)).on_drop_if(
+    ///     |_: &App, place, _: &Tasks| matches!(place, Place::List(_)),
+    ///     |app, place, tasks, _| {
+    ///         if let Place::List(id) = place {
+    ///             app.move_to(tasks, id);
+    ///         }
+    ///     },
+    /// )
+    /// # }
+    /// ```
+    pub fn on_drop_if<V: Clone + 'static>(
+        mut self,
+        accepts: impl Fn(&S, &T, &V) -> bool + 'static,
+        f: impl Fn(&mut S, T, V, &mut Cx) + 'static,
+    ) -> Self {
+        let (accepts, f) = (Rc::new(accepts), Rc::new(f));
+        self.targets.push(Box::new(move |t| {
+            let (accepts, f, here, to) = (accepts.clone(), f.clone(), t.clone(), t.clone());
+            Target::new(move |s, v| accepts(s, &here, v), Rc::new(move |s, v, cx| f(s, to.clone(), v, cx)))
+        }));
         self
     }
 }
@@ -723,19 +800,21 @@ impl<S: 'static, T: Clone + PartialEq + 'static> View<S> for Sidebar<S, T> {
         let Binding { value: current, set } = self.selection;
         let mut selected = None;
         let mut actions = Vec::new();
+        let mut targets = Vec::new();
         let sections = self.sections.into_iter().map(|s| {
             let rows = s.items.into_iter().map(|i| {
                 if i.value == current {
                     selected = Some(actions.len());
                 }
                 let set = set.clone();
+                targets.push(self.targets.iter().map(|t| t(&i.value)).collect());
                 actions.push(set.map(|set| -> Action<S> { Rc::new(move |s, cx| set(s, i.value.clone(), cx)) }));
                 i.face
             });
             (s.title, rows.collect())
         });
         let sections = sections.collect();
-        El::new(SidebarBox { sections, selected, actions })
+        El::new(SidebarBox { sections, selected, actions, targets })
     }
 }
 
@@ -744,7 +823,10 @@ struct SidebarBox<S: 'static> {
     selected: Option<usize>,
     /// How to select each row, in order.
     actions: Vec<Option<Action<S>>>,
+    /// What can be dropped on each row.
+    targets: Vec<Vec<Target<S>>>,
 }
+const ROW_RADIUS: f32 = 9.0;
 fn row_key(id: Id, i: usize) -> u64 {
     key_of((id, "row", i))
 }
@@ -753,6 +835,7 @@ impl<S: 'static> Widget<S> for SidebarBox<S> {
     fn build(&mut self, _: &mut (), cx: &mut BuildCx<S>) {
         let mut rows: Vec<El<S>> = Vec::new();
         let mut i = 0;
+        let mut targets = std::mem::take(&mut self.targets).into_iter();
         for (title, items) in std::mem::take(&mut self.sections) {
             if !title.is_empty() {
                 let top = if rows.is_empty() { 6.0 } else { 18.0 };
@@ -762,7 +845,9 @@ impl<S: 'static> Widget<S> for SidebarBox<S> {
             for face in items {
                 let selected = self.selected == Some(i);
                 let row = Row { face, selected, active: self.selected.unwrap_or(0) == i, go: self.actions[i].clone() };
-                rows.push(El::new(row).key(row_key(cx.node.id, i)));
+                let row = El { shape: Some(ROW_RADIUS.into()), ..El::new(row) };
+                let targets = targets.next().into_iter().flatten();
+                rows.push(targets.fold(row, drop_zone).key(row_key(cx.node.id, i)));
                 i += 1;
             }
         }
@@ -810,23 +895,23 @@ impl<S: 'static> Widget<S> for Row<S> {
         let (press, hover) = st.animate(cx);
         let (r, env) = (cx.bounds(), cx.env().clone());
         let colors = &env.theme.colors;
-        let radius = 9.0;
+        let radius = ROW_RADIUS;
         let fill = if self.selected { colors.secondary_fill } else { env.label().alpha(hover * 0.04 + press * 0.05) };
         cx.scene.fill(r, radius, fill);
 
         let fade = if env.disabled { 0.45 } else { 1.0 };
-        let font = env.theme.type_.body.clone().size(env.size.font_size());
+        let font = env.theme.typography.body.clone().size(env.size.font_size());
         let font = font.weight(if self.selected { 600.0 } else { 450.0 });
         let middle = r.center().y;
         let mut left = r.x + 10.0;
         let mut right = r.right() - 10.0;
         if let Some(i) = self.face.icon {
             let s = env.size.icon_size() + 1.0;
-            cx.scene.icon(i, rect(left, middle - s / 2.0, s, s), 2.0, env.tint.fade(fade));
+            cx.scene.icon(i, rect(left, middle - s / 2.0, s, s), 2.0, env.tint_ink().fade(fade));
             left += s + 9.0;
         }
         if let Some(b) = &self.face.badge {
-            let style = env.theme.type_.footnote.clone().weight(500.0).tabular();
+            let style = env.theme.typography.footnote.clone().weight(500.0).tabular();
             let l = cx.text(b, &style, TextOptions::single_line(r.w * 0.4));
             right -= l.size().w;
             cx.scene.text(&l, pt(right, middle - l.size().h / 2.0), colors.secondary_label.fade(fade));
@@ -835,7 +920,7 @@ impl<S: 'static> Widget<S> for Row<S> {
         let l = cx.text(&self.face.label, &font, TextOptions::single_line((right - left).max(1.0)));
         cx.scene.text(&l, pt(left, middle - l.size().h / 2.0), env.label().fade(fade));
         if cx.is_focus_visible() {
-            cx.scene.stroke(r, radius, 2.0, env.tint.fade(0.65));
+            cx.scene.stroke(r, radius, 2.0, env.ring());
         }
     }
     fn event(&mut self, st: &mut PressState, cx: &mut EventCx<S>, e: &Event) {

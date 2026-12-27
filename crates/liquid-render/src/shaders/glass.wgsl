@@ -5,13 +5,9 @@ struct Glass {
     b: vec4f, // saturation, adapt, rim, edge
     c: vec4f, // shadow sigma, shadow y, merge, opacity
     d: vec4f, // glow x, y, radius, intensity
-    e: vec4u, // first shape, shape count, mode, edge
-    f: vec4f, // edge blur rectangle
+    e: vec4u, // first shape, shape count, mode, edge or the number of blurred levels
+    f: vec4f, // edge blur rectangle, or middle and scale of what is seen through a lens
     plain: vec4f, // the colour behind it, if there is only one and the lod is negative
-}
-struct Shape {
-    c: vec4f, // centre, half size
-    r: vec4f,
 }
 @group(0) @binding(1) var<storage, read> glasses: array<Glass>;
 @group(0) @binding(2) var<storage, read> shapes: array<Shape>;
@@ -97,6 +93,16 @@ fn luma(c: vec3f) -> f32 {
     return dot(c, vec3f(0.299, 0.587, 0.114));
 }
 
+// How far the backdrop is displaced for each unit of thickness. `u` is 1 at the rim and 0
+// where the glass is flat. The height of its surface follows a squircle, so the slope is steep
+// at the rim and flows into the flat middle without a visible seam.
+fn bend(u: f32) -> f32 {
+    let u4 = u * u * u * u;
+    let h = sqrt(sqrt(max(1.0 - u4, 0.0)));
+    let theta = atan(min(u * u * u / max(h * h * h, 0.02), 6.0));
+    return tan(theta - asin(sin(theta) / 1.5)) * (h * 0.6 + 0.4);
+}
+
 @fragment fn fs(in: V) -> @location(0) vec4f {
     let id = u32(in.misc.y);
     let clip = clip_cov(in.p, in.clip, in.misc.x);
@@ -115,8 +121,9 @@ fn luma(c: vec3f) -> f32 {
         let e = t * t * (3.0 - 2.0 * t);
         let c = blurred(in.p, G.a.x * sqrt(e), G.plain);
         let a = smoothstep(0.0, 0.25, t) * clip * G.c.w;
-        let tinted = mix(c, vec4f(G.tint.rgb, 1.0), G.tint.a * e);
-        return tinted * a;
+        // Titles stand half way in, so by then much of the colour is there to set them off.
+        let tinted = mix(c, vec4f(G.tint.rgb, 1.0), G.tint.a * sqrt(e));
+        return vec4f(tinted.rgb + noise(in.p) / 255.0, tinted.a) * a;
     }
 
     let f = field(in.p, id);
@@ -133,46 +140,62 @@ fn luma(c: vec3f) -> f32 {
         let depth = max(-f.x, 0.0);
         let glen = length(f.yz);
         let n = f.yz / max(glen, 0.001);
-        // Surface height follows a squircle, so the slope is steep at the rim and
-        // flows into the flat middle without a visible seam.
-        let t = clamp(depth / max(G.a.y, 0.01), 0.0, 1.0);
-        let u = 1.0 - t;
-        let u4 = u * u * u * u;
-        let h = sqrt(sqrt(max(1.0 - u4, 0.0)));
-        let slope = min(u * u * u / max(h * h * h, 0.02), 6.0);
-        let theta = atan(slope);
-        let bend = theta - asin(sin(theta) / 1.5);
-        let shift = tan(bend) * (h * 0.6 + 0.4) * G.a.z * min(glen, 1.0);
+        let u = 1.0 - clamp(depth / max(G.a.y, 0.01), 0.0, 1.0);
+        let thickness = G.a.z * min(glen, 1.0);
+        let shift = bend(u) * thickness;
 
-        let at = in.p - n * shift;
-        var c = blurred(at, G.a.x, G.plain);
+        let at = G.f.xy + (in.p - n * shift - G.f.xy) * G.f.z;
+        var lod = G.a.x;
+        if lod >= 0.0 && shift > 0.5 {
+            // Where the rim squeezes much of the backdrop into a pixel, a single point of it
+            // would be a matter of luck. The pixels before and after tell how much.
+            let step = 1.0 / max(G.a.y, 1.0);
+            let near = vec2f(bend(min(u + step, 1.0)), bend(max(u - step, 0.0))) * thickness;
+            let squeeze = abs(1.0 - vec2f(near.x - shift, shift - near.y) * (1.0 + G.a.w * 0.22));
+            lod = clamp(log2(max(max(squeeze.x, squeeze.y), 1.0)), lod, max(lod, f32(G.e.w)));
+        }
+        var c = blurred(at, lod, G.plain);
         if G.a.w > 0.0 && shift > 0.5 && G.a.x >= 0.0 {
             let o = n * shift * G.a.w * 0.22;
-            c.r = blurred(at - o, G.a.x, G.plain).r;
-            c.b = blurred(at + o, G.a.x, G.plain).b;
+            c.r = blurred(at - o, lod, G.plain).r;
+            c.b = blurred(at + o, lod, G.plain).b;
         }
         // Colours come alive behind glass.
         let l = luma(c.rgb);
         var rgb = max(mix(vec3f(l), c.rgb, G.b.x), vec3f(0.0));
-        // Pull harder towards the tint where the backdrop works against it.
+        // However much the backdrop works against the tint, it comes through only so far. The
+        // first bit of it does as it is, and more of it always shows as more.
         let fight = abs(luma(G.tint.rgb) - l);
-        let amount = G.tint.a + (1.0 - G.tint.a) * G.b.y * fight * fight;
-        rgb = mix(rgb, G.tint.rgb, amount);
+        var amount = G.tint.a;
+        if G.b.y > 0.0 && fight > 0.001 {
+            let most = 0.25 * (1.0 / G.b.y - 1.0) + 0.0001;
+            amount = 1.0 - tanh(fight * (1.0 - amount) / most) * most / fight;
+        }
+        // What it hides of the light it leaves in colour, or it would be grey over everything.
+        let hue = (rgb - luma(rgb)) * (amount - G.tint.a) * 0.6;
+        rgb = max(mix(rgb, G.tint.rgb, amount) + hue, vec3f(0.0));
         let alpha = mix(c.a, 1.0, amount);
 
         if G.d.w > 0.0 {
             let v = (in.p - G.d.xy) / max(G.d.z, 1.0);
-            rgb += G.d.w * exp(-dot(v, v) * 2.0) * (1.0 - rgb * 0.5);
+            let near = exp(-dot(v, v) * 2.0);
+            // White cannot become any brighter, so there the light shows by what is around it.
+            let white = smoothstep(0.7, 1.0, luma(rgb));
+            rgb *= 1.0 - G.d.w * 0.32 * white * (1.0 - 0.5 * near);
+            // On dark glass the ink is light, and has to stand out from it.
+            let room = 1.0 - rgb * mix(1.7, 0.5, smoothstep(0.3, 0.6, luma(G.tint.rgb)));
+            rgb += G.d.w * near * max(room, vec3f(0.0)) * (1.0 - white);
         }
         // Light comes from the top left; the far rim catches what passed through.
         let px = g.scale;
         let facing = dot(n, normalize(vec2f(-0.45, -0.9)));
         let lit = 0.16 + 0.84 * pow(abs(facing), 2.2) * select(0.62, 1.0, facing > 0.0);
-        let line = smoothstep(1.7 * px, 0.4 * px, depth) * min(glen * 1.5, 1.0);
-        let sheen = u * u * u * 0.16;
-        let dark = smoothstep(1.4 * px, 0.0, depth) * G.b.w * (1.0 - lit * 0.6);
-        rgb = mix(rgb, vec3f(0.0), dark);
-        rgb += (vec3f(1.0) - rgb * 0.35) * G.b.z * lit * (line * 0.75 + sheen);
+        let line = smoothstep(1.3 * px, 0.3 * px, depth) * min(glen * 1.5, 1.0);
+        let sheen = u * u * u * 0.16 * min(glen * 1.5, 1.0);
+        let edge = smoothstep(1.4 * px, 0.0, depth) * abs(G.b.w) * (1.0 - lit * 0.6 * min(G.b.z, 1.0));
+        rgb = mix(rgb, vec3f(select(0.0, 1.0, G.b.w < 0.0)), edge);
+        // Mixes with white instead of adding it, which would turn blue glass cyan.
+        rgb = mix(rgb, vec3f(1.0), min(G.b.z * lit * (line * 0.75 + sheen), 1.0));
         rgb = clamp(rgb + noise(in.p) / 255.0, vec3f(0.0), vec3f(1.0));
         out = mix(out, vec4f(rgb * alpha, alpha), inside);
     }

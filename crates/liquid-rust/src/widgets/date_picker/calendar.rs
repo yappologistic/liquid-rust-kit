@@ -5,9 +5,9 @@ use std::rc::Rc;
 use super::super::badge::also;
 use super::{Date, DateLocale, Weekday};
 use crate::{
-    AccessCx, Animated, Binding, Color, Constraints, Corners, Cx, El, Event, EventCx, Key, KeyEvent, LayoutCx, Local,
-    NamedKey, PaintCx, Point, PointerButton, PressState, Rect, Size, Spring, TextOptions, View, WheelPhase, Widget,
-    icon_button, icons, impl_view, pt, rect, row, size, spacer, with_state,
+    AccessCx, Animated, Binding, Color, Constraints, Corners, Cx, El, Emphasis, Event, EventCx, Key, KeyEvent,
+    LayoutCx, Local, NamedKey, PaintCx, Point, PointerButton, PressState, Rect, Size, Spring, TextOptions, View,
+    WheelPhase, Widget, icon_button, icons, impl_view, pt, rect, row, size, spacer, with_state,
 };
 
 /// The first and the last day of a selection, both included.
@@ -99,6 +99,7 @@ impl<S: 'static, V: DateValue> DateSource<S> for V {
 }
 
 /// Shows a month and lets the user pick days. Create one with [`calendar`].
+#[must_use]
 pub struct Calendar<S: 'static, V> {
     value: Binding<S, V>,
     locale: Rc<DateLocale>,
@@ -338,11 +339,11 @@ impl<S: 'static, V: DateValue> Calendar<S, V> {
     fn page_name(&self, n: &Nav) -> String {
         let shown = n.shown;
         match n.level {
-            Level::Days => format!("{} {}", self.locale.month(shown), shown.year()),
-            Level::Months => shown.year().to_string(),
+            Level::Days => as_title(&self.locale.format_month(shown)),
+            Level::Months => self.locale.digits(shown.year()),
             Level::Years => {
                 let first = shown.year().div_euclid(12) * 12;
-                format!("{first} – {}", first + 11)
+                self.locale.digits(format!("{first} – {}", first + 11))
             }
         }
     }
@@ -367,6 +368,12 @@ impl<S: 'static, V: DateValue> Calendar<S, V> {
         .gap(2.0)
         .el()
     }
+}
+
+/// Many languages write months with a small letter, but not at the beginning.
+fn as_title(t: &str) -> String {
+    let mut rest = t.chars();
+    rest.next().map(|c| c.to_uppercase().chain(rest).collect()).unwrap_or_default()
 }
 
 /// Puts the header above the grid and makes it just as wide.
@@ -399,7 +406,7 @@ impl Title {
     }
 }
 fn title_font(env: &crate::Env) -> crate::TextStyle {
-    env.theme.type_.headline.clone().size(env.size.font_size() * 1.12).weight(650.0)
+    env.theme.typography.headline.clone().size(env.size.font_size() * 1.12).weight(650.0)
 }
 impl<S: 'static> Widget<S> for Title {
     type State = PressState;
@@ -421,7 +428,7 @@ impl<S: 'static> Widget<S> for Title {
         cx.scene.text(&t, pt(r.x + 8.0, r.center().y - t.size().h / 2.0), color);
         if !self.last {
             let at = rect(r.x + 8.0 + t.size().w + 3.0, r.center().y - icon / 2.0, icon, icon);
-            cx.scene.icon(icons::CHEVRON_RIGHT, at, 2.8, env.tint.fade(color.a));
+            cx.scene.icon(icons::CHEVRON_RIGHT, at, 2.8, env.tint_ink().fade(color.a));
         }
         cx.focus_ring(r, r.h / 3.0);
     }
@@ -492,9 +499,11 @@ impl<S: 'static, V: DateValue> Calendar<S, V> {
     }
     fn cell_name(&self, level: Level, d: Date) -> String {
         match level {
-            Level::Days => d.day().to_string(),
+            Level::Days => self.locale.digits(d.day()),
+            // Short names are for use after a day, where some languages change them.
+            Level::Months if !self.locale.months_after_day[0].is_empty() => self.locale.month(d).to_owned(),
             Level::Months => self.locale.short_months[d.month() as usize - 1].clone(),
-            Level::Years => d.year().to_string(),
+            Level::Years => self.locale.digits(d.year()),
         }
     }
 
@@ -658,10 +667,18 @@ impl<S: 'static, V: DateValue> Grid<S, V> {
                 let b = days.next_back().unwrap_or(a);
                 let (ra, rb) = (shape(cells.rect(a)), shape(cells.rect(b)));
                 let band = rect(ra.x + dx, ra.y, rb.right() - ra.x, round);
-                cx.scene.fill(band, round / 2.0, env.tint.alpha(if env.theme.is_dark() { 0.28 } else { 0.16 }));
+                cx.scene.fill(band, round / 2.0, env.tint_bar().alpha(if env.theme.is_dark() { 0.28 } else { 0.16 }));
             }
         }
-        let base = env.theme.type_.body.clone().size(env.size.font_size() * 1.05).tabular();
+        let base = env.theme.typography.body.clone().size(env.size.font_size() * 1.05).tabular();
+        // In a narrow calendar all of them get smaller together, instead of touching.
+        let longest = if level == Level::Days { 27..28 } else { 0..count };
+        let names = longest.filter_map(date).map(|d| self.cal.cell_name(level, d));
+        let bold = base.clone().weight(650.0);
+        let widest = names.map(|n| cx.text(&n, &bold, TextOptions::default()).size().w).fold(1.0, f32::max);
+        let room = cell.w - if level == Level::Days { 5.0 } else { 24.0 };
+        let base = base.clone().size(base.size * (room / widest).clamp(0.6, 1.0));
+        let (fill, ink) = env.tint_fill();
         for i in 0..count {
             let Some(d) = date(i) else { continue };
             let r = cells.rect(i).translate(pt(dx, 0.0));
@@ -677,19 +694,19 @@ impl<S: 'static, V: DateValue> Grid<S, V> {
                     let at = cx.animate(&mut n.dot, s.center() - cells.area.origin(), Spring::SNAPPY);
                     s = Rect::from_center_size(cells.area.origin() + at, s.size());
                 }
-                cx.scene.fill(s, Corners::CAPSULE, env.tint.lighten(if hovered { 0.1 } else { 0.0 }));
+                cx.scene.fill(s, Corners::CAPSULE, fill.lighten(if hovered { 0.1 } else { 0.0 }));
             } else if hovered {
                 cx.scene.fill(
                     s,
                     Corners::CAPSULE,
-                    if range.is_some_and(|r| r.contains(d)) { env.tint.alpha(0.2) } else { k.tertiary_fill },
+                    if range.is_some_and(|r| r.contains(d)) { env.tint_bar().alpha(0.2) } else { k.tertiary_fill },
                 );
             }
             let is_today = level.same_cell(d, today);
             let color = match () {
-                _ if selected => env.tint.on_color(),
-                _ if !here || !enabled => k.quaternary_label,
-                _ if is_today => env.tint,
+                _ if selected => ink,
+                _ if !here || !enabled => Emphasis::Quaternary.color(&env),
+                _ if is_today => env.tint_ink(),
                 _ => env.label(),
             };
             let font = base.clone().weight(if selected || is_today { 650.0 } else { 420.0 });
@@ -704,7 +721,7 @@ impl<S: 'static, V: DateValue> Grid<S, V> {
                 cx.scene.fill(dot, Corners::CAPSULE, if selected { color } else { m });
             }
             if focus && here && level.same_cell(d, n.cursor) {
-                cx.scene.stroke(s.expand(3.0), Corners::CAPSULE, 2.5, env.tint.fade(0.65));
+                cx.scene.stroke(s.expand(3.0), Corners::CAPSULE, 2.5, env.ring());
             }
         }
     }
@@ -724,8 +741,8 @@ impl<S: 'static, V: DateValue> Widget<S> for Grid<S, V> {
             }
             let label = match n.level {
                 Level::Days => self.cal.locale.format_long(date),
-                Level::Months => format!("{} {}", self.cal.locale.month(date), date.year()),
-                Level::Years => date.year().to_string(),
+                Level::Months => self.cal.locale.format_month(date),
+                Level::Years => self.cal.locale.digits(date.year()),
             };
             let selected = selected.is_some_and(|r| match n.level {
                 Level::Days => r.contains(date),
@@ -763,19 +780,23 @@ impl<S: 'static, V: DateValue> Widget<S> for Grid<S, V> {
             n.slide.snap(0.0);
             n.appear = Animated::new(0.0);
         }
-        let slide = cx.animate(&mut n.slide, 0.0, Spring::new(0.36, 0.95));
-        let appear = cx.fade(&mut n.appear, 1.0, Spring::new(0.3, 0.9));
+        let slide = cx.animate(&mut n.slide, 0.0, Spring::SMOOTH);
+        let appear = cx.fade(&mut n.appear, 1.0, Spring::SMOOTH);
         cx.scene.push_opacity(if env.disabled { 0.42 } else { 1.0 } * appear.clamp(0.0, 1.0));
         cx.scene.push_transform(1.0 - 0.08 * cx.swell(1.0 - appear), r.center(), Point::ZERO);
         if n.level == Level::Days {
             let start = self.cal.week_start.unwrap_or(self.cal.locale.week_start).index();
-            let font = env.theme.type_.caption.clone().size(env.size.font_size() * 0.8).weight(560.0);
+            let font = env.theme.typography.caption.clone().size(env.size.font_size() * 0.8).weight(560.0);
+            // Long names are smaller, all of them, rather than run into each other.
+            let names = &self.cal.locale.short_weekdays;
+            let widest = names.iter().map(|n| cx.text(n, &font, TextOptions::default()).size().w).fold(1.0, f32::max);
+            let fits = ((cells.rect(0).w - 5.0) / widest).clamp(0.75, 1.0);
+            let font = font.clone().size(font.size * fits);
             for i in 0..7 {
                 let cell = cells.rect(i);
-                let name = &self.cal.locale.short_weekdays[(start + i) % 7];
-                let t = cx.text(name, &font, TextOptions::single_line(cell.w));
+                let t = cx.text(&names[(start + i) % 7], &font, TextOptions::single_line(cell.w));
                 let y = r.y + (heading(&env) - t.size().h) / 2.0;
-                cx.scene.text(&t, pt(cell.center().x - t.size().w / 2.0, y), env.theme.colors.tertiary_label);
+                cx.scene.text(&t, pt(cell.center().x - t.size().w / 2.0, y), Emphasis::Secondary.color(&env));
             }
         }
         // The focus ring of cells at the edge reaches a little further.
@@ -869,6 +890,10 @@ impl<S: 'static, V: DateValue> Widget<S> for Grid<S, V> {
         let n = self.nav.borrow();
         let mut node = cx.node(accesskit::Role::Grid, self.cal.page_name(&n));
         node.set_value(self.cal.locale.format_long(n.cursor));
+        let at = |cell: &usize| self.cal.date_at(n.level, n.shown, 0, *cell);
+        if let Some(i) = self.children.iter().position(|c| at(c).is_some_and(|d| n.level.same_cell(d, n.cursor))) {
+            cx.set_active_child(i);
+        }
         Some(node)
     }
     fn hit_test(&self) -> bool {

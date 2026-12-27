@@ -129,40 +129,53 @@ fn main() {
     // Controls.
     f.click("Controls");
     f.wait(0.5);
-    f.click("Flight mode");
+    f.click("Silent");
     f.wait(0.3);
     let r = f.h.get("Volume").rect;
     let on = |t: f32| pt(r.x + r.w * t, r.center().y);
-    f.go(on(0.5), 0.5);
-    f.drag(&[(on(0.85), 0.6), (on(0.25), 0.7)]);
+    f.go(on(0.6), 0.5);
+    f.drag(&[(on(0.9), 0.6), (on(0.25), 0.7)]);
     f.wait(0.3);
 
-    // Menus and dialogs.
+    // Photos, with menus and dialogs that grow out of what was clicked.
     f.click("Menus and dialogs");
     f.wait(0.4);
     f.click("Arrange");
     f.wait(0.4);
-    f.go_to("Share");
+    f.go_to("Export");
     f.wait(0.6);
     f.click("Name");
-    f.wait(0.4);
-    f.click("Sheet");
-    f.wait(0.8);
-    f.click("Done");
-    f.wait(0.3);
-    f.click("With action");
+    f.wait(0.6);
+    f.click("New album");
     f.wait(0.7);
+    f.h.type_text("Coast");
+    f.wait(0.4);
+    f.click("Create album");
+    f.wait(0.8);
+    f.click("Ember");
+    f.wait(0.3);
+    f.click("Delete");
+    f.wait(0.9);
+    f.click("Keep");
+    f.wait(0.5);
 
     // Lists.
     f.click("Lists and tables");
     f.wait(0.3);
-    f.click("Long list");
-    f.wait(0.3);
+    f.click("Grid");
+    f.wait(0.4);
     f.go(pt(700.0, 420.0), 0.4);
     f.scroll(-900.0, 0.5);
     f.wait(1.0);
     f.scroll(500.0, 0.4);
     f.wait(0.6);
+    f.click("Board");
+    f.wait(0.4);
+    let card = f.h.get("Concert").rect.center();
+    let to = f.h.get("Night train").rect.center();
+    f.go(card, 0.5);
+    f.drag(&[(pt(to.x + 20.0, to.y + 40.0), 0.9), (pt(to.x + 10.0, to.y + 40.0), 0.3)]);
+    f.wait(0.7);
 
     // Light to dark.
     f.click("Appearance");

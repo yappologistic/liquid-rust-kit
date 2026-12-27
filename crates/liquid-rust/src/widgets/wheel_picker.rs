@@ -6,10 +6,12 @@ use std::time::Duration;
 
 use super::badge::also;
 use super::scroll::{rubber, unrubber};
+use crate::fold::fold;
+use crate::words::tr;
 use crate::{
-    AccessCx, Animated, Binding, Color, Constraints, Corners, Cx, DateLocale, El, Event, EventCx, Glass, KeyEvent,
-    LayoutCx, NamedKey, PaintCx, PointerButton, Rect, Size, Spring, TextOptions, TextStyle, Time, View, WheelEvent,
-    WheelPhase, Widget, pt, rect, size,
+    AccessCx, Animated, Binding, BuildCx, Color, Constraints, Corners, Cx, DateLocale, El, Event, EventCx, Glass,
+    KeyEvent, LayoutCx, Locale, NamedKey, PaintCx, PointerButton, Rect, Size, Spring, TextOptions, TextStyle, Time,
+    View, WheelEvent, WheelPhase, Widget, pt, rect, size,
 };
 
 /// How much larger the row under the lens is.
@@ -18,6 +20,7 @@ const MAGNIFY: f32 = 1.12;
 const FRICTION: f32 = 3.4;
 
 /// Picks one of several options by turning a drum. Create one with [`wheel_picker`].
+#[must_use]
 pub struct WheelPicker<S: 'static> {
     count: usize,
     text: Rc<dyn Fn(usize) -> String>,
@@ -90,9 +93,9 @@ impl<S: 'static> WheelPicker<S> {
         self.looping = true;
         self
     }
-    /// How many rows the height is made for. The default is 5.
+    /// How many rows the height is made for, up to 15. The default is 5.
     pub fn rows(mut self, n: usize) -> Self {
-        self.rows = n;
+        self.rows = n.clamp(1, 15);
         self
     }
 }
@@ -104,6 +107,7 @@ impl<S: 'static> View<S> for WheelPicker<S> {
 }
 
 /// Several drums that share one lens. Create one with [`wheel_group`].
+#[must_use]
 pub struct WheelGroup<S: 'static> {
     wheels: Vec<WheelPicker<S>>,
     rows: usize,
@@ -126,7 +130,7 @@ pub fn wheel_group<S: 'static>(wheels: impl IntoIterator<Item = WheelPicker<S>>)
     WheelGroup { wheels: wheels.into_iter().collect(), rows: 5, clock: 0 }
 }
 impl<S: 'static> WheelGroup<S> {
-    /// How many rows the height is made for. The default is 5.
+    /// How many rows the height is made for, up to 15. The default is 5.
     pub fn rows(mut self, n: usize) -> Self {
         self.rows = n.clamp(1, 15);
         self
@@ -179,7 +183,7 @@ impl<S: 'static> Widget<S> for Drums {
         let r = lens(cx.bounds(), env.size.height());
         self.in_lens.set(false);
         cx.paint_children();
-        let radius = Corners::all(env.size.height() * 0.36);
+        let radius = Corners::CAPSULE;
         if env.on_glass {
             cx.scene.fill(r, radius, env.theme.colors.tertiary_fill);
         } else {
@@ -213,8 +217,6 @@ enum Motion {
     Glide(Animated<f32>),
 }
 
-/// Brings a row to the middle.
-const GLIDE: Spring = Spring::new(0.36, 0.92);
 /// How many rows a drum can be turned beyond its ends.
 const BEYOND: f32 = 2.0;
 
@@ -242,7 +244,7 @@ struct Wheel<S: 'static> {
 
 impl<S: 'static> Wheel<S> {
     fn font(&self, env: &crate::Env) -> TextStyle {
-        env.theme.type_.body.clone().size(env.size.font_size() * 1.2).weight(450.0).tabular()
+        env.theme.typography.body.clone().size(env.size.font_size() * 1.2).weight(450.0).tabular()
     }
     fn max(&self) -> f32 {
         self.w.count.saturating_sub(1) as f32
@@ -339,14 +341,17 @@ impl<S: 'static> Wheel<S> {
         self.commit(st, cx, st.pos);
         cx.request_frame();
     }
-    fn wheel(&mut self, st: &mut WheelState, cx: &mut EventCx<S>, e: &WheelEvent) {
+    /// Returns whether the drum could turn that way.
+    fn wheel(&mut self, st: &mut WheelState, cx: &mut EventCx<S>, e: &WheelEvent) -> bool {
         let rows = -e.delta.y / cx.env().size.height();
         if !e.precise {
-            if rows != 0.0 {
-                let to = self.heading(st) + rows.signum() * rows.abs().round().max(1.0);
-                self.go(st, cx, to);
+            let at = self.heading(st);
+            let to = self.nearest(at + rows.signum() * rows.abs().round().max(1.0));
+            if rows == 0.0 || to == at {
+                return false;
             }
-            return;
+            self.go(st, cx, to);
+            return true;
         }
         match e.phase {
             WheelPhase::Began => {
@@ -360,6 +365,7 @@ impl<S: 'static> Wheel<S> {
             WheelPhase::Ended if cfg!(target_os = "macos") => {}
             WheelPhase::Ended => self.release(st, cx),
         }
+        true
     }
     fn key(&mut self, st: &mut WheelState, cx: &mut EventCx<S>, k: &KeyEvent) {
         if k.mods.command() || k.mods.alt || k.mods.ctrl {
@@ -383,9 +389,9 @@ impl<S: 'static> Wheel<S> {
                     st.typed.clear();
                 }
                 st.typed_at = cx.now();
-                st.typed.push_str(&c.to_lowercase());
+                st.typed.push_str(&fold(c));
                 match self.search(&st.typed).or_else(|| {
-                    st.typed = c.to_lowercase();
+                    st.typed = fold(c);
                     self.search(&st.typed)
                 }) {
                     Some(i) => self.row_of(i, at),
@@ -399,7 +405,7 @@ impl<S: 'static> Wheel<S> {
     }
     /// The first option that begins with `t`. Padding does not matter: `5` finds `05`.
     fn search(&self, t: &str) -> Option<usize> {
-        let options = || (0..self.w.count).map(|i| (i, (self.w.text)(i).trim().to_lowercase()));
+        let options = || (0..self.w.count).map(|i| (i, fold((self.w.text)(i).trim())));
         let t = t.trim();
         let number = t.parse::<u64>().ok();
         options()
@@ -448,7 +454,7 @@ impl<S: 'static> Wheel<S> {
                     self.glide(st, to);
                     if let Motion::Glide(a) = &mut st.motion {
                         a.begin_at(now - (dt - until).max(0.0) as f64);
-                        st.pos = cx.animate(a, to, GLIDE);
+                        st.pos = cx.animate(a, to, Spring::SMOOTH);
                     }
                 }
                 st.last = now;
@@ -456,7 +462,7 @@ impl<S: 'static> Wheel<S> {
             }
             Motion::Glide(a) => {
                 let to = a.target().unwrap_or(st.pos);
-                st.pos = cx.animate(a, to, GLIDE);
+                st.pos = cx.animate(a, to, Spring::SMOOTH);
                 if a.is_settled() {
                     // Turning on and on must not wear out the precision.
                     st.pos = if self.w.looping { to.rem_euclid(self.w.count as f32) } else { to };
@@ -475,8 +481,9 @@ impl<S: 'static> Wheel<S> {
         // Rows a quarter turn away are seen edge on.
         let reach = (radius * std::f32::consts::FRAC_PI_2 / row_h).floor();
         cx.scene.push_clip(zone, 0.0);
-        let mut row = (st.pos - reach).ceil();
-        while row <= st.pos + reach {
+        let first = (st.pos - reach).ceil();
+        // Counted, because adding one to a very large number does not change it.
+        for row in (0..=1000).map(|i| first + i as f32).take_while(|row| *row <= st.pos + reach) {
             let angle = (row - st.pos) * row_h / radius;
             let (sin, cos) = angle.sin_cos();
             let at = pt(left + text_w / 2.0, r.center().y + radius * sin * zoom);
@@ -494,7 +501,6 @@ impl<S: 'static> Wheel<S> {
                 cx.scene.text(&l, pt(x, at.y - s.h / 2.0), color.fade(light));
                 cx.scene.pop_transform();
             }
-            row += 1.0;
         }
         cx.scene.pop_clip();
     }
@@ -512,6 +518,13 @@ fn unit_font(f: &TextStyle) -> TextStyle {
 impl<S: 'static> Widget<S> for Wheel<S> {
     type State = WheelState;
 
+    fn build(&mut self, st: &mut WheelState, cx: &mut BuildCx<S>) {
+        if cx.is_disabled() && matches!(st.motion, Motion::Drag { .. }) {
+            // Nothing tells a disabled drum when the pointer goes up.
+            st.velocity = 0.0;
+            self.glide(st, self.nearest(st.pos));
+        }
+    }
     fn layout(&mut self, st: &mut WheelState, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         // The group asks for the natural width first and then hands out the final one.
         if c.min == c.max {
@@ -546,6 +559,7 @@ impl<S: 'static> Widget<S> for Wheel<S> {
             }
             return;
         }
+        let label = if env.on_glass { label } else { env.label_on(env.theme.colors.raised).fade(dim) };
         self.paint_rows(st, cx, lens, MAGNIFY, label);
         if let Some(u) = &self.w.unit {
             let font = self.font(&env);
@@ -555,7 +569,7 @@ impl<S: 'static> Widget<S> for Wheel<S> {
             cx.scene.text(&l, pt(x, r.center().y - l.size().h / 2.0 + 0.5), label.fade(0.62));
         }
         let ring = if self.single { lens } else { lens.expand_xy(-5.0, -5.0) };
-        cx.focus_ring(ring, env.size.height() * 0.36 - if self.single { 0.0 } else { 5.0 });
+        cx.focus_ring(ring, ring.h / 2.0);
     }
 
     fn event(&mut self, st: &mut WheelState, cx: &mut EventCx<S>, e: &Event) {
@@ -603,15 +617,16 @@ impl<S: 'static> Widget<S> for Wheel<S> {
                 self.release(st, cx);
             }
             Event::Wheel(w) => {
-                cx.stop();
-                self.wheel(st, cx, w);
+                if self.wheel(st, cx, w) {
+                    cx.stop();
+                }
             }
             Event::KeyDown(k) => self.key(st, cx, k),
             // Upwards is where larger numbers are not, but "more" is what was asked for.
             Event::Increment => self.go(st, cx, self.heading(st) + 1.0),
             Event::Decrement => self.go(st, cx, self.heading(st) - 1.0),
             Event::SetValue(v) => {
-                if let Some(i) = self.search(&v.to_lowercase()) {
+                if let Some(i) = self.search(&fold(v)) {
                     self.go(st, cx, self.row_of(i, st.pos));
                 }
             }
@@ -642,6 +657,7 @@ impl<S: 'static> Widget<S> for Wheel<S> {
 }
 
 /// Picks a time of day with drums. Create one with [`time_wheel`].
+#[must_use]
 pub struct TimeWheel<S: 'static> {
     value: Binding<S, Time>,
     locale: Rc<DateLocale>,
@@ -710,7 +726,11 @@ impl<S: 'static> View<S> for TimeWheel<S> {
         let whole = Rc::new(Cell::new(t));
         let make = |h: u8, m: u8, s: u8| Time::hm(h, m).add_seconds(s.min(59) as i64);
         let hours = if twelve { 12 } else { 24 };
-        let hour_text = move |i: usize| if twelve { ((i + 11) % 12 + 1).to_string() } else { format!("{i:02}") };
+        let l = locale.clone();
+        let two = move |i: usize| l.digits(format!("{i:02}"));
+        let l = locale.clone();
+        let hour_text =
+            move |i: usize| l.digits(if twelve { ((i + 11) % 12 + 1).to_string() } else { format!("{i:02}") });
         let hour = part(&whole, &set, t.hour() as usize % hours, move |t, i| {
             let half = if twelve && t.is_pm() { 12 } else { 0 };
             make(i as u8 + half, t.minute(), t.second())
@@ -721,26 +741,36 @@ impl<S: 'static> View<S> for TimeWheel<S> {
             part(&whole, &set, (t.minute() / step) as usize, move |t, i| make(t.hour(), i as u8 * step, t.second()));
         let minutes = 60usize.div_ceil(step as usize);
         wheels.push(
-            wheel_picker_with(minutes, move |i| format!("{:02}", i * step as usize), minute)
-                .label(&locale.minute)
-                .looping(),
+            wheel_picker_with(
+                minutes,
+                {
+                    let two = two.clone();
+                    move |i| two(i * step as usize)
+                },
+                minute,
+            )
+            .label(&locale.minute)
+            .looping(),
         );
         if seconds {
             let second = part(&whole, &set, t.second() as usize, move |t, i| make(t.hour(), t.minute(), i as u8));
-            wheels.push(wheel_picker_with(60, |i| format!("{i:02}"), second).label(&locale.second).looping());
+            wheels.push(wheel_picker_with(60, two, second).label(&locale.second).looping());
         }
         let clock = wheels.len();
         if twelve {
             let half = part(&whole, &set, t.is_pm() as usize, move |t, i| {
                 make(t.hour() % 12 + 12 * i as u8, t.minute(), t.second())
             });
-            wheels.push(wheel_picker([&locale.am, &locale.pm], half).label(&locale.period));
+            let half = wheel_picker([&locale.am, &locale.pm], half).label(&locale.period);
+            // In East Asia it comes first.
+            wheels.insert(if locale.twelve_hours.starts_with('a') { 0 } else { clock }, half);
         }
         WheelGroup { clock, ..wheel_group(wheels) }.el()
     }
 }
 
 /// Picks a length of time with drums. Create one with [`duration_wheel`].
+#[must_use]
 pub struct DurationWheel<S: 'static> {
     value: Binding<S, Duration>,
     max_hours: usize,
@@ -758,13 +788,7 @@ pub struct DurationWheel<S: 'static> {
 /// # }
 /// ```
 pub fn duration_wheel<S: 'static>(value: impl Into<Binding<S, Duration>>) -> DurationWheel<S> {
-    DurationWheel {
-        value: value.into(),
-        max_hours: 23,
-        step: 1,
-        seconds: false,
-        units: ["h", "min", "s"].map(String::from),
-    }
+    DurationWheel { value: value.into(), max_hours: 23, step: 1, seconds: false, units: ["h", "min", "s"].map(tr) }
 }
 impl<S: 'static> DurationWheel<S> {
     /// Runs when the user picks a duration.
@@ -772,9 +796,9 @@ impl<S: 'static> DurationWheel<S> {
         also(&mut self.value, f);
         self
     }
-    /// The longest time in hours. The default is 23.
+    /// The longest time in hours, up to 9999. The default is 23.
     pub fn max_hours(mut self, n: usize) -> Self {
-        self.max_hours = n;
+        self.max_hours = n.min(9999);
         self
     }
     /// Offers only every `n`th minute.
@@ -796,12 +820,18 @@ impl<S: 'static> DurationWheel<S> {
 impl<S: 'static> View<S> for DurationWheel<S> {
     fn el(self) -> El<S> {
         let DurationWheel { value: Binding { value, set }, max_hours, step, seconds, units: [h, m, s] } = self;
+        // More than the wheels can show, such as `Duration::MAX`, counts as the most that they can.
+        let value = value.min(Duration::from_secs(max_hours as u64 * 3600 + 3599));
         let whole = Rc::new(Cell::new(value));
         let split = |d: Duration| (d.as_secs() / 3600, d.as_secs() / 60 % 60, d.as_secs() % 60);
         let make = |h: u64, m: u64, s: u64| Duration::from_secs(h * 3600 + m * 60 + s);
         let (hv, mv, sv) = split(value);
+        // Screen readers would spell the short forms.
+        let name = |unit: &str, i: usize| {
+            if unit == tr(["h", "min", "s"][i]) { tr(["Hours", "Minutes", "Seconds"][i]) } else { unit.to_owned() }
+        };
         let step = step as u64;
-        let hours = part(&whole, &set, (hv as usize).min(max_hours), move |d, i| {
+        let hours = part(&whole, &set, hv as usize, move |d, i| {
             let (_, m, s) = split(d);
             make(i as u64, m, s)
         });
@@ -809,10 +839,11 @@ impl<S: 'static> View<S> for DurationWheel<S> {
             let (h, _, s) = split(d);
             make(h, i as u64 * step, s)
         });
+        let number = |i: usize| Locale::shared().plain(i);
         let mut wheels = vec![
-            wheel_picker_with(max_hours + 1, |i| i.to_string(), hours).label(&h).unit(h),
-            wheel_picker_with(60u64.div_ceil(step) as usize, move |i| (i as u64 * step).to_string(), minutes)
-                .label(&m)
+            wheel_picker_with(max_hours + 1, number, hours).label(name(&h, 0)).unit(h),
+            wheel_picker_with(60u64.div_ceil(step) as usize, move |i| number(i * step as usize), minutes)
+                .label(name(&m, 1))
                 .unit(m)
                 .looping(),
         ];
@@ -821,7 +852,7 @@ impl<S: 'static> View<S> for DurationWheel<S> {
                 let (h, m, _) = split(d);
                 make(h, m, i as u64)
             });
-            wheels.push(wheel_picker_with(60, |i| i.to_string(), secs).label(&s).unit(s).looping());
+            wheels.push(wheel_picker_with(60, number, secs).label(name(&s, 2)).unit(s).looping());
         }
         wheel_group(wheels).el()
     }

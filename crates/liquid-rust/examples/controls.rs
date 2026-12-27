@@ -62,15 +62,16 @@ pub fn view(app: &Home, cx: &ViewCx) -> El<Home> {
         (Room::Kitchen, icons::COOKING_POT, "Kitchen"),
         (Room::Bedroom, icons::BED, "Bedroom"),
     ];
-    let left = column((lights(app, cx), climate(app, cx))).gap(16.0).items(Align::Stretch);
-    let right = column((sound(app, cx), evening(app, cx))).gap(16.0).items(Align::Stretch);
     let page = column((
         segmented(rooms, bind!(app.room)).label("Room").align(Align::Center),
-        row((left.flex(1.0), right.flex(1.0))).gap(16.0).items(Align::Start),
+        // Two columns, or one in a narrow window.
+        masonry(320.0, 16.0, [lights(app, cx), sound(app, cx), climate(app, cx), evening(app, cx)]),
     ))
     .gap(20.0)
     .items(Align::Stretch)
-    .padding(24.0);
+    .max_width(960.0)
+    .padding(24.0)
+    .position_in(Align::Center, Align::Start);
     scroll(page).el()
 }
 
@@ -88,8 +89,9 @@ fn lights(app: &Home, cx: &ViewCx) -> El<Home> {
         column((
             setting("Ceiling lamp", toggle("Ceiling lamp", bind!(app.lights)).hide_label()),
             column((
+                setting("Brightness", percent(app.saved_brightness)),
                 brightness,
-                setting("Saved level", percent(app.saved_brightness)),
+                setting("Warmth", percent(app.warmth as f32 / 100.0)),
                 warmth.tint(cx.theme.colors.orange),
                 setting("Night mode", toggle("Night mode", bind!(app.night_mode)).hide_label()),
             ))
@@ -142,7 +144,7 @@ fn sound(app: &Home, cx: &ViewCx) -> El<Home> {
         cx,
         column((
             slider(0.0..=1.0, bind!(app.volume)).label("Volume").icons(icons::VOLUME, icons::VOLUME_2),
-            row((speakers.flex(1.0), row(bands).gap(4.0))).items(Align::Center),
+            row((speakers.flex(1.0), row(bands).gap(if cx.is_compact() { 0.0 } else { 4.0 }))).items(Align::Center),
         ))
         .gap(12.0),
     )
@@ -162,7 +164,7 @@ fn evening(app: &Home, cx: &ViewCx) -> El<Home> {
 
 /// A titled group on its own surface.
 fn card(title: &str, cx: &ViewCx, content: Stack<Home>) -> El<Home> {
-    column((text(title).headline(), content.items(Align::Stretch)))
+    column((text(title).headline().as_heading(), content.items(Align::Stretch)))
         .gap(12.0)
         .items(Align::Stretch)
         .padding(18.0)
@@ -173,7 +175,7 @@ fn setting(label: &str, control: impl View<Home>) -> El<Home> {
     row((text(label), spacer(), control)).el()
 }
 fn percent(v: f32) -> Text {
-    text(format!("{:.0} %", v * 100.0)).secondary().tabular()
+    text(Locale::shared().percent(v.into())).secondary().tabular()
 }
 
 fn main() -> Result<(), AppError> {

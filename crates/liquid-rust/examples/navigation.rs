@@ -98,8 +98,36 @@ impl Trail {
             Section::Region(r) => self.region == r,
         }
     }
-    fn art(&self) -> Gradient {
-        Gradient::diagonal(&self.colors.map(Color::hex))
+    fn art(&self) -> Hills {
+        Hills(self.colors.map(Color::hex))
+    }
+}
+
+/// Hills in front of a low sun, in colours from near to far.
+struct Hills([Color; 3]);
+impl_view!(Hills);
+
+impl<S: 'static> Widget<S> for Hills {
+    type State = ();
+    fn layout(&mut self, _: &mut (), _: &mut LayoutCx<S>, c: Constraints) -> Size {
+        c.biggest_or(size(300.0, 200.0))
+    }
+    fn paint(&mut self, _: &mut (), cx: &mut PaintCx<S>) {
+        let (r, [near, middle, far]) = (cx.bounds(), self.0);
+        cx.scene.push_clip(r, 0.0);
+        cx.scene.fill(r, 0.0, Gradient::vertical(&[middle.mix(far, 0.45), far]));
+        let sun = Rect::from_center_size(pt(r.x + r.w * 0.72, r.y + r.h * 0.46), Size::square(r.h * 0.34));
+        cx.scene.fill(sun, Corners::CAPSULE, far.lighten(0.5));
+        for (x, y, width, color) in [
+            (0.16, 0.50, 0.9, middle.mix(far, 0.35)),
+            (0.92, 0.58, 1.0, middle),
+            (0.40, 0.72, 1.2, middle.mix(near, 0.6)),
+            (1.05, 0.84, 0.9, near),
+        ] {
+            let hill = rect(r.x + r.w * (x - width / 2.0), r.y + r.h * y, r.w * width, r.w * width * 0.5);
+            cx.scene.fill(hill, Corners::CAPSULE, Gradient::vertical(&[color, color.mix(near, 0.5)]));
+        }
+        cx.scene.pop_clip();
     }
 }
 
@@ -114,9 +142,9 @@ pub fn view(app: &Guide, cx: &ViewCx) -> El<Guide> {
 
     let content = if compact {
         let tabs = [
-            tab(Section::All, "Trails", icons::MAP),
-            tab(Section::Saved, "Saved", icons::HEART).badge(app.count(Section::Saved).to_string()),
-            tab(Section::Walked, "Walked", icons::FOOTPRINTS),
+            tab(Section::All, icons::MAP, "Trails"),
+            tab(Section::Saved, icons::HEART, "Saved"),
+            tab(Section::Walked, icons::FOOTPRINTS, "Walked"),
         ];
         tab_view(tabs, section.clone(), pages(app, cx))
             .action(icons::DICES, "Surprise me", surprise)
@@ -143,7 +171,7 @@ fn surprise(app: &mut Guide, _: &mut Cx) {
 }
 
 fn places(app: &Guide, section: Binding<Guide, Section>) -> El<Guide> {
-    let item = |s: Section, icon| sidebar_item(s, s.title()).icon(icon).badge(app.count(s).to_string());
+    let item = |s: Section, icon| sidebar_item(s, s.title()).icon(icon).badge(app.count(s));
     sidebar(
         [
             sidebar_section(
@@ -178,16 +206,25 @@ fn trail_list(app: &Guide, cx: &ViewCx) -> El<Guide> {
     let trails = app.trails.iter().enumerate().filter(|(_, t)| t.is_in(app.section));
     let cards: Vec<_> = trails.map(|(i, t)| trail_card(i, t, cx)).collect();
     if cards.is_empty() {
-        return text("Nothing here yet").secondary().padding((0.0, 40.0)).fill_width();
+        let tip = "Tap the heart on the page of a trail to keep it.";
+        return empty_state(icons::MOUNTAIN, "No trails here yet").message(tip).el();
     }
     grid(250.0, 14.0, cards)
 }
 
+fn distance(km: f32) -> String {
+    format!("{} km", Locale::shared().number(km.into(), 1))
+}
+fn height(m: u32) -> String {
+    format!("{} m", Locale::shared().number(m.into(), 0))
+}
 fn trail_card(i: usize, t: &Trail, cx: &ViewCx) -> El<Guide> {
-    let facts = format!("{} km  ·  {} m up", t.km, t.climb);
+    let facts = format!("{}  ·  {} up", distance(t.km), height(t.climb));
     let heart = t.saved.then(|| icon(icons::HEART).size(16.0).filled().color(Color::WHITE).padding(12.0));
     column((
-        heart.position_in(Align::End, Align::Start).height(96.0).background(t.art(), Corners::top(18.0)),
+        layers((t.art(), heart.position_in(Align::End, Align::Start)))
+            .height(112.0)
+            .decor(Decor::new(Corners::top(18.0)).clip()),
         column((text(t.name).headline(), text(facts).footnote().secondary())).gap(2.0).padding((14.0, 11.0)),
     ))
     .gap(0.0)
@@ -208,25 +245,27 @@ fn trail_page(app: &Guide, i: usize, cx: &ViewCx) -> PageView<Guide> {
             .gap(4.0)
             .flex(1.0)
     };
-    let story = "The path leaves the car park by the stone bridge and climbs gently through birches. \
-        After the second gate the trees end and the whole valley opens up below. Take the left fork at \
-        the cairn, since the right one is boggy for most of the year. The last kilometre follows an old \
-        wall, and in clear weather you can see the sea.";
+    let start = "The path leaves the car park by the stone bridge and climbs gently through birches. \
+        After the second gate the trees end and the whole valley opens up below.";
+    let middle = "Take the left fork at the cairn, since the right one is boggy for most of the year. \
+        The last kilometre follows an old wall, and in clear weather you can see the sea.";
+    let end = "The way back is the same as far as the cairn. From there a grassy track leads down to the \
+        river, which is lovely in the evening light.";
     let body = column((
-        ().size(0.0, if cx.is_compact() { 170.0 } else { 220.0 }).fill_width().background(t.art(), 22.0),
+        t.art().height(if cx.is_compact() { 190.0 } else { 260.0 }).clip(22.0),
         row((
-            stat(icons::ROUTE, format!("{} km", t.km), "Distance"),
-            stat(icons::MOUNTAIN, format!("{} m", t.climb), "Climb"),
+            stat(icons::ROUTE, distance(t.km), "Distance"),
+            stat(icons::MOUNTAIN, height(t.climb), "Climb"),
             stat(icons::CLOCK, format!("{} h", t.hours), "Time"),
         )),
-        text(story),
-        text(story).secondary(),
+        text(start),
+        text(middle),
         button("Show stages")
             .icon(icons::LIST_ORDERED)
             .prominent()
             .on_press(move |app: &mut Guide, _| app.path.push(Page::Stages(i)))
             .align(Align::Start),
-        text(story),
+        text(end).secondary(),
     ))
     .gap(18.0)
     .items(Align::Stretch);
@@ -254,7 +293,7 @@ fn stages_page(t: &Trail) -> PageView<Guide> {
             text((i + 1).to_string()).headline().tabular().secondary().width(24.0),
             text(name),
             spacer(),
-            text(format!("{:.1} km", t.km * (i as f32 + 1.0) / names.len() as f32)).secondary().tabular(),
+            text(distance(t.km * (i as f32 + 1.0) / names.len() as f32)).secondary().tabular(),
         ))
         .padding((0.0, 13.0))
     };

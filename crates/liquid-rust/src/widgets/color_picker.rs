@@ -3,14 +3,15 @@
 use std::rc::Rc;
 
 use super::badge::also;
+use super::button::paint_quiet;
 use super::menu::on_new_surface;
 use super::modifiers::EnvMod;
 use crate::words::tr;
 use crate::{
     AccessCx, Align, Animated, Binding, BuildCx, Color, Constraints, Corners, Cx, Decor, El, Env, Event, EventCx,
-    GlassKind, Gradient, GradientKind, Key, KeyEvent, LayoutCx, Local, NamedKey, OnChange, Overlay, PaintCx, Point,
-    PointerButton, PressState, Rect, Scene, Size, Spring, TextOptions, TextStyle, View, Widget, column, pt, rect, row,
-    size, view::wrap, with_state,
+    GlassKind, Gradient, GradientKind, Key, KeyEvent, LayoutCx, Local, Locale, NamedKey, OnChange, Overlay, PaintCx,
+    Point, PointerButton, PressState, Rect, Scene, Size, Spring, TextOptions, TextStyle, View, Widget, column, pt,
+    rect, row, size, view::wrap, with_state,
 };
 
 /// Names of the parts of a colour picker for screen readers.
@@ -40,6 +41,7 @@ impl Default for ColorNames {
 }
 
 /// Edits a colour in place. Create one with [`color_panel`].
+#[must_use]
 pub struct ColorPanel<S: 'static> {
     value: Binding<S, Color>,
     opacity: bool,
@@ -62,6 +64,7 @@ pub fn color_panel<S: 'static>(value: impl Into<Binding<S, Color>>) -> ColorPane
 }
 
 /// Shows a colour and opens a panel to change it. Create one with [`color_well`].
+#[must_use]
 pub struct ColorWell<S: 'static> {
     panel: ColorPanel<S>,
     label: String,
@@ -134,6 +137,75 @@ fn hex(c: Color) -> String {
     let a = (c.a.clamp(0.0, 1.0) * 255.0).round() as u8;
     if a == 255 { c.to_hex() } else { format!("{}{a:02X}", c.to_hex()) }
 }
+/// What people call the colour, or one that looks much like it, such as "Dark green". For
+/// labels, so that screen readers do not have to spell out a code. The names are among the
+/// [words](crate::BUILT_IN_WORDS) that can be translated.
+///
+/// ```
+/// use liquid_rust::{Color, color_name};
+///
+/// assert_eq!(color_name(Color::hex(0xFF3B30)), "Red");
+/// ```
+pub fn color_name(c: Color) -> String {
+    const NAMES: [(&str, u32); 39] = [
+        ("Black", 0x000000),
+        ("Dark grey", 0x595959),
+        ("Grey", 0x8E8E93),
+        ("Light grey", 0xCACACE),
+        ("White", 0xFFFFFF),
+        ("Dark red", 0x8B0000),
+        ("Red", 0xFF3B30),
+        ("Orange", 0xFF9500),
+        ("Dark brown", 0x5C4033),
+        ("Brown", 0xA2845E),
+        ("Beige", 0xF0E4C8),
+        ("Yellow", 0xFFCC00),
+        ("Light yellow", 0xFFF59D),
+        ("Olive", 0x808000),
+        ("Dark green", 0x145A32),
+        ("Green", 0x34C759),
+        ("Light green", 0xA5E8A0),
+        ("Mint", 0x3FD4CC),
+        ("Teal", 0x30B0C7),
+        ("Cyan", 0x32ADE6),
+        ("Light blue", 0xADD8F5),
+        ("Blue", 0x007AFF),
+        ("Dark blue", 0x0B2A6B),
+        ("Indigo", 0x5856D6),
+        ("Purple", 0xAF52DE),
+        ("Lavender", 0xCDB8F2),
+        ("Pink", 0xFF2D6A),
+        ("Light pink", 0xFFB6C8),
+        // Others that people call the same.
+        ("Teal", 0x40C8E0),
+        ("Cyan", 0x64D2FF),
+        ("Red", 0xD00000),
+        ("Red", 0xFF0000),
+        ("Yellow", 0xFFFF00),
+        ("Green", 0x008A00),
+        ("Green", 0x00FF00),
+        ("Blue", 0x0000FF),
+        ("Purple", 0x800080),
+        ("Pink", 0xFF69B4),
+        ("Brown", 0x8B4513),
+    ];
+    let lab = oklab(c);
+    let away = |hex: u32| -> f32 { oklab(Color::hex(hex)).iter().zip(lab).map(|(a, b)| (a - b).powi(2)).sum() };
+    let near = NAMES.iter().min_by(|a, b| away(a.1).total_cmp(&away(b.1)));
+    tr(near.map_or("", |n| n.0))
+}
+/// Lightness and two axes of colour, in which equal distances look about equal.
+fn oklab(c: Color) -> [f32; 3] {
+    let [r, g, b] = [c.r, c.g, c.b].map(|c| if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) });
+    let l = (0.41222 * r + 0.53633 * g + 0.05145 * b).cbrt();
+    let m = (0.2119 * r + 0.6807 * g + 0.1074 * b).cbrt();
+    let s = (0.0883 * r + 0.28172 * g + 0.62998 * b).cbrt();
+    [
+        0.21045 * l + 0.79362 * m - 0.00407 * s,
+        1.978 * l - 2.42859 * m + 0.45059 * s,
+        0.0259 * l + 0.78277 * m - 0.80868 * s,
+    ]
+}
 fn close(a: Color, b: Color) -> bool {
     // Apps may store colours with eight bits.
     a.to_array().iter().zip(b.to_array()).all(|(a, b)| (a - b).abs() < 0.0045)
@@ -204,10 +276,7 @@ impl<S: 'static> Widget<S> for Well<S> {
         let (r, k) = (cx.bounds(), &env.theme.colors);
         cx.scene.push_opacity(if env.disabled { 0.42 } else { 1.0 });
         cx.scene.push_transform(1.0 - 0.04 * press, r.center(), Point::ZERO);
-        cx.scene.fill(r, Corners::CAPSULE, k.tertiary_fill.mix(k.fill, 0.7 * hover));
-        if env.theme.increase_contrast {
-            cx.scene.stroke(r, Corners::CAPSULE, 1.0, k.separator);
-        }
+        paint_quiet(cx, r, r.h / 2.0, press, hover);
         let inner = r.expand(-(r.h * 0.12).round());
         sample(cx.scene, inner, inner.h / 2.0, self.value, k.separator);
         cx.scene.pop_transform();
@@ -227,6 +296,7 @@ impl<S: 'static> Widget<S> for Well<S> {
     fn access(&self, st: &WellState, cx: &AccessCx) -> Option<accesskit::Node> {
         let mut n = cx.node(accesskit::Role::ColorWell, self.label.clone());
         n.set_value(hex(self.value));
+        n.set_description(color_name(self.value));
         n.set_expanded(st.open);
         n.add_action(accesskit::Action::Click);
         Some(n)
@@ -317,7 +387,7 @@ impl<S: 'static> View<S> for ColorPanel<S> {
                 }
                 let h: Handle<S> = Rc::new(Shared { hsv: hsv.clone(), set, names, opacity });
                 let code = row((El::new(Preview(value)), El::new(Code(h.clone())).flex(1.0))).gap(10.0);
-                column((
+                let parts = column((
                     El::new(Shades(h.clone())),
                     El::new(Track { h: h.clone(), alpha: false }),
                     opacity.then(|| El::new(Track { h: h.clone(), alpha: true })),
@@ -325,10 +395,19 @@ impl<S: 'static> View<S> for ColorPanel<S> {
                     El::new(Swatches { h, colors: swatches }),
                 ))
                 .gap(12.0)
-                .items(Align::Stretch)
-                .width(WIDTH)
+                .items(Align::Stretch);
+                El::with_children(Natural, vec![parts.el()])
             },
         )
+    }
+}
+/// As wide as a panel usually is, or as it is told to be.
+struct Natural;
+impl<S: 'static> Widget<S> for Natural {
+    type State = ();
+    fn layout(&mut self, _: &mut (), cx: &mut LayoutCx<S>, c: Constraints) -> Size {
+        let w = c.clamp(size(WIDTH, 0.0)).w;
+        cx.layout_child(0, Constraints::new(size(w, c.min.h), size(w, c.max.h)))
     }
 }
 
@@ -418,7 +497,8 @@ impl<S: 'static> Widget<S> for Shades<S> {
     fn access(&self, _: &Animated<f32>, cx: &AccessCx) -> Option<accesskit::Node> {
         let p = self.0.get();
         let mut n = cx.node(accesskit::Role::Slider, self.0.names.shades.clone());
-        n.set_value(format!("{:.0}%, {:.0}%", p.s * 100.0, p.v * 100.0));
+        let l = Locale::shared();
+        n.set_value(format!("{}, {}", l.percent(p.s as f64), l.percent(p.v as f64)));
         n.add_action(accesskit::Action::Increment);
         n.add_action(accesskit::Action::Decrement);
         Some(n)
@@ -514,19 +594,19 @@ impl<S: 'static> Widget<S> for Track<S> {
             Event::Decrement => self.set(cx, self.value() - 0.05),
             Event::SetValue(v) => {
                 let most = if self.alpha { 100.0 } else { 360.0 };
-                if let Some(v) = v.trim_end_matches(['%', '°']).parse::<f32>().ok().filter(|v| v.is_finite()) {
-                    self.set(cx, v / most);
+                if let Some(v) = Locale::shared().parse_number(v.trim_matches(|c| "%٪° ".contains(c))) {
+                    self.set(cx, v as f32 / most);
                 }
             }
             _ => {}
         }
     }
     fn access(&self, _: &Animated<f32>, cx: &AccessCx) -> Option<accesskit::Node> {
-        let (label, most, unit) =
-            if self.alpha { (&self.h.names.opacity, 100.0, '%') } else { (&self.h.names.hue, 360.0, '°') };
+        let (label, most) = if self.alpha { (&self.h.names.opacity, 100.0) } else { (&self.h.names.hue, 360.0) };
         let v = (self.value() * most).round();
         let mut n = cx.node(accesskit::Role::Slider, label.clone());
-        n.set_value(format!("{v}{unit}"));
+        let l = Locale::shared();
+        n.set_value(if self.alpha { l.percent(self.value() as f64) } else { l.plain(v) + "°" });
         n.set_numeric_value(v as f64);
         n.set_min_numeric_value(0.0);
         n.set_max_numeric_value(most as f64);
@@ -564,13 +644,16 @@ struct CodeState {
 }
 impl<S: 'static> Code<S> {
     fn font(env: &Env) -> TextStyle {
-        env.theme.type_.body.clone().size(env.size.font_size()).mono()
+        env.theme.typography.body.clone().size(env.size.font_size()).mono()
     }
     fn digits(&self) -> usize {
         if self.0.opacity { 8 } else { 6 }
     }
     fn current(&self) -> String {
         hex(self.0.get().color())
+    }
+    fn shown(&self, st: &CodeState) -> String {
+        st.typed.as_ref().map_or_else(|| self.current(), |t| format!("#{t}"))
     }
     fn finish(&self, st: &mut CodeState, cx: &mut EventCx<S>) {
         if let Some(c) = st.typed.take().and_then(|t| Color::parse_hex(&t)) {
@@ -628,14 +711,27 @@ impl<S: 'static> Code<S> {
 }
 impl<S: 'static> Widget<S> for Code<S> {
     type State = CodeState;
+    fn build(&mut self, st: &mut CodeState, cx: &mut BuildCx<S>) {
+        if cx.is_disabled() {
+            // What was only half typed cannot be finished.
+            st.typed = None;
+        }
+    }
     fn layout(&mut self, _: &mut CodeState, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         c.clamp(size(c.biggest_or(size(120.0, 0.0)).w, cx.env().size.height()))
     }
     fn paint(&mut self, st: &mut CodeState, cx: &mut PaintCx<S>) {
         let env = cx.env().clone();
+        if env.disabled {
+            // Nobody is going to finish it.
+            st.typed = None;
+        }
         let (r, k) = (cx.bounds(), &env.theme.colors);
         cx.scene.fill(r, Corners::CAPSULE, k.tertiary_fill);
-        let text = st.typed.as_ref().map_or_else(|| self.current(), |t| format!("#{t}"));
+        if env.theme.increase_contrast {
+            cx.scene.stroke(r, Corners::CAPSULE, 1.0, k.tertiary_label);
+        }
+        let text = self.shown(st);
         let pad = env.size.padding();
         let l = cx.text(&text, &Code::<S>::font(&env), TextOptions::single_line((r.w - pad * 2.0).max(0.0)));
         let at = pt(r.x + pad, r.center().y - l.size().h / 2.0);
@@ -674,9 +770,9 @@ impl<S: 'static> Widget<S> for Code<S> {
             _ => {}
         }
     }
-    fn access(&self, _: &CodeState, cx: &AccessCx) -> Option<accesskit::Node> {
+    fn access(&self, st: &CodeState, cx: &AccessCx) -> Option<accesskit::Node> {
         let mut n = cx.node(accesskit::Role::TextInput, self.0.names.code.clone());
-        n.set_value(self.current());
+        n.set_value(self.shown(st));
         n.add_action(accesskit::Action::SetValue);
         Some(n)
     }
@@ -719,13 +815,14 @@ impl<S: 'static> Widget<S> for Swatches<S> {
         let n = cx.child_count();
         *st = (*st).min(n.saturating_sub(1));
         let w = c.clamp(size(WIDTH, 0.0)).w;
-        let step = (w + 8.0) / COLUMNS as f32;
-        let d = (step - 8.0).max(0.0);
+        let d = ((w + 8.0) / COLUMNS as f32 - 8.0).clamp(0.0, 26.0);
+        // Spread out from edge to edge.
+        let step = pt((w - d) / (COLUMNS - 1) as f32, d + 8.0);
         for i in 0..n {
             cx.layout_child(i, Constraints::tight(Size::square(d)));
-            cx.place_child(i, pt((i % COLUMNS) as f32 * step, (i / COLUMNS) as f32 * step));
+            cx.place_child(i, pt((i % COLUMNS) as f32 * step.x, (i / COLUMNS) as f32 * step.y));
         }
-        c.clamp(size(w, (n.div_ceil(COLUMNS) as f32 * step - 8.0).max(0.0)))
+        c.clamp(size(w, (n.div_ceil(COLUMNS) as f32 * step.y - 8.0).max(0.0)))
     }
     fn paint(&mut self, st: &mut usize, cx: &mut PaintCx<S>) {
         cx.paint_children();
@@ -752,7 +849,8 @@ impl<S: 'static> Widget<S> for Swatches<S> {
         cx.stop();
         cx.request_frame();
     }
-    fn access(&self, _: &usize, cx: &AccessCx) -> Option<accesskit::Node> {
+    fn access(&self, st: &usize, cx: &AccessCx) -> Option<accesskit::Node> {
+        cx.set_active_child(*st);
         let any = self.colors.as_ref().is_some_and(|c| !c.is_empty());
         any.then(|| cx.node(accesskit::Role::ListBox, self.h.names.swatches.clone()))
     }
@@ -786,7 +884,8 @@ impl<S: 'static> Widget<S> for Swatch<S> {
         }
     }
     fn access(&self, _: &PressState, cx: &AccessCx) -> Option<accesskit::Node> {
-        let mut n = cx.node(accesskit::Role::ListBoxOption, hex(self.color));
+        let mut n = cx.node(accesskit::Role::ListBoxOption, color_name(self.color));
+        n.set_value(hex(self.color));
         n.set_selected(self.selected);
         n.add_action(accesskit::Action::Click);
         Some(n)

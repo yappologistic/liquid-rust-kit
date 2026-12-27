@@ -6,17 +6,20 @@ use std::rc::{Rc, Weak};
 
 use accesskit::{Action, Orientation, Role};
 
+use crate::widgets::button::paint_quiet;
 use crate::widgets::toggle::{INSET, Knob, Slide, also, dim, is_drag, label_style};
+use crate::words::tr;
 use crate::{
-    AccessCx, Animated, Binding, BuildCx, Constraints, Corners, Cx, El, Env, Event, EventCx, Icon, Key, KeyEvent,
-    LayoutCx, NamedKey, OnChange, PaintCx, Point, PointerButton, PointerEvent, Rect, Scene, Size, Spring, TextOptions,
-    TextStyle, View, Widget, action, icons, pt, rect, size,
+    AccessCx, Animated, Binding, BuildCx, Constraints, Corners, Cx, El, Emphasis, Env, Event, EventCx, Icon, Key,
+    KeyEvent, LayoutCx, Locale, NamedKey, OnChange, PaintCx, Point, PointerButton, PointerEvent, Rect, Scene, Size,
+    Spring, TextOptions, TextStyle, View, Widget, action, icons, pt, rect, size,
 };
 
 /// Numbers that sliders and steppers can edit: all of Rust's integers and floats.
 pub trait NumericValue: Copy + PartialEq + 'static {
     /// The step of a control that is not given one. Zero moves freely.
     const STEP: f64;
+    /// The number as an `f64`.
     fn to_f64(self) -> f64;
     /// Rounds and limits `v` to what the type can hold.
     fn from_f64(v: f64) -> Self;
@@ -48,7 +51,8 @@ pub(crate) struct Scale {
 }
 impl Scale {
     pub fn new(a: f64, b: f64, step: f64) -> Self {
-        let (lo, hi) = if a.is_finite() && b.is_finite() { (a.min(b), a.max(b)) } else { (0.0, 1.0) };
+        // The distance has to be finite too.
+        let (lo, hi) = if (b - a).is_finite() { (a.min(b), a.max(b)) } else { (0.0, 1.0) };
         Scale { lo, hi, step: if step.is_finite() { step.abs() } else { 0.0 }, fit: |v| v }
     }
     fn of<T: NumericValue>(range: &RangeInclusive<T>, step: Option<T>) -> Self {
@@ -108,7 +112,7 @@ impl Scale {
         match e {
             Event::Increment => Some(self.snap(v + small)),
             Event::Decrement => Some(self.snap(v - small)),
-            Event::SetValue(s) => s.trim().parse().ok().filter(|v: &f64| v.is_finite()).map(|v| self.snap(v)),
+            Event::SetValue(s) => Locale::shared().parse_number(s).map(|v| self.snap(v)),
             _ => None,
         }
     }
@@ -133,7 +137,7 @@ impl Scale {
             let x = finest * 10f64.powi(*d);
             x >= 0.999 && (self.step == 0.0 || (x - x.round()).abs() < 1.0e-6)
         });
-        format!("{v:.*}", digits.unwrap_or(6) as usize)
+        Locale::shared().write(&format!("{v:.*}", digits.unwrap_or(6) as usize), false)
     }
 }
 
@@ -151,6 +155,7 @@ struct Look {
 }
 
 /// Chooses a value from a range. Create one with [`slider`].
+#[must_use]
 pub struct Slider<S: 'static, T> {
     range: RangeInclusive<T>,
     value: Binding<S, T>,
@@ -188,6 +193,7 @@ pub fn slider<S: 'static, T: NumericValue>(range: RangeInclusive<T>, value: impl
 }
 
 /// Chooses a part of a range. Create one with [`range_slider`].
+#[must_use]
 pub struct RangeSlider<S: 'static, T> {
     range: RangeInclusive<T>,
     value: Binding<S, (T, T)>,
@@ -306,7 +312,7 @@ impl<S: 'static, T: NumericValue> View<S> for RangeSlider<S, T> {
             model: Rc::new(Model {
                 scale,
                 values: Cell::new([a.min(b), a.max(b)]),
-                labels: vec![name("minimum"), name("maximum")],
+                labels: vec![name(&tr("minimum")), name(&tr("maximum"))],
                 set: self.value.set.map(erase),
                 commit: self.commit.map(erase),
                 format: self.format,
@@ -492,7 +498,7 @@ impl<S: 'static> Widget<S> for Track<S> {
         let mut at = [0.0; 2];
         let mut knobs: [Option<Knob>; 2] = [None, None];
         for i in 0..n {
-            let spring = if held == Some(i) { Spring::INTERACTIVE } else { Spring::new(0.28, 1.0) };
+            let spring = if held == Some(i) { Spring::INTERACTIVE } else { Spring::SMOOTH };
             let slide = &mut st.slides[i];
             let (pos, lift) = slide.animate(cx, self.model.fraction(i), held == Some(i), spring);
             at[i] = rail.m_of(pos);
@@ -505,6 +511,7 @@ impl<S: 'static> Widget<S> for Track<S> {
                 speed: slide.speed(rail.path()),
                 vertical: rail.vertical,
                 bend: 0.5,
+                magnify: 1.0,
             });
         }
         let (from, to) = if n == 2 { (at[0].min(at[1]), at[0].max(at[1])) } else { (0.0, at[0]) };
@@ -516,14 +523,18 @@ impl<S: 'static> Widget<S> for Track<S> {
             if env.theme.increase_contrast {
                 scene.stroke(rail.span(0.0, rail.len(), thick), Corners::CAPSULE, 1.0, k.secondary_label);
             }
-            scene.fill(rail.span(from, to, thick), Corners::CAPSULE, env.tint);
+            scene.fill(rail.span(from, to, thick), Corners::CAPSULE, env.tint_bar());
         };
         if self.look.ticks > 1 && rail.path() / (self.look.ticks - 1) as f32 >= 4.0 {
             let side = (rail.thumb.h / 2.0 + (env.size.height() - rail.thumb.h) / 4.0).round();
             let side = if rail.vertical { pt(side, 0.0) } else { pt(0.0, side) };
             for i in 0..self.look.ticks {
                 let c = rail.point(rail.m_of(i as f32 / (self.look.ticks - 1) as f32)) + side;
-                cx.scene.fill(Rect::from_center_size(c, Size::square(2.5)), Corners::CAPSULE, k.tertiary_label);
+                cx.scene.fill(
+                    Rect::from_center_size(c, Size::square(2.5)),
+                    Corners::CAPSULE,
+                    Emphasis::Tertiary.color(&env),
+                );
             }
         }
         let lens = held.or(Some(st.front)).and_then(|i| knobs[i].as_ref()).filter(|k| k.lift > 0.01);
@@ -679,6 +690,7 @@ impl<S: 'static> Widget<S> for Thumb<S> {
 // ---- stepper -----------------------------------------------------------------
 
 /// Changes a number in small steps. Create one with [`stepper`].
+#[must_use]
 pub struct Stepper<S: 'static, T> {
     range: RangeInclusive<T>,
     value: Binding<S, T>,
@@ -704,6 +716,7 @@ pub fn stepper<S: 'static, T: NumericValue>(
     Stepper { range, value: value.into(), step: None, format: None, label: String::new(), show_value: false }
 }
 impl<S: 'static, T: NumericValue> Stepper<S, T> {
+    /// Runs after every step, also while a button is held.
     pub fn on_change(mut self, f: impl Fn(&mut S, T, &mut Cx) + 'static) -> Self {
         also(&mut self.value, f);
         self
@@ -865,10 +878,7 @@ impl<S: 'static> Widget<S> for Steps<S> {
         let (r, k) = (cx.bounds(), &env.theme.colors);
         let is = env.size.icon_size();
         cx.scene.push_opacity(dim(&env));
-        cx.scene.fill(r, Corners::CAPSULE, k.secondary_fill);
-        if env.theme.increase_contrast {
-            cx.scene.stroke(r, Corners::CAPSULE, 1.0, k.secondary_label);
-        }
+        paint_quiet(cx, r, r.h / 2.0, 0.0, 0.0);
         let buttons = Self::buttons(r, &env);
         for (i, icon) in [icons::MINUS, icons::PLUS].into_iter().enumerate() {
             let down = st.pressed == Some(i) && self.can_step(i);

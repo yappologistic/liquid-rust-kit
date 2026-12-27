@@ -8,6 +8,7 @@ struct Paint {
 @group(0) @binding(2) var atlas_mask: texture_2d<f32>;
 @group(0) @binding(3) var atlas_color: texture_2d<f32>;
 @group(0) @binding(4) var samp: sampler;
+@group(0) @binding(5) var<storage, read> shapes: array<Shape>;
 @group(1) @binding(0) var image: texture_2d<f32>;
 
 struct In {
@@ -83,8 +84,7 @@ fn paint(in: V) -> vec4f {
             t = fract((atan2(d.y, d.x) - paints[i].info.z) / 6.2831853);
         }
     }
-    let c = stops(i, t);
-    return vec4f(c.rgb + noise(in.p) / 255.0, c.a);
+    return stops(i, t);
 }
 
 fn erf2(x: vec2f) -> vec2f {
@@ -118,15 +118,18 @@ fn shadow(p: vec2f, half: vec2f, r: f32, sigma: f32) -> f32 {
     let q = in.p - in.shape.xy;
     let k = clip_cov(in.p, in.clip, in.misc.y) * in.misc.z;
     var c: vec4f;
+    var shape = 0.0; // coverage of what may be a gradient
     switch i32(in.misc.x) {
         case 0: { // fill
             c = paint(in);
-            c.a *= cov(sd_rrect(q, in.shape.zw, in.radii).x);
+            shape = cov(sd_rrect(q, in.shape.zw, in.radii).x);
+            c.a *= shape;
         }
         case 1: { // stroke
             c = paint(in);
             let d = sd_rrect(q, in.shape.zw, in.radii).x;
-            c.a *= cov(d) - cov(d + in.params.x);
+            shape = cov(d) - cov(d + in.params.x);
+            c.a *= shape;
         }
         case 2: { // shadow: sigma, offset, knockout
             c = in.color;
@@ -167,7 +170,8 @@ fn shadow(p: vec2f, half: vec2f, r: f32, sigma: f32) -> f32 {
             } else {
                 d = length(l - e * in.params.x);
             }
-            c.a *= cov(d - in.params.y * 0.5);
+            shape = cov(d - in.params.y * 0.5);
+            c.a *= shape;
         }
         case 7: { // line
             c = in.color;
@@ -195,9 +199,12 @@ fn shadow(p: vec2f, half: vec2f, r: f32, sigma: f32) -> f32 {
                 sum += paints[i].colors[j].rgb * e;
                 w += e;
             }
-            c = vec4f(sum / w + noise(in.p) / 255.0, cov(sd_rrect(q, in.shape.zw, in.radii).x));
+            shape = cov(sd_rrect(q, in.shape.zw, in.radii).x);
+            c = vec4f(sum / w, shape);
         }
     }
     let a = c.a * k;
-    return vec4f(c.rgb * a, a);
+    // Gradients are dithered, as strongly where they are faint, or bands would show.
+    let grain = select(0.0, noise(in.p) / 255.0 * shape * k, in.misc.w >= 0.0);
+    return vec4f(c.rgb * a + grain, a);
 }

@@ -6,6 +6,8 @@ use crate::{Gallery, card, cards, setting};
 
 pub struct State {
     day: Date,
+    reminder: Option<Date>,
+    until: Option<Time>,
     trip: DateRange,
     time: Time,
     color: Color,
@@ -17,6 +19,8 @@ impl Default for State {
         let day = |d| Date::new(2027, 3, d).unwrap_or_default();
         State {
             day: day(18),
+            reminder: None,
+            until: Some(Time::hm(17, 30)),
             trip: DateRange::new(day(9), day(20)),
             time: Time::new(9, 41, 0).unwrap_or_default(),
             color: Color::hex(0x5E5CE6),
@@ -29,13 +33,15 @@ impl Default for State {
 pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
     let fruit = ["Apple", "Banana", "Cherry", "Fig", "Lemon", "Mango", "Pear"];
     cards(vec![
-        card("Calendar", cx, calendar(bind!(app.pickers.trip))),
+        card("Trip", cx, calendar(bind!(app.pickers.trip))),
         card(
-            "Fields",
+            "Appointment",
             cx,
             column((
                 setting("Date", date_picker(bind!(app.pickers.day)).label("Date")),
                 setting("Time", time_picker(bind!(app.pickers.time)).label("Time")),
+                setting("Reminder", date_picker(bind!(app.pickers.reminder)).label("Reminder").placeholder("Never")),
+                setting("Until", time_picker(bind!(app.pickers.until)).label("Until")),
                 setting("Colour", color_well(bind!(app.pickers.color)).label("Colour").with_opacity()),
                 divider(),
                 text("Type digits, use the arrow keys, or open the calendar.").footnote().secondary(),
@@ -43,8 +49,8 @@ pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
             .gap(10.0)
             .items(Align::Stretch),
         ),
+        card("Colour", cx, color_panel(bind!(app.pickers.color)).fill_width()),
         card("Timer", cx, duration_wheel(bind!(app.pickers.timer))),
-        card("Wheel", cx, wheel_picker(fruit, bind!(app.pickers.fruit)).label("Fruit")),
-        card("Colour", cx, color_panel(bind!(app.pickers.color))),
+        card("Fruit of the day", cx, wheel_picker(fruit, bind!(app.pickers.fruit)).label("Fruit")),
     ])
 }

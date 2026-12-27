@@ -69,9 +69,17 @@ impl History {
         }
     }
 
+    /// Makes the last edit and the one before it one step.
+    pub fn join(&mut self) {
+        if let [_, .., last] = &mut self.undo[..] {
+            last.joined = true;
+        }
+    }
     /// Accounts for what the app made of the last edit, such as changing its case or
     /// refusing it, so that undoing leads back to the state before both.
     pub fn amend(&mut self, r: Range<usize>, removed: String, inserted: String) {
+        // The edit may have been an undo, whose opposite was made for another text.
+        self.redo.clear();
         let Some(last) = self.undo.last_mut() else { return };
         let own = last.at..last.at + last.inserted.len();
         if own.start <= r.start && r.end <= own.end {

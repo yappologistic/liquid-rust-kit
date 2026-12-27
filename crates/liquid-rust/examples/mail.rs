@@ -112,19 +112,38 @@ impl Mail {
             self.edit(id, |m| m.unread = false);
         }
     }
+    /// Before an open message goes away, the next one takes its place, or else the one before.
+    fn leave(&mut self, id: u32) {
+        let all = self.visible();
+        if self.open == Some(id)
+            && let Some(i) = all.iter().position(|m| *m == id)
+        {
+            self.show(all.get(i + 1).or(all[..i].last()).copied());
+        }
+    }
+    /// Opens a message that has come back, if this is where it belongs.
+    fn reopen(&mut self, id: u32) {
+        if self.visible().contains(&id) {
+            self.show(Some(id));
+        }
+    }
     fn delete(&mut self, id: u32) {
+        self.leave(id);
         let Some(i) = self.messages.iter().position(|m| m.id == id) else { return };
         let gone = self.messages.remove(i);
-        self.open = self.open.filter(|o| *o != id);
-        let undo = move |app: &mut Mail, _: &mut Cx| app.messages.insert(i.min(app.messages.len()), gone.clone());
-        self.toasts.push(toast("Deleted").icon(icons::TRASH).action("Undo", undo));
+        self.toasts.push(toast("Deleted").icon(icons::TRASH).undo(move |app: &mut Mail, _| {
+            app.messages.insert(i.min(app.messages.len()), gone.clone());
+            app.reopen(id);
+        }));
     }
     fn archive(&mut self, id: u32) {
         let Some(from) = self.message(id).map(|m| m.place) else { return };
+        self.leave(id);
         self.edit(id, |m| m.place = Place::Archive);
-        self.open = self.open.filter(|o| *o != id);
-        let undo = move |app: &mut Mail, _: &mut Cx| app.edit(id, |m| m.place = from);
-        self.toasts.push(toast("Archived").icon(icons::ARCHIVE).action("Undo", undo));
+        self.toasts.push(toast("Archived").icon(icons::ARCHIVE).undo(move |app: &mut Mail, _| {
+            app.edit(id, |m| m.place = from);
+            app.reopen(id);
+        }));
     }
     fn write(&mut self, cx: &mut Cx, reply_to: Option<u32>) {
         let mut draft = Draft::default();
@@ -135,10 +154,20 @@ impl Mail {
         self.draft = Some(draft);
         cx.focus(if reply_to.is_some() { "body" } else { "to" });
     }
-    fn send(&mut self) {
+    /// Closes the draft. What was written can be brought back.
+    fn discard(&mut self) {
+        if let Some(draft) = self.draft.take().filter(|d| !d.body.is_empty()) {
+            self.toasts.push(toast("Draft discarded").undo(move |app: &mut Mail, _| {
+                // Unless there is another one by now.
+                app.draft.get_or_insert(draft.clone());
+            }));
+        }
+    }
+    fn send(&mut self, cx: &mut Cx) {
         let Some(draft) = &mut self.draft else { return };
         draft.tried = true;
         if draft.to_error().is_some() {
+            cx.focus("to");
             return;
         }
         let draft = self.draft.take().unwrap_or_default();
@@ -168,7 +197,7 @@ pub fn view(app: &Mail, cx: &ViewCx) -> El<Mail> {
     let place = bind!(app.place).and_then(|app, _| app.open = None);
     let page = if cx.is_compact() {
         let tabs = [Place::Inbox, Place::Flagged, Place::Settings]
-            .map(|p| tab(p, p.name(), p.icon()).badge((p == Place::Inbox).then(|| app.unread())));
+            .map(|p| tab(p, p.icon(), p.name()).badge((p == Place::Inbox).then(|| app.unread())));
         tab_view(tabs, place, page).folds_on_scroll().el()
     } else {
         let item = |p: Place| sidebar_item(p, p.name()).icon(p.icon()).badge((p == Place::Inbox).then(|| app.unread()));
@@ -179,9 +208,8 @@ pub fn view(app: &Mail, cx: &ViewCx) -> El<Mail> {
         split_view(sidebar(sections, place), page).shown(bind!(app.sidebar)).window_bar().el()
     };
     let page = page
-        .sheet(app.draft.is_some(), |app: &mut Mail, _| app.draft = None, || compose(app))
-        .shortcut("cmd+n", |app: &mut Mail, cx| app.write(cx, None))
-        .shortcut("cmd+f", |_, cx| cx.focus("search"));
+        .sheet(app.draft.is_some(), |app: &mut Mail, _| app.discard(), || compose(app))
+        .shortcut("cmd+n", |app: &mut Mail, cx| app.write(cx, None));
     window_frame(layers((page, toasts(&app.toasts, |app| &mut app.toasts)))).el()
 }
 
@@ -189,7 +217,7 @@ fn messages(app: &Mail, cx: &ViewCx) -> El<Mail> {
     let sidebar = icon_button(icons::PANEL_LEFT, "Sidebar").on_press(|app: &mut Mail, _| app.sidebar = !app.sidebar);
     let write = icon_button(icons::SQUARE_PEN, "New message").on_press(|app: &mut Mail, cx| app.write(cx, None));
     let bar = toolbar(app.place.name()).leading((!cx.is_compact()).then_some(sidebar)).trailing(write);
-    let search = search_field(bind!(app.query)).placeholder("Search").key("search");
+    let search = search_field(bind!(app.query));
 
     let ids: std::rc::Rc<[u32]> = app.visible().into();
     let list = if ids.is_empty() {
@@ -203,13 +231,12 @@ fn messages(app: &Mail, cx: &ViewCx) -> El<Mail> {
             let ids = ids.clone();
             move |i: usize| ids[i]
         };
-        let (row, key, swipe, chosen) = (id(&ids), id(&ids), id(&ids), id(&ids));
-        let selected = app.open.and_then(|open| ids.iter().position(|id| *id == open));
-        let list = lazy_list(ids.len(), move |app: &Mail, i| message_row(app, row(i)))
-            .row_key(move |_, i| key(i))
+        let theme = cx.theme.clone();
+        let (row, key, swipe) = (id(&ids), id(&ids), id(&ids));
+        let list = lazy_list(ids.len(), move |app: &Mail, i| message_row(app, row(i), &theme.colors))
             .label("Messages")
             .separators()
-            .selection(Binding::new(selected, move |app: &mut Mail, i: Option<usize>, _| app.show(i.map(&chosen))))
+            .selection_by_key(move |_, i| key(i), Binding::new(app.open, |app: &mut Mail, id, _| app.show(id)))
             .on_delete(|app, _| {
                 if let Some(id) = app.open {
                     app.delete(id);
@@ -219,7 +246,7 @@ fn messages(app: &Mail, cx: &ViewCx) -> El<Mail> {
                 let id = swipe(i);
                 vec![
                     swipe_action(icons::TRASH, "Delete")
-                        .color(Color::hex(0xFF3B30))
+                        .destructive()
                         .on_press(move |app: &mut Mail, _| app.delete(id)),
                     swipe_action(icons::ARCHIVE, "Archive").on_press(move |app: &mut Mail, _| app.archive(id)),
                 ]
@@ -233,13 +260,12 @@ fn messages(app: &Mail, cx: &ViewCx) -> El<Mail> {
         .key(app.place)
 }
 
-fn message_row(app: &Mail, id: u32) -> El<Mail> {
+fn message_row(app: &Mail, id: u32, k: &Colors) -> El<Mail> {
     let Some(m) = app.message(id) else { return ().el() };
     let from = text(&m.from).single_line();
     let from = if m.unread { from.semibold() } else { from };
-    let flag =
-        m.flagged.then(|| icon(icons::FLAG).size(13.0).filled().color(Color::hex(0xFF9500)).access_label("Flagged"));
-    let dot = m.unread.then(|| badge_dot().label("Unread").color(Color::hex(0x0A84FF)));
+    let flag = m.flagged.then(|| icon(icons::FLAG).size(13.0).filled().color(k.orange).access_label("Flagged"));
+    let dot = m.unread.then(|| badge_dot().label("Unread").color(k.accent));
     let words = column((
         row((from.flex(1.0), flag, text(&m.when).footnote().secondary())).gap(6.0),
         text(&m.subject).subheadline().secondary().single_line(),
@@ -266,10 +292,11 @@ fn message_page(m: &Message, cx: &ViewCx) -> PageView<Mail> {
     let id = m.id;
     let button = |icon, name: &str| toolbar_button(icon, name);
     let bar = toolbar(&*m.subject).trailing(toolbar_group((
-        button(icons::REPLY, "Reply").on_press(move |app: &mut Mail, cx| app.write(cx, Some(id))),
+        button(icons::REPLY, "Reply").hotkey("cmd+r").on_press(move |app: &mut Mail, cx| app.write(cx, Some(id))),
         button(icons::FLAG, if m.flagged { "Unflag" } else { "Flag" })
+            .hotkey("cmd+shift+l")
             .on_press(move |app: &mut Mail, _| app.edit(id, |m| m.flagged = !m.flagged)),
-        button(icons::ARCHIVE, "Archive").on_press(move |app: &mut Mail, _| app.archive(id)),
+        button(icons::ARCHIVE, "Archive").hotkey("cmd+shift+a").on_press(move |app: &mut Mail, _| app.archive(id)),
         button(icons::TRASH, "Delete").on_press(move |app: &mut Mail, _| app.delete(id)),
     )));
     let head = row((
@@ -291,20 +318,26 @@ fn message_page(m: &Message, cx: &ViewCx) -> PageView<Mail> {
 
 fn compose(app: &Mail) -> Sheet<Mail> {
     let error = app.draft.as_ref().and_then(Draft::to_error);
+    let to = text_field(bind!(app.draft?.to)).label("To").placeholder("name@example.com").error(error);
+    let subject = text_field(bind!(app.draft?.subject)).label("Subject").placeholder("Subject");
     let fields = column((
-        text_field(bind!(app.draft?.to)).label("To").placeholder("name@example.com").error(error).key("to"),
-        text_field(bind!(app.draft?.subject)).label("Subject").placeholder("Subject"),
+        // Enter goes on, as it would be a pity to send half a message.
+        to.on_submit(|_, cx| cx.focus("subject")).key("to"),
+        subject.on_submit(|_, cx| cx.focus("body")).key("subject"),
         text_editor(bind!(app.draft?.body)).label("Message").placeholder("Write something").min_lines(6).key("body"),
         toggle("Important", bind!(app.draft?.important)),
         row((
             spacer(),
-            button("Cancel").on_press(|app: &mut Mail, _| app.draft = None),
-            button("Send").prominent().icon(icons::SEND).on_press(|app: &mut Mail, _| app.send()),
+            button("Cancel").on_press(|app: &mut Mail, _| app.discard()),
+            button("Send")
+                .prominent()
+                .icon(icons::SEND)
+                .hotkey("cmd+enter")
+                .on_press(|app: &mut Mail, cx| app.send(cx)),
         )),
     ))
     .gap(12.0)
-    .items(Align::Stretch)
-    .shortcut("cmd+enter", |app: &mut Mail, _| app.send());
+    .items(Align::Stretch);
     sheet(fields).title("New message").width(520.0)
 }
 
@@ -314,12 +347,8 @@ fn settings(app: &Mail, cx: &ViewCx) -> El<Mail> {
         .label("Theme")
         .on_change(|_: &mut Mail, v, cx: &mut Cx| cx.set_appearance(v));
     column((
-        section("Appearance", (form_row("Theme", look),), "Changes apply right away."),
-        section(
-            "Writing",
-            (form_row("Signature", text_field(bind!(app.signature)).label("Signature").width(200.0)),),
-            (),
-        ),
+        section("Appearance", form_row("Theme", look)).footer("Changes apply right away."),
+        section("Writing", form_row("Signature", text_field(bind!(app.signature)).label("Signature").width(200.0))),
     ))
     .gap(24.0)
     .items(Align::Stretch)
@@ -384,13 +413,27 @@ mod tests {
         h.settle();
         h.screenshot("mail-compose");
         assert!(h.exists("Enter an email address"));
-        h.click_label("To");
+        assert_eq!(h.focused().unwrap().label, "To");
         h.key(NamedKey::End);
         h.type_text("@example.com");
         h.shortcut("cmd+enter");
         h.settle();
         assert!(h.state.draft.is_none() && h.exists("Sent"));
         assert_eq!(h.state.messages[0].from, "maren@example.com");
+    }
+
+    #[test]
+    fn closing_a_draft_by_mistake() {
+        let mut h = at(1160.0, 760.0);
+        h.shortcut("cmd+r");
+        h.settle();
+        h.type_text("See you there.");
+        h.key(NamedKey::Escape);
+        h.settle();
+        assert!(h.state.draft.is_none());
+        h.run(20.0);
+        h.shortcut("cmd+z");
+        assert_eq!(h.state.draft.as_ref().unwrap().body, "See you there.");
     }
 
     #[test]
@@ -413,8 +456,49 @@ mod tests {
         let before = h.state.messages.len();
         h.click_label("Delete");
         h.settle();
-        assert!(h.exists("No message selected"));
+        // The next message is there, so that it can go on.
+        assert_eq!(h.state.open, Some(2));
         h.click_label("Undo");
         assert_eq!(h.state.messages.len(), before);
+        assert_eq!(h.state.open, Some(1));
+        h.click_label("Tomás Rivera");
+        // With the keyboard, the focus stays on the button.
+        while h.focused().is_none_or(|n| n.label != "Delete") {
+            h.key(NamedKey::Tab);
+        }
+        h.key(NamedKey::Space);
+        h.settle();
+        assert_eq!(h.state.open, Some(3));
+        assert_eq!(h.focused().unwrap().label, "Delete");
+    }
+
+    #[test]
+    fn searching_with_the_keyboard() {
+        let mut h = at(1160.0, 760.0);
+        h.key(NamedKey::ArrowDown);
+        h.shortcut("cmd+f");
+        h.type_text("week");
+        h.key(NamedKey::ArrowDown);
+        assert_eq!(h.state.open, Some(1), "the first of what was found");
+    }
+
+    #[test]
+    fn deleting_with_the_keyboard() {
+        let mut h = at(1160.0, 760.0);
+        h.key(NamedKey::ArrowDown);
+        assert_eq!(h.state.open, Some(2), "without a click first");
+        h.click_label("Library");
+        assert_eq!(h.state.open, Some(3));
+        h.key(NamedKey::Delete);
+        assert_eq!(h.state.open, Some(4));
+        h.key(NamedKey::ArrowDown);
+        assert_eq!(h.state.open, Some(5));
+        // The last one leaves the one before it.
+        h.key(NamedKey::End);
+        let last = h.state.open;
+        h.key(NamedKey::Delete);
+        assert!(h.state.open.is_some() && h.state.open != last);
+        h.key(NamedKey::ArrowUp);
+        assert_eq!(h.focused().unwrap().label, "Messages");
     }
 }

@@ -1,6 +1,8 @@
 //! Content that floats above the window: menus, popovers, sheets, alerts, tooltips.
 
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::hash::{BuildHasher, Hash};
+
+use foldhash::quality::FixedState;
 use std::rc::Rc;
 
 use crate::el::{El, Id};
@@ -9,31 +11,27 @@ use crate::{Animated, Edge, Env, Point, Rect, Size, Spring, pt, rect};
 /// Position along the edge an overlay is attached to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AnchorAlign {
+    /// At its left or top.
     Start,
+    /// In the middle.
     #[default]
     Center,
+    /// At its right or bottom.
     End,
 }
 
 /// Where an overlay goes. All placements are kept inside the window.
+#[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Placement {
     /// Next to the element that declared it. Flips to the other side if there is
     /// more room there.
-    Anchored {
-        side: Edge,
-        align: AnchorAlign,
-        gap: f32,
-    },
+    Anchored { side: Edge, align: AnchorAlign, gap: f32 },
     /// Next to a rectangle in window coordinates.
-    AnchoredTo {
-        rect: Rect,
-        side: Edge,
-        align: AnchorAlign,
-        gap: f32,
-    },
+    AnchoredTo { rect: Rect, side: Edge, align: AnchorAlign, gap: f32 },
     /// Top left corner at a point, as for context menus.
     At(Point),
+    /// In the middle of the window.
     Center,
     /// Attached to an edge of the window at a distance, centred along it.
     Edge(Edge, f32),
@@ -44,24 +42,27 @@ pub enum Placement {
 /// How an overlay appears and disappears.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Transition {
-    /// Grows out of its anchor.
+    /// Grows out of what it belongs to. A glass panel flows out of a glass button like a drop,
+    /// and back into it. Fades if motion is to be reduced.
     #[default]
     Pop,
-    /// Settles from slightly larger, for alerts.
+    /// Grows out of the control that was just clicked, wherever that is, and back into it.
+    /// Settles from slightly larger if there was none. For alerts and sheets.
     Zoom,
+    /// Becomes visible where it is.
     Fade,
     /// Moves in from an edge of the window.
     Slide(Edge),
+    /// Is there at once.
     None,
 }
 impl Transition {
     pub(crate) fn spring(self, leaving: bool) -> Spring {
         match self {
-            _ if leaving => Spring::new(0.22, 1.0),
-            Transition::Pop => Spring::new(0.34, 0.74),
-            Transition::Zoom => Spring::new(0.3, 0.9),
-            Transition::Fade | Transition::None => Spring::new(0.2, 1.0),
-            Transition::Slide(_) => Spring::new(0.42, 0.86),
+            _ if leaving => Spring::FADE,
+            Transition::Pop => Spring::SNAPPY,
+            Transition::Fade | Transition::None => Spring::FADE,
+            Transition::Zoom | Transition::Slide(_) => Spring::PAGE,
         }
     }
 }
@@ -71,6 +72,7 @@ impl Transition {
 /// The widget that declares an overlay owns it. When the user presses Escape or clicks
 /// elsewhere, the owner receives [`Event::OverlayDismissed`](crate::Event) and decides
 /// what to do, normally by not declaring the overlay in the next build.
+#[must_use]
 pub struct Overlay<S: 'static> {
     pub(crate) content: El<S>,
     pub(crate) key: u64,
@@ -109,10 +111,12 @@ impl<S: 'static> Overlay<S> {
         self.key = k;
         self
     }
+    /// Where it goes. The default is below its owner.
     pub fn placement(mut self, p: Placement) -> Self {
         self.placement = p;
         self
     }
+    /// How it appears and disappears. The default is [`Transition::Pop`].
     pub fn transition(mut self, t: Transition) -> Self {
         self.transition = t;
         self
@@ -155,6 +159,39 @@ impl<S: 'static> Overlay<S> {
     }
 }
 
+/// How a panel is drawn while it is on its way. What paints it uses this, and so does what
+/// finds out what was clicked, so that the two always agree.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Flight {
+    /// Its content is drawn at this size, seen from `anchor`, and then moved by `offset`.
+    pub scale: f32,
+    pub anchor: Point,
+    pub offset: Point,
+    /// What it covers of the window.
+    pub shape: Rect,
+    /// How much of its content can be seen, from 0 to 1.
+    pub seen: f32,
+}
+impl Flight {
+    /// Before it has been drawn for the first time.
+    pub const AHEAD: Flight =
+        Flight { scale: 1.0, anchor: Point::ZERO, offset: Point::ZERO, shape: Rect::ZERO, seen: 0.0 };
+
+    /// Whether there is enough to see to know what one presses.
+    pub fn is_clear(&self) -> bool {
+        self.seen >= 0.5
+    }
+    /// Where something is drawn that the layout has at `r`.
+    pub fn drawn(&self, r: Rect) -> Rect {
+        let o = self.anchor + (r.origin() - self.anchor) * self.scale + self.offset;
+        Rect::from_origin_size(o, Size::new(r.w * self.scale, r.h * self.scale))
+    }
+    /// Where the layout has what is drawn at `p`.
+    pub fn laid_out(&self, p: Point) -> Point {
+        self.anchor + (p - self.offset - self.anchor) / self.scale.max(0.01)
+    }
+}
+
 pub(crate) struct Entry<S: 'static> {
     pub id: Id,
     pub owner: Id,
@@ -166,17 +203,38 @@ pub(crate) struct Entry<S: 'static> {
     pub shown: f32,
     /// The point the pop transition grows from.
     pub pivot: Point,
+    /// What it belongs to and grows from, in window coordinates.
+    pub from: Rect,
+    /// What was clicked to open it, and where that is.
+    pub source: Option<(Id, Rect)>,
+    /// Whether it flows out of the glass of what it belongs to, once that is known. It stays
+    /// that way until it has arrived.
+    pub flows: Option<bool>,
+    /// How it was drawn last, unless it was at rest.
+    pub flight: Option<Flight>,
     pub restore_focus: Option<Id>,
     pub fresh: bool,
     /// Counts up, so that what opened later has a larger number.
     pub opened: u64,
 }
 
+impl<S: 'static> Entry<S> {
+    /// Whether it is on its way out of what it belongs to, or back.
+    pub fn grows(&self) -> bool {
+        let rests = !self.leaving && self.presence.is_settled() && self.presence.value() == 1.0;
+        let origin = match self.spec.transition {
+            Transition::Pop => true,
+            // Something as large as the panel is no place to come from.
+            Transition::Zoom => self.source.is_some_and(|s| s.1.h < self.spec.content.node.size.h / 2.0),
+            _ => false,
+        };
+        origin && !self.env.theme.reduce_motion && !rests
+    }
+}
+
 /// Turns a string into an overlay or element key.
 pub fn key_of(k: impl Hash) -> u64 {
-    let mut h = DefaultHasher::new();
-    k.hash(&mut h);
-    h.finish()
+    FixedState::default().hash_one(k)
 }
 
 const MARGIN: f32 = 8.0;
@@ -206,6 +264,18 @@ pub(crate) fn available(p: Placement, anchor: Rect, win: Size) -> Size {
             Edge::Left | Edge::Right => Size::new((win.w - d - MARGIN).max(0.0), (win.h - d * 2.0).max(0.0)),
         },
         _ => full,
+    }
+}
+
+/// What an overlay grows out of, if that is more than a point.
+pub(crate) fn source(p: Placement, anchor: Rect, pivot: Point) -> Option<Rect> {
+    match p {
+        // Beside a row, such as a submenu.
+        Placement::AnchoredTo { side: Edge::Left | Edge::Right, .. } => {
+            Some(Rect::from_center_size(pt(pivot.x, anchor.center().y), Size::new(24.0, anchor.h)))
+        }
+        Placement::Anchored { .. } | Placement::AnchoredTo { .. } => Some(anchor),
+        _ => None,
     }
 }
 

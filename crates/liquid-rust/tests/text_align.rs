@@ -30,7 +30,7 @@ fn show(kind: Kind, value: &str, align: TextAlign, direction: LayoutDirection) -
         column((v,)).items(Align::Stretch).padding(Insets { left: 30.0, top: 40.0, right: 50.0, bottom: 20.0 })
     })
     .scale(2.0);
-    h.settings(Settings { direction, ..Default::default() });
+    h.settings(Settings { direction: Some(direction), ..Default::default() });
     h.settle();
     h
 }
@@ -195,7 +195,8 @@ fn the_selection_and_its_handles_are_where_the_characters_are() {
         let x = if kind == Kind::Selectable { (0.0, 300.0) } else { (own.x + 5.0, own.right() - 5.0) };
         let blue = |p: [u8; 4]| p[2] as i32 - p[0] as i32 > 25;
         assert_eq!(columns(&plain, x, y, blue), None, "{name}");
-        let drawn = columns(&h.render(), x, (y.0 + 4.0, y.1 - 4.0), blue).unwrap();
+        let without = h.render();
+        let drawn = columns(&without, x, (y.0 + 4.0, y.1 - 4.0), blue).unwrap();
         assert!((drawn.0 - from).abs() < 1.5 && (drawn.1 - to).abs() < 1.5, "{name}: {drawn:?} {from} {to}");
 
         // A long press finds the same word, and its handles stand at its ends.
@@ -212,8 +213,14 @@ fn the_selection_and_its_handles_are_where_the_characters_are() {
         h.key(NamedKey::Escape);
         h.settle();
         assert_eq!(selection(&h).0..selection(&h).1, a..b, "{name}");
-        let solid = |p: [u8; 4]| p[2] as i32 - p[0] as i32 > 150;
-        let image = h.render();
+        let solid = |p: [u8; 4]| p[2] as i32 - p[0] as i32 > 200;
+        let mut image = h.render();
+        // The ring around a field is just as blue, but it was there before the handles.
+        for (now, before) in image.data.as_chunks_mut::<4>().0.iter_mut().zip(without.data.as_chunks::<4>().0) {
+            if solid(*before) {
+                *now = [0; 4];
+            }
+        }
         let knobs =
             [(r.y - 8.0, r.y - 2.0), (r.bottom() + 2.0, r.bottom() + 8.0)].map(|y| columns(&image, x, y, solid));
         let ends = if text.starts_with('T') { [from, to] } else { [to, from] };

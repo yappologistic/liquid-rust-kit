@@ -14,19 +14,22 @@ pub struct Spring {
 }
 
 impl Spring {
+    /// A spring from its duration in seconds and its damping. See the fields.
     pub const fn new(response: f32, damping: f32) -> Self {
         Spring { response, damping }
     }
-    /// General purpose, no overshoot.
+    /// Content and selections that move or change their size. No overshoot, so they can be read.
     pub const SMOOTH: Spring = Spring::new(0.38, 1.0);
-    /// Slight overshoot, for things that move into place.
-    pub const SNAPPY: Spring = Spring::new(0.32, 0.82);
-    /// Visible overshoot, for playful or glass elements.
+    /// Pages, sheets, sidebars and toolbars, which travel far. No overshoot either.
+    pub const PAGE: Spring = Spring::new(0.42, 1.0);
+    /// Parts of controls, and menus. A slight overshoot, as if they had weight.
+    pub const SNAPPY: Spring = Spring::new(0.34, 0.82);
+    /// Glass that has been let go. A visible overshoot, for small things without much to read.
     pub const BOUNCY: Spring = Spring::new(0.45, 0.62);
     /// Hover and press feedback.
     pub const QUICK: Spring = Spring::new(0.18, 1.0);
-    /// Fading in and out in place of motion.
-    pub const FADE: Spring = Spring::new(0.2, 1.0);
+    /// Whatever comes, goes or changes its colour in place, also instead of motion.
+    pub const FADE: Spring = Spring::new(0.22, 1.0);
     /// Tracks a moving finger or pointer.
     pub const INTERACTIVE: Spring = Spring::new(0.14, 0.86);
 
@@ -63,7 +66,9 @@ impl Default for Spring {
 
 /// A value that can be animated component by component.
 pub trait Animatable: Copy + PartialEq {
+    /// The parts of the value. Unused ones are 0.
     fn to_components(self) -> [f32; 4];
+    /// The value with these parts.
     fn from_components(c: [f32; 4]) -> Self;
     /// Differences below this are treated as settled.
     const EPSILON: f32;
@@ -133,6 +138,7 @@ impl<T> Default for Animated<T> {
 }
 
 impl<T: Animatable> Animated<T> {
+    /// A value at rest.
     pub fn new(v: T) -> Self {
         Animated { target: Some(v), pos: v.to_components(), vel: [0.0; 4], last: None }
     }
@@ -154,12 +160,15 @@ impl<T: Animatable> Animated<T> {
         self.target = to.map(|t| T::from_components(std::array::from_fn(|i| t[i] + d[i])));
         self.pos = std::array::from_fn(|i| self.pos[i] + d[i]);
     }
+    /// Where it is going, or `None` before the first target.
     pub fn target(&self) -> Option<T> {
         self.target
     }
+    /// Where it is now.
     pub fn value(&self) -> T {
         T::from_components(self.pos)
     }
+    /// How fast it moves, in units per second.
     pub fn velocity(&self) -> T {
         T::from_components(self.vel)
     }
@@ -199,6 +208,7 @@ impl<T: Animatable> Animated<T> {
         }
         true
     }
+    /// Whether it has arrived and stopped.
     pub fn is_settled(&self) -> bool {
         let Some(target) = self.target else { return true };
         let t = target.to_components();

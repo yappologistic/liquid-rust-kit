@@ -34,7 +34,7 @@ struct S {
 
 fn harness(w: f32, h: f32, s: S, view: impl Fn(&S, &ViewCx) -> El<S> + 'static) -> Harness<S> {
     let mut h = Harness::with_size(s, w, h, view);
-    h.settings(Settings { direction: RTL, ..Default::default() });
+    h.settings(Settings { direction: Some(RTL), ..Default::default() });
     h.settle();
     h
 }
@@ -201,11 +201,30 @@ fn sliders_grow_to_the_left() {
 }
 
 #[test]
+fn charts_run_from_right_to_left() {
+    let mut h = harness(400.0, 200.0, S::default(), |_, _| {
+        bar_chart([("first", [1.0, 5.0]), ("last", [5.0, 1.0])]).series(["x", "y"]).label("chart").el()
+    });
+    assert!(h.get("first").rect.x > h.get("last").rect.x);
+    h.key(NamedKey::Tab);
+    h.key(NamedKey::ArrowLeft);
+    h.key(NamedKey::ArrowLeft);
+    assert_eq!(h.get("chart").value.as_deref(), Some("last: x 5, y 1"), "onwards is to the left");
+    h.key(NamedKey::ArrowRight);
+    assert_eq!(h.get("chart").value.as_deref(), Some("first: x 1, y 5"));
+    let p = center(&h, "last");
+    h.move_to(p);
+    h.settle();
+    let panel = h.drawn().into_iter().find(|d| d.kind == "shadow").unwrap().rect;
+    assert!(panel.x >= 0.0 && panel.right() < center(&h, "last").x, "beside the bars it is about: {panel:?}");
+}
+
+#[test]
 fn arrow_keys_follow_what_is_seen() {
     let mut h = harness(600.0, 500.0, S { date: Date::new(2027, 3, 10).unwrap(), ..S::default() }, |s, _| {
         column((
             segmented([(0, "s0"), (1, "s1"), (2, "s2")], bind!(s.choice)).label("Segments"),
-            tab_bar([0, 1, 2].map(|i| tab(i, format!("t{i}"), icons::STAR)), bind!(s.tab)),
+            tab_bar([0, 1, 2].map(|i| tab(i, icons::STAR, format!("t{i}"))), bind!(s.tab)),
             calendar(bind!(s.date)),
         ))
         .el()
@@ -497,7 +516,7 @@ fn a_page_in_arabic_hebrew_and_persian() {
             text_field(bind!(s.text)).label("الاسم").icon(icons::USER),
             text_editor(bind!(s.text)).label("ملاحظات").min_lines(2),
             slider(0.0..=100.0, bind!(s.value)).label("الصوت"),
-            section("عام", (list_row("الصور").icon_tile(icons::IMAGE, cx.theme.colors.pink).detail("48 GB").chevron(),), ()),
+            section("عام", list_row("الصور").icon_tile(icons::IMAGE, cx.theme.colors.pink).detail("48 GB").chevron()),
             row((
                 date_picker(bind!(s.date)).locale(arabic()).label("التاريخ"),
                 time_picker(bind!(s.time)).locale(arabic()).hour12(true).label("الوقت"),
@@ -522,7 +541,7 @@ fn the_mail_example_is_mirrored() {
     for (size, w, h) in [("wide", 1160.0, 760.0), ("narrow", 390.0, 780.0)] {
         let open = |direction| {
             let mut h = Harness::with_size(mail::Mail::default(), w, h, mail::view).scale(2.0);
-            h.settings(Settings { direction, ..Default::default() });
+            h.settings(Settings { direction: Some(direction), ..Default::default() });
             h.settle();
             h
         };
@@ -596,4 +615,17 @@ fn fingers_select_text_where_it_is_drawn() {
         let word = h.clipboard().unwrap();
         assert_eq!(word, if name == "field" { "שלום" } else { "مرحبا" });
     }
+}
+
+#[test]
+fn the_buttons_of_the_window_are_only_in_its_corner() {
+    let mut h = harness(900.0, 400.0, S::default(), |_, _| {
+        let bar = toolbar("Page").window_bar().leading(button("In bar"));
+        split_view(text("Sidebar"), scroll_page(bar, text("Content"))).el()
+    });
+    let drawn = |h: &Harness<S>| format!("{:?}", h.drawn());
+    let before = drawn(&h);
+    // The view is built again and drawn once.
+    h.update(|_| {});
+    assert_eq!(drawn(&h), before);
 }

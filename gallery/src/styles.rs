@@ -26,7 +26,7 @@ pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
             .iter()
             .map(|(name, role)| {
                 let size = role.style(&cx.theme).size;
-                row((text(*name).role(*role).flex(1.0), text(size.to_string()).footnote().tertiary().tabular()))
+                row((text(*name).role(*role).flex(1.0), text(size.to_string()).footnote().secondary().tabular()))
                     .items(Align::Baseline)
             })
             .collect::<Vec<_>>(),
@@ -47,7 +47,7 @@ pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
         ("Brown", k.brown),
     ]
     .map(|(name, c)| {
-        column((View::<Gallery>::background((), c, 14.0).fill_width().height(44.0), text(name).caption().secondary()))
+        column((View::<Gallery>::background((), c, 14.0).fill_width().height(68.0), text(name).caption().secondary()))
             .gap(4.0)
             .items(Align::Stretch)
     });
@@ -76,7 +76,11 @@ pub fn view(app: &Gallery, cx: &ViewCx) -> El<Gallery> {
         .items(Align::Stretch),
     );
     column((
-        grid(300.0, 16.0, [card("Type", cx, scale), card("Colours", cx, grid_columns(4, 12.0, colors))]),
+        grid_columns(
+            if cx.is_compact() { 1 } else { 2 },
+            16.0,
+            [card("Type", cx, scale), card("Colours", cx, grid_columns(4, 12.0, colors))],
+        ),
         icon_card,
     ))
     .gap(16.0)

@@ -139,6 +139,88 @@ fn a_swipe_from_the_edge_follows_the_finger() {
     assert!(y(&h, "p1 5") < before - 80.0);
 }
 
+/// Two fingers on a trackpad that go sideways at 120 Hz, and lift.
+fn two_fingers(h: &mut Harness<S>, way: f32, seconds: f32) {
+    let n = (seconds * 120.0) as i32;
+    let mut send = |phase, x: f32| {
+        h.input(Input::Wheel { delta: pt(x, if x != 0.0 { 0.2 } else { 0.0 }), precise: true, phase });
+        h.step(1.0 / 120.0);
+    };
+    send(WheelPhase::Began, 0.0);
+    (0..n).for_each(|_| send(WheelPhase::Moved, way / n as f32));
+    send(WheelPhase::Ended, 0.0);
+}
+
+#[test]
+fn two_fingers_on_a_trackpad_go_back() {
+    let mut h = harness(400.0, 500.0, S { path: vec![1, 2], ..S::default() }, stack);
+    h.move_to(pt(250.0, 250.0));
+    h.input(Input::Wheel { delta: Point::ZERO, precise: true, phase: WheelPhase::Began });
+    for _ in 0..10 {
+        h.input(Input::Wheel { delta: pt(10.0, 0.0), precise: true, phase: WheelPhase::Moved });
+        h.step(1.0 / 120.0);
+    }
+    assert_eq!(h.get("p2 1").rect.x, 120.0, "the page moves with the fingers");
+    h.run(0.3);
+    h.input(Input::Wheel { delta: Point::ZERO, precise: true, phase: WheelPhase::Ended });
+    h.settle();
+    assert_eq!((h.get("p2 1").rect.x, h.state.path.len()), (20.0, 2), "too little");
+    two_fingers(&mut h, -200.0, 0.2);
+    h.settle();
+    assert_eq!((h.get("p2 1").rect.x, h.state.path.len()), (20.0, 2), "the wrong way");
+    // A flick goes back once, whatever macOS sends afterwards.
+    two_fingers(&mut h, 80.0, 0.08);
+    assert_eq!(h.state.path, [1]);
+    h.input(Input::Wheel { delta: pt(9.0, 0.0), precise: true, phase: WheelPhase::Began });
+    for i in 0..60 {
+        h.step(1.0 / 120.0);
+        h.input(Input::Wheel { delta: pt(9.0 * 0.95f32.powi(i), 0.0), precise: true, phase: WheelPhase::Moved });
+    }
+    h.input(Input::Wheel { delta: Point::ZERO, precise: true, phase: WheelPhase::Ended });
+    h.settle();
+    assert_eq!((h.state.path.clone(), h.get("p1 1").rect.x), (vec![1], 20.0));
+}
+
+#[test]
+fn rows_and_wide_content_come_before_going_back() {
+    let view = |s: &S, _: &ViewCx| {
+        navigation_stack(bind!(s.path), scroll_page("Home", ()), |n| match n {
+            1 => {
+                let row = |_: &S, i: usize| text(format!("row {i}")).height(40.0);
+                let action =
+                    || swipe_action(icons::TRASH, "Delete").on_press(|s: &mut S, _| s.pressed.push("gone".into()));
+                list_page("Rows", lazy_list(20, row).swipe_actions(move |_, _| vec![action()]))
+            }
+            _ => fixed_page("Wide", scroll(text("wide").width(2000.0).height(300.0)).horizontal().fill()),
+        })
+        .el()
+    };
+    let mut h = harness(400.0, 500.0, S { path: vec![1], ..S::default() }, view);
+    h.move_to(h.get("row 3").rect.center());
+    two_fingers(&mut h, -90.0, 0.3);
+    h.settle();
+    assert!(h.get("row 3").rect.x < -50.0, "the row shows its action");
+    two_fingers(&mut h, 90.0, 0.1);
+    h.settle();
+    assert_eq!((h.get("row 3").rect.x, h.state.path.len()), (0.0, 1), "and hides it");
+    two_fingers(&mut h, 90.0, 0.1);
+    h.settle();
+    assert!(h.state.path.is_empty(), "closed rows have nothing on that side");
+
+    let mut h = harness(400.0, 500.0, S { path: vec![2], ..S::default() }, view);
+    h.move_to(pt(200.0, 250.0));
+    two_fingers(&mut h, -300.0, 0.3);
+    h.settle();
+    assert!(h.get("wide").rect.x < -250.0);
+    two_fingers(&mut h, 200.0, 0.1);
+    h.settle();
+    assert_eq!(h.state.path, [2], "the content goes back to its start first");
+    two_fingers(&mut h, 900.0, 0.3);
+    h.settle();
+    two_fingers(&mut h, 200.0, 0.1);
+    assert!(h.state.path.is_empty());
+}
+
 #[test]
 fn navigation_can_be_interrupted_at_any_time() {
     let mut h = harness(400.0, 500.0, S::default(), stack);
@@ -221,7 +303,7 @@ fn reduced_motion_skips_the_slide() {
 fn bars_and_sidebars_are_read_before_the_content_they_float_above() {
     let mut h = harness(1100.0, 500.0, S { side: true, info: true, width: 240.0, ..S::default() }, |app, _| {
         let page = scroll_page(toolbar("T").leading(button("In bar")), button("In page"));
-        split_view(button("In sidebar"), tab_view([tab(0, "Tab", icons::HOUSE)], bind!(app.tab), page))
+        split_view(button("In sidebar"), tab_view([tab(0, icons::HOUSE, "Tab")], bind!(app.tab), page))
             .shown(bind!(app.side))
             .width(bind!(app.width))
             .inspector(button("In inspector"), bind!(app.info))
@@ -255,7 +337,7 @@ fn the_page_scrolls_beneath_its_bar_and_the_wheel_works_there() {
 fn disabled_bars_ignore_everything() {
     let mut h = harness(600.0, 400.0, S { tab: 1, side: true, width: 240.0, ..S::default() }, |app, _| {
         let rows = || [sidebar_section("", [sidebar_item(0, "Row 0"), sidebar_item(1, "Row 1")])];
-        let tabs = [tab(0, "One", icons::HOUSE), tab(1, "Two", icons::HEART)];
+        let tabs = [tab(0, icons::HOUSE, "One"), tab(1, icons::HEART, "Two")];
         column((sidebar(rows(), bind!(app.tab)).height(150.0), tab_bar(tabs, bind!(app.tab)))).disabled(true).el()
     });
     h.click_label("Row 0");
@@ -273,7 +355,7 @@ fn screen_readers_can_do_everything() {
     let mut h = harness(900.0, 600.0, S { path: vec![1], width: 240.0, side: true, ..S::default() }, |app, _| {
         let rows = [sidebar_section("", [sidebar_item(0, "Row 0"), sidebar_item(1, "Row 1")])];
         let page = navigation_stack(bind!(app.path), scroll_page("Home", ()), |_| scroll_page("Page", ()));
-        let tabs = [tab(0, "One", icons::HOUSE), tab(2, "Two", icons::HEART)];
+        let tabs = [tab(0, icons::HOUSE, "One"), tab(2, icons::HEART, "Two")];
         split_view(sidebar(rows, bind!(app.tab)), tab_view(tabs, bind!(app.tab), page))
             .shown(bind!(app.side))
             .width(bind!(app.width))
@@ -318,7 +400,7 @@ fn toolbars_fit_any_width() {
 // ---- tabs --------------------------------------------------------------------
 
 fn tabs(app: &S, _: &ViewCx) -> El<S> {
-    let t = [tab(0, "One", icons::HOUSE), tab(1, "Two", icons::HEART).badge("3"), tab(2, "Three", icons::STAR)];
+    let t = [tab(0, icons::HOUSE, "One"), tab(1, icons::HEART, "Two").badge("3"), tab(2, icons::STAR, "Three")];
     let content = scroll_page(format!("Part {}", app.tab), lines(&format!("t{}", app.tab)));
     tab_view(t, bind!(app.tab), content)
         .action(icons::SEARCH, "Search", |s: &mut S, _| s.pressed.push("find".into()))
@@ -342,6 +424,44 @@ fn tabs_switch_and_remember_where_they_were() {
 }
 
 #[test]
+fn tabs_that_come_and_go_neither_mix_up_their_pages_nor_leave_them_behind() {
+    use std::rc::{Rc, Weak};
+    thread_local!(static PAGES: std::cell::RefCell<Vec<Weak<()>>> = const { std::cell::RefCell::new(Vec::new()) });
+    type Open = (Vec<u32>, u32);
+    // Documents, of which each has a tab.
+    let view = |app: &Open, _: &ViewCx| {
+        let page = with_state(
+            || {
+                let page = Rc::new(());
+                PAGES.with(|p| p.borrow_mut().push(Rc::downgrade(&page)));
+                page
+            },
+            |_| text(""),
+        );
+        let name = |i: usize| text(format!("line {i}")).height(30.0);
+        let page = scroll(column((page, column((0..60).map(name).collect::<Vec<_>>()))));
+        tab_view(app.0.iter().map(|d| tab(*d, icons::FILE, format!("Document {d}"))), bind!(app.1), page).el()
+    };
+    let mut h = Harness::with_size((vec![1, 2, 3], 1), 390.0, 600.0, view);
+    let at = |h: &Harness<Open>| h.get("line 9").rect.y;
+    let top = at(&h);
+    for (document, dy) in [(1, -30.0), (2, -60.0), (3, -90.0)] {
+        h.update(|app| app.1 = document);
+        h.wheel(pt(200.0, 200.0), dy);
+    }
+    h.update(|app| *app = (vec![1, 3], 1));
+    assert_eq!(at(&h), top - 30.0);
+    h.update(|app| *app = (vec![3, 1], 3));
+    assert_eq!(at(&h), top - 90.0, "it is still the page of the same document");
+    for document in 4..50 {
+        h.update(|app| *app = (vec![3, document], document));
+        h.settle();
+    }
+    let alive = PAGES.with(|p| p.borrow().iter().filter(|p| p.strong_count() > 0).count());
+    assert!(alive <= 2, "{alive} pages are still there for 2 tabs");
+}
+
+#[test]
 fn the_tab_bar_moves_with_the_size_of_the_window() {
     let mut h = harness(390.0, 600.0, S::default(), tabs);
     assert!(y(&h, "One") > 500.0);
@@ -356,9 +476,43 @@ fn the_tab_bar_moves_with_the_size_of_the_window() {
 }
 
 #[test]
+fn the_tab_bar_ignores_what_nobody_has_scrolled() {
+    // Loading makes room for a spinner above the content.
+    let mut h = harness(390.0, 600.0, S::default(), |app, _| {
+        let page = scroll_page("News", lines("n")).on_refresh(app.side, |_: &mut S, _| {});
+        tab_view([tab(0, icons::HOUSE, "One")], bind!(app.tab), page).folds_on_scroll().el()
+    });
+    let bar = |h: &Harness<S>| h.nodes().into_iter().find(|n| n.role == Role::TabList).unwrap().rect;
+    let open = bar(&h);
+    h.update(|s| s.side = true);
+    h.settle();
+    assert_eq!(bar(&h), open);
+    // Messages arrive above what is being read, which itself may contain what scrolls.
+    let mut h = harness(390.0, 600.0, S { tab: 50, ..S::default() }, |app, _| {
+        let row = |s: &S, i: usize| {
+            let n = s.tab - i;
+            if n == 10 { scroll(text("sideways").width(900.0)).horizontal().el() } else { text(format!("m{n}")).el() }
+        };
+        let list = lazy_list(app.tab, row).row_height(40.0).row_key(|s: &S, i| s.tab - i);
+        tab_view([tab(0, icons::HOUSE, "One")], Binding::new(0, |_: &mut S, _, _| {}), list).folds_on_scroll().el()
+    });
+    h.wheel(pt(200.0, 200.0), -300.0);
+    h.settle();
+    let folded = bar(&h);
+    assert!(folded.w < open.w);
+    h.update(|s| s.tab += 5);
+    h.settle();
+    assert_eq!(bar(&h), folded);
+    while !h.exists("sideways") {
+        h.wheel(pt(200.0, 200.0), -5.0);
+        h.run(0.1);
+        assert_eq!(bar(&h), folded);
+    }
+}
+#[test]
 fn the_tab_bar_folds_while_reading_on() {
     let view = |app: &S, _: &ViewCx| {
-        let t = [tab(0, "One", icons::HOUSE), tab(1, "Two", icons::HEART).badge("3"), tab(2, "Three", icons::STAR)];
+        let t = [tab(0, icons::HOUSE, "One"), tab(1, icons::HEART, "Two").badge("3"), tab(2, icons::STAR, "Three")];
         tab_view(t, bind!(app.tab), scroll_page(format!("Part {}", app.tab), lines(&format!("t{}", app.tab))))
             .action(icons::SEARCH, "Search", |s: &mut S, _| s.pressed.push("find".into()))
             .folds_on_scroll()
@@ -429,7 +583,7 @@ fn the_selection_follows_a_finger_along_the_bar() {
 #[test]
 fn tabs_are_one_stop_for_the_keyboard() {
     let mut h = harness(390.0, 600.0, S { tab: 1, ..S::default() }, |app, _| {
-        let t = [tab(0, "One", icons::HOUSE), tab(1, "Two", icons::HEART), tab(2, "Three", icons::STAR)];
+        let t = [tab(0, icons::HOUSE, "One"), tab(1, icons::HEART, "Two"), tab(2, icons::STAR, "Three")];
         column((tab_bar(t, bind!(app.tab)), button("After"))).el()
     });
     h.key(NamedKey::Tab);
@@ -448,7 +602,7 @@ fn odd_tab_bars_are_harmless() {
     let many: Vec<usize> = (0..12).collect();
     for (values, selected) in [(vec![], 0), (vec![5], 9), (many, 3)] {
         let mut h = harness(300.0, 200.0, S { tab: selected, ..S::default() }, move |app, _| {
-            let t = values.iter().map(|i| tab(*i, format!("A long tab name {i}"), icons::HOUSE));
+            let t = values.iter().map(|i| tab(*i, icons::HOUSE, format!("A long tab name {i}")));
             tab_bar(t, bind!(app.tab)).position_in(Align::Center, Align::End)
         });
         h.key(NamedKey::Tab);
@@ -572,6 +726,32 @@ fn narrow_windows_turn_the_sidebar_into_a_drawer() {
 }
 
 #[test]
+fn an_open_drawer_is_pushed_out_from_anywhere() {
+    let mut h = harness(400.0, 500.0, shown(), split);
+    h.settle();
+    let open = |h: &mut Harness<S>| {
+        h.update(|s| s.side = true);
+        h.settle();
+        assert!(h.state.side && h.exists("Close sidebar"));
+    };
+    open(&mut h);
+    // On the panel itself, with a finger and with two on a trackpad.
+    h.swipe(pt(150.0, 400.0), pt(30.0, 405.0), 0.1);
+    assert!(!h.state.side);
+    open(&mut h);
+    h.move_to(pt(100.0, 400.0));
+    two_fingers(&mut h, 100.0, 0.1);
+    h.settle();
+    assert!(h.state.side, "it does not go further that way");
+    two_fingers(&mut h, -100.0, 0.1);
+    assert!(!h.state.side);
+    open(&mut h);
+    h.move_to(pt(390.0, 400.0));
+    two_fingers(&mut h, -100.0, 0.1);
+    assert!(!h.state.side);
+}
+
+#[test]
 fn a_sidebar_the_user_closed_stays_closed() {
     let mut h = harness(1000.0, 600.0, S { width: 240.0, ..S::default() }, split);
     h.resize(400.0, 600.0);
@@ -668,12 +848,13 @@ fn title_bars_move_and_control_the_window() {
     }
     h.input(Input::Maximized(true));
     h.click_label("Restore");
+    h.right_click(pt(200.0, 20.0));
     use Command::*;
-    let expected = [DragWindow, ToggleMaximize, Minimize, ToggleMaximize, CloseWindow, ToggleMaximize];
+    let expected = [DragWindow, ToggleMaximize, Minimize, ToggleMaximize, CloseWindow, ToggleMaximize, ShowWindowMenu];
     assert_eq!(h.commands, expected);
     // Controls in the bar keep working.
     h.click_label("Share");
-    assert_eq!((h.state.pressed.len(), h.commands.len()), (1, 6));
+    assert_eq!((h.state.pressed.len(), h.commands.len()), (1, 7));
 }
 
 #[test]
@@ -724,4 +905,55 @@ fn the_example_works_at_every_size() {
     assert!(!h.state.show_sidebar, "the drawer closes after a choice");
     h.click_label("Walked");
     assert!(h.state.section == Section::Walked);
+}
+
+#[test]
+fn content_comes_to_rest_above_a_bottom_bar() {
+    #[derive(Default)]
+    struct App {
+        tall: bool,
+        tab: usize,
+        toasts: Toasts<App>,
+    }
+    let view = |app: &App, cx: &ViewCx| {
+        let list = lazy_list(60, |_: &App, i| list_row(format!("Song {i}")));
+        let player = row(("Playing", spacer(), button("Next"))).items(Align::Center);
+        let player = player.height(if app.tall { 80.0 } else { 48.0 }).padding((16.0, 0.0));
+        let player = player.glass(Corners::CAPSULE).padding(12.0);
+        let page = list_page("Songs", list);
+        let page = if cx.is_compact() {
+            tab_view(
+                [tab(0, icons::MUSIC, "Songs"), tab(1, icons::MENU, "More")],
+                bind!(app.tab),
+                page.bottom_bar(player),
+            )
+            .el()
+        } else {
+            let items = [sidebar_item(0, "Songs").icon(icons::MUSIC)];
+            split_view(sidebar([sidebar_section("Music", items)], bind!(app.tab)), page).bottom_bar(player)
+        };
+        layers((page, toasts(&app.toasts, |app: &mut App| &mut app.toasts)))
+    };
+    for (w, name) in [(900.0, "wide"), (390.0, "narrow")] {
+        let mut h = Harness::with_size(App::default(), w, 600.0, view);
+        h.settle();
+        h.screenshot(&format!("bottom-bar-{name}"));
+        for tall in [false, true] {
+            h.update(|app| app.tall = tall);
+            h.settle();
+            h.wheel(pt(w - 100.0, 300.0), -1e6);
+            let bar = h.get("Playing").rect;
+            let top = bar.center().y - if tall { 40.0 } else { 24.0 };
+            let last = h.get("Song 59").rect;
+            assert!(last.bottom() <= top && last.bottom() > top - 60.0, "{name} {tall}: {last:?} {bar:?}");
+            assert!(top > 400.0);
+        }
+        h.set_appearance(Appearance::Dark);
+        h.update(|app| app.toasts.push(toast("Saved")));
+        h.settle();
+        h.screenshot(&format!("bottom-bar-{name}-dark"));
+        assert!(h.get("Saved").rect.bottom() < h.get("Playing").rect.y - 20.0);
+        assert!(h.get("Saved").rect.w > 30.0, "bars at the bottom do not make a toast narrower");
+        h.click_label("Next");
+    }
 }

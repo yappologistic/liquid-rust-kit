@@ -345,6 +345,16 @@ fn errors_are_shown_and_announced() {
 }
 
 #[test]
+fn errors_come_to_rest_where_there_is_too_little_room() {
+    let mut h = Harness::with_size(S::default(), 220.0, 400.0, |s: &S, _| {
+        let field = text_field(bind!(s.text)).error(s.error.as_deref()).width(280.0);
+        row((field, button("Share"), spacer(), text("230 words"))).items(Align::Start).el()
+    });
+    h.update(|s| s.error = Some("This does not look like an email address.".into()));
+    h.settle();
+}
+
+#[test]
 fn focus_changes_are_reported_once() {
     let mut h = custom("", |f| f.on_focus_change(|s, on, _| s.log.push(on.to_string())));
     h.click_label("field");
@@ -526,6 +536,10 @@ fn tab_moves_focus_unless_it_indents() {
     h.key(NamedKey::Escape);
     h.key(NamedKey::Tab);
     assert_eq!(h.focused().unwrap().label, "other");
+    shift(&mut h, NamedKey::Tab);
+    h.key(NamedKey::Escape);
+    shift(&mut h, NamedKey::Tab);
+    assert_ne!(h.focused().unwrap().label, "editor");
 }
 
 #[test]
@@ -830,11 +844,44 @@ fn typing_in_a_long_text_is_fast() {
 }
 
 #[test]
+fn styles_and_marks_in_a_long_text_are_cheap() {
+    let mut h =
+        Harness::with_size(with(&"# Heading\nSome words to find\n\n".repeat(2000)), 600.0, 400.0, |s: &S, cx| {
+            let style = cx.theme.typography.title.clone();
+            let heading = |(i, m): (usize, &str)| TextSpan { range: i..i + m.len(), style: style.clone(), color: None };
+            let spans = s.text.match_indices("# Heading").map(heading);
+            let found = s.text.match_indices("find").map(|(i, m)| i..i + m.len());
+            text_editor(bind!(s.text)).label("editor").spans(spans).highlights(found).el()
+        });
+    focus(&mut h);
+    let start = std::time::Instant::now();
+    for _ in 0..60 {
+        h.type_text("x");
+    }
+    let mean = start.elapsed().as_secs_f64() / 60.0;
+    println!("2000 headings: {:.2} ms per key", mean * 1e3);
+    assert!(mean < 0.05, "{mean}");
+}
+
+#[test]
 fn the_example_works() {
     let mut h = Harness::with_size(example::Notes::default(), 860.0, 560.0, example::view);
     h.click_label("Search notes");
     h.type_text("eggs");
     assert!(!h.exists("Reading list") && h.exists("Pancakes"));
+    h.key(NamedKey::Escape);
+    // Enter goes from match to match, without leaving the search.
+    h.type_text("the");
+    let found: Vec<_> = (0..4)
+        .map(|_| {
+            h.key(NamedKey::Enter);
+            h.settle();
+            h.state.notes[0].body[h.state.selected.clone()].to_owned() + &h.state.selected.start.to_string()
+        })
+        .collect();
+    h.screenshot("notes-search");
+    assert!(h.exists("Match 4 of 6"), "screen readers are told");
+    assert_eq!(found, ["the5", "the48", "the103", "The130"]);
     h.key(NamedKey::Escape);
     h.click_label("Reading list");
     assert_eq!(h.state.open, 1);
@@ -933,4 +980,426 @@ fn pictures() {
         h.settle();
         h.screenshot(&name("notes"));
     }
+}
+
+#[test]
+fn text_may_change_while_it_is_being_selected() {
+    type Change = fn(&mut Harness<S>);
+    let changes: [Change; 4] = [
+        |h| {
+            h.ime(ImeEvent::Preedit("かん".into(), None));
+            h.ime(ImeEvent::Commit("漢".into()));
+        },
+        |h| h.type_text("x"),
+        |h| h.shortcut("cmd+z"),
+        |h| {
+            h.state.text = "é".into();
+            h.input(Input::WindowActive(true));
+        },
+    ];
+    for (i, change) in changes.into_iter().enumerate() {
+        let mut h = field("");
+        focus(&mut h);
+        h.type_text("some words that are gone later");
+        let r = h.get("field").rect;
+        h.move_to(r.center());
+        h.press();
+        h.move_to(pt(r.right() - 4.0, r.center().y));
+        change(&mut h);
+        h.move_to(pt(r.x + 14.0, r.center().y));
+        h.move_to(pt(r.right() - 4.0, r.center().y));
+        h.release();
+        h.settle();
+        h.type_text("!");
+        assert!(h.state.text.contains('!'), "change {i}: {:?}", h.state.text);
+    }
+}
+
+/// A file without line breaks must neither freeze the window nor behave differently.
+#[test]
+fn a_line_of_a_megabyte_can_be_edited() {
+    for word in ["The quick brown fox. ", "abcdefg", "長い文章"] {
+        let mut h = editor("");
+        focus(&mut h);
+        h.set_clipboard(&word.repeat((1 << 20) / word.len()));
+        h.shortcut("cmd+v");
+        let long = h.state.text.len();
+        assert!(long > 1_000_000 && !h.state.text.contains('\n'));
+        let t = std::time::Instant::now();
+        for _ in 0..10 {
+            h.type_text("x");
+            h.key(NamedKey::ArrowUp);
+            h.key(NamedKey::ArrowDown);
+            h.frame();
+        }
+        h.shortcut("cmd+a");
+        h.frame();
+        let taken = t.elapsed().as_secs_f64();
+        println!("{word:?}: {:.1} ms per key and frame", taken / 40.0 * 1e3);
+        assert!(taken < 3.0, "{taken}");
+        assert_eq!(h.state.text.len(), long + 10);
+        assert_eq!(selected(&mut h).len(), long + 10);
+        // The whole line is still one paragraph.
+        h.key(NamedKey::ArrowLeft);
+        h.key(NamedKey::Enter);
+        assert!(h.state.text.starts_with('\n') && h.state.text.matches('\n').count() == 1);
+    }
+}
+
+#[test]
+fn limits_count_characters_but_leave_none_in_parts() {
+    let mut h = custom("", |f| f.max_length(6));
+    focus(&mut h);
+    let family = "👨\u{200d}👩\u{200d}👧";
+    h.set_clipboard(&format!("ab{family}"));
+    h.shortcut("cmd+v");
+    assert_eq!(h.state.text, "ab", "the family has five parts");
+    h.set_clipboard(family);
+    h.shortcut("cmd+a");
+    h.shortcut("cmd+v");
+    assert_eq!(h.state.text, family);
+}
+
+#[test]
+fn a_field_does_not_take_a_whole_book() {
+    let mut h = field("");
+    focus(&mut h);
+    h.set_clipboard(&"all work and no play ".repeat(100_000));
+    let t = std::time::Instant::now();
+    h.shortcut("cmd+v");
+    h.type_text("x");
+    h.key(NamedKey::Backspace);
+    h.frame();
+    assert!(t.elapsed().as_secs_f64() < 3.0, "{:?}", t.elapsed());
+    assert!((30_000..40_000).contains(&h.state.text.len()));
+}
+
+/// The commands that work on whole paragraphs, where they have keys.
+#[test]
+fn paragraphs_by_keyboard() {
+    let mut h = editor("one\ntwo\nthree");
+    focus(&mut h);
+    let word_shift = Modifiers { shift: true, ..WORD };
+    h.key_with(NamedKey::ArrowUp, WORD);
+    h.key_with(NamedKey::ArrowDown, word_shift);
+    h.key_with(NamedKey::ArrowDown, word_shift);
+    assert_eq!(selected(&mut h), if cfg!(windows) { "one\ntwo\n" } else { "one\ntwo" });
+}
+
+fn compose(h: &mut Harness<S>, t: &str) {
+    h.ime(ImeEvent::Preedit(t.into(), Some((0, t.len()))));
+    h.frame();
+}
+
+#[test]
+fn composing_over_a_selection_is_one_step_to_undo() {
+    let mut h = field("one two");
+    h.double_click(h.get("field").rect.origin() + pt(20.0, 12.0));
+    assert_eq!(selected(&mut h), "one");
+    compose(&mut h, "に");
+    compose(&mut h, "日");
+    h.ime(ImeEvent::Preedit(String::new(), None));
+    h.ime(ImeEvent::Commit("日".into()));
+    assert_eq!(h.state.text, "日 two");
+    h.shortcut("cmd+z");
+    assert_eq!(h.state.text, "one two");
+    assert_eq!(selected(&mut h), "one");
+    h.shortcut("cmd+shift+z");
+    assert_eq!(h.state.text, "日 two");
+}
+
+#[test]
+fn a_click_keeps_what_was_composed_where_it_was() {
+    let mut h = field("one two");
+    focus(&mut h);
+    h.key(NamedKey::End);
+    compose(&mut h, "にほ");
+    h.click(h.get("field").rect.origin() + pt(12.0, 12.0));
+    assert_eq!(h.state.text, "one twoにほ");
+    h.type_text("x");
+    assert_eq!(h.state.text, "xone twoにほ");
+}
+
+#[test]
+fn what_was_composed_survives_switching_windows() {
+    let text = |h: &mut Harness<S>| std::mem::take(&mut h.state.text);
+    // Some input methods leave it at that, others send what they had once more.
+    for again in [false, true] {
+        let mut h = field("");
+        focus(&mut h);
+        compose(&mut h, "にほ");
+        h.input(Input::WindowActive(false));
+        h.ime(ImeEvent::Preedit(String::new(), None));
+        if again {
+            h.ime(ImeEvent::Commit("にほ".into()));
+        }
+        h.frame();
+        assert_eq!(h.state.text, "にほ");
+        h.input(Input::WindowActive(true));
+        h.ime(ImeEvent::Commit("にほ".into()));
+        assert_eq!(text(&mut h), "にほにほ");
+    }
+    // It belongs to the field where it was composed, and only once.
+    let mut h = field("");
+    focus(&mut h);
+    compose(&mut h, "に");
+    h.click_label("other");
+    h.input(Input::WindowActive(false));
+    h.frame();
+    assert_eq!((h.state.text.as_str(), h.state.other.as_str()), ("に", ""));
+}
+
+#[test]
+fn candidates_appear_below_what_they_are_for() {
+    let mut h = field("ab");
+    focus(&mut h);
+    h.key(NamedKey::End);
+    h.settle();
+    let caret = h.ime_area().unwrap();
+    h.ime(ImeEvent::Preedit("にほんご".into(), Some((6, 12))));
+    h.settle();
+    let area = h.ime_area().unwrap();
+    assert!(area.x > caret.x + 10.0 && area.w > 10.0, "{caret:?} {area:?}");
+    // Without a part that is being converted, they belong to the caret.
+    h.ime(ImeEvent::Preedit("にほんご".into(), Some((12, 12))));
+    h.settle();
+    assert!(h.ime_area().unwrap().x > area.x && h.ime_area().unwrap().w < 4.0);
+}
+
+#[test]
+fn a_field_that_becomes_disabled_stops_composing() {
+    let mut h = Harness::new(S::default(), |s: &S, _| {
+        text_field(bind!(s.text)).label("field").error(s.error.as_deref()).disabled(s.error.is_some())
+    });
+    h.click_label("field");
+    h.ime(ImeEvent::Preedit("に".into(), None));
+    h.settle();
+    assert!(h.ime_area().is_some());
+    h.state.error = Some("Too late".into());
+    h.input(Input::WindowActive(true));
+    h.settle();
+    assert!(h.ime_area().is_none());
+    h.ime(ImeEvent::Commit("に".into()));
+    h.state.error = None;
+    h.input(Input::WindowActive(true));
+    h.settle();
+    assert_eq!((h.state.text.as_str(), h.get("field").value.as_deref()), ("", Some("")));
+}
+
+// ---- dragging the selection ---------------------------------------------------
+
+/// Selects "two" and drags it to before the character at `to`, without letting go.
+fn carry(to: usize) -> Harness<S> {
+    carry_in(editor("one two three"), to)
+}
+fn carry_in(mut h: Harness<S>, to: usize) -> Harness<S> {
+    focus(&mut h);
+    let at = |h: &mut Harness<S>, i: usize| {
+        h.shortcut("cmd+a");
+        h.key(NamedKey::ArrowLeft);
+        (0..i).for_each(|_| h.key(NamedKey::ArrowRight));
+        h.settle();
+        h.ime_area().unwrap().center()
+    };
+    let (word, to) = (at(&mut h, 5), at(&mut h, to));
+    h.double_click(word);
+    h.run(1.0);
+    assert_eq!(selected(&mut h), "two");
+    h.move_to(word);
+    h.press();
+    h.move_to(word.lerp(to, 0.5));
+    h.move_to(to);
+    h
+}
+
+fn text_and_selection(h: &mut Harness<S>) -> (String, String) {
+    (h.state.text.clone(), selected(h))
+}
+
+#[test]
+fn the_selection_is_dragged_to_another_place() {
+    for (to, want) in [(0, "twoone  three"), (13, "one  threetwo"), (6, "one two three")] {
+        let mut h = carry(to);
+        assert_eq!(h.state.text, "one two three");
+        h.screenshot("text-carried");
+        h.release();
+        assert_eq!(text_and_selection(&mut h), (want.to_owned(), "two".to_owned()));
+        h.shortcut("cmd+z");
+        assert_eq!(text_and_selection(&mut h), ("one two three".to_owned(), "two".to_owned()));
+    }
+}
+
+#[test]
+fn a_selection_is_copied_or_put_back() {
+    let mut h = carry(13);
+    h.input(Input::Modifiers(WORD));
+    h.release();
+    h.input(Input::Modifiers(Modifiers::NONE));
+    assert_eq!(text_and_selection(&mut h), ("one two threetwo".to_owned(), "two".to_owned()));
+
+    let mut h = carry(13);
+    h.key(NamedKey::Escape);
+    h.release();
+    assert_eq!(text_and_selection(&mut h), ("one two three".to_owned(), "two".to_owned()));
+
+    // Only as much as there is room for.
+    let mut h = carry_in(custom_editor("one two three", |e| e.max_length(15)), 13);
+    h.input(Input::Modifiers(WORD));
+    h.release();
+    h.input(Input::Modifiers(Modifiers::NONE));
+    assert_eq!(text_and_selection(&mut h), ("one two threetw".to_owned(), "tw".to_owned()));
+
+    // Outside of the text nothing happens, and without moving it is a click.
+    let mut h = carry(13);
+    h.move_to(pt(150.0, 190.0));
+    h.release();
+    assert_eq!(h.state.text, "one two three");
+    h.press();
+    h.release();
+    let mut h = carry(6);
+    h.release();
+    h.run(1.0);
+    h.press();
+    h.release();
+    assert_eq!(selected(&mut h), "");
+}
+
+struct Doc {
+    text: String,
+    selected: std::ops::Range<usize>,
+    reports: usize,
+}
+fn doc(text: &str) -> Harness<Doc> {
+    let doc = Doc { text: text.into(), selected: 0..0, reports: 0 };
+    Harness::with_size(doc, 300.0, 200.0, |s, _| {
+        let selected = bind!(s.selected).and_then(|s, _| s.reports += 1);
+        let matches = s.text.match_indices("dog").map(|(i, m)| i..i + m.len());
+        let editor = text_editor(bind!(s.text)).label("editor").highlights(matches).selection(selected);
+        column((button("Find"), editor.flex(1.0))).items(Align::Stretch).padding(10.0)
+    })
+}
+
+#[test]
+fn the_app_knows_and_changes_what_is_selected() {
+    let mut h = doc("The quick brown fox");
+    assert_eq!((h.state.selected.clone(), h.state.reports), (0..0, 0), "nothing has happened yet");
+    h.key(NamedKey::Tab);
+    h.key(NamedKey::Tab);
+    h.key_with(NamedKey::ArrowRight, Modifiers::SHIFT);
+    h.key_with(NamedKey::ArrowRight, Modifiers::SHIFT);
+    assert_eq!((h.state.selected.clone(), h.state.reports), (0..2, 2));
+    h.key(NamedKey::ArrowRight);
+    h.type_text("é");
+    assert_eq!((h.state.text.as_str(), h.state.selected.clone()), ("Thée quick brown fox", 4..4));
+    // What the app selects is what typing replaces.
+    h.update(|s| s.selected = 6..11);
+    h.type_text("slow");
+    assert_eq!((h.state.text.as_str(), h.state.selected.clone()), ("Thée slow brown fox", 10..10));
+    // Text and selection can change together, as when a button makes something bold.
+    h.update(|s| {
+        s.text.insert_str(6, "**");
+        s.selected = 8..12;
+    });
+    h.type_text("x");
+    assert_eq!(h.state.text, "Thée **x brown fox");
+    // Places inside of a character or beyond the end do no harm.
+    h.update(|s| s.selected = 3..900);
+    h.key(NamedKey::Backspace);
+    assert_eq!((h.state.text.as_str(), h.state.selected.clone()), ("Th", 2..2));
+}
+
+#[test]
+fn a_match_is_scrolled_into_view_while_the_focus_is_elsewhere() {
+    let text: String = (0..600).map(|i| format!("Line {i} {}\n", if i == 400 { "dog" } else { "cat" })).collect();
+    let mut h = doc(&text);
+    h.key(NamedKey::Tab);
+    let at = text.find("dog").unwrap();
+    h.update(|s| s.selected = at..at + 3);
+    h.settle();
+    assert_eq!(h.focused().unwrap().label, "Find");
+    h.screenshot("editor-match");
+    // The runs of text on screen are what a screen reader can point at.
+    let line = |h: &Harness<Doc>, text: &str| {
+        let runs = h.access_tree().nodes.into_iter().map(|n| n.1).filter(|n| n.role() == accesskit::Role::TextRun);
+        let b = runs.into_iter().find(|n| n.value().is_some_and(|v| v.trim_end() == text)).and_then(|n| n.bounds());
+        b.map(|b| (b.y0 + b.y1) / 2.0)
+    };
+    let seen = h.get("editor").rect;
+    let y = line(&h, "Line 400 dog").expect("it is there") as f32;
+    assert!(y > seen.y + 30.0 && y < seen.bottom() - 30.0, "{y} is not well inside of {seen:?}");
+    // The user can go on from there.
+    h.wheel(seen.center(), 2000.0);
+    h.key(NamedKey::Tab);
+    h.type_text("bird");
+    assert!(h.state.text.contains("Line 400 bird\n"));
+}
+
+#[test]
+fn a_field_can_start_with_a_part_selected() {
+    let start = (String::new(), 0..0usize);
+    let mut h = Harness::with_size(start, 300.0, 100.0, |s: &(String, std::ops::Range<usize>), _| {
+        let rename = button("Rename").on_press(|s: &mut (String, _), cx| {
+            *s = ("Report.pdf".into(), 0..6);
+            cx.focus("name");
+        });
+        let name = text_field(bind!(s.0)).label("Name").selection(bind!(s.1)).key("name");
+        column((rename, name)).el()
+    });
+    h.click_label("Rename");
+    h.type_text("Letter");
+    assert_eq!(h.state.0, "Letter.pdf");
+    // Coming back with the Tab key selects everything, as in any field.
+    h.key_with(NamedKey::Tab, Modifiers::SHIFT);
+    h.key(NamedKey::Tab);
+    h.type_text("x");
+    assert_eq!(h.state.0, "x");
+}
+
+#[test]
+fn styles_in_an_editor_follow_the_text() {
+    let mut h = Harness::with_size(with("# Big\nsmall\n# Big too"), 300.0, 260.0, |s: &S, cx| {
+        let (mut at, mut spans) = (0, Vec::new());
+        for line in s.text.split_inclusive('\n') {
+            if line.starts_with('#') {
+                let style = cx.theme.typography.title.clone();
+                spans.push(TextSpan {
+                    range: at..at + line.trim_end().len(),
+                    style,
+                    color: Some(cx.theme.colors.blue),
+                });
+            }
+            at += line.len();
+        }
+        text_editor(bind!(s.text)).label("editor").spans(spans).el()
+    });
+    let heights = |h: &Harness<S>| -> Vec<i32> {
+        let runs = h.access_tree().nodes.into_iter().map(|n| n.1).filter(|n| n.role() == accesskit::Role::TextRun);
+        let mut all: Vec<_> =
+            runs.filter_map(|n| n.bounds()).map(|b| (b.y0 as i32, b.y1 as i32 - b.y0 as i32)).collect();
+        all.sort();
+        all.into_iter().map(|b| b.1).collect()
+    };
+    h.settle();
+    h.screenshot("editor-spans");
+    let now = heights(&h);
+    assert!(now.len() == 3 && now[0] > now[1] + 5 && now[0] == now[2], "{now:?}");
+    // Typing moves them along, and what is composed looks like what is around it.
+    h.key(NamedKey::Tab);
+    h.shortcut(if cfg!(target_os = "macos") { "cmd+up" } else { "ctrl+home" });
+    h.type_text("x");
+    h.settle();
+    assert!(heights(&h)[0] < now[0] && heights(&h)[2] == now[2]);
+    h.key(NamedKey::Backspace);
+    h.input(Input::Ime(ImeEvent::Preedit("に".into(), None)));
+    h.settle();
+    h.input(Input::Ime(ImeEvent::Commit("".into())));
+    h.settle();
+    assert_eq!(heights(&h), now);
+    // The last ones leave nothing behind, and the first ones after that count again.
+    h.update(|s| s.text = s.text.replace('#', ""));
+    h.settle();
+    assert_eq!(heights(&h), [now[1]; 3]);
+    h.update(|s| s.text.insert(0, '#'));
+    h.settle();
+    assert_eq!(heights(&h), [now[0], now[1], now[1]]);
 }

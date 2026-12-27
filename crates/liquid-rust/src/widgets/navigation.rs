@@ -4,30 +4,33 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::rc::Rc;
+use std::sync::Arc;
 
+use crate::el::Keep;
 use crate::view::wrap;
 use crate::widgets::badge::also;
+use crate::widgets::bars::{self, BarPicture, Morph, Stage};
 use crate::widgets::modifiers::{Cover, EnvMod, Padding};
-use crate::widgets::scroll::{Trace, catch_up};
-use crate::widgets::toggle::INERTIA;
+use crate::widgets::scroll::{Refresh, Trace, catch_up};
+use crate::widgets::toggle::{INERTIA, LENS};
 use crate::widgets::window::controls_lead;
 use crate::words::tr;
 use crate::{
     AccessCx, Action, Align, Animated, BadgeContent, Binding, BuildCx, Button, Children, Color, Constraints, Corners,
     Cx, El, Env, Event, EventCx, Glass, GlassShape, GlassStyle, Icon, Id, Insets, LayoutCx, LazyList, MenuItem,
-    NamedKey, OnChange, PaintCx, Point, PointerButton, PressState, Rect, Shortcut, Size, Spring, TextOptions,
-    TextStyle, View, Widget, WindowControlsStyle, column, icon_button, icons, key_of, menu, menu_button, pt, rect, row,
-    scroll, size, window_controls, window_drag_area,
+    NamedKey, OnChange, PaintCx, Point, PointerButton, PressState, Rect, Scene, Shortcut, Size, Spring, TextLayout,
+    TextOptions, TextStyle, TextSystem, View, WheelEvent, WheelPhase, Widget, WindowControlsStyle, column, icon_button,
+    icons, key_of, menu, menu_button, pt, rect, row, scroll, size, window_controls, window_drag_area,
 };
 
-/// Keeps `child` clear of the floating bars around it, such as a [`tab_view`]'s. Pages
-/// made with [`scroll_page`], [`list_page`] and [`fixed_page`] do this by themselves.
+/// Keeps `child` clear of the floating bars around it, such as a [`tab_view`]'s or a
+/// [`bottom_bar`](View::bottom_bar). Pages made with [`scroll_page`], [`list_page`] and [`fixed_page`] do this by themselves.
 ///
 /// ```
 /// # use liquid_rust::*;
 /// # struct App { map: Image, tab: u32 }
 /// # fn view(app: &App) -> impl View<App> {
-/// # let tabs = [tab(0, "Map", icons::MAP_PIN)];
+/// # let tabs = [tab(0, icons::MAP_PIN, "Map")];
 /// let map = layers((image(app.map.clone()).fill(), safe_area(text("Kyoto").title())));
 /// tab_view(tabs, bind!(app.tab), map)
 /// # }
@@ -48,9 +51,39 @@ fn without_safe_area<S: 'static>(child: El<S>) -> El<S> {
     wrap(child, EnvMod(Rc::new(|e| e.safe_area = Insets::ZERO)))
 }
 
+/// Floats its second child above the end of the first, which is told how much room to leave.
+pub(crate) struct BottomBar;
+impl<S: 'static> Widget<S> for BottomBar {
+    type State = f32; // the height of the bar
+    fn build(&mut self, h: &mut f32, cx: &mut BuildCx<S>) {
+        let h = *h;
+        if let Some(content) = cx.children.first_mut() {
+            let inner = std::mem::replace(content, ().el());
+            *content = wrap(inner, EnvMod(Rc::new(move |e| e.safe_area.bottom += h)));
+        }
+        // For toasts, which keep clear of whatever is at the bottom of the window.
+        cx.core.tabs = cx.core.tabs.max(cx.env().safe_area.bottom + h);
+    }
+    fn layout(&mut self, h: &mut f32, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
+        let own = c.biggest_or(size(480.0, 480.0));
+        let area = cx.env().safe_area;
+        let free = (own.w - area.horizontal()).max(0.0);
+        let bar = cx.layout_child(1, Constraints::up_to(size(free, own.h)));
+        if bar.h != *h {
+            *h = bar.h;
+            cx.request_rebuild();
+        }
+        cx.layout_child(0, Constraints::tight(own));
+        cx.place_child(0, Point::ZERO);
+        cx.place_child(1, pt(area.left + ((free - bar.w) / 2.0).round(), own.h - area.bottom - bar.h));
+        own
+    }
+}
+
 // ---- toolbar -----------------------------------------------------------------
 
 /// A bar with a title and floating controls. Create one with [`toolbar`].
+#[must_use]
 pub struct Toolbar<S: 'static> {
     title: String,
     leading: Vec<El<S>>,
@@ -61,6 +94,7 @@ pub struct Toolbar<S: 'static> {
     height: f32,
     offset: Option<Offset>,
     appearance: Option<crate::Appearance>,
+    stage: Option<Rc<Stage>>,
 }
 /// Where a page is scrolled to, for the things that move with it.
 type Offset = Rc<Cell<Point>>;
@@ -74,7 +108,9 @@ const BAR_MARGIN: f32 = 12.0;
 /// A bar with a title in the middle and controls floating on glass at both ends.
 ///
 /// Usually passed to [`scroll_page`], which lets content scroll beneath it. Group
-/// related buttons with [`toolbar_group`].
+/// related buttons with [`toolbar_group`]. When the controls change, or another page of a
+/// [`navigation_stack`] takes over, the groups flow into the new ones, and an icon that is in
+/// both stays.
 ///
 /// ```
 /// # use liquid_rust::*;
@@ -100,6 +136,7 @@ pub fn toolbar<S: 'static>(title: impl Into<String>) -> Toolbar<S> {
         height: BAR_HEIGHT,
         offset: None,
         appearance: None,
+        stage: None,
     }
 }
 impl<S: 'static> From<&str> for Toolbar<S> {
@@ -148,7 +185,7 @@ impl<S: 'static> Toolbar<S> {
 }
 impl<S: 'static> View<S> for Toolbar<S> {
     fn el(self) -> El<S> {
-        let Toolbar { title, mut leading, trailing, back, window_bar, height, offset, appearance, .. } = self;
+        let Toolbar { title, mut leading, trailing, back, window_bar, height, offset, appearance, stage, .. } = self;
         if let Some((title, go)) = back {
             leading.insert(0, El::new(BackButton { title, go }));
         }
@@ -158,7 +195,7 @@ impl<S: 'static> View<S> for Toolbar<S> {
         if window_bar {
             children.push(El::with_children(Cover(no_controls.clone()), vec![window_controls().el()]));
         }
-        let bar = El::with_children(Bar { title, height, offset, no_controls }, children);
+        let bar = El::with_children(Bar { title, height, offset, no_controls, stage }, children);
         let bar = if window_bar { window_drag_area(bar) } else { bar };
         match appearance {
             Some(a) => View::appearance(bar, a),
@@ -222,7 +259,8 @@ impl<S: 'static> Widget<S> for Group {
     type State = GroupState;
     fn env(&self, env: &mut Env) {
         // Plain buttons use the tint colour unless told otherwise.
-        env.foreground = Some(env.label());
+        let label = if env.on_glass { env.label() } else { env.label_on(env.theme.colors.raised) };
+        env.foreground = Some(label);
     }
     fn build(&mut self, st: &mut GroupState, cx: &mut BuildCx<S>) {
         let items: Vec<_> = std::mem::take(cx.children).into_iter().filter(|e| !e.absent).collect();
@@ -237,7 +275,7 @@ impl<S: 'static> Widget<S> for Group {
         for (e, hidden) in items.into_iter().chain([more]).zip(&st.hidden) {
             // Until the layout decides. Shortcuts work either way.
             hidden.set(false);
-            let e = wrap(e, EnvMod(Rc::new(|e| e.on_glass = true)));
+            let e = wrap(e, EnvMod(Rc::new(|e| (e.on_glass, e.grouped) = (true, true))));
             cx.children.push(El::with_children(Cover(hidden.clone()), vec![e]));
         }
     }
@@ -300,6 +338,9 @@ impl<S: 'static> Widget<S> for Group {
             cx.stop();
         }
     }
+    fn adapts(&self) -> bool {
+        true
+    }
     fn hit_test(&self) -> bool {
         true
     }
@@ -347,7 +388,7 @@ impl<S: 'static> BackButton<S> {
     const PAD: (f32, f32) = (30.0, 15.0);
 
     fn font(env: &Env) -> TextStyle {
-        env.theme.type_.body.clone().weight(550.0)
+        env.theme.typography.body.clone().weight(550.0)
     }
 }
 impl<S: 'static> Widget<S> for BackButton<S> {
@@ -363,10 +404,13 @@ impl<S: 'static> Widget<S> for BackButton<S> {
     fn paint(&mut self, st: &mut PressState, cx: &mut PaintCx<S>) {
         let (press, hover) = st.animate(cx);
         let r = cx.bounds();
-        cx.scene.push_transform(1.0 + cx.swell(press) * (3.0 / r.w.max(r.h)).min(0.05), r.center(), Point::ZERO);
-        let color = cx.env().label();
-        bar_glass(cx, vec![GlassShape { rect: r, radii: Corners::CAPSULE }], 0.0, (st.at, press * 0.28));
-        cx.scene.fill(r, Corners::CAPSULE, color.alpha(hover * 0.05 + press * 0.07));
+        let shape = st.push_drop(cx, r, press);
+        let (color, dark, on_glass) = (cx.env().label(), cx.theme().is_dark(), cx.env().on_glass);
+        let light = press * 0.28 + hover * if dark { 0.03 } else { 0.08 };
+        bar_glass(cx, vec![GlassShape { rect: shape, radii: Corners::CAPSULE }], 0.0, (st.at, light));
+        if on_glass {
+            cx.scene.fill(r, Corners::CAPSULE, color.alpha(hover * 0.05 + press * 0.07));
+        }
         let x = if r.w > ITEM { r.x + 9.0 } else { r.center().x - Self::ICON / 2.0 - 1.0 };
         let icon = rect(x, r.center().y - Self::ICON / 2.0, Self::ICON, Self::ICON);
         cx.scene.icon(icons::CHEVRON_LEFT, icon, 2.4, color);
@@ -390,6 +434,9 @@ impl<S: 'static> Widget<S> for BackButton<S> {
         n.add_action(accesskit::Action::Click);
         Some(n)
     }
+    fn adapts(&self) -> bool {
+        true
+    }
     fn hit_test(&self) -> bool {
         true
     }
@@ -405,29 +452,50 @@ struct Bar {
     offset: Option<Offset>,
     /// The window's buttons are elsewhere, because the bar is not in their corner.
     no_controls: Rc<Cell<bool>>,
+    /// The stack that it is part of.
+    stage: Option<Rc<Stage>>,
 }
 impl Bar {
     /// Whether the window's buttons, or the room for them, belong in this bar.
     fn has_controls<S: 'static>(&self, env: &Env, bounds: Rect, window: Size, children: &[El<S>]) -> bool {
         let native = WindowControlsStyle::platform() == WindowControlsStyle::Native;
         children.len() > 2
-            && if controls_lead(env) {
-                bounds.x < 40.0
-            } else {
-                // Before the first layout nothing is known.
-                !native || bounds.is_empty() || window.w - bounds.right() < 40.0
-            }
+            && if controls_lead(env) { bounds.x < 40.0 } else { !native || window.w - bounds.right() < 40.0 }
+    }
+}
+#[doc(hidden)]
+#[derive(Default)]
+pub struct BarState {
+    /// Where the title may go, relative to the bar.
+    free: (f32, f32),
+    /// Whether the window's buttons were not here when the bar was drawn last. Only then
+    /// it is certain where the bar is.
+    no_controls: bool,
+    morph: Morph,
+}
+/// The names of all controls in a part of a toolbar.
+fn name_controls<S: 'static>(e: &El<S>, names: &mut Vec<String>) {
+    match e.w.menu_item() {
+        Some(i) => names.push(i.label),
+        None if e.w.focusable() => names.push(String::new()),
+        None => e.children.iter().for_each(|c| name_controls(c, names)),
     }
 }
 impl<S: 'static> Widget<S> for Bar {
-    /// Where the title may go, relative to the bar.
-    type State = (f32, f32);
-    fn layout(&mut self, free: &mut (f32, f32), cx: &mut LayoutCx<S>, c: Constraints) -> Size {
+    type State = BarState;
+    fn build(&mut self, st: &mut BarState, cx: &mut BuildCx<S>) {
+        let mut names = Vec::new();
+        for end in &cx.children[..2] {
+            name_controls(end, &mut names);
+            names.push(String::from("|"));
+        }
+        st.morph.set_controls(names, cx.env().direction.is_rtl());
+    }
+    fn layout(&mut self, st: &mut BarState, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         let own = size(c.biggest_or(size(480.0, 0.0)).w, c.clamp(size(0.0, self.height)).h);
         let (mut left, mut right) = (BAR_MARGIN, own.w - BAR_MARGIN);
-        let controls = self.has_controls(cx.env(), cx.bounds(), cx.window_size(), cx.children);
-        self.no_controls.set(!controls);
-        if controls {
+        self.no_controls.set(st.no_controls);
+        if cx.children.len() > 2 && !st.no_controls {
             let s = cx.layout_child(2, Constraints::up_to(own));
             let lead = controls_lead(cx.env());
             match WindowControlsStyle::platform() {
@@ -457,16 +525,18 @@ impl<S: 'static> Widget<S> for Bar {
         let l = cx.layout_child(0, room(right - left - t.w - 8.0));
         cx.place_child(0, pt(left, y(l)));
         let gap = |w: f32| if w > 0.0 { w + BAR_MARGIN } else { 0.0 };
-        *free = (left + gap(l.w), right - gap(t.w));
+        st.free = (left + gap(l.w), right - gap(t.w));
         own
     }
-    fn paint(&mut self, free: &mut (f32, f32), cx: &mut PaintCx<S>) {
+    fn paint(&mut self, st: &mut BarState, cx: &mut PaintCx<S>) {
         // The title takes over once the large one has moved beneath the bar.
+        let mut ends = [cx.scene.len(); 5];
         let show = self.offset.as_ref().map_or(1.0, |o| ((o.get().y - 24.0) / 16.0).clamp(0.0, 1.0));
+        let free = st.free;
         let room = free.1 - free.0;
         if show > 0.0 && room > 20.0 {
             let r = cx.bounds();
-            let style = cx.theme().type_.title3.clone().size(15.0);
+            let style = cx.theme().typography.title3.clone().size(15.0);
             let l = cx.text(&self.title, &style, TextOptions::single_line(room));
             // Centred in the bar if possible, otherwise as close as the controls allow.
             let x = ((r.w - l.size().w) / 2.0).clamp(free.0, (free.1 - l.size().w).max(free.0));
@@ -474,16 +544,32 @@ impl<S: 'static> Widget<S> for Bar {
             let color = cx.env().label().fade(show * if cx.is_window_active() { 1.0 } else { 0.6 });
             cx.scene.text(&l, r.origin() + pt(x.round(), y), color);
         }
-        for i in (0..cx.child_count()).filter(|i| *i < 2 || !self.no_controls.get()) {
-            cx.paint_child(i);
+        // Where two toolbars turn into each other, nobody means the one that is not seen.
+        let faint = self.stage.as_ref().is_some_and(|s| s.shift.get().is_some() && s.share.get() < bars::SEEN);
+        cx.children[..2].iter_mut().for_each(|c| c.node.faint = faint);
+        for i in 0..3 {
+            ends[i + 1] = cx.scene.len();
+            if i < cx.child_count() && (i < 2 || !self.no_controls.get()) {
+                cx.paint_child(i);
+            }
         }
-        // Only now is it certain where the bar is.
-        let controls = self.has_controls(cx.env(), cx.bounds(), cx.window_size(), cx.children);
-        if cx.env().direction.is_rtl() && cx.child_count() > 2 && controls == self.no_controls.get() {
+        ends[4] = cx.scene.len();
+        let parts = std::array::from_fn(|i| ends[i]..ends[i + 1]);
+        st.morph.note(cx.scene, &parts);
+        match self.stage.as_ref().filter(|s| s.shift.get().is_some()) {
+            Some(stage) => {
+                let picture = BarPicture::take(cx.scene, parts, cx.env().direction.is_rtl());
+                stage.bar.replace(Some(picture));
+                st.morph.finish();
+            }
+            None => st.morph.paint(cx, parts),
+        }
+        st.no_controls = !self.has_controls(cx.env(), cx.bounds(), cx.window_size(), cx.children);
+        if cx.child_count() > 2 && st.no_controls != self.no_controls.get() {
             cx.request_layout();
         }
     }
-    fn access(&self, _: &(f32, f32), cx: &AccessCx) -> Option<accesskit::Node> {
+    fn access(&self, _: &BarState, cx: &AccessCx) -> Option<accesskit::Node> {
         Some(cx.node(accesskit::Role::Toolbar, self.title.clone()))
     }
 }
@@ -492,11 +578,14 @@ impl<S: 'static> Widget<S> for Bar {
 
 /// A page with a toolbar. Create one with [`scroll_page`], [`list_page`] or
 /// [`fixed_page`].
+#[must_use]
 pub struct PageView<S: 'static> {
     pub(super) toolbar: Toolbar<S>,
     body: Body<S>,
     pinned: Option<El<S>>,
+    bottom: Option<El<S>>,
     margin: f32,
+    refresh: Option<Refresh<S>>,
 }
 
 /// A page whose content scrolls beneath a floating [`toolbar`]. The title starts out
@@ -516,10 +605,18 @@ pub struct PageView<S: 'static> {
 /// # }
 /// ```
 pub fn scroll_page<S: 'static>(toolbar: impl Into<Toolbar<S>>, content: impl View<S>) -> PageView<S> {
-    PageView { toolbar: toolbar.into(), body: Body::Scroll(content.el()), pinned: None, margin: 20.0 }
+    PageView {
+        toolbar: toolbar.into(),
+        body: Body::Scroll(content.el()),
+        pinned: None,
+        bottom: None,
+        margin: MARGIN,
+        refresh: None,
+    }
 }
-/// Like [`scroll_page`], for a [`lazy_list`](crate::lazy_list()), which scrolls by itself.
-/// Its rows pass beneath the toolbar, and beneath the tab bar of a [`tab_view`].
+/// Like [`scroll_page`], for a [`lazy_list`](crate::lazy_list()) or a
+/// [`lazy_grid`](crate::lazy_grid()), which scroll by themselves. Rows and cells pass beneath
+/// the toolbar, and beneath the tab bar of a [`tab_view`].
 ///
 /// ```
 /// # use liquid_rust::*;
@@ -531,7 +628,15 @@ pub fn scroll_page<S: 'static>(toolbar: impl Into<Toolbar<S>>, content: impl Vie
 /// # }
 /// ```
 pub fn list_page<S: 'static>(toolbar: impl Into<Toolbar<S>>, list: LazyList<S>) -> PageView<S> {
-    PageView { toolbar: toolbar.into(), body: Body::List(Box::new(list)), pinned: None, margin: 0.0 }
+    let margin = if list.is_grid() { MARGIN } else { 0.0 };
+    PageView {
+        toolbar: toolbar.into(),
+        body: Body::List(Box::new(list)),
+        pinned: None,
+        bottom: None,
+        margin,
+        refresh: None,
+    }
 }
 /// A page whose content takes up exactly the space below the [`toolbar`], for content
 /// that scrolls by itself or not at all.
@@ -544,13 +649,26 @@ pub fn list_page<S: 'static>(toolbar: impl Into<Toolbar<S>>, list: LazyList<S>) 
 /// # }
 /// ```
 pub fn fixed_page<S: 'static>(toolbar: impl Into<Toolbar<S>>, content: impl View<S>) -> PageView<S> {
-    PageView { toolbar: toolbar.into(), body: Body::Fixed(content.el()), pinned: None, margin: 0.0 }
+    PageView {
+        toolbar: toolbar.into(),
+        body: Body::Fixed(content.el()),
+        pinned: None,
+        bottom: None,
+        margin: 0.0,
+        refresh: None,
+    }
 }
 impl<S: 'static> PageView<S> {
-    /// Space at both sides of the content. The default is 20, or 0 for a [`fixed_page`]
-    /// or [`list_page`].
+    /// Space at both sides of the content. The default is 20, or 0 for a [`fixed_page`] and for
+    /// the rows of a [`list_page`].
     pub fn margin(mut self, m: f32) -> Self {
         self.margin = m;
+        self
+    }
+    /// Runs `f` when the user pulls the page down. See
+    /// [`Scroll::on_refresh`](crate::Scroll::on_refresh). A [`fixed_page`] cannot be pulled.
+    pub fn on_refresh(mut self, refreshing: bool, f: impl Fn(&mut S, &mut Cx) + 'static) -> Self {
+        self.refresh = Some(Refresh { active: refreshing, run: Rc::new(f) });
         self
     }
     /// A single line of controls beneath the title that stays in view while the content
@@ -559,11 +677,23 @@ impl<S: 'static> PageView<S> {
         self.pinned = Some(v.el());
         self
     }
+    /// See [`View::bottom_bar`]. This one goes with the page, also in a
+    /// [`navigation_stack`] or a [`list_detail`](crate::list_detail()).
+    pub fn bottom_bar(mut self, bar: impl View<S>) -> Self {
+        self.bottom = Some(bar.el());
+        self
+    }
 }
 impl<S: 'static> View<S> for PageView<S> {
-    fn el(self) -> El<S> {
+    fn el(mut self) -> El<S> {
         let window_bar = self.toolbar.window_bar;
-        El::new(PageBox { page: Some(self), window_bar, top: 0.0, collapses: false, pinned: false })
+        let bottom = self.bottom.take();
+        let page =
+            El::new(PageBox { page: Some(self), window_bar, top: 0.0, collapses: false, pinned: false, stage: None });
+        match bottom {
+            Some(bar) => page.bottom_bar(bar),
+            None => page,
+        }
     }
 }
 
@@ -575,6 +705,8 @@ enum Body<S: 'static> {
 
 /// Height of the line of pinned controls.
 const PINNED: f32 = 48.0;
+/// Space at both sides of what a page shows, and below it.
+const MARGIN: f32 = 20.0;
 
 /// What a page and its parts tell each other.
 #[derive(Clone, Default)]
@@ -591,6 +723,7 @@ struct PageBox<S: 'static> {
     top: f32,
     collapses: bool,
     pinned: bool,
+    stage: Option<Rc<Stage>>,
 }
 impl<S: 'static> PageBox<S> {
     /// Where the pinned controls are now.
@@ -602,11 +735,12 @@ impl<S: 'static> PageBox<S> {
 impl<S: 'static> Widget<S> for PageBox<S> {
     type State = PageState;
     fn build(&mut self, st: &mut PageState, cx: &mut BuildCx<S>) {
-        let Some(PageView { mut toolbar, body, pinned, margin }) = self.page.take() else { return };
+        let Some(PageView { mut toolbar, body, pinned, margin, refresh, .. }) = self.page.take() else { return };
         let area = cx.env().safe_area;
         // Beneath another bar this is not the top of the window.
         toolbar.window_bar &= area.top == 0.0;
         self.window_bar = toolbar.window_bar;
+        self.stage = toolbar.stage.clone();
         self.pinned = pinned.is_some();
         let top = area.top + toolbar.height;
         self.top = top;
@@ -618,7 +752,7 @@ impl<S: 'static> Widget<S> for PageBox<S> {
             toolbar.offset = Some(st.offset.clone());
         }
         let below = if area.bottom > 0.0 { area.bottom + 16.0 } else { 0.0 };
-        let fades = (top + extra + 12.0, below);
+        let fades = (top + extra + 20.0, below);
         let mut hidden = None;
         let body = match body {
             Body::Scroll(content) => {
@@ -630,30 +764,36 @@ impl<S: 'static> Widget<S> for PageBox<S> {
                     parts.push(View::<S>::height((), extra));
                 }
                 parts.push(without_safe_area(content));
-                scroll(column(parts).gap(0.0).items(Align::Stretch))
+                let mut page = scroll(column(parts).gap(0.0).items(Align::Stretch))
                     .content_inset((top, margin, area.bottom + 20.0, left))
                     .edge_fade(fades.0, fades.1)
-                    .offset_into(st.offset.clone())
-                    .el()
+                    .offset_into(st.offset.clone());
+                page.refresh = refresh;
+                page.el()
             }
             Body::Fixed(content) => {
                 let inset = Insets::new(top + extra, margin, area.bottom, left);
                 wrap(without_safe_area(content), Padding(inset))
             }
             Body::List(list) => {
-                let given = list.inset;
+                let (given, below) = (list.inset, if list.is_grid() { MARGIN } else { 12.0 });
                 let mut list = list.edge_fade(fades.0, fades.1).content_inset(Insets {
                     top: top + given.top,
                     right: margin + given.right,
-                    bottom: area.bottom + 12.0 + given.bottom,
+                    bottom: area.bottom + below + given.bottom,
                     left: left + given.left,
                 });
+                if refresh.is_some() {
+                    list.refresh = refresh;
+                }
                 if self.collapses {
                     // The list draws the title, and this speaks for it.
                     hidden = Some(El::new(LargeTitle { painted: false, ..title.clone() }));
                 }
                 let title = self.collapses.then_some(title);
-                list.lead = Some(Lead { title, state: st.clone(), base: list.inset.top, extra, x: left + 14.0 });
+                // Above what is in the rows, or above the cells.
+                let x = if list.is_grid() { list.inset.left } else { left + 14.0 };
+                list.lead = Some(Lead { title, state: st.clone(), base: list.inset.top, extra, x });
                 without_safe_area(list.el())
             }
         };
@@ -666,6 +806,9 @@ impl<S: 'static> Widget<S> for PageBox<S> {
     }
     fn first_read(&self) -> usize {
         1
+    }
+    fn pane(&self, _: usize) -> bool {
+        true
     }
     fn layout(&mut self, st: &mut PageState, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         let own = c.biggest_or(size(480.0, 480.0));
@@ -709,7 +852,15 @@ impl<S: 'static> Widget<S> for PageBox<S> {
             cx.place_child(2, pt(0.0, y));
             cx.paint_child(2);
         }
+        // While pages move, their toolbars stay.
+        let area = cx.env().safe_area;
+        let shift = self.stage.as_ref().and_then(|s| s.shift.get()).unwrap_or(0.0);
+        cx.place_child(1, pt(area.left - shift, area.top));
         cx.paint_child(1);
+        let hidden = self.stage.as_ref().and_then(|s| s.hidden.get());
+        cx.children.iter_mut().enumerate().filter(|c| c.0 != 1).for_each(|(_, c)| c.node.covered = hidden);
+        // A page that is covered in the end is not drawn again, but moves back to its place.
+        cx.place_child(1, pt(area.left, area.top));
     }
 }
 
@@ -732,6 +883,10 @@ impl Lead {
     pub fn base(&self) -> f32 {
         self.base
     }
+    /// Where something that stays above the rows is once the large title has gone.
+    pub fn pinned(&self) -> f32 {
+        self.base + self.extra
+    }
     pub fn paint<S: 'static>(&self, cx: &mut PaintCx<S>, scrolled: f64) {
         self.state.offset.set(pt(0.0, scrolled as f32));
         let (r, h) = (cx.bounds(), self.state.title.get());
@@ -749,10 +904,10 @@ struct LargeTitle {
     painted: bool,
 }
 impl LargeTitle {
-    fn text(&self, sys: &Rc<RefCell<crate::TextSystem>>, env: &Env, w: f32) -> std::sync::Arc<crate::TextLayout> {
+    fn text(&self, sys: &Rc<RefCell<TextSystem>>, env: &Env, w: f32) -> Arc<TextLayout> {
         let direction = Some(env.direction);
         let opts = TextOptions { max_width: Some(w), max_lines: Some(2), direction, ..Default::default() };
-        sys.borrow_mut().layout(&self.title, &env.theme.type_.large_title, opts)
+        sys.borrow_mut().layout(&self.title, &env.theme.typography.large_title, opts)
     }
     fn draw<S: 'static>(&self, cx: &mut PaintCx<S>, r: Rect) {
         let l = self.text(&cx.text_system(), cx.env(), r.w);
@@ -785,6 +940,7 @@ impl<S: 'static> Widget<S> for LargeTitle {
 // ---- navigation stack --------------------------------------------------------
 
 /// Pages on top of each other. Create one with [`navigation_stack`].
+#[must_use]
 pub struct NavigationStack<S: 'static, P> {
     path: Binding<S, Vec<P>>,
     pages: Vec<(u64, PageView<S>)>,
@@ -795,8 +951,8 @@ pub struct NavigationStack<S: 'static, P> {
 /// out again.
 ///
 /// Every page but the root gets a button back to the page before. Alt+Left, Cmd+[, the
-/// back button of a mouse and a swipe from the left edge do the same. Pages that are
-/// covered keep their scroll offset and other local state.
+/// back button of a mouse, a swipe from the left edge and one with two fingers on a trackpad
+/// do the same. Pages that are covered keep their scroll offset and other local state.
 ///
 /// ```
 /// # use liquid_rust::*;
@@ -842,7 +998,7 @@ impl<S: 'static, P: Clone + 'static> View<S> for NavigationStack<S, P> {
         let back = set.filter(|_| self.pages.len() > 1);
         let back = back.map(|set| -> Action<S> { Rc::new(move |s, cx| set(s, value.clone(), cx)) });
         let mut e = El::new(NavBox { pages: self.pages, back });
-        e.keep = true;
+        e.keep = Keep::Children;
         e
     }
 }
@@ -871,6 +1027,37 @@ struct Track {
     /// From the bottom to the top. There is only one while nothing moves.
     layers: RefCell<Vec<Layer>>,
     width: Cell<f32>,
+    /// How far out the page was when the fingers caught it.
+    from: Cell<f32>,
+}
+impl Track {
+    /// Moves page `over` off page `under`. Returns whether it was thrown out.
+    fn follow(&self, over: u64, under: u64, step: SwipeStep) -> bool {
+        let mut layers = self.layers.borrow_mut();
+        if !layers.iter().any(|l| l.page == over) {
+            layers.push(Layer::new(over, 0.0));
+        }
+        if layers[0].page == over {
+            layers.insert(0, Layer::new(under, 0.0));
+        }
+        let Some(l) = layers.iter_mut().find(|l| l.page == over) else { return false };
+        let w = self.width.get().max(1.0);
+        if !std::mem::take(&mut l.dragged) {
+            self.from.set(l.out.value());
+        }
+        match step {
+            SwipeStep::Moved(d) => {
+                l.dragged = true;
+                l.out.snap((self.from.get() + d / w).clamp(0.0, 1.0));
+                false
+            }
+            SwipeStep::Ended(v) => {
+                l.out.set_velocity(v / w);
+                v > 300.0 || (v > -300.0 && l.out.value() > 0.5)
+            }
+            SwipeStep::Cancelled => false,
+        }
+    }
 }
 struct NavState<S: 'static> {
     /// The visible page and how deep it is.
@@ -881,10 +1068,21 @@ struct NavState<S: 'static> {
     /// What had keyboard focus in each covered page.
     focus: Vec<Option<Id>>,
     moved: bool,
+    /// Two fingers on a trackpad that go back.
+    swipe: Swipe,
+    stage: Rc<Stage>,
 }
 impl<S: 'static> Default for NavState<S> {
     fn default() -> Self {
-        NavState { top: None, track: Default::default(), gone: Vec::new(), focus: Vec::new(), moved: false }
+        NavState {
+            top: None,
+            track: Default::default(),
+            gone: Vec::new(),
+            focus: Vec::new(),
+            moved: false,
+            swipe: Swipe::default(),
+            stage: Default::default(),
+        }
     }
 }
 
@@ -914,6 +1112,8 @@ impl<S: 'static> Widget<S> for NavBox<S> {
         if let Some((prev, prev_depth)) = before
             && prev != top
         {
+            // What followed a finger goes on by itself: the strip that did is another one now.
+            layers.iter_mut().for_each(|l| l.dragged = false);
             let mut at = layers.iter().position(|l| l.page == top);
             if depth < prev_depth {
                 if at.is_none() {
@@ -938,6 +1138,7 @@ impl<S: 'static> Widget<S> for NavBox<S> {
                 }
             }
             st.moved = true;
+            st.swipe = Swipe::default();
         }
         drop(layers);
 
@@ -947,6 +1148,7 @@ impl<S: 'static> Widget<S> for NavBox<S> {
             // Only the top page can be reached, so all back buttons do the same.
             page.toolbar.back = self.back.clone().filter(|_| i > 0).map(|b| (title, b));
             title = name;
+            page.toolbar.stage = Some(st.stage.clone());
             let mut e = El::with_children(NavPage { covered: i < depth }, vec![page.el()]);
             e.key = Some(key);
             cx.children.push(e);
@@ -983,8 +1185,9 @@ impl<S: 'static> Widget<S> for NavBox<S> {
         }
         let mut layers = st.track.layers.borrow_mut();
         for l in layers.iter_mut().filter(|l| !l.dragged) {
-            cx.fade(&mut l.out, l.leaves as u8 as f32, Spring::new(0.44, 1.0));
+            cx.fade(&mut l.out, l.leaves as u8 as f32, Spring::PAGE);
         }
+        let moved = layers.len() > 1;
         layers.retain(|l| l.dragged || !(l.leaves && l.out.is_settled()));
         // What lies beneath a page at rest cannot be seen.
         let resting = |l: &Layer| !l.dragged && !l.leaves && l.out.is_settled();
@@ -995,6 +1198,18 @@ impl<S: 'static> Widget<S> for NavBox<S> {
         if let [only] = &layers[..]
             && resting(only)
         {
+            if moved {
+                // Covered pages are not drawn, so they have to go back to their place now. What
+                // they have opened may still be there.
+                for i in 0..cx.child_count() {
+                    let x = cx.child_bounds(i).x - cx.bounds().x;
+                    if x < 0.0 {
+                        cx.place_child(i, Point::ZERO);
+                        cx.children[i].position(cx.node.origin);
+                    }
+                }
+            }
+            st.stage.hidden.set(None);
             paint_page(cx, &mut st.gone, only.page, 0.0);
             return;
         }
@@ -1005,9 +1220,20 @@ impl<S: 'static> Widget<S> for NavBox<S> {
         let bg = cx.theme().colors.background;
         let k = if cx.theme().is_dark() { 2.6 } else { 1.0 };
         cx.scene.push_clip(r, 0.0);
+        let mut bars = Vec::new();
+        // How much of a page is covered by those on top of it.
+        let covered = |i: usize| 1.0 - layers[i + 1..].iter().map(|l| l.out.value()).product::<f32>();
+        // How far a page is out of place, or whether it has faded out.
+        let place = |i: usize, l: &Layer| match l.out.value() {
+            out if cx.reduces_motion() => (out > 0.5) as u8 as f32,
+            out => out - covered(i) * if see_through { 1.0 } else { 0.3 },
+        };
+        let places: Vec<_> = layers.iter().enumerate().map(|(i, l)| cx.to_pixels(place(i, l) * r.w)).collect();
         for (i, l) in layers.iter().enumerate() {
-            let out = l.out.value();
-            let covered = 1.0 - layers[i + 1..].iter().map(|l| l.out.value()).product::<f32>();
+            let (out, covered) = (l.out.value(), covered(i));
+            let edge = places[i + 1..].iter().copied().fold(r.w, f32::min).max(0.0);
+            let hides = !see_through && edge < r.w;
+            st.stage.hidden.set(hides.then(|| rect(r.x + edge, r.y, r.w - edge, r.h)));
             if cx.reduces_motion() {
                 let shown = if i == 0 { 1.0 } else { 1.0 - out };
                 cx.scene.push_opacity(if see_through { shown * (1.0 - covered) } else { shown });
@@ -1018,7 +1244,7 @@ impl<S: 'static> Widget<S> for NavBox<S> {
                 cx.scene.pop_opacity();
                 continue;
             }
-            let at = cx.to_pixels((out - covered * if see_through { 1.0 } else { 0.3 }) * r.w);
+            let at = places[i];
             if i > 0 && !see_through {
                 let over = r.translate(pt(at, 0.0));
                 let shown = 1.0 - out;
@@ -1026,17 +1252,55 @@ impl<S: 'static> Widget<S> for NavBox<S> {
                 cx.scene.shadow(over, 0.0, 22.0, Point::ZERO, Color::black(0.16 * k * shown), true);
                 cx.scene.fill(over, 0.0, bg);
             }
+            // On glass, toolbars have none of their own that others could come out of.
+            st.stage.shift.set((!see_through).then_some(at));
+            let there = if i == 0 { 1.0 } else { (1.0 - out).clamp(0.0, 1.0) };
+            let share = there * (1.0 - covered.clamp(0.0, 1.0));
+            st.stage.share.set(share);
             paint_page(cx, &mut st.gone, l.page, at);
+            st.stage.shift.set(None);
+            if let Some(bar) = st.stage.bar.take() {
+                let way = (out - covered).clamp(-1.0, 1.0);
+                let way = if cx.env().direction.is_rtl() { -way } else { way };
+                bars.push((bar, share, way));
+            }
+        }
+        if !bars.is_empty() {
+            // Their parts are where they belong in the window already.
+            let mut all = Scene::new();
+            let mirror = cx.scene.set_mirror(None);
+            if let Some(clip) = cx.scene.clip_bounds() {
+                all.push_clip(clip, 0.0);
+            }
+            cx.scene.set_mirror(mirror);
+            let layers: Vec<_> =
+                bars.iter().map(|(bar, share, way)| bars::Layer { bar, share: *share, way: *way }).collect();
+            bars::blend(&mut all, &layers, false);
+            cx.scene.append(all);
         }
         cx.scene.pop_clip();
     }
 
-    fn event(&mut self, _: &mut NavState<S>, cx: &mut EventCx<S>, e: &Event) {
-        if let (Event::PointerDown(p), Some(back)) = (e, &self.back)
-            && p.button == PointerButton::Back
-        {
-            cx.stop();
-            cx.emit(back);
+    fn event(&mut self, st: &mut NavState<S>, cx: &mut EventCx<S>, e: &Event) {
+        let (Some(back), Some((over, depth))) = (&self.back, st.top) else { return };
+        let step = match e {
+            Event::PointerDown(p) if p.button == PointerButton::Back && !cx.is_disabled() => {
+                cx.stop();
+                return cx.emit(back);
+            }
+            // A finger on the screen starts from the edge, where nothing else reacts to it.
+            Event::Wheel(w) if w.precise && !(w.phase == WheelPhase::Began && cx.core.pointer_is_touch) => {
+                st.swipe.wheel(cx, w, 1.0)
+            }
+            Event::PointerCancel => st.swipe.event(cx, e),
+            _ => None,
+        };
+        let under = depth.checked_sub(1).and_then(|i| cx.children[i].key);
+        if let (Some(step), Some(under)) = (step, under) {
+            cx.request_frame();
+            if st.track.follow(over, under, step) {
+                cx.emit(back);
+            }
         }
     }
     fn hit_test(&self) -> bool {
@@ -1069,9 +1333,9 @@ impl<S: 'static> NavBox<S> {
                 let page = &cx.children[depth];
                 let mut order = Vec::new();
                 if let Some(content) = page.children.first().and_then(|p| p.children.first()) {
-                    content.focus_order(&mut order);
+                    content.focus_order(None, &mut order);
                 }
-                page.focus_order(&mut order);
+                page.focus_order(None, &mut order);
                 cx.core.set_focus(order.first().copied(), true);
             }
         } else if let Some(saved) = st.focus.get(depth).copied() {
@@ -1112,6 +1376,8 @@ pub(crate) struct Swipe {
     active: bool,
     /// How far it went before it was recognised.
     slack: f32,
+    /// How far fingers on a trackpad have gone.
+    way: f32,
     trace: Trace,
 }
 /// How far a finger moves before it is clear what it wants.
@@ -1126,6 +1392,9 @@ pub(crate) enum SwipeStep {
 impl Swipe {
     /// Tracks a press that began on this widget. Vertical movement is left to scrolling.
     pub fn event<S: 'static>(&mut self, cx: &mut EventCx<S>, e: &Event) -> Option<SwipeStep> {
+        if cx.is_disabled() {
+            return self.cancel();
+        }
         match e {
             Event::PointerDown(p) if p.button == PointerButton::Primary => {
                 *self = Swipe { start: Some(p.pos), trace: Trace::new(p.pos, cx.now()), ..Swipe::default() };
@@ -1147,56 +1416,54 @@ impl Swipe {
                 let s = std::mem::take(self);
                 s.active.then(|| SwipeStep::Ended(s.trace.velocity(cx.now()).x))
             }
-            Event::PointerCancel => std::mem::take(self).active.then_some(SwipeStep::Cancelled),
+            Event::PointerCancel => self.cancel(),
             _ => None,
         }
+    }
+    fn cancel(&mut self) -> Option<SwipeStep> {
+        std::mem::take(self).active.then_some(SwipeStep::Cancelled)
+    }
+    /// Follows fingers on a trackpad, or on something that scrolls, if they set out to the
+    /// side of `sign`.
+    pub fn wheel<S: 'static>(&mut self, cx: &mut EventCx<S>, w: &WheelEvent, sign: f32) -> Option<SwipeStep> {
+        if cx.is_disabled() {
+            return self.cancel();
+        }
+        if w.phase == WheelPhase::Began {
+            *self = Swipe::default();
+            if w.delta.x * sign > w.delta.y.abs() {
+                (self.active, self.trace) = (true, Trace::new(Point::ZERO, cx.now()));
+                cx.stop();
+            }
+            return None;
+        }
+        if !self.active {
+            return None;
+        }
+        cx.stop();
+        if w.phase == WheelPhase::Ended {
+            // Only a touch screen says how fast the finger was.
+            let v = if w.delta.x != 0.0 { w.delta.x } else { self.trace.velocity(cx.now()).x };
+            *self = Swipe::default();
+            return Some(SwipeStep::Ended(v));
+        }
+        self.way += w.delta.x;
+        self.trace.add(pt(self.way, 0.0), cx.now());
+        Some(SwipeStep::Moved(self.way))
     }
     pub fn is_active(&self) -> bool {
         self.active
     }
 }
-#[derive(Default)]
-struct SwipeState {
-    swipe: Swipe,
-    /// How far out the page was when the finger caught it.
-    from: f32,
-}
 impl<S: 'static> Widget<S> for SwipeBack<S> {
-    type State = SwipeState;
-    fn layout(&mut self, _: &mut SwipeState, _: &mut LayoutCx<S>, c: Constraints) -> Size {
+    type State = Swipe;
+    fn layout(&mut self, _: &mut Swipe, _: &mut LayoutCx<S>, c: Constraints) -> Size {
         c.max
     }
-    fn event(&mut self, st: &mut SwipeState, cx: &mut EventCx<S>, e: &Event) {
-        let was_active = st.swipe.is_active();
-        let Some(step) = st.swipe.event(cx, e) else { return };
-        let mut layers = self.track.layers.borrow_mut();
-        if !layers.iter().any(|l| l.page == self.over) {
-            layers.push(Layer::new(self.over, 0.0));
-        }
-        if layers[0].page == self.over {
-            layers.insert(0, Layer::new(self.under, 0.0));
-        }
-        let Some(l) = layers.iter_mut().find(|l| l.page == self.over) else { return };
-        if !was_active {
-            st.from = l.out.value();
-        }
-        let w = self.track.width.get().max(1.0);
-        let mut go = false;
-        l.dragged = false;
-        match step {
-            SwipeStep::Moved(d) => {
-                l.dragged = true;
-                l.out.snap((st.from + d / w).clamp(0.0, 1.0));
-            }
-            SwipeStep::Ended(v) => {
-                l.out.set_velocity(v / w);
-                go = v > 300.0 || (v > -300.0 && l.out.value() > 0.5);
-            }
-            SwipeStep::Cancelled => {}
-        }
-        drop(layers);
+    fn event(&mut self, st: &mut Swipe, cx: &mut EventCx<S>, e: &Event) {
+        let Some(step) = st.event(cx, e) else { return };
         cx.request_frame();
-        if go {
+        if self.track.follow(self.over, self.under, step) {
             // The app changes the path, and the slide goes on from here.
             cx.emit(&self.back);
         }
@@ -1212,6 +1479,7 @@ impl<S: 'static> Widget<S> for SwipeBack<S> {
 // ---- tab bar -----------------------------------------------------------------
 
 /// One entry of a [`tab_bar`]. Create one with [`tab`].
+#[must_use]
 pub struct Tab<T> {
     value: T,
     face: TabFace,
@@ -1222,6 +1490,16 @@ struct TabFace {
     icon: Icon,
     badge: Option<String>,
 }
+impl TabFace {
+    /// The text of the badge and how large the badge is. An empty one is a dot.
+    fn badge(&self, env: &Env, sys: &RefCell<TextSystem>) -> Option<(Arc<TextLayout>, Size)> {
+        let b = self.badge.as_ref()?;
+        let style = env.theme.typography.caption.clone().size(10.0).weight(650.0);
+        let l = sys.borrow_mut().layout(b, &style, TextOptions::single_line(44.0));
+        let s = if b.is_empty() { Size::square(8.0) } else { size((l.size().w + 8.0).max(15.0), 15.0) };
+        Some((l, s))
+    }
+}
 /// A tab that stands for `value`.
 ///
 /// ```
@@ -1230,10 +1508,10 @@ struct TabFace {
 /// # #[derive(Clone, PartialEq)]
 /// # enum Part { Home, Saved }
 /// # fn view(app: &App) -> Tab<Part> {
-/// tab(Part::Home, "Home", icons::HOUSE).badge(app.unread)
+/// tab(Part::Home, icons::HOUSE, "Home").badge(app.unread)
 /// # }
 /// ```
-pub fn tab<T>(value: T, label: impl Into<String>, icon: Icon) -> Tab<T> {
+pub fn tab<T>(value: T, icon: Icon, label: impl Into<String>) -> Tab<T> {
     Tab { value, face: TabFace { label: label.into(), icon, badge: None } }
 }
 impl<T> Tab<T> {
@@ -1246,6 +1524,7 @@ impl<T> Tab<T> {
 }
 
 /// Switches between the main parts of an app. Create one with [`tab_bar`].
+#[must_use]
 pub struct TabBar<S: 'static, T> {
     tabs: Vec<Tab<T>>,
     selection: Binding<S, T>,
@@ -1262,7 +1541,7 @@ pub struct TabBar<S: 'static, T> {
 /// # #[derive(Clone, PartialEq)]
 /// # enum Part { Home, Saved }
 /// # fn view(app: &App) -> impl View<App> {
-/// tab_bar([tab(Part::Home, "Home", icons::HOUSE), tab(Part::Saved, "Saved", icons::HEART)], bind!(app.part))
+/// tab_bar([tab(Part::Home, icons::HOUSE, "Home"), tab(Part::Saved, icons::HEART, "Saved")], bind!(app.part))
 /// # }
 /// ```
 pub fn tab_bar<S: 'static, T: Clone + PartialEq + 'static>(
@@ -1349,9 +1628,9 @@ fn between(a: f32, b: f32, t: f32) -> f32 {
 impl<S: 'static> TabBox<S> {
     fn font(env: &Env, compact: bool) -> TextStyle {
         if compact {
-            env.theme.type_.caption.clone().size(10.5).weight(560.0)
+            env.theme.typography.caption.clone().size(10.5).weight(560.0)
         } else {
-            env.theme.type_.body.clone().size(13.5).weight(550.0)
+            env.theme.typography.body.clone().size(13.5).weight(550.0)
         }
     }
     fn key(id: Id, i: usize) -> u64 {
@@ -1367,13 +1646,27 @@ impl<S: 'static> TabBox<S> {
 impl<S: 'static> Widget<S> for TabBox<S> {
     type State = TabState;
 
-    fn build(&mut self, _: &mut TabState, cx: &mut BuildCx<S>) {
+    fn build(&mut self, st: &mut TabState, cx: &mut BuildCx<S>) {
+        if cx.is_disabled() {
+            (st.drag, st.opening) = (None, false);
+        }
         for (i, t) in self.tabs.iter().enumerate() {
             // Like radio buttons, the tabs are one stop for the Tab key.
             let active = self.selected.unwrap_or(0) == i;
             let selected = self.selected == Some(i);
             let e = El::new(TabItem { label: t.label.clone(), selected, active, choose: self.choose(i) });
             cx.children.push(e.key(TabBox::<S>::key(cx.node.id, i)));
+        }
+        let (n, at) = (self.tabs.len(), self.selected.unwrap_or(0));
+        let mut keys = Vec::new();
+        if n > 1 {
+            keys.extend([("ctrl+tab".to_owned(), (at + 1) % n), ("ctrl+shift+tab".to_owned(), (at + n - 1) % n)]);
+            keys.extend((0..n.min(9)).map(|i| (format!("cmd+{}", i + 1), i)));
+        }
+        for (key, i) in keys {
+            if let (Some(s), Some(a)) = (Shortcut::parse(&key), self.choose(i)) {
+                cx.shortcut(s, a);
+            }
         }
         if let Some((icon, label, go)) = self.action.take() {
             cx.children.push(El::new(TabAction { icon, label, go }));
@@ -1384,7 +1677,7 @@ impl<S: 'static> Widget<S> for TabBox<S> {
         st.compact = cx.window_size().w < 640.0;
         let full = if st.compact { TAB_HEIGHT.0 } else { TAB_HEIGHT.1 };
         let folded = cx.core.fold.enabled && cx.core.fold.folded;
-        let fold = cx.animate(&mut st.fold, folded as u8 as f32, Spring::new(0.38, 0.88)).clamp(0.0, 1.0);
+        let fold = cx.animate(&mut st.fold, folded as u8 as f32, Spring::SMOOTH).clamp(0.0, 1.0);
         cx.core.fold.amount = fold;
         let h = between(full, TAB_FOLDED, fold);
         let font = TabBox::<S>::font(cx.env(), st.compact);
@@ -1394,7 +1687,13 @@ impl<S: 'static> Widget<S> for TabBox<S> {
         let mut widths = Vec::with_capacity(n);
         for t in &self.tabs {
             let w = cx.text(&t.label, &font, TextOptions::default()).size().w.ceil();
-            widths.push(if st.compact { (w + 22.0).clamp(66.0, 96.0) } else { w + 16.0 + 6.0 + 30.0 });
+            let badge = t.badge(cx.env(), &cx.text_system()).map_or(0.0, |(_, s)| s.w);
+            widths.push(if st.compact {
+                // A wide badge at the corner of the icon stays within the round end of its tab.
+                (w + 22.0).max(badge * 2.0 + 34.0).clamp(66.0, 96.0)
+            } else {
+                16.0 + 6.0 + w + if badge > 0.0 { 6.0 + badge } else { 0.0 } + 30.0
+            });
         }
         let total: f32 = widths.iter().sum();
         let room = (c.max.w - room - TAB_PAD * 2.0).max(0.0);
@@ -1433,7 +1732,11 @@ impl<S: 'static> Widget<S> for TabBox<S> {
         let action = cx.children.get(self.tabs.len()).map(|c| c.node.id);
         let held = st.drag.is_some() || (action.is_some() && cx.core.capture == action);
         let merge = cx.animate(&mut st.merge, if held { 24.0 } else { 14.0 }, Spring::SNAPPY);
-        let lift = cx.animate(&mut st.lift, st.drag.is_some() as u8 as f32, Spring::SNAPPY);
+        // It is also lifted on its way to another tab, until it is nearly there.
+        let away = |t: &Rect| st.blob.target().is_some() && (st.blob.value().x - t.x).abs() > t.w * 0.1;
+        let folds = st.fold.value() > 0.0;
+        let lifted = st.drag.is_some() || !folds && self.selected.and_then(|i| st.tiles.get(i)).is_some_and(away);
+        let lift = cx.animate(&mut st.lift, lifted as u8 as f32, Spring::SNAPPY).max(0.0);
         if let Some(x) = st.drag {
             st.light = x.clamp(0.0, st.body.w);
         }
@@ -1460,8 +1763,7 @@ impl<S: 'static> Widget<S> for TabBox<S> {
             let far = (st.blob.value().x - t.x).abs() > t.w * 0.4;
             let spring = match st.drag {
                 Some(_) if !far => Spring::INTERACTIVE,
-                Some(_) => Spring::new(0.26, 0.86),
-                None => Spring::new(0.36, 0.78),
+                _ => Spring::SMOOTH,
             };
             let r = cx.animate(&mut st.blob, t, spring);
             // Fast movement stretches it like a drop.
@@ -1476,33 +1778,74 @@ impl<S: 'static> Widget<S> for TabBox<S> {
             cx.scene.fill(st.tiles[i].translate(o), Corners::CAPSULE, colors.label.alpha(0.045));
         }
         if let Some(b) = blob {
-            cx.scene.fill(b, Corners::CAPSULE, colors.secondary_fill.fade((1.0 - lift) * (1.0 - fold)));
+            cx.scene.fill(b, Corners::CAPSULE, colors.secondary_fill.fade((1.0 - lift).max(0.0) * (1.0 - fold)));
         }
+        let clear = !env.on_glass;
+        let lens = blob.map(|b| if clear { b.expand_xy(7.0 * lift, 6.0 * lift) } else { b });
+        let lift = lift.min(1.0);
         let font = TabBox::<S>::font(&env, st.compact);
-        for (i, t) in self.tabs.iter().enumerate() {
-            let r = st.tiles[i].translate(o);
-            let lit = blob.map_or(0.0, |b| b.intersect(&r).w / r.w.max(1.0));
-            let color = env.label().mix(env.tint, lit);
-            let current = self.selected.unwrap_or(0) == i;
-            cx.scene.push_opacity(if current { 1.0 } else { 1.0 - fold * 2.5 });
-            paint_tab(cx, t, r, st.widths[i], &font, st.compact, fold, color);
-            cx.scene.pop_opacity();
-        }
-        if let Some(b) = blob.filter(|_| lift > 0.01) {
-            let dark = env.theme.is_dark();
-            let style = GlassStyle {
-                // Gentler than other clear glass, so that labels stay readable.
-                blur: 0.0,
-                thickness: 12.0,
-                bezel: 9.0,
-                tint: Color::white(if dark { 0.06 } else { 0.18 }),
-                shadow: Color::black(if dark { 0.35 } else { 0.18 }),
-                ..env.theme.glass_clear
-            };
-            let lens = b.expand_xy(7.0 * lift, 6.0 * lift);
-            if !env.on_glass {
-                cx.scene.glass(Glass::new(lens, Corners::CAPSULE, style).opacity(lift.min(1.0)));
+        let tab = |cx: &mut PaintCx<S>, i: usize, color: Color, shown: f32| {
+            if shown <= 0.0 {
+                return;
             }
+            let current = self.selected.unwrap_or(0) == i;
+            cx.scene.push_opacity(shown * if current { 1.0 } else { 1.0 - fold * 2.5 });
+            paint_tab(cx, &self.tabs[i], st.tiles[i].translate(o), st.widths[i], &font, st.compact, fold, color);
+            cx.scene.pop_opacity();
+        };
+        let label = if env.on_glass { env.label() } else { env.label_on(colors.raised) };
+        // Readable on the tile, which is darker than the bar in light mode and lighter in dark
+        // mode. Dark glass is a little lighter than any background.
+        let bar = if env.theme.is_dark() { colors.raised.lighten(0.05) } else { colors.background };
+        let seen = cx.scene.mean_color(blob.unwrap_or(cx.bounds()), bar);
+        let least = env.theme.text_contrast();
+        let harder = seen.contrast(colors.label) < bar.contrast(colors.label);
+        // A little more than enough, as it is not equally bright everywhere.
+        let (bar, least) = if harder { (seen, least * 1.1) } else { (bar, least) };
+        let chosen = match env.on_own_tint() {
+            // The glass has the colour of the tint already.
+            Some(_) => label,
+            None => env.tint.legible_on(colors.secondary_fill.over(bar), least),
+        };
+        // Tabs lie beneath the lens, which bends them at its rim, and once more on it, where
+        // they are sharp and have the colour of the selection.
+        let lit = |i: usize| {
+            let r = st.tiles[i].translate(o);
+            lens.map_or(0.0, |b| b.intersect(&r).w.max(0.0) / r.w.max(1.0))
+        };
+        for i in 0..self.tabs.len() {
+            // Twice in the same place would look bold, unless there is glass in between.
+            let inside = (lit(i) * 2.0 - 1.0).max(0.0);
+            tab(cx, i, label.mix(chosen, inside), 1.0 - inside * (1.0 - lift * 4.0).max(0.0));
+        }
+        if let Some(b) = lens {
+            let scale = if clear { 1.0 + (LENS - 1.0) * lift } else { 1.0 };
+            if clear && lift > 0.01 {
+                // At its rim the glass also shows what lies right beneath, in the same colour.
+                cx.scene.push_clip(b, b.h.min(b.w) / 2.0);
+                for i in (0..self.tabs.len()).filter(|i| lit(*i) > 0.0) {
+                    tab(cx, i, env.tint_ink(), lift);
+                }
+                cx.scene.pop_clip();
+                let (dark, solid) = (env.theme.is_dark(), env.theme.reduce_transparency);
+                let style = GlassStyle {
+                    blur: 0.0,
+                    thickness: 12.0,
+                    bezel: 9.0,
+                    tint: if solid { colors.surface.alpha(0.9) } else { Color::white(if dark { 0.06 } else { 0.18 }) },
+                    shadow: Color::black(if dark { 0.35 } else { 0.18 }),
+                    ..env.theme.glass_clear
+                };
+                cx.scene.glass(Glass::new(b, Corners::CAPSULE, style).magnify(scale).opacity(lift));
+            }
+            let flat = b.expand(-4.0 * lift);
+            cx.scene.push_clip(flat, flat.h.min(flat.w) / 2.0);
+            cx.scene.push_transform(scale, b.center(), Point::ZERO);
+            for i in (0..self.tabs.len()).filter(|i| lit(*i) > 0.0) {
+                tab(cx, i, chosen, 1.0);
+            }
+            cx.scene.pop_transform();
+            cx.scene.pop_clip();
         }
         cx.paint_children();
         cx.scene.pop_opacity();
@@ -1573,6 +1916,9 @@ impl<S: 'static> Widget<S> for TabBox<S> {
     fn access(&self, _: &TabState, cx: &AccessCx) -> Option<accesskit::Node> {
         Some(cx.node(accesskit::Role::TabList, ""))
     }
+    fn adapts(&self) -> bool {
+        true
+    }
     fn hit_test(&self) -> bool {
         true
     }
@@ -1591,7 +1937,10 @@ fn paint_tab<S: 'static>(
 ) {
     let icon = if compact { 21.0 } else { 16.0 };
     let gap = if compact { 3.0 } else { 6.0 };
-    let room = width - if compact { 6.0 } else { icon + gap + 12.0 };
+    let badge = t.badge(cx.env(), &cx.text_system());
+    // Beside the label it has room of its own, and all three stand in the middle.
+    let after = badge.as_ref().filter(|_| !compact).map_or(0.0, |(_, s)| s.w + gap);
+    let room = width - if compact { 6.0 } else { icon + gap + after + 12.0 };
     let label = (room > 12.0).then(|| cx.text(&t.label, font, TextOptions::single_line(room)));
     let text = label.as_ref().map_or(Size::ZERO, |l| l.size());
     let c = r.center();
@@ -1600,7 +1949,7 @@ fn paint_tab<S: 'static>(
         let y = c.y - (icon + (gap + text.h) * (1.0 - fold)) / 2.0;
         (pt(c.x, y + icon / 2.0), pt(c.x - text.w / 2.0, y + icon + gap))
     } else {
-        let x = c.x - (icon + gap + text.w) / 2.0;
+        let x = c.x - (icon + gap + text.w + after) / 2.0;
         (pt(x + icon / 2.0, c.y), pt(x + icon + gap, c.y - text.h / 2.0))
     };
     let icon_box = Rect::from_center_size(icon_at, Size::square(icon));
@@ -1608,23 +1957,15 @@ fn paint_tab<S: 'static>(
     if let Some(l) = &label {
         cx.scene.text(l, text_at, color.fade((1.0 - fold * 2.5).max(0.0)));
     }
-    if let Some(b) = &t.badge {
-        let red = cx.theme().colors.red;
-        // Next to the icon, or after the label where that is beside the icon.
-        let at = match &label {
-            Some(_) if !compact => pt(text_at.x + text.w + 5.0, c.y - 8.0),
-            _ => pt(icon_box.right() + 1.0, icon_box.y + 2.0),
+    if let Some((l, s)) = badge {
+        let (red, ink) = cx.theme().fill_color(cx.theme().colors.red);
+        let pill = match &label {
+            Some(_) if !compact => rect(text_at.x + text.w + gap, c.y - s.h / 2.0, s.w, s.h),
+            // At the corner of the icon. Wide ones grow away from it.
+            _ => rect(icon_box.right() + 1.0 - s.h / 3.0, icon_box.y + 3.0 - s.h / 2.0, s.w, s.h),
         };
-        if b.is_empty() {
-            cx.scene.fill(Rect::from_center_size(at, Size::square(8.0)), Corners::CAPSULE, red);
-            return;
-        }
-        let style = cx.theme().type_.caption.clone().size(10.0).weight(650.0);
-        let l = cx.text(b, &style, TextOptions::single_line(width * 0.5));
-        let s = size((l.size().w + 8.0).max(15.0), 15.0);
-        let pill = rect(at.x - 5.0, at.y - s.h / 2.0, s.w, s.h);
         cx.scene.fill(pill, Corners::CAPSULE, red);
-        cx.scene.text(&l, pill.center() - pt(l.size().w / 2.0, l.size().h / 2.0), Color::WHITE);
+        cx.scene.text(&l, pill.center() - pt(l.size().w / 2.0, l.size().h / 2.0), ink);
     }
 }
 
@@ -1641,8 +1982,8 @@ impl<S: 'static> Widget<S> for TabItem<S> {
         c.max
     }
     fn paint(&mut self, _: &mut (), cx: &mut PaintCx<S>) {
-        // Just inside the tile, where the bar has room for it.
-        let r = cx.bounds().expand(-3.0);
+        // Between the tile and the edge of the bar, clear of the badge.
+        let r = cx.bounds().expand(-1.0);
         cx.focus_ring(r, r.h / 2.0);
     }
     fn event(&mut self, _: &mut (), cx: &mut EventCx<S>, e: &Event) {
@@ -1701,6 +2042,7 @@ impl<S: 'static> Widget<S> for TabAction<S> {
 }
 
 /// The parts of an app behind a [`tab_bar`]. Create one with [`tab_view`].
+#[must_use]
 pub struct TabView<S: 'static, T> {
     bar: TabBar<S, T>,
     content: El<S>,
@@ -1722,7 +2064,7 @@ pub struct TabView<S: 'static, T> {
 /// # fn home(_: &App) -> El<App> { spacer() }
 /// # fn saved(_: &App) -> El<App> { spacer() }
 /// # fn view(app: &App) -> impl View<App> {
-/// # let tabs = [tab(Part::Home, "Home", icons::HOUSE), tab(Part::Saved, "Saved", icons::HEART)];
+/// # let tabs = [tab(Part::Home, icons::HOUSE, "Home"), tab(Part::Saved, icons::HEART, "Saved")];
 /// tab_view(tabs, bind!(app.part), match app.part {
 ///     Part::Home => home(app),
 ///     Part::Saved => saved(app),
@@ -1765,44 +2107,69 @@ impl<S: 'static, T: Clone + PartialEq + 'static> TabView<S, T> {
 }
 impl<S: 'static, T: Clone + PartialEq + 'static> View<S> for TabView<S, T> {
     fn el(self) -> El<S> {
-        let key = key_of(self.bar.selected());
-        let pages = TabPages { first_read: 0, key, window_bar: self.window_bar, folds: self.folds };
+        let selected = self.bar.selected();
+        let tabs = self.bar.tabs.iter().map(|t| t.value.clone()).collect();
+        let pages = TabPages { first_read: 0, tabs, selected, window_bar: self.window_bar, folds: self.folds };
         let mut e = El::with_children(pages, vec![self.content, self.bar.el()]);
-        e.keep = true;
+        e.keep = Keep::Children;
         e
     }
 }
 
-struct TabPages {
+struct TabPages<T> {
     first_read: usize,
-    key: u64,
+    tabs: Vec<T>,
+    selected: Option<usize>,
     window_bar: bool,
     folds: bool,
 }
-struct TabPagesState<S: 'static> {
+struct TabPagesState<S: 'static, T> {
+    /// The tabs that there are, and a number for each. Tabs can move, come and go.
+    known: Vec<(T, u64)>,
+    next: u64,
     shown: Option<u64>,
     /// Pages of other tabs as they were left. They cost nothing while hidden.
     hidden: HashMap<u64, El<S>>,
 }
-impl<S: 'static> Default for TabPagesState<S> {
+impl<S: 'static, T> Default for TabPagesState<S, T> {
     fn default() -> Self {
-        TabPagesState { shown: None, hidden: HashMap::new() }
+        // The number 0 is for the page of no tab at all.
+        TabPagesState { known: Vec::new(), next: 1, shown: None, hidden: HashMap::new() }
+    }
+}
+impl<S: 'static, T: Clone + PartialEq> TabPagesState<S, T> {
+    /// Numbers the tabs that are new and forgets those that are gone.
+    fn learn(&mut self, tabs: &[T]) {
+        self.known.retain(|(t, _)| tabs.contains(t));
+        for t in tabs {
+            if self.known.iter().all(|k| k.0 != *t) {
+                self.known.push((t.clone(), self.next));
+                self.next += 1;
+            }
+        }
+        self.hidden.retain(|key, _| *key == 0 || self.known.iter().any(|k| k.1 == *key));
+    }
+    fn key(&self, tab: Option<&T>) -> u64 {
+        self.known.iter().find(|k| Some(&k.0) == tab).map_or(0, |k| k.1)
     }
 }
 /// Distance of the bar from the edge of the window.
 const TAB_MARGIN: f32 = 12.0;
 
-impl<S: 'static> Widget<S> for TabPages {
-    type State = TabPagesState<S>;
-    fn build(&mut self, st: &mut TabPagesState<S>, cx: &mut BuildCx<S>) {
+impl<S: 'static, T: Clone + PartialEq + 'static> Widget<S> for TabPages<T> {
+    type State = TabPagesState<S, T>;
+    fn build(&mut self, st: &mut TabPagesState<S, T>, cx: &mut BuildCx<S>) {
         let old = cx.take_previous();
-        if let Some(left) = st.shown.replace(self.key).filter(|k| *k != self.key) {
+        st.learn(&self.tabs);
+        let key = st.key(self.selected.map(|i| &self.tabs[i]));
+        if let Some(left) = st.shown.replace(key).filter(|k| *k != key) {
             cx.core.fold_tabs(false);
-            if let Some(mut e) = old.into_iter().find(|e| e.key == Some(left)) {
+            let stays = left == 0 || st.known.iter().any(|k| k.1 == left);
+            if let Some(mut e) = old.into_iter().find(|e| stays && e.key == Some(left)) {
                 e.restore_states(&mut cx.shared.states);
                 st.hidden.insert(left, e);
             }
-            if let Some(mut e) = st.hidden.remove(&self.key) {
+            if let Some(mut e) = st.hidden.remove(&key) {
                 e.collect_states(&mut cx.shared.states);
             }
         }
@@ -1819,7 +2186,7 @@ impl<S: 'static> Widget<S> for TabPages {
             cx.core.fold.enabled = self.folds;
         }
         let mut page = El::with_children(env, vec![cx.children.remove(0)]);
-        page.key = Some(self.key);
+        page.key = Some(key);
         cx.children.insert(0, page);
         self.window_bar &= !compact && cx.env().safe_area.top == 0.0;
         if self.window_bar {
@@ -1830,7 +2197,10 @@ impl<S: 'static> Widget<S> for TabPages {
     fn first_read(&self) -> usize {
         self.first_read
     }
-    fn layout(&mut self, _: &mut TabPagesState<S>, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
+    fn pane(&self, _: usize) -> bool {
+        true
+    }
+    fn layout(&mut self, _: &mut TabPagesState<S, T>, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         let own = c.biggest_or(size(480.0, 480.0));
         cx.layout_child(0, Constraints::tight(own));
         cx.place_child(0, Point::ZERO);

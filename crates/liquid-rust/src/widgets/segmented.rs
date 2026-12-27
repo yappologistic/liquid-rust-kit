@@ -4,13 +4,15 @@ use std::rc::Rc;
 
 use accesskit::{Action, Role};
 
+use crate::view::wrap;
+use crate::widgets::dialog::Tooltip;
 use crate::widgets::slider::Scale;
-use crate::widgets::toggle::{Drag, INSET, Knob, Slide, also, dim, is_drag, label_style};
+use crate::widgets::toggle::{Drag, INSET, Knob, LENS, Slide, also, dim, is_drag, label_style};
 use crate::words::tr;
 use crate::{
-    AccessCx, Animated, Binding, BuildCx, Color, Constraints, Corners, Cx, El, Event, EventCx, Icon, KeyEvent,
-    LayoutCx, NamedKey, OnChange, PaintCx, Point, PointerButton, Rect, Size, Spring, TextOptions, TextStyle, View,
-    Widget, icons, impl_view, pt, rect, size,
+    AccessCx, Animated, Binding, BuildCx, Color, Constraints, Corners, Cx, El, Emphasis, Event, EventCx, Icon,
+    KeyEvent, LayoutCx, Locale, Modifiers, NamedKey, OnChange, PaintCx, Point, PointerButton, Rect, Size, Spring,
+    TextOptions, TextStyle, View, Widget, icons, impl_view, pt, rect, size,
 };
 
 /// An option of a [`segmented`] control, a [`picker`](crate::picker) or a
@@ -18,7 +20,9 @@ use crate::{
 ///
 /// Usually written as a tuple: `(value, "Label")` or `(value, icons::MAP, "Label")`.
 pub struct Choice<T> {
+    /// What the binding receives when the option is chosen.
     pub value: T,
+    /// What the option is called.
     pub label: String,
     /// Not shown by radio groups.
     pub icon: Option<Icon>,
@@ -76,8 +80,8 @@ impl<S: 'static> Choices<S> {
             && let Some(i) = step_choice(k, self.selected, self.len(), wrap)
         {
             cx.stop();
-            self.pick(cx, i);
             focus_item(cx, i);
+            self.pick(cx, i);
         }
     }
     pub fn access(&self, cx: &AccessCx, i: usize) -> accesskit::Node {
@@ -89,6 +93,7 @@ impl<S: 'static> Choices<S> {
         n
     }
 }
+/// Goes before the change, so that the app can send the focus elsewhere.
 fn focus_item<S: 'static>(cx: &mut EventCx<S>, i: usize) {
     let key = (cx.id(), i);
     cx.cx().focus(key);
@@ -121,6 +126,7 @@ fn step_choice(k: &KeyEvent, at: Option<usize>, n: usize, wrap: bool) -> Option<
 // ---- segmented control -------------------------------------------------------
 
 /// Switches between a few views or options. Create one with [`segmented`].
+#[must_use]
 pub struct Segmented<S: 'static, T> {
     options: Vec<Choice<T>>,
     selected: Binding<S, T>,
@@ -160,6 +166,7 @@ pub fn segmented<S: 'static, T: Clone + PartialEq + 'static>(
 }
 
 impl<S: 'static, T: Clone + PartialEq + 'static> Segmented<S, T> {
+    /// Runs after the user chose another option.
     pub fn on_change(mut self, f: impl Fn(&mut S, T, &mut Cx) + 'static) -> Self {
         also(&mut self.selected, f);
         self
@@ -169,7 +176,7 @@ impl<S: 'static, T: Clone + PartialEq + 'static> Segmented<S, T> {
         self.label = l.into();
         self
     }
-    /// Leaves the text of options that have an icon to screen readers.
+    /// Shows the text of options that have an icon only when the pointer rests on them.
     pub fn icons_only(mut self) -> Self {
         self.icons_only = true;
         self
@@ -241,7 +248,9 @@ impl<S: 'static> Widget<S> for Segments<S> {
     fn build(&mut self, _: &mut SegmentsState, cx: &mut BuildCx<S>) {
         let group = cx.id();
         for i in 0..self.choices.len() {
-            cx.children.push(El::new(Segment { index: i, choices: self.choices.clone() }).key((group, i)));
+            let segment = El::new(Segment { index: i, choices: self.choices.clone() }).key((group, i));
+            let words = if self.content(i).0.is_empty() { self.choices.items[i].0.clone() } else { String::new() };
+            cx.children.push(wrap(segment, Tooltip::fallback(words, None)));
         }
     }
 
@@ -289,7 +298,7 @@ impl<S: 'static> Widget<S> for Segments<S> {
         let target = selected.unwrap_or(st.slide.pos.value() / 100.0);
         let dragging = held.is_some_and(|h| h.dragging);
         let lifted = held.is_some() || (selected.is_some() && st.slide.is_away(target));
-        let spring = if dragging { Spring::INTERACTIVE } else { Spring::new(0.38, 0.8) };
+        let spring = if dragging { Spring::INTERACTIVE } else { Spring::SMOOTH };
         let (pos, lift) = st.slide.animate(cx, target, lifted, spring);
         let shown = cx.animate(&mut st.shown, selected.is_some() as u8 as f32, Spring::QUICK);
 
@@ -303,42 +312,48 @@ impl<S: 'static> Widget<S> for Segments<S> {
         {
             cx.scene.fill(cell_rect(i).expand(-INSET), Corners::CAPSULE, k.tertiary_fill);
         }
-        // The labels lie beneath the selection, where its glass bends them, and once more
-        // on top of it for as long as it is not quite clear.
+        // The labels lie beneath the selection, where its glass bends and enlarges them, and
+        // once more on it, where they are sharp.
         let near = |i: usize| (1.0 - (pos * (n - 1) as f32 - i as f32).abs()).clamp(0.0, 1.0) * shown;
-        let above = |i: usize| near(i) * (1.0 - lift.min(1.0).powi(4));
-        let ink = |i: usize| env.label().fade(0.72 + 0.28 * near(i));
         // On dark glass the selection lets the colours behind through, as the glass does.
         let see_through = dark && env.on_glass && !env.theme.reduce_transparency;
+        let quiet = if env.theme.increase_contrast { 0.9 } else { 0.72 };
         for i in 0..n {
-            let twice = if see_through { above(i) } else { 0.0 };
-            self.paint_segment(cx, i, cell_rect(i), ink(i).fade(1.0 - twice));
+            let twice = if see_through { near(i) * (1.0 - lift.min(1.0).powi(4)) } else { 0.0 };
+            self.paint_segment(cx, i, cell_rect(i), env.label().fade(quiet * (1.0 - twice)));
         }
         cx.scene.pop_opacity();
         if shown > 0.01 {
+            let ground = cx.scene.brightness(r, k.background);
             let rest = rect(r.x + path * pos, r.y, cell, r.h).expand(-INSET);
-            cx.scene.push_opacity(shown);
-            Knob {
+            let color = match dark {
+                // The brighter it is already, the less it adds, or white would be lost on it.
+                true if see_through => Color::white(((0.43 - ground) / (1.0 - ground)).clamp(0.08, 0.24)),
+                true => Color::hex(0x5E5E64),
+                false => Color::WHITE,
+            };
+            let ink = if see_through { env.foreground.unwrap_or(Color::WHITE) } else { env.label_on(color) };
+            let knob = Knob {
                 rect: rest,
-                color: match dark {
-                    true if see_through => Color::white(0.24),
-                    true => Color::hex(0x5E5E64),
-                    false => Color::WHITE,
-                },
+                color,
                 lift,
                 grow: size(r.h * 0.34, r.h * 0.34),
                 speed: st.slide.speed(path),
                 vertical: false,
                 bend: 0.26,
-            }
-            .paint(cx);
+                magnify: LENS,
+            };
+            cx.scene.push_opacity(shown);
+            knob.paint(cx);
+            cx.scene.push_opacity(dim(&env));
+            knob.show_through(cx, |cx| {
+                for i in (0..n).filter(|i| near(*i) > 0.0) {
+                    self.paint_segment(cx, i, cell_rect(i), ink);
+                }
+            });
+            cx.scene.pop_opacity();
             cx.scene.pop_opacity();
         }
-        cx.scene.push_opacity(dim(&env));
-        for i in 0..n {
-            self.paint_segment(cx, i, cell_rect(i), ink(i).fade(above(i)));
-        }
-        cx.scene.pop_opacity();
         cx.paint_children();
     }
 
@@ -373,14 +388,19 @@ impl<S: 'static> Widget<S> for Segments<S> {
             Event::PointerUp(_) => {
                 if let Some(h) = st.held.take().filter(|h| !h.outside) {
                     let i = (h.at * self.choices.len().saturating_sub(1) as f32).round() as usize;
-                    self.choices.pick(cx, i);
                     focus_item(cx, i);
+                    self.choices.pick(cx, i);
                 }
                 cx.request_frame();
             }
             Event::PointerCancel => {
                 st.held = None;
                 cx.request_frame();
+            }
+            // After a click nobody sees that the focus is here: the key is meant for what the
+            // click has brought up.
+            Event::KeyDown(k) if k.is(NamedKey::ArrowDown) && k.mods == Modifiers::NONE && !cx.core.focus_visible => {
+                cx.core.leaves_search = true;
             }
             _ => self.choices.key_event(cx, e, false),
         }
@@ -427,6 +447,7 @@ impl<S: 'static> Widget<S> for Segment<S> {
 // ---- rating ------------------------------------------------------------------
 
 /// A score shown as stars. Create one with [`rating`].
+#[must_use]
 pub struct Rating<S: 'static> {
     value: Binding<S, f32>,
     stars: usize,
@@ -451,14 +472,17 @@ pub fn rating<S: 'static>(value: impl Into<Binding<S, f32>>) -> Rating<S> {
 impl_view!(Rating<S>);
 
 impl<S: 'static> Rating<S> {
+    /// Runs after the user gave another score.
     pub fn on_change(mut self, f: impl Fn(&mut S, f32, &mut Cx) + 'static) -> Self {
         also(&mut self.value, f);
         self
     }
+    /// How many stars there are. The default is 5.
     pub fn stars(mut self, n: usize) -> Self {
-        self.stars = n;
+        self.stars = n.min(100);
         self
     }
+    /// Lets the user give half a star.
     pub fn half_steps(mut self) -> Self {
         self.half = true;
         self
@@ -511,9 +535,12 @@ struct Stroke {
     dragging: bool,
 }
 
+/// Between two stars. The first and the last one stand at the very edge.
+const STAR_GAP: f32 = 4.0;
+/// The size of a star, and how far it is from one to the next.
 fn star_size(env: &crate::Env) -> (f32, f32) {
     let s = (env.size.icon_size() * 1.25).round();
-    (s, s + 4.0)
+    (s, s + STAR_GAP)
 }
 
 impl<S: 'static> Widget<S> for Rating<S> {
@@ -521,7 +548,7 @@ impl<S: 'static> Widget<S> for Rating<S> {
 
     fn layout(&mut self, _: &mut RatingState, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         let (_, pitch) = star_size(cx.env());
-        c.clamp(size(pitch * self.stars as f32, pitch + 4.0))
+        c.clamp(size((pitch * self.stars as f32 - STAR_GAP).max(0.0), pitch + 4.0))
     }
 
     fn paint(&mut self, st: &mut RatingState, cx: &mut PaintCx<S>) {
@@ -529,15 +556,17 @@ impl<S: 'static> Widget<S> for Rating<S> {
         let (r, k) = (cx.bounds(), &env.theme.colors);
         let (star, pitch) = star_size(&env);
         let value = self.scale().clamp(self.value.value as f64) as f32;
-        let fill = cx.animate(&mut st.fill, value, Spring::new(0.3, 0.9));
+        let fill = cx.animate(&mut st.fill, value, Spring::SNAPPY);
         let swell = cx.animate(&mut st.swell, st.held.is_some() as u8 as f32, Spring::BOUNCY);
         // Faded stars would show the overlap of their fill and outline, so mix instead.
         let color = self.color.unwrap_or(if env.theme.is_dark() { k.yellow } else { k.orange });
-        let color = if env.disabled { color.mix(k.background, 0.55) } else { color };
-        let empty = if env.disabled { k.quaternary_label } else { k.tertiary_label };
+        let dull = |c: Color| if env.disabled { c.mix(k.background, 0.55) } else { c };
+        // The outline tells how many there are where the fill is bright.
+        let (color, outline) = (dull(color), dull(env.theme.mark_color(color)));
+        let empty = if env.disabled { k.quaternary_label } else { Emphasis::Tertiary.color(&env) };
         let last = (value.ceil() as usize).saturating_sub(1);
         for i in 0..self.stars {
-            let c = pt(r.x + pitch * (i as f32 + 0.5), r.center().y);
+            let c = pt(r.x + pitch * i as f32 + star / 2.0, r.center().y);
             let grow = if i == last { 1.0 + swell * 0.16 } else { 1.0 };
             let cell = Rect::from_center_size(c, Size::square(star * grow));
             let part = (fill - i as f32).clamp(0.0, 1.0);
@@ -547,10 +576,11 @@ impl<S: 'static> Widget<S> for Rating<S> {
             if part > 0.0 {
                 cx.scene.push_clip(rect(cell.x, cell.y, cell.w * part, cell.h), 0.0);
                 cx.scene.icon_filled(icons::STAR, cell, 1.7, color);
+                cx.scene.icon(icons::STAR, cell, 1.7, outline);
                 cx.scene.pop_clip();
             }
         }
-        cx.focus_ring(r, r.h / 2.0);
+        cx.focus_ring(r.expand_xy(3.0, 0.0), r.h / 2.0);
     }
 
     fn event(&mut self, st: &mut RatingState, cx: &mut EventCx<S>, e: &Event) {
@@ -560,7 +590,7 @@ impl<S: 'static> Widget<S> for Rating<S> {
         }
         let (scale, value) = (self.scale(), self.value.value as f64);
         let (_, pitch) = star_size(cx.env());
-        let score = |s: &Self, p: Point, r: Rect| scale.snap(s.score_at(p.x - r.x, pitch));
+        let score = |s: &Self, p: Point, r: Rect| scale.snap(s.score_at(p.x - r.x + STAR_GAP / 2.0, pitch));
         match e {
             Event::PointerDown(p) if p.button == PointerButton::Primary => {
                 let v = score(self, p.pos, cx.bounds());
@@ -614,7 +644,10 @@ impl<S: 'static> Widget<S> for Rating<S> {
         let scale = self.scale();
         let v = scale.clamp(self.value.value as f64);
         let mut n = cx.node(Role::Slider, self.label.clone());
-        scale.describe(&mut n, v, format!("{} of {} stars", (v * 10.0).round() / 10.0, self.stars), self.is_editable());
+        let l = Locale::shared();
+        let score = l.plain((v * 10.0).round() / 10.0);
+        let text = tr("{score} of {most} stars").replace("{score}", &score).replace("{most}", &l.plain(self.stars));
+        scale.describe(&mut n, v, text, self.is_editable());
         Some(n)
     }
     fn hit_test(&self) -> bool {

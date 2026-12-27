@@ -43,7 +43,7 @@ fn inbox(app: &App) -> El<App> {
 fn view(app: &App, _: &ViewCx) -> El<App> {
     layers((
         tab_view(
-            [tab(0, "Inbox", icons::INBOX).badge(app.n), tab(1, "Other", icons::FLAG).badge(0)],
+            [tab(0, icons::INBOX, "Inbox").badge(app.n), tab(1, icons::FLAG, "Other").badge(0)],
             bind!(app.tab),
             if app.tab == 0 { inbox(app) } else { "Other page".el() },
         ),
@@ -96,7 +96,7 @@ fn missing_children_leave_no_gap() {
 
     let rows = |extra: bool| {
         let h = Harness::new(app(), move |_: &App, _| {
-            section("Head", ("One", extra.then_some("Two")), "Foot").position_in(Align::Start, Align::Start)
+            section("Head", ("One", extra.then_some("Two"))).footer("Foot").position_in(Align::Start, Align::Start)
         });
         h.get("Foot").rect.y
     };
@@ -251,7 +251,7 @@ fn on_change_runs_in_addition_to_the_binding() {
     let mut a = app();
     a.n = 0;
     let mut h = Harness::with_size(a, 390.0, 700.0, |app: &App, _| {
-        let tabs = [tab(0, "One", icons::INBOX), tab(1, "Two", icons::FLAG)];
+        let tabs = [tab(0, icons::INBOX, "One"), tab(1, icons::FLAG, "Two")];
         tab_view(tabs, bind!(app.tab), "Page").on_change(|app: &mut App, tab, _| app.n += 10 + tab).el()
     });
     h.click_label("Two");
@@ -279,13 +279,171 @@ fn wrapped_rows_centre_their_children_and_masonry_leaves_no_gaps() {
 fn empty_headers_and_footers_take_no_space() {
     let height = |header: &'static str, footer: &'static str| {
         let h = Harness::with_size((), 320.0, 400.0, move |_: &(), _| {
-            column((section(header, (list_row("Row"),), footer), text("After"))).gap(0.0).el()
+            column((section(header, list_row("Row")).footer(footer), text("After"))).gap(0.0).el()
         });
         h.get("After").rect.y
     };
     assert!(height("", "") < height("Header", "") && height("", "") < height("", "Footer"));
     let none = Harness::with_size((), 320.0, 400.0, |_: &(), _| {
-        column((section((), (list_row("Row"),), ()), text("After"))).gap(0.0).el()
+        column((section((), list_row("Row")), text("After"))).gap(0.0).el()
     });
     assert_eq!(height("", ""), none.get("After").rect.y);
+}
+
+#[test]
+fn an_app_that_is_waiting_for_something_can_be_tested() {
+    #[derive(Default)]
+    struct App {
+        answer: Option<u32>,
+        cancelled: bool,
+    }
+    let (reply, server) = std::sync::mpsc::channel();
+    let ask = |_: &mut App, cx: &mut Cx| cx.spawn(move || server.recv(), |app: &mut App, n, _| app.answer = n.ok());
+    let mut h = Harness::new(App::default(), |app: &App, _| match app.answer {
+        Some(n) => format!("It is {n}").el(),
+        None => column((spinner(), button("Cancel").on_press(|app: &mut App, _| app.cancelled = true))).el(),
+    });
+    h.with_cx(ask);
+    h.click_label("Cancel");
+    assert!(h.state.cancelled, "a spinner does not hold up the test");
+    assert!(h.is_animating(), "but it does turn");
+    reply.send(42).unwrap();
+    h.wait_until(|app| app.answer.is_some());
+    assert!(h.exists("It is 42"));
+    h.settle();
+    assert!(!h.is_animating());
+}
+
+#[test]
+#[should_panic(expected = "this is for an app with the state `u8`, but it is `i32`")]
+fn a_callback_for_another_state_says_so() {
+    Harness::new(0i32, |_, _| "".el()).with_cx(|_, cx| cx.after(1.0, |n: &mut u8, _| *n = 1));
+}
+
+#[test]
+fn icons_are_found_by_the_names_they_had_before() {
+    assert_eq!(icons::MUSIC, icons::EIGHTH_NOTES);
+    assert_eq!(icons::TRIANGLE_ALERT, icons::TRIANGLE_EXCLAMATION_POINT);
+}
+
+#[test]
+fn files_can_be_dropped_on_a_view() {
+    let view = |files: &Vec<std::path::PathBuf>, _: &ViewCx| {
+        fixed_page("Import", empty_state(icons::FILE_UP, "Drop files here").message(files.len().to_string()))
+            .on_files_dropped(|all: &mut Vec<_>, files, _| all.extend(files))
+    };
+    let mut h = Harness::with_size(Vec::new(), 420.0, 320.0, view).scale(2.0);
+    let plain = h.screenshot("files-plain");
+    let files = vec!["a.csv".into(), "b.csv".into()];
+    h.input(Input::FilesHovered(files.clone()));
+    h.settle();
+    let lit = h.screenshot("files-over");
+    assert!(lit.data != plain.data, "it says that they can be let go here");
+    h.input(Input::FilesHovered(Vec::new()));
+    h.settle();
+    assert!(h.render().data == plain.data);
+    h.input(Input::FilesHovered(files.clone()));
+    h.input(Input::FilesDropped(files.clone()));
+    h.settle();
+    assert_eq!(h.state, files);
+    assert!(h.exists("2"));
+}
+
+#[test]
+fn files_reach_a_small_place_for_them() {
+    let mut h = Harness::with_size(Vec::new(), 420.0, 320.0, |files: &Vec<std::path::PathBuf>, _: &ViewCx| {
+        let strip = text("Attach files").on_files_dropped(|all: &mut Vec<_>, files, _| all.extend(files));
+        column((text(files.len().to_string()), spacer(), strip)).el()
+    });
+    h.input(Input::FilesHovered(vec!["a.csv".into()]));
+    h.input(Input::FilesDropped(vec!["a.csv".into()]));
+    assert_eq!(h.state.len(), 1, "it lit up, and systems do not tell where files are let go");
+}
+
+#[test]
+fn buttons_that_differ_can_share_an_array() {
+    let h = Harness::new((), |_: &(), _| {
+        let undo = toolbar_button(icons::UNDO, "Undo").on_press(|_, _| {}).disabled(true);
+        toolbar_group([undo, toolbar_button(icons::PLUS, "New").on_press(|_, _| {})])
+    });
+    assert!(h.get("Undo").node.is_disabled() && !h.get("New").node.is_disabled());
+}
+
+#[test]
+fn rows_of_a_table_have_menus() {
+    struct App {
+        songs: Vec<&'static str>,
+        queue: Vec<&'static str>,
+    }
+    let songs = |app: &App, _: &ViewCx| {
+        table([table_column("Title", |app: &App, i| app.songs[i])], app.songs.len())
+            .row_menu(|app: &App, i| {
+                let song = app.songs[i];
+                menu([menu_item("Add to queue").on_select(move |app: &mut App, _| app.queue.push(song))])
+            })
+            .el()
+    };
+    let mut h = Harness::with_size(App { songs: vec!["One", "Two"], queue: vec![] }, 400.0, 300.0, songs);
+    let two = h.get("Two").rect;
+    h.right_click(pt(300.0, two.center().y));
+    h.click_label("Add to queue");
+    assert_eq!(h.state.queue, ["Two"]);
+}
+
+#[test]
+fn lines_and_columns_can_have_gaps_of_their_own() {
+    let box_ = |n: usize| text(format!("b{n}")).size(40.0, 20.0);
+    let mut h = Harness::with_size((), 100.0, 200.0, move |_: &(), _| {
+        column((wrap_row((10.0, 30.0), (0..3).map(box_)), masonry(40.0, (20.0, 5.0), (3..6).map(box_)))).gap(0.0).el()
+    });
+    h.settle();
+    let at = |n: &str| h.get(n).rect.origin();
+    assert_eq!((at("b1") - at("b0"), at("b2") - at("b0")), (pt(50.0, 0.0), pt(0.0, 50.0)));
+    assert_eq!((at("b4") - at("b3"), at("b5") - at("b3")), (pt(60.0, 0.0), pt(0.0, 25.0)));
+}
+
+#[test]
+fn one_child_needs_no_tuple() {
+    let h = Harness::new(0.5f32, |v: &f32, _| {
+        let volume = Binding::new(*v, |s: &mut f32, v, _| *s = v);
+        let rows = section("Sound", slider(0.0..=1.0, volume).label("Volume"));
+        column((column(text("alone")), row("words"), row((*v > 1.0).then(|| text("loud"))), form(rows))).el()
+    });
+    assert!(h.exists("alone") && h.exists("words") && h.exists("Volume") && !h.exists("loud"));
+}
+
+#[test]
+fn what_an_app_keeps_can_be_printed_and_copied() {
+    #[derive(Clone, Debug, Default)]
+    struct App {
+        toasts: Toasts<App>,
+        list: ListHandle,
+        history: History<String>,
+        selected: Selection,
+    }
+    let mut app = App::default();
+    app.toasts.push("Saved");
+    app.history.record(&"before".to_string());
+    app.selected.insert(2);
+    let said = format!("{:?}", app.clone());
+    assert!(said.contains("Saved") && app.list.visible().is_empty(), "{said}");
+}
+
+#[test]
+fn every_setting_goes_back_to_the_one_of_the_system() {
+    let mut h = Harness::new(false, |_: &bool, _| button("Any component can be a whole interface"));
+    h.with_cx(|_, cx| {
+        cx.set_accent(Color::BLACK);
+        cx.set_appearance(Appearance::Dark);
+        cx.set_language("de");
+        cx.set_zoom(1.5);
+    });
+    h.with_cx(|_, cx| {
+        assert_ne!(*cx.settings(), Settings::default());
+        cx.set_accent(None);
+        cx.set_appearance(None);
+        cx.set_language(None);
+        cx.set_zoom(None);
+        assert_eq!(*cx.settings(), Settings::default());
+    });
 }

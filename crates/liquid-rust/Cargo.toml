@@ -6,6 +6,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+readme = "../../README.md"
 
 [dependencies]
 liquid-render.workspace = true
@@ -14,6 +15,10 @@ accesskit.workspace = true
 accesskit_winit.workspace = true
 arboard.workspace = true
 log.workspace = true
+pollster.workspace = true
+rfd.workspace = true
+foldhash.workspace = true
+icu_normalizer.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
@@ -24,9 +29,35 @@ windows-sys.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2.workspace = true
 objc2-app-kit.workspace = true
+objc2-foundation.workspace = true
 
 [target.'cfg(not(any(windows, target_os = "macos")))'.dependencies]
+wayland-client.workspace = true
+wayland-protocols.workspace = true
+x11rb.workspace = true
 zbus.workspace = true
 
 [dev-dependencies]
 accesskit_consumer.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { workspace = true, features = ["Win32_UI_HiDpi"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-app-kit = { workspace = true, features = ["NSApplication", "NSScreen"] }
+objc2-core-foundation.workspace = true
+objc2-core-graphics.workspace = true
+
+[target.'cfg(not(any(windows, target_os = "macos")))'.dev-dependencies]
+wayland-protocols-misc.workspace = true
+wayland-protocols-wlr.workspace = true
+x11rb = { workspace = true, features = ["xtest"] }
+
+# These operate real windows, but only when asked to. See there.
+[[test]]
+name = "desktop"
+harness = false
+
+[[test]]
+name = "wayland"
+harness = false

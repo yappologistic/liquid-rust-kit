@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::hash::Hash;
 use std::rc::Rc;
 
-use super::list::{KeyReply, Picker, RowSpec, Selection};
+use super::list::{KeyReply, KeySelection, PerRow, Picker, RowSpec};
 use crate::widgets::badge::also;
 use crate::words::tr;
 use crate::{
@@ -26,6 +26,7 @@ type PerItem<S, T, R> = Rc<dyn Fn(&S, &T) -> R>;
 type Customize<S> = Box<dyn FnOnce(LazyList<S>) -> LazyList<S>>;
 
 /// A tree with branches that open and close. Create one with [`outline`].
+#[must_use]
 pub struct Outline<S: 'static, T: 'static> {
     roots: Vec<T>,
     children: PerItem<S, T, Vec<T>>,
@@ -33,14 +34,11 @@ pub struct Outline<S: 'static, T: 'static> {
     expanded: Option<Binding<S, HashSet<T>>>,
     select: Option<Select<S, T>>,
     on_activate: Option<OnChange<S, T>>,
+    words: Option<PerItem<S, T, String>>,
     custom: Option<Customize<S>>,
 }
-/// The app's selection, translated from and to row indices.
-struct Select<S: 'static, T> {
-    multiple: bool,
-    contains: Box<dyn Fn(&T) -> bool>,
-    set: Option<OnChange<S, Vec<T>>>,
-}
+/// Makes the selection that a list needs out of the one that the app has.
+type Select<S, T> = Box<dyn FnOnce(Rc<Tree<T>>) -> Picker<S>>;
 
 /// Creates a tree. Items are known by a value of your choice, such as an id or a path.
 /// `children` returns those below an item, and `row` shows one. Both receive the app's
@@ -73,33 +71,8 @@ pub fn outline<S: 'static, T: Clone + Eq + Hash + 'static, V: View<S>>(
         expanded: None,
         select: None,
         on_activate: None,
+        words: None,
         custom: None,
-    }
-}
-
-/// App state that can hold what is selected in an [`outline`]: `Option<T>` for at most
-/// one item, `HashSet<T>` for any number.
-pub trait OutlineSelection<T>: Clone + 'static {
-    const MULTIPLE: bool;
-    fn is_selected(&self, item: &T) -> bool;
-    fn from_items(items: Vec<T>) -> Self;
-}
-impl<T: Clone + PartialEq + 'static> OutlineSelection<T> for Option<T> {
-    const MULTIPLE: bool = false;
-    fn is_selected(&self, item: &T) -> bool {
-        self.as_ref() == Some(item)
-    }
-    fn from_items(items: Vec<T>) -> Self {
-        items.into_iter().next()
-    }
-}
-impl<T: Clone + Eq + Hash + 'static> OutlineSelection<T> for HashSet<T> {
-    const MULTIPLE: bool = true;
-    fn is_selected(&self, item: &T) -> bool {
-        self.contains(item)
-    }
-    fn from_items(items: Vec<T>) -> Self {
-        items.into_iter().collect()
     }
 }
 
@@ -110,17 +83,23 @@ impl<S: 'static, T: Clone + Eq + Hash + 'static> Outline<S, T> {
         self.expanded = Some(b.into());
         self
     }
-    /// Lets the user select items.
-    pub fn selection<B: OutlineSelection<T>>(mut self, b: Binding<S, B>) -> Self {
-        let set = b.set.map(|set| -> OnChange<S, Vec<T>> { Rc::new(move |s, v, cx| set(s, B::from_items(v), cx)) });
-        let value = b.value;
-        self.select = Some(Select { multiple: B::MULTIPLE, contains: Box::new(move |t| value.is_selected(t)), set });
+    /// Lets the user select items. The binding holds an `Option` of an item, or a `HashSet`
+    /// for several.
+    pub fn selection<B: KeySelection<T>>(mut self, b: Binding<S, B>) -> Self {
+        self.select =
+            Some(Box::new(move |tree| Picker::by_key(move |_, i| tree.items.borrow().get(i).map(|t| t.id.clone()), b)));
         self
     }
     /// Runs `f` when an item is double clicked, tapped or confirmed with Enter. Without
     /// it, this opens and closes branches.
     pub fn on_activate(mut self, f: impl Fn(&mut S, T, &mut Cx) + 'static) -> Self {
         self.on_activate = Some(Rc::new(f));
+        self
+    }
+    /// Lets the user find an item by typing how its text begins. See
+    /// [`LazyList::type_to_select`].
+    pub fn type_to_select(mut self, text: impl Fn(&S, &T) -> String + 'static) -> Self {
+        self.words = Some(Rc::new(text));
         self
     }
     /// Gives access to everything else that a [`LazyList`] can do, such as insets.
@@ -166,7 +145,7 @@ impl<S: 'static, T: Clone + Eq + Hash + 'static> Widget<S> for OutlineBox<S, T> 
 
     fn build(&mut self, st: &mut TreeState<T>, cx: &mut BuildCx<S>) {
         let Some(o) = self.0.take() else { return };
-        let Outline { roots, children, row, expanded, select, on_activate, custom } = o;
+        let Outline { roots, children, row, expanded, select, on_activate, words, custom } = o;
         let tree = st.0.clone();
         if let Some(b) = &expanded {
             tree.open.borrow_mut().clone_from(&b.value);
@@ -211,30 +190,18 @@ impl<S: 'static, T: Clone + Eq + Hash + 'static> Widget<S> for OutlineBox<S, T> 
             let tree = tree.clone();
             move |_, i| key_of(&tree.items.borrow()[i].id)
         }));
-        let (multiple, contains, set) = match select {
-            Some(s) => (s.multiple, s.contains, s.set),
-            None => (false, Box::new(|_: &T| false) as Box<dyn Fn(&T) -> bool>, None),
-        };
-        list.picker = set.map(|set| Picker {
-            // Filled in by `prepare`, once it is known what is visible.
-            current: Selection::new(),
-            multiple,
-            set: Some(Rc::new({
-                let tree = tree.clone();
-                move |app, s: Selection, cx| {
-                    let ids = s.iter().filter_map(|i| Some(tree.items.borrow().get(i)?.id.clone())).collect();
-                    set(app, ids, cx)
-                }
-            })),
+        list.words = words.map(|words| -> PerRow<S, String> {
+            let tree = tree.clone();
+            Box::new(move |app, i| words(app, &tree.items.borrow()[i].id))
         });
+        list.picker = select.map(|s| s(tree.clone()));
         list.prepare = Some(Box::new({
             let (tree, children) = (tree.clone(), children.clone());
             move |app| {
                 let items = tree.flatten(app, &roots, &children);
-                let chosen = items.iter().enumerate().filter(|(_, t)| contains(&t.id)).map(|(i, _)| i).collect();
                 let count = items.len();
                 tree.items.replace(items);
-                (count, chosen)
+                count
             }
         }));
         list.on_activate = Some(Rc::new({
@@ -387,6 +354,7 @@ pub fn disclosure<S: 'static>(
     Disclosure { title: title.into(), open: open.into(), content: Some(content.el()) }
 }
 /// Create one with [`disclosure`].
+#[must_use]
 pub struct Disclosure<S: 'static> {
     title: String,
     open: Binding<S, bool>,
@@ -477,18 +445,24 @@ struct DisclosureHead<S: 'static> {
     open: Binding<S, bool>,
 }
 impl<S: 'static> DisclosureHead<S> {
+    /// The middle of the chevron, which begins where the content does, and the start of the title.
+    const AT: (f32, f32) = (4.6, 19.0);
     fn style(&self, env: &Env) -> TextStyle {
-        env.font.clone().unwrap_or_else(|| env.theme.type_.body.clone()).size(env.size.font_size() + 0.5).weight(550.0)
+        env.font
+            .clone()
+            .unwrap_or_else(|| env.theme.typography.body.clone())
+            .size(env.size.font_size() + 0.5)
+            .weight(550.0)
     }
 }
 impl<S: 'static> Widget<S> for DisclosureHead<S> {
     type State = ChevronState;
     fn layout(&mut self, _: &mut ChevronState, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         let style = self.style(cx.env());
-        let t = cx.text(&self.title, &style, TextOptions::width((c.max.w - 22.0).max(0.0)));
+        let t = cx.text(&self.title, &style, TextOptions::width((c.max.w - Self::AT.1).max(0.0)));
         let h = (t.size().h + 10.0).ceil().max(cx.env().size.height());
         cx.set_baseline(Some(((h - t.size().h) / 2.0).round() + t.baseline()));
-        c.clamp(size(t.size().w.ceil() + 30.0, h))
+        c.clamp(size(t.size().w.ceil() + Self::AT.1 + 8.0, h))
     }
     fn paint(&mut self, st: &mut ChevronState, cx: &mut PaintCx<S>) {
         let (press, _) = st.press.animate(cx);
@@ -497,13 +471,14 @@ impl<S: 'static> Widget<S> for DisclosureHead<S> {
         let r = cx.bounds();
         let dim = if env.disabled { 0.42 } else { 1.0 - 0.35 * press.clamp(0.0, 1.0) };
         cx.scene.push_opacity(dim);
-        paint_chevron(cx.scene, pt(r.x + 8.0, r.center().y), turn, env.tint);
+        paint_chevron(cx.scene, pt(r.x + Self::AT.0, r.center().y), turn, env.tint_ink());
         let style = self.style(&env);
-        let t = cx.text(&self.title, &style, TextOptions::width((r.w - 22.0).max(0.0)));
-        cx.scene.text(&t, pt(r.x + 22.0, (r.center().y - t.size().h / 2.0).round()), env.label());
+        let t = cx.text(&self.title, &style, TextOptions::width((r.w - Self::AT.1).max(0.0)));
+        cx.scene.text(&t, pt(r.x + Self::AT.1, (r.center().y - t.size().h / 2.0).round()), env.label());
         cx.scene.pop_opacity();
         if cx.is_focus_visible() {
-            cx.scene.stroke(r.expand(-1.0), 7.0, 2.0, env.tint.fade(0.65));
+            // Clear of the chevron, which stands where the text below begins.
+            cx.scene.stroke(r.expand_xy(4.0, -1.0), 7.0, 2.0, env.ring());
         }
     }
     fn event(&mut self, st: &mut ChevronState, cx: &mut EventCx<S>, e: &Event) {

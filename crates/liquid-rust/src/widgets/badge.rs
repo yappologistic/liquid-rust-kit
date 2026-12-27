@@ -4,11 +4,12 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
+use super::button::paint_quiet;
 use super::progress::phase;
 use crate::words::tr;
 use crate::{
     AccessCx, Action, Align, Animated, Binding, Color, Constraints, ContentMode, Corners, Cx, El, Emphasis, Env, Event,
-    EventCx, Gradient, GradientKind, Icon, Image, Insets, LayoutCx, LayoutDirection, NamedKey, PaintCx, Point,
+    EventCx, Gradient, GradientKind, Icon, Image, Insets, LayoutCx, LayoutDirection, Locale, NamedKey, PaintCx, Point,
     PointerButton, PressState, Rect, Shortcut, Size, Spring, TextAlign, TextLayout, TextOptions, TextRole, TextStyle,
     View, Widget, column, icon, icons, impl_view, pt, rect, row, size, text,
 };
@@ -57,8 +58,8 @@ impl BadgeContent {
     pub(super) fn short(self) -> Option<String> {
         match self {
             BadgeContent::Count(0) => None,
-            BadgeContent::Count(n) if n > 999 => Some("999+".into()),
-            BadgeContent::Count(n) => Some(n.to_string()),
+            BadgeContent::Count(n) if n > 999 => Some(Locale::shared().plain(999) + "+"),
+            BadgeContent::Count(n) => Some(Locale::shared().plain(n)),
             BadgeContent::Text(t) => Some(t),
             BadgeContent::Dot => Some(String::new()),
         }
@@ -76,6 +77,7 @@ impl From<String> for BadgeContent {
 }
 
 /// A small marker with a number or a word. Create one with [`badge`].
+#[must_use]
 pub struct Badge {
     content: BadgeContent,
     color: Option<Color>,
@@ -143,8 +145,8 @@ impl Badge {
     fn text(&self) -> Option<String> {
         match &self.content {
             BadgeContent::Count(0) => None,
-            BadgeContent::Count(n) if *n > self.max => Some(format!("{}+", self.max)),
-            BadgeContent::Count(n) => Some(n.to_string()),
+            BadgeContent::Count(n) if *n > self.max => Some(Locale::shared().number(self.max as f64, 0) + "+"),
+            BadgeContent::Count(n) => Some(Locale::shared().number(*n as f64, 0)),
             BadgeContent::Text(t) => Some(t.clone()),
             BadgeContent::Dot => Some(String::new()),
         }
@@ -159,7 +161,7 @@ pub struct BadgeState {
     pop: Animated<f32>,
 }
 fn badge_font(env: &Env) -> TextStyle {
-    env.theme.type_.caption.clone().size(env.size.font_size() * 0.83).weight(650.0).tracking(0.0).tabular()
+    env.theme.typography.caption.clone().size(env.size.font_size() * 0.83).weight(650.0).tracking(0.0).tabular()
 }
 impl<S: 'static> Widget<S> for Badge {
     type State = BadgeState;
@@ -188,11 +190,13 @@ impl<S: 'static> Widget<S> for Badge {
         let r = cx.bounds();
         let color = self.color.unwrap_or(k.red);
         let (fill, ink) = if self.subtle {
+            let (dark, k) = (env.theme.is_dark(), &env.theme.colors);
+            let fill = color.alpha(if dark { 0.24 } else { 0.16 });
             // Bright colours such as yellow need help to stay readable as text.
-            let ink = if env.theme.is_dark() { color.lighten(0.25) } else { color.darken(0.38) };
-            (color.alpha(if env.theme.is_dark() { 0.24 } else { 0.16 }), ink)
+            let behind = fill.over(if dark { k.raised } else { k.background });
+            (fill, color.legible_on(behind, env.theme.text_contrast()))
         } else {
-            (color, color.on_color())
+            env.theme.fill_color(color)
         };
         cx.scene.push_transform(pop, r.center(), Point::ZERO);
         cx.scene.push_opacity(if env.disabled { 0.42 } else { 1.0 });
@@ -233,6 +237,7 @@ impl<S: 'static> Widget<S> for BadgeOver {
 // ---- chip --------------------------------------------------------------------
 
 /// A compact tag, filter or choice. Create one with [`chip`].
+#[must_use]
 pub struct Chip<S: 'static> {
     label: String,
     icon: Option<Icon>,
@@ -310,7 +315,7 @@ fn chip_height(env: &Env) -> f32 {
     (env.size.height() * 0.88).round()
 }
 fn chip_font(env: &Env) -> TextStyle {
-    env.theme.type_.body.clone().size(env.size.font_size() * 0.95).weight(520.0)
+    env.theme.typography.body.clone().size(env.size.font_size() * 0.95).weight(520.0)
 }
 impl<S: 'static> Widget<S> for Chip<S> {
     type State = ChipState;
@@ -332,14 +337,18 @@ impl<S: 'static> Widget<S> for Chip<S> {
         let (press, hover) = if self.is_active() { st.press.animate(cx) } else { (0.0, 0.0) };
         let on = cx.animate(&mut st.on, self.is_on() as u8 as f32, Spring::QUICK);
         let env = cx.env().clone();
-        let (r, k) = (cx.bounds(), &env.theme.colors);
+        let r = cx.bounds();
         cx.scene.push_opacity(if env.disabled { 0.42 } else { 1.0 });
         cx.scene.push_transform(1.0 - cx.swell(press) * 0.04, r.center(), Point::ZERO);
-        let rest = k.tertiary_fill.mix(k.fill, hover * 0.5 + press * 0.5);
         // Fading each fill keeps the way between them clean.
-        cx.scene.fill(r, Corners::CAPSULE, rest.fade(1.0 - on));
-        cx.scene.fill(r, Corners::CAPSULE, env.tint.lighten(hover * 0.07 + press * 0.1).fade(on));
-        let ink = env.label().mix(env.tint.on_color(), on);
+        cx.scene.push_opacity(1.0 - on);
+        paint_quiet(cx, r, r.h / 2.0, press, hover);
+        cx.scene.pop_opacity();
+        let (fill, ink) = env.tint_fill();
+        cx.scene.fill(r, Corners::CAPSULE, fill.lighten(hover * 0.07 + press * 0.1).fade(on));
+        // White on a pale colour would be next to invisible.
+        let faint = env.disabled && env.on_own_tint().is_none();
+        let ink = if faint { env.label() } else { env.label().mix(ink, on) };
         let mut x = r.x + r.h * 0.42;
         if let Some(i) = self.icon {
             let s = env.size.icon_size() * 0.9;
@@ -380,6 +389,10 @@ impl<S: 'static> Widget<S> for Chip<S> {
         if self.selected.is_some() {
             n.set_toggled(self.is_on().into());
         }
+        if let Some((label, _)) = &self.remove {
+            n.set_description(label.clone());
+            n.set_keyboard_shortcut("Backspace");
+        }
         Some(n)
     }
     fn hit_test(&self) -> bool {
@@ -401,7 +414,7 @@ impl<S: 'static> Widget<S> for ChipRemove<S> {
         let (press, hover) = st.animate(cx);
         let env = cx.env().clone();
         let r = cx.bounds();
-        let ink = if self.on { env.tint.on_color() } else { env.label() };
+        let ink = if self.on { env.on_tint() } else { env.label() };
         let c = Rect::from_center_size(r.center(), Size::square(r.h * 0.62));
         cx.scene.fill(c, Corners::CAPSULE, ink.alpha(0.1 * hover + 0.1 * press));
         let i = Rect::from_center_size(r.center(), Size::square(r.h * 0.43));
@@ -426,6 +439,7 @@ impl<S: 'static> Widget<S> for ChipRemove<S> {
 
 /// A round picture of a person, or their initials. Create one with [`avatar`].
 #[derive(Clone)]
+#[must_use]
 pub struct Avatar {
     name: String,
     image: Option<Image>,
@@ -507,8 +521,9 @@ impl<S: 'static> Widget<S> for Avatar {
         if let Some(i) = &self.image {
             cx.scene.image(i, r, Corners::CAPSULE, ContentMode::Fill);
         } else {
-            let c = self.color.unwrap_or_else(|| name_color(&self.name, &env));
-            cx.scene.fill(r, Corners::CAPSULE, Gradient::vertical(&[c.lighten(0.22), c.darken(0.06)]));
+            // White initials on a colour of their own, whichever that is.
+            let c = self.color.unwrap_or_else(|| name_color(&self.name, &env)).legible_on(Color::WHITE, 4.5);
+            cx.scene.fill(r, Corners::CAPSULE, Gradient::vertical(&[c.lighten(0.14), c.darken(0.06)]));
             let t = initials(&self.name);
             if t.is_empty() {
                 let i = Rect::from_center_size(r.center(), Size::square(d * 0.55));
@@ -539,6 +554,7 @@ impl<S: 'static> Widget<S> for Avatar {
 
 /// People next to each other, partly covered to save space. Create one with
 /// [`avatar_stack`].
+#[must_use]
 pub struct AvatarStack {
     avatars: Vec<Avatar>,
     max: usize,
@@ -581,7 +597,7 @@ impl<S: 'static> View<S> for AvatarStack {
         let hidden = avatars.len().saturating_sub(max);
         avatars.truncate(max);
         let names = avatars.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ");
-        let label = if hidden > 0 { format!("{names}, +{hidden}") } else { names };
+        let label = if hidden > 0 { format!("{names}, +{}", Locale::shared().plain(hidden)) } else { names };
         El::new(StackOfAvatars { avatars, hidden, size, ring, label })
     }
 }
@@ -637,7 +653,11 @@ impl<S: 'static> Widget<S> for MoreAvatars {
         let r = cx.bounds();
         cx.scene.fill(r.expand((r.w * 0.06).max(1.5)), Corners::CAPSULE, self.ring);
         cx.scene.fill(r, Corners::CAPSULE, k.fill);
-        let l = cx.text(&format!("+{}", self.count), &TextStyle::new(self.size * 0.36, 600.0), TextOptions::default());
+        let l = cx.text(
+            &format!("+{}", Locale::shared().plain(self.count)),
+            &TextStyle::new(self.size * 0.36, 600.0),
+            TextOptions::default(),
+        );
         center_text(cx, &l, r, k.secondary_label);
     }
 }
@@ -645,6 +665,7 @@ impl<S: 'static> Widget<S> for MoreAvatars {
 // ---- card --------------------------------------------------------------------
 
 /// Groups content on a solid surface. Create one with [`card`].
+#[must_use]
 pub struct Card<S: 'static> {
     content: El<S>,
     padding: Insets,
@@ -672,7 +693,7 @@ pub fn card<S: 'static>(content: impl View<S>) -> Card<S> {
 impl<S: 'static> Card<S> {
     /// Space between the edge and the content. The default is 16.
     pub fn padding(mut self, i: impl Into<Insets>) -> Self {
-        self.padding = i.into();
+        self.padding = super::stack::insets(i);
         self
     }
     /// Corner radius of the card.
@@ -700,9 +721,8 @@ impl<S: 'static> View<S> for Card<S> {
     fn el(self) -> El<S> {
         let Card { content, padding, radius, color, label, action } = self;
         let (flex, align, key) = (content.flex, content.align, content.key);
-        let mut e = El::with_children(CardBox { radius, color, label, action }, vec![content.padding(padding)]);
-        (e.flex, e.align, e.key) = (flex, align, key);
-        e
+        let e = El::with_children(CardBox { radius, color, label, action }, vec![content.padding(padding)]);
+        El { flex, align, key, shape: Some(radius.into()), ..e }
     }
 }
 struct CardBox<S: 'static> {
@@ -713,6 +733,11 @@ struct CardBox<S: 'static> {
 }
 impl<S: 'static> Widget<S> for CardBox<S> {
     type State = PressState;
+    fn env(&self, env: &mut Env) {
+        if !env.on_glass && env.foreground.is_some() {
+            env.foreground = Some(env.label_on(self.color.unwrap_or(env.theme.colors.surface)));
+        }
+    }
     fn paint(&mut self, st: &mut PressState, cx: &mut PaintCx<S>) {
         let (press, hover) = if self.action.is_some() { st.animate(cx) } else { (0.0, 0.0) };
         let env = cx.env().clone();
@@ -765,6 +790,7 @@ impl<S: 'static> Widget<S> for CardBox<S> {
 // ---- image -------------------------------------------------------------------
 
 /// Displays a picture. Create one with [`image`].
+#[must_use]
 pub struct ImageView {
     image: Image,
     mode: ContentMode,
@@ -837,6 +863,7 @@ impl<S: 'static> Widget<S> for ImageView {
 // ---- page dots ---------------------------------------------------------------
 
 /// Shows which of several pages is open. Create one with [`page_dots`].
+#[must_use]
 pub struct PageDots<S: 'static> {
     count: usize,
     page: Binding<S, usize>,
@@ -924,7 +951,7 @@ impl<S: 'static> Widget<S> for PageDots<S> {
             let after = self.count as f32 - first - MAX_DOTS as f32;
             let s = edge(first, slot).min(edge(after, MAX_DOTS as f32 - 1.0 - slot));
             let dot = Rect::from_center_size(pt(x, r.center().y), size((DOT + near * 10.0) * s, DOT * s));
-            let color = env.theme.colors.quaternary_label.mix(env.label(), near);
+            let color = Emphasis::Tertiary.color(&env).mix(env.label(), near);
             cx.scene.fill(dot, Corners::CAPSULE, color.fade(k));
         }
         cx.focus_ring(r, r.h / 2.0);
@@ -962,7 +989,8 @@ impl<S: 'static> Widget<S> for PageDots<S> {
             return None;
         }
         let mut n = cx.node(accesskit::Role::Slider, self.label.clone());
-        n.set_value(format!("{} / {}", self.current() + 1, self.count));
+        let l = Locale::shared();
+        n.set_value(format!("{} / {}", l.plain(self.current() + 1), l.plain(self.count)));
         n.add_action(accesskit::Action::Increment);
         n.add_action(accesskit::Action::Decrement);
         Some(n)
@@ -978,6 +1006,7 @@ impl<S: 'static> Widget<S> for PageDots<S> {
 // ---- label and empty state ---------------------------------------------------
 
 /// An icon with text. Create one with [`label`].
+#[must_use]
 pub struct Label {
     icon: Icon,
     text: String,
@@ -1038,6 +1067,7 @@ impl<S: 'static> Widget<S> for Label {
 }
 
 /// Stands in for content that does not exist yet. Create one with [`empty_state`].
+#[must_use]
 pub struct EmptyState<S: 'static> {
     icon: Icon,
     title: String,
@@ -1076,12 +1106,12 @@ impl<S: 'static> View<S> for EmptyState<S> {
     fn el(self) -> El<S> {
         let mut c = column((
             icon(self.icon).size(44.0).weight(1.5).emphasis(Emphasis::Tertiary).padding((0.0, 0.0, 8.0, 0.0)),
-            text(self.title).title3().text_align(TextAlign::Center),
+            text(self.title).title3().balanced().text_align(TextAlign::Center),
         ))
         .gap(6.0)
         .items(Align::Center);
         if let Some(m) = self.message {
-            c = c.child(text(m).callout().secondary().text_align(TextAlign::Center));
+            c = c.child(text(m).callout().secondary().balanced().text_align(TextAlign::Center));
         }
         if let Some(a) = self.action {
             c = c.child(a.padding((10.0, 0.0, 0.0, 0.0)));
@@ -1093,6 +1123,7 @@ impl<S: 'static> View<S> for EmptyState<S> {
 // ---- skeleton ----------------------------------------------------------------
 
 /// The outline of content that is still loading. Create one with [`skeleton`].
+#[must_use]
 pub struct Skeleton {
     lines: usize,
     circle: Option<f32>,
@@ -1126,7 +1157,7 @@ pub fn skeleton() -> Skeleton {
 /// # }
 /// ```
 pub fn skeleton_text(lines: usize) -> Skeleton {
-    Skeleton { lines: lines.max(1), ..skeleton() }
+    Skeleton { lines: lines.clamp(1, 1000), ..skeleton() }
 }
 /// A disc, in place of an avatar.
 ///
@@ -1192,6 +1223,7 @@ impl<S: 'static> Widget<S> for Skeleton {
 // ---- key caps ----------------------------------------------------------------
 
 /// A keyboard shortcut as key caps. Create one with [`kbd`].
+#[must_use]
 pub struct Kbd {
     keys: Vec<String>,
 }
@@ -1221,7 +1253,7 @@ pub fn kbd(shortcut: &str) -> Kbd {
 }
 impl_view!(Kbd);
 fn cap_font(env: &Env) -> TextStyle {
-    env.theme.type_.caption.clone().size(env.size.font_size() * 0.87).weight(550.0)
+    env.theme.typography.caption.clone().size(env.size.font_size() * 0.87).weight(550.0)
 }
 impl Kbd {
     /// Width of a cap for a text of this width.

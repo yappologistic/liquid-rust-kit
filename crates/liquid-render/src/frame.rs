@@ -7,7 +7,7 @@ use std::ops::Range;
 
 use bytemuck::{Pod, Zeroable};
 
-use crate::scene::Clip;
+use crate::scene::{Clip, Round};
 use crate::{Rect, Size, pt, rect};
 
 #[repr(C)]
@@ -20,7 +20,9 @@ pub(crate) struct Quad {
     pub params: [f32; 4],
     pub uv: [f32; 4],
     pub clip: [f32; 4],
-    /// Kind, clip radius, opacity, index of the gradient or -1.
+    /// Kind, clip radius, opacity, index of the gradient or -1. If several rounded clips
+    /// apply, or one that is cut off, the radius is negative and says where they are:
+    /// `-1 - i` for `Frame::shapes[i]` and those after it.
     pub misc: [f32; 4],
 }
 #[repr(C)]
@@ -36,7 +38,7 @@ pub(crate) struct PaintData {
 pub(crate) struct GlassQuad {
     pub bounds: [f32; 4],
     pub clip: [f32; 4],
-    /// Clip radius, index of the glass.
+    /// Clip radius as in [`Quad`], index of the glass.
     pub misc: [f32; 4],
 }
 #[repr(C)]
@@ -48,11 +50,13 @@ pub(crate) struct GlassData {
     pub b: [f32; 4],
     pub c: [f32; 4],
     pub d: [f32; 4],
-    /// First shape, number of shapes, mode, edge.
+    /// First shape, number of shapes, mode, edge or the number of blurred levels.
     pub e: [u32; 4],
     pub f: [f32; 4],
     pub flat: [f32; 4],
 }
+/// Part of a body of glass, or a rounded clip. For the latter, `r` is the radius and how many
+/// belong together.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub(crate) struct ShapeData {
@@ -87,16 +91,7 @@ pub(crate) struct Solid {
 impl Solid {
     /// Whether nothing beneath can be seen anywhere in `r`.
     fn covers(&self, r: &Rect) -> bool {
-        let inside = |outer: &Rect, radius: f32| {
-            // Corners start to bend before the radius does, and a circle inscribed in a
-            // square leaves out less than 0.3 of its radius at each corner.
-            outer.contains_rect(r)
-                && (radius <= 0.0
-                    || outer.expand_xy(-1.28 * radius, 0.0).contains_rect(r)
-                    || outer.expand_xy(0.0, -1.28 * radius).contains_rect(r)
-                    || outer.expand(-0.3 * radius).contains_rect(r))
-        };
-        inside(&self.rect, self.radius) && inside(&self.clip.rect, self.clip.radius)
+        Round { rect: self.rect, radius: self.radius }.holds(r) && self.clip.holds(r)
     }
 }
 
@@ -150,6 +145,8 @@ impl Region {
 }
 
 pub(crate) enum Op {
+    /// What follows only draws in this part of the window.
+    Within(Rect),
     /// Replaces everything that is there, unlike all others.
     Erase(u32),
     Quads {
@@ -163,8 +160,11 @@ pub(crate) enum Op {
 /// What one frame cost. Useful for tests and performance overlays.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FrameStats {
+    /// Shapes, letters, icons and pictures that were drawn.
     pub quads: usize,
+    /// Bodies of glass that were drawn.
     pub glasses: usize,
+    /// Calls to the graphics card.
     pub draw_calls: usize,
     /// How many times the backdrop had to be blurred.
     pub captures: usize,
@@ -176,6 +176,10 @@ pub struct FrameStats {
     pub samples: u64,
     /// Pixels copied from one texture to another.
     pub copied: u64,
+    /// Glyphs and icons that the processor had to draw because they were new.
+    pub rasterized: usize,
+    /// Bytes of glyphs, icons and pictures that were sent to the graphics card.
+    pub uploaded: u64,
 }
 impl FrameStats {
     fn shade(&mut self, r: Rect, samples: u64) {
@@ -194,10 +198,37 @@ pub(crate) struct Frame {
     pub shapes: Vec<ShapeData>,
     pub items: Vec<Item>,
     pub ops: Vec<Op>,
-    /// The part of the window that `ops` draw.
-    pub damage: Rect,
+    /// The parts of the window that `ops` draw. They do not overlap.
+    pub damage: Vec<Rect>,
     /// What the whole window is filled with before anything is drawn, if all of it is.
     pub clear: Option<[f32; 4]>,
+}
+
+/// Sums up what has changed in a few parts of the window that do not overlap, in whole pixels.
+fn parts(changed: &[Rect], window: &Rect) -> Vec<Rect> {
+    /// How many there can be, and how many pixels more to draw are better than another one.
+    const MOST: usize = 4;
+    const SMALL: f32 = 8192.0;
+    let area = |r: &Rect| r.w * r.h;
+    let mut parts: Vec<Rect> = Vec::new();
+    for c in changed {
+        let out = Rect::from_points(pt(c.x.floor(), c.y.floor()), pt(c.right().ceil(), c.bottom().ceil()));
+        let mut new = out.intersect(window);
+        if new.is_empty() {
+            continue;
+        }
+        loop {
+            // Joining them has to draw this much more.
+            let more = |p: &Rect| area(&p.union(&new)) - area(p) - area(&new);
+            let near = |p: &Rect| p.intersects(&new) || more(p) < SMALL;
+            let nearest = || (0..parts.len()).min_by(|a, b| more(&parts[*a]).total_cmp(&more(&parts[*b])));
+            let full = parts.len() == MOST;
+            let Some(i) = parts.iter().position(near).or_else(|| nearest().filter(|_| full)) else { break };
+            new = new.union(&parts.swap_remove(i));
+        }
+        parts.push(new);
+    }
+    parts
 }
 
 impl Frame {
@@ -227,6 +258,24 @@ impl Frame {
         Some(color.map(|v| (v * 255.0).round() / 255.0))
     }
 
+    /// Adds a list of rounded clips and returns what stands for it in place of a radius.
+    pub fn add_clip(&mut self, c: &Clip) -> f32 {
+        let (first, n) = (self.shapes.len(), c.rounds().count());
+        self.shapes.extend(c.rounds().map(|r| {
+            let at = r.rect.center();
+            ShapeData { c: [at.x, at.y, r.rect.w / 2.0, r.rect.h / 2.0], r: [r.radius, n as f32, 0.0, 0.0] }
+        }));
+        -1.0 - first as f32
+    }
+    /// The list that `radius` stands for, if it does.
+    fn clip(&self, radius: f32) -> &[ShapeData] {
+        if radius >= 0.0 {
+            return &[];
+        }
+        let first = (-1.0 - radius) as usize;
+        &self.shapes[first..first + self.shapes[first].r[1] as usize]
+    }
+
     fn same(&self, a: &Item, old: &Frame, b: &Item) -> bool {
         // By their bits, since nothing that depends on them can differ then.
         fn eq<T: Pod>(a: &[T], b: &[T]) -> bool {
@@ -239,15 +288,21 @@ impl Frame {
             (Kind::Quads { range: r, image: i }, Kind::Quads { range: s, image: j }) => {
                 let (r, s) = (r.start as usize..r.end as usize, s.start as usize..s.end as usize);
                 let (q, p) = (&self.quads[r], &old.quads[s]);
-                if q[0].misc[3] < 0.0 || p[0].misc[3] < 0.0 {
-                    return i == j && eq(q, p);
+                if i != j || q.len() != p.len() {
+                    return false;
                 }
-                // The same gradient may be at another place in the list.
-                let paint = |f: &Frame, q: &Quad| f.paints[q.misc[3] as usize];
-                let unpainted = |q: &Quad| Quad { misc: [q.misc[0], q.misc[1], q.misc[2], 0.0], ..*q };
-                eq(&[paint(self, &q[0])], &[paint(old, &p[0])])
-                    && q.len() == p.len()
-                    && q.iter().zip(p).all(|(q, p)| eq(&[unpainted(q)], &[unpainted(p)]))
+                // The same gradient or clip may be at another place in the list.
+                let paint = |f: &Frame, q: &Quad| (q.misc[3] >= 0.0).then(|| f.paints[q.misc[3] as usize]);
+                let clip = |f: &Frame, qs: &[Quad]| f.clip(qs.iter().map(|q| q.misc[1]).fold(0.0, f32::min)).to_vec();
+                let placed = |q: &Quad| q.misc[1] < 0.0 || q.misc[3] >= 0.0;
+                if !q.iter().any(placed) || !p.iter().any(placed) {
+                    return eq(q, p);
+                }
+                let bare =
+                    |q: &Quad| Quad { misc: [q.misc[0], q.misc[1].max(-1.0), q.misc[2], q.misc[3].min(0.0)], ..*q };
+                eq(paint(self, &q[0]).as_slice(), paint(old, &p[0]).as_slice())
+                    && eq(&clip(self, q), &clip(old, p))
+                    && q.iter().zip(p).all(|(q, p)| eq(&[bare(q)], &[bare(p)]))
             }
             (Kind::Glass(i), Kind::Glass(j)) => {
                 let (i, j) = (*i as usize, *j as usize);
@@ -256,10 +311,14 @@ impl Frame {
                 let placed = |f: &Frame, i: usize| {
                     let (q, g) = (f.glass_quads[i], f.glasses[i]);
                     let g = GlassData { e: [0, g.e[1], g.e[2], g.e[3]], ..g };
-                    (GlassQuad { misc: [q.misc[0], 0.0, 0.0, 0.0], ..q }, g)
+                    (GlassQuad { misc: [q.misc[0].max(-1.0), 0.0, 0.0, 0.0], ..q }, g)
                 };
+                let clip = |f: &Frame, i: usize| f.clip(f.glass_quads[i].misc[0]).to_vec();
                 let ((q, g), (p, h)) = (placed(self, i), placed(old, j));
-                eq(&[q], &[p]) && eq(&[g], &[h]) && eq(&self.shapes[shapes(self, i)], &old.shapes[shapes(old, j)])
+                eq(&[q], &[p])
+                    && eq(&[g], &[h])
+                    && eq(&clip(self, i), &clip(old, j))
+                    && eq(&self.shapes[shapes(self, i)], &old.shapes[shapes(old, j)])
             }
             _ => false,
         }
@@ -270,7 +329,7 @@ impl Frame {
     ///
     /// Both lists are walked side by side. Whatever is only in one of them changes the
     /// pixels it covers; everything else is still there, in the same order.
-    pub fn compare(&mut self, old: &Frame) -> Rect {
+    pub fn compare(&mut self, old: &Frame) -> Vec<Rect> {
         /// How far to look for the place where both lists go on alike.
         const AHEAD: usize = 16;
         let mut changed: Vec<Change> = Vec::new();
@@ -316,28 +375,47 @@ impl Frame {
             }
             (i, j) = (new.end, gone.end);
         }
-        all
+        changed.into_iter().map(|c| c.bounds).collect()
     }
 
-    /// Prepares drawing `damage`, a part of the `window`, and what glass in there depends on.
-    /// `clear` is the colour beneath everything, not premultiplied.
-    pub fn plan(&mut self, damage: Rect, window: Rect, clear: [f32; 4]) {
-        let out = Rect::from_points(
-            pt(damage.x.floor(), damage.y.floor()),
-            pt(damage.right().ceil(), damage.bottom().ceil()),
-        );
-        let opaque = |d: Rect, items: &[Item]| items.iter().rposition(|i| i.solid.is_some_and(|s| s.covers(&d)));
-        self.damage = self.with_backdrops(out.intersect(&window));
-        // Without anything opaque, starting over costs as much as one more layer.
-        if self.damage.w * self.damage.h * 2.0 > window.w * window.h && opaque(self.damage, &self.items).is_none() {
-            self.damage = window;
-        }
+    /// Prepares drawing what has `changed` in the `window`, and what glass in there depends
+    /// on. `clear` is the colour beneath everything, not premultiplied.
+    pub fn plan(&mut self, changed: &[Rect], window: Rect, clear: [f32; 4]) {
         self.ops.clear();
+        self.damage.clear();
         self.clear = None;
-        let d = self.damage;
+        let parts = parts(changed, &window);
+        // An empty part still lies within glass that covers the corner of the window.
+        if parts.is_empty() {
+            return;
+        }
+        let area = |r: &Rect| r.w * r.h;
+        let all = parts.iter().fold(Rect::ZERO, |a, p| a.union(p));
+        // Blurring something again for one part could change what another one shows.
+        let blurs = |p: &Rect| {
+            let mut backdrops = self.items.iter().filter_map(|i| i.backdrop.as_ref());
+            backdrops.any(|b| b.kept.is_none() && b.body.intersects(p))
+        };
+        if parts.iter().map(area).sum::<f32>() * 2.0 < area(&all) && !parts.iter().any(blurs) {
+            for p in parts {
+                self.plan_part(p, window, clear);
+            }
+        } else {
+            self.plan_part(all, window, clear);
+        }
+    }
+    fn plan_part(&mut self, part: Rect, window: Rect, clear: [f32; 4]) {
+        let opaque = |d: Rect, items: &[Item]| items.iter().rposition(|i| i.solid.is_some_and(|s| s.covers(&d)));
+        let mut d = self.with_backdrops(part);
+        // Without anything opaque, starting over costs as much as one more layer.
+        if d.w * d.h * 2.0 > window.w * window.h && opaque(d, &self.items).is_none() {
+            d = window;
+        }
         if d.is_empty() {
             return;
         }
+        self.damage.push(d);
+        self.ops.push(Op::Within(d));
         // Whatever is beneath an opaque background need not be drawn at all.
         let mut first = opaque(d, &self.items);
         if d == window {
@@ -452,11 +530,13 @@ impl Frame {
     }
 
     pub fn stats(&self) -> FrameStats {
-        let r = |v: [f32; 4]| rect(v[0], v[1], v[2], v[3]).intersect(&self.damage);
+        let mut part = Rect::ZERO;
         let mut s = FrameStats { passes: !self.damage.is_empty() as usize, ..Default::default() };
         for op in &self.ops {
-            s.draw_calls += !matches!(op, Op::Capture(_)) as usize;
+            let r = |v: [f32; 4]| rect(v[0], v[1], v[2], v[3]).intersect(&part);
+            s.draw_calls += !matches!(op, Op::Capture(_) | Op::Within(_)) as usize;
             match op {
+                Op::Within(d) => part = *d,
                 Op::Erase(i) => s.shade(r(self.quads[*i as usize].bounds), 0),
                 Op::Quads { range, .. } => {
                     for q in &self.quads[range.start as usize..range.end as usize] {

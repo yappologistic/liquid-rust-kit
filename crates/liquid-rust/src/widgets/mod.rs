@@ -1,24 +1,30 @@
 //! Built-in components.
 
 pub mod badge;
+mod bars;
 pub mod button;
 pub mod color_picker;
 pub mod date_picker;
 pub mod dialog;
-mod editing;
+pub(crate) mod drag;
+pub(crate) mod editing;
 pub mod list;
 pub mod list_detail;
+pub mod memo;
 pub mod menu;
 pub mod modifiers;
 pub mod navigation;
 pub mod outline;
+pub mod palette;
 pub mod progress;
 pub mod scroll;
 pub mod segmented;
+pub mod selection_area;
 pub mod slider;
 pub mod split;
 pub mod stack;
 pub mod state;
+mod suggestions;
 pub mod table;
 pub mod text;
 pub mod text_editor;
