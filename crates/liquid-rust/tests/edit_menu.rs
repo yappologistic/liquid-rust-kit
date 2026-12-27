@@ -93,14 +93,19 @@ fn an_edit_menu_is_pale_where_there_is_nothing_to_do() {
 }
 
 #[test]
-fn a_menu_that_is_opened_from_the_keyboard_gives_the_focus_back() {
+fn a_menu_that_is_used_from_the_keyboard_gives_the_focus_back() {
     let mut h = harness(view);
     h.click_label("Field");
     h.type_text("note");
     h.settle();
-    h.key(NamedKey::F10);
-    h.key(NamedKey::ArrowRight);
-    h.key(NamedKey::ArrowDown);
+    if cfg!(target_os = "macos") {
+        // No key leads to a bar in the window there.
+        h.click_label("Edit");
+    } else {
+        h.key(NamedKey::F10);
+        h.key(NamedKey::ArrowRight);
+        h.key(NamedKey::ArrowDown);
+    }
     h.settle();
     h.type_text("sel");
     h.settle();
