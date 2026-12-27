@@ -62,7 +62,9 @@ fn uri(file: &str) -> String {
 fn answer(bus: &zbus::Connection, h: &Header, options: &Options, files: Vec<String>) -> OwnedObjectPath {
     let app = h.sender().expect("the bus says who calls").to_owned();
     let who = app.trim_start_matches(':').replace('.', "_");
-    let request = format!("{PLACE}/request/{who}/{}", text(options.get("handle_token")));
+    // Naming the request is up to the app.
+    let token = Some(text(options.get("handle_token"))).filter(|t| !t.is_empty()).unwrap_or("any".into());
+    let request = format!("{PLACE}/request/{who}/{token}");
     let place = OwnedObjectPath::try_from(request).expect("a path");
     let (bus, to) = (Connection::from(bus.clone()), place.clone());
     std::thread::spawn(move || {
