@@ -21,8 +21,8 @@ const OF_LIGHT: (f32, f32) = (0.2, 0.36);
 /// does not flicker.
 const MEMORY: f64 = 0.25;
 
-/// What is around the glass counts as well, so that neighbours agree.
-const AROUND: f32 = 12.0;
+/// A little of what is around the glass counts as well, but not the glass next to it.
+const AROUND: f32 = 4.0;
 
 /// Which side the glass of an element is on.
 #[derive(Default)]
@@ -79,14 +79,30 @@ impl Side {
 
 /// All elements that have such glass.
 #[derive(Default)]
-pub(crate) struct Sides(Vec<(Id, Side)>);
+pub(crate) struct Sides {
+    all: Vec<(Id, Side)>,
+    /// Where the next one is, if they are drawn in the same order as before.
+    next: usize,
+}
 impl Sides {
     pub fn begin_frame(&mut self) {
-        self.0.iter_mut().for_each(|s| s.1.used = false);
+        self.all.iter_mut().for_each(|s| s.1.used = false);
+        self.next = 0;
     }
     /// Forgets what can no longer be seen.
     pub fn end_frame(&mut self) {
-        self.0.retain(|s| s.1.used);
+        self.all.retain(|s| s.1.used);
+    }
+    fn index(&mut self, id: Id) -> usize {
+        let i = match self.all.get(self.next) {
+            Some(s) if s.0 == id => self.next,
+            _ => self.all.iter().position(|s| s.0 == id).unwrap_or(self.all.len()),
+        };
+        if i == self.all.len() {
+            self.all.push((id, Side::default()));
+        }
+        self.next = i + 1;
+        i
     }
 }
 
@@ -94,52 +110,50 @@ impl Core {
     /// What glass at `r` and everything on it is drawn with, if that is not `env`, which it has
     /// at the moment.
     pub fn choose_side(&mut self, id: Id, env: &Rc<Env>, r: Rect, scene: &Scene) -> Option<Rc<Env>> {
-        let i = self.sides.0.iter().position(|s| s.0 == id).unwrap_or_else(|| {
-            self.sides.0.push((id, Side::default()));
-            self.sides.0.len() - 1
-        });
-        let mut side = std::mem::take(&mut self.sides.0[i].1);
+        let i = self.sides.index(id);
+        let side = &mut self.sides.all[i].1;
         side.used = true;
         // A rebuild gives it back what it inherits.
         let own = match &side.env {
             Some((own, lent)) if Rc::ptr_eq(lent, env) => own.clone(),
             _ => env.clone(),
         };
-        let theme = own.theme.clone();
+        let theme = &own.theme;
+        if side.dark != theme.is_dark() {
+            (side.seen, side.turned, side.dark) = (None, false, theme.is_dark());
+        }
+        let first = side.seen.is_none();
         // Solid surfaces can be read over anything.
-        let t = if theme.reduce_transparency || theme.increase_contrast {
+        if theme.reduce_transparency || theme.increase_contrast {
             (side.seen, side.turned) = (None, false);
-            0.0
         } else {
-            if side.dark != theme.is_dark() {
-                (side.seen, side.turned, side.dark) = (None, false, theme.is_dark());
-            }
-            let first = side.seen.is_none();
             let around = r.expand(AROUND).intersect(&rect(0.0, 0.0, self.window.w, self.window.h));
-            let l = scene.brightness(around, theme.colors.background);
-            self.frame |= side.see(l, self.now, theme.is_dark());
-            let to = side.turned as u8 as f32;
-            if first {
-                side.turn.snap(to);
-            } else {
-                // It moves nothing, so it is just as soft with reduced motion.
-                self.frame |= self.animate(&mut side.turn, to, Spring::SMOOTH, false);
-            }
-            side.turn.value().clamp(0.0, 1.0)
-        };
-        let theme = match t {
-            0.0 => theme,
-            1.0 => side.other(&theme),
-            _ => Rc::new(theme.between(&side.other(&theme), t)),
-        };
+            let l = scene.ground(around, theme.colors.background);
+            self.frame |= side.see(l, self.now, side.dark);
+        }
+        let to = side.turned as u8 as f32;
+        if first {
+            side.turn.snap(to);
+        } else if side.turn.value() != to || side.turn.target() != Some(to) {
+            // It moves nothing, so it is just as soft with reduced motion.
+            let mut turn = std::mem::take(&mut side.turn);
+            self.frame |= self.animate(&mut turn, to, Spring::SMOOTH, false);
+            self.sides.all[i].1.turn = turn;
+        }
+        let side = &mut self.sides.all[i].1;
+        let t = side.turn.value().clamp(0.0, 1.0);
+        if t == 0.0 {
+            side.env = None;
+            return (!Rc::ptr_eq(&own, env)).then_some(own);
+        }
+        let other = side.other(theme);
+        let theme = if t == 1.0 { other } else { Rc::new(theme.between(&other, t)) };
         let same = |e: &(Rc<Env>, Rc<Env>)| Rc::ptr_eq(&e.0, &own) && Rc::ptr_eq(&e.1.theme, &theme);
         let lent = match side.env.take().filter(same) {
             Some((_, lent)) => lent,
-            None if Rc::ptr_eq(&theme, &own.theme) => own.clone(),
             None => Rc::new(own.turned_to(theme)),
         };
         side.env = Some((own, lent.clone()));
-        self.sides.0[i].1 = side;
         (!Rc::ptr_eq(&lent, env)).then_some(lent)
     }
 }
@@ -155,7 +169,8 @@ mod tests {
             let now = i as f64 / rate;
             let before = side.turned;
             side.see(beneath(now), now, dark);
-            if side.turned != before {
+            // At first there is nothing to turn from.
+            if side.turned != before && i > 0 {
                 turns.push(now);
             }
         }

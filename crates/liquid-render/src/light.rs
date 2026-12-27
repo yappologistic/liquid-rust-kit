@@ -211,6 +211,33 @@ fn picture(image: &Image, r: Rect, uv: Rect, part: Rect) -> Color {
     image.lights().within(seen)
 }
 
+/// The things in a scene that glass takes its side from, by their numbers, and where they are.
+/// They are few, so that a page of buttons does not look at the whole page for each of them.
+#[derive(Default)]
+pub(crate) struct Grounds(Vec<(usize, Rect)>);
+impl Grounds {
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+    /// Takes note of the thing with the number `i`, if it is one of them.
+    pub fn add(&mut self, i: usize, kind: &PrimKind, r: Rect) {
+        let (least, body) = match kind {
+            // Hairlines change nothing.
+            PrimKind::Fill { .. } | PrimKind::Image { .. } | PrimKind::Mesh { .. } | PrimKind::EdgeBlur { .. } => {
+                (3.0, r)
+            }
+            // Small glass takes a side itself, and would drag its neighbours along.
+            PrimKind::Glass(g) => {
+                (64.0, g.shapes.iter().map(|s| s.rect).reduce(|a, b| a.union(&b)).unwrap_or(Rect::ZERO))
+            }
+            _ => return,
+        };
+        if body.w.min(body.h) >= least {
+            self.0.push((i, r));
+        }
+    }
+}
+
 impl Scene {
     /// The mean colour of everything that has been drawn in `r` so far. `clear` is what is
     /// beneath everything.
@@ -228,6 +255,25 @@ impl Scene {
     /// How bright that is, from 0 for black to 1 for white, as the shader for glass sees it.
     pub fn brightness(&self, r: Rect, clear: Color) -> f32 {
         luma(self.mean_color(r, clear))
+    }
+    /// Like [`brightness`](Scene::brightness), but without text and small glass, and quick
+    /// enough to ask for hundreds of places in each frame.
+    #[doc(hidden)]
+    pub fn ground(&self, r: Rect, clear: Color) -> f32 {
+        let r = self.place(r);
+        if r.is_empty() {
+            return luma(clear);
+        }
+        let near = |g: &&(usize, Rect)| g.1.intersects(&r);
+        let mut from = 0;
+        for (at, g) in self.grounds.0.iter().enumerate().rev() {
+            if g.1.contains_rect(&r) && self.prims[g.0].hides(&r) {
+                from = at;
+                break;
+            }
+        }
+        let grounds = self.grounds.0[from..].iter().filter(near);
+        luma(grounds.fold(clear, |under, g| self.prims[g.0].over(&r, under)))
     }
 }
 
@@ -285,6 +331,27 @@ mod tests {
                 assert!(off.iter().all(|d| d.abs() < 0.06), "{known:?} instead of {real:?} in {r:?} of number {i}");
             }
         }
+    }
+
+    #[test]
+    fn the_ground_is_what_lies_beneath_small_things() {
+        let mut s = Scene::new();
+        let all = rect(0.0, 0.0, 200.0, 200.0);
+        s.fill(all, 0.0, Color::WHITE);
+        s.fill(all, 0.0, Color::gray(0.25));
+        s.fill(rect(0.0, 0.0, 100.0, 200.0), 0.0, Color::gray(0.75));
+        let near = |s: &Scene, r: Rect, l: f32| (s.ground(r, Color::WHITE) - l).abs() < 0.01;
+        assert!(near(&s, rect(10.0, 10.0, 60.0, 30.0), 0.75) && near(&s, rect(80.0, 10.0, 40.0, 30.0), 0.5));
+        s.glass(crate::Glass::new(rect(10.0, 10.0, 60.0, 30.0), 15.0, GlassStyle::DARK));
+        s.fill(rect(0.0, 20.0, 200.0, 1.0), 0.0, Color::BLACK);
+        assert!(near(&s, rect(10.0, 10.0, 60.0, 30.0), 0.75), "neither glass nor a hairline counts");
+        assert_eq!(s.grounds.0.len(), 3, "or a page of buttons would take ages");
+        // What is taken out leaves nothing behind.
+        let mut other = Scene::new();
+        other.glass(crate::Glass::new(all, 15.0, GlassStyle::DARK));
+        other.append(s);
+        other.take_glass();
+        assert!(near(&other, rect(10.0, 10.0, 60.0, 30.0), 1.0));
     }
 
     #[test]

@@ -6,7 +6,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use crate::light::Lights;
+use crate::light::{Grounds, Lights};
 use crate::text::TextLayout;
 use crate::{Color, Corners, Point, Rect, Size, Vec2, pt, rect};
 
@@ -698,6 +698,7 @@ impl Transform {
 #[derive(Default)]
 pub struct Scene {
     pub(crate) prims: Vec<Prim>,
+    pub(crate) grounds: Grounds,
     clips: Vec<Clip>,
     /// Of glass, and of everything else.
     opacities: Vec<(f32, f32)>,
@@ -749,6 +750,7 @@ impl Scene {
     /// Removes everything, but keeps the memory for the next frame.
     pub fn clear(&mut self) {
         self.prims.clear();
+        self.grounds.clear();
         self.clips.clear();
         self.opacities.clear();
         self.transforms.clear();
@@ -862,6 +864,7 @@ impl Scene {
             return;
         }
         let clip = self.clips.last().copied();
+        self.grounds.add(self.prims.len(), &kind, bounds);
         self.prims.push(Prim { kind, clip, opacity });
     }
 
@@ -1065,6 +1068,7 @@ impl Scene {
     pub fn take_glass(&mut self) -> Option<(Glass, Scene)> {
         let Prim { kind: PrimKind::Glass(g), opacity, .. } = self.prims.first()? else { return None };
         let glass = Glass { opacity: g.opacity * opacity, ..g.clone() };
+        self.grounds.clear();
         Some((glass, Scene { prims: self.prims.drain(..).skip(1).collect(), ..Scene::default() }))
     }
     /// Takes out a body of glass and what is on it, to draw them elsewhere with
@@ -1115,6 +1119,9 @@ impl Scene {
     }
     /// Adds what is in `other` exactly as it is there.
     pub fn append(&mut self, mut other: Scene) {
+        for (i, p) in other.prims.iter().enumerate() {
+            self.grounds.add(self.prims.len() + i, &p.kind, p.kind.bounds());
+        }
         self.prims.append(&mut other.prims);
     }
     /// Whether both start with the same text or icon in the same colour, wherever it is.
@@ -1159,6 +1166,7 @@ impl Scene {
             let (glass, rest) = self.both_opacities();
             p.opacity *= if matches!(p.kind, PrimKind::Glass(_)) { glass } else { rest };
             if p.opacity > 0.001 {
+                self.grounds.add(self.prims.len(), &p.kind, p.kind.bounds());
                 self.prims.push(p);
             }
         }
