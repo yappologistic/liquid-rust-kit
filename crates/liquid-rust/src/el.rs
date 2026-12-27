@@ -640,10 +640,6 @@ impl<S: 'static> El<S> {
         }
         inside && self.w.hit_test(touch) && found(path)
     }
-    /// Whether the pointer finds anything in here at all. It goes through a tooltip.
-    pub(crate) fn can_be_hit(&self, touch: bool) -> bool {
-        self.w.hit_test(touch) || !self.w.inert() && self.children.iter().any(|c| c.can_be_hit(touch))
-    }
     /// Whether something that is on its way out is still drawn over the element at `path`.
     pub(crate) fn is_covered(&self, path: &[usize], p: Point) -> bool {
         if self.node.covered.is_some_and(|r| r.contains(p)) {
@@ -651,6 +647,10 @@ impl<S: 'static> El<S> {
         }
         let p = self.node.turn.map_or(p, |w| p.mirrored(w));
         path.split_first().is_some_and(|(i, rest)| self.children.get(*i).is_some_and(|c| c.is_covered(rest, p)))
+    }
+    /// Whether the pointer finds anything in here at all. It goes through a tooltip.
+    pub(crate) fn can_be_hit(&self, touch: bool) -> bool {
+        self.w.hit_test(touch) || !self.w.inert() && self.children.iter().any(|c| c.can_be_hit(touch))
     }
     /// Sends an event to the element at `path`, then to its ancestors until stopped.
     pub(crate) fn dispatch(
