@@ -783,6 +783,37 @@ fn a_popover_sits_next_to_its_view() {
     assert!(!h.state.open);
 }
 
+/// The pointer goes through a tooltip while it appears, too, even where it covers its own view.
+#[test]
+fn a_tooltip_does_not_take_the_pointer_from_what_it_explains() {
+    let mut h = Harness::with_size(S::default(), 200.0, 60.0, |_: &S, _: &ViewCx| {
+        let explained = "A long explanation in many words that need more than a line";
+        button("Big").on_press(|s: &mut S, _| s.add("big")).tooltip(explained).width(200.0).height(60.0)
+    });
+    h.move_to(pt(100.0, 30.0));
+    let mut there = Vec::new();
+    for _ in 0..120 {
+        h.run(1.0 / 60.0);
+        there.push(h.nodes().iter().any(|n| n.role == accesskit::Role::Tooltip));
+        assert_eq!(h.find("Big").map(|b| b.rect.w), Some(200.0));
+    }
+    assert_eq!(there.windows(2).filter(|w| w[0] != w[1]).count(), 1, "it appears once and stays");
+    // It has just begun to appear.
+    for frames in 0..12 {
+        h.move_to(pt(100.0, 90.0));
+        h.input(Input::PointerLeft);
+        h.run(2.0);
+        h.move_to(pt(100.0, 30.0));
+        while !h.nodes().iter().any(|n| n.role == accesskit::Role::Tooltip) {
+            h.run(1.0 / 60.0);
+        }
+        h.run(frames as f64 / 60.0);
+        h.press();
+        h.release();
+        assert_eq!(std::mem::take(&mut h.state.log), ["big"], "after {frames} frames");
+    }
+}
+
 #[test]
 fn tooltips_wait_once_and_never_get_in_the_way() {
     let mut h = harness(|_, _| {

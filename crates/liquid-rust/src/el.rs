@@ -636,6 +636,10 @@ impl<S: 'static> El<S> {
         }
         inside && self.w.hit_test(touch) && found(path)
     }
+    /// Whether the pointer finds anything in here at all. It goes through a tooltip.
+    pub(crate) fn can_be_hit(&self, touch: bool) -> bool {
+        self.w.hit_test(touch) || !self.w.inert() && self.children.iter().any(|c| c.can_be_hit(touch))
+    }
     /// Sends an event to the element at `path`, then to its ancestors until stopped.
     pub(crate) fn dispatch(
         &mut self,
