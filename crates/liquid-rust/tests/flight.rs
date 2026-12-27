@@ -63,7 +63,7 @@ fn row_of(all: Vec<El<App>>) -> El<App> {
     row(all).gap(4.0).el()
 }
 /// A click that nothing waits for.
-fn tap(h: &mut Harness<App>, p: Point) {
+fn tap<S>(h: &mut Harness<S>, p: Point) {
     h.move_to(p);
     h.press();
     h.release();
@@ -301,4 +301,55 @@ fn tests_wait_for_what_they_click_and_no_longer() {
     h.click_label("Pay");
     assert_eq!(h.state.paid, 1);
     assert!(h.now() - start < 4.0, "{}", h.now() - start);
+}
+
+#[test]
+fn a_sheet_that_springs_back_can_be_pressed() {
+    let mut h = window("sheet", SIZES[1], LayoutDirection::LeftToRight);
+    let ids = words(&mut h, "sheet");
+    for frame in 0..20 {
+        begin(&mut h, "sheet");
+        h.settle();
+        let grab = pt(180.0, h.nodes().iter().find(|n| n.role == accesskit::Role::Dialog).unwrap().rect.y + 9.0);
+        h.move_to(grab);
+        h.press();
+        for y in 1..=8 {
+            h.move_to(grab + pt(0.0, y as f32 * 8.0));
+            h.run(0.05);
+        }
+        h.release();
+        h.run(frame as f64 / 60.0);
+        let (p, _) = seen(&h, ids[1]).unwrap();
+        tap(&mut h, p);
+        h.settle();
+        assert_eq!(h.state.log, ["Beta"], "{frame} frames after letting go, at {p:?}");
+        again(&mut h);
+    }
+}
+
+#[derive(Default)]
+struct Told {
+    toasts: Toasts<Told>,
+    undone: bool,
+}
+#[test]
+fn a_toast_that_rises_can_be_pressed() {
+    let mut pressed = 0;
+    for frame in 0..30 {
+        let mut h = Harness::with_size(Told::default(), 500.0, 400.0, |s: &Told, _| {
+            layers((spacer(), toasts(&s.toasts, |s: &mut Told| &mut s.toasts))).el()
+        });
+        h.settle();
+        h.update(|s| s.toasts.push(toast("Deleted").action("Undo", |s: &mut Told, _| s.undone = true)));
+        h.run(frame as f64 / 60.0);
+        let Some(at) = h.find("Undo") else { continue };
+        // The words in the button, wherever they are drawn.
+        let near = |d: &&Drawn| (d.rect.center().x - at.rect.center().x).abs() < 3.0 && d.rect.w < 60.0;
+        let all = h.drawn();
+        let Some(d) = all.iter().rev().find(near).filter(|d| d.alpha > 0.55) else { continue };
+        tap(&mut h, d.rect.center());
+        assert!(h.state.undone, "frame {frame}, seen at {:?}, laid out at {:?}", d.rect, at.rect);
+        pressed += 1;
+    }
+    assert!(pressed > 10, "{pressed}");
 }

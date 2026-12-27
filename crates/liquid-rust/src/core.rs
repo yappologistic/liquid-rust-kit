@@ -230,6 +230,8 @@ pub(crate) struct Core {
     /// How much of an overlay's own way in the user has left of it, for what is behind it.
     /// Set during its layout.
     pub overlay_shown: f32,
+    /// How far below its place an overlay is while the user drags it. Set during its layout.
+    pub overlay_shift: f32,
     /// Pixels per second at which the user threw away an overlay.
     pub thrown: f32,
     /// A sheet that can become higher, which it does before what is in it scrolls on.
@@ -356,6 +358,7 @@ impl Core {
             focus_visible: false,
             focus_changes: Vec::new(),
             overlay_shown: 1.0,
+            overlay_shift: 0.0,
             thrown: 0.0,
             grows: None,
             marks: Vec::new(),

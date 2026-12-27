@@ -609,10 +609,12 @@ impl<S: 'static> Ui<S> {
             _ if o.spec.match_width => Size::new(anchor.w.min(max.w), 0.0),
             _ => Size::ZERO,
         };
-        self.core.overlay_shown = 1.0;
+        (self.core.overlay_shown, self.core.overlay_shift) = (1.0, 0.0);
         o.spec.content.do_layout(Constraints::new(min, max), app, &mut self.core, &mut self.shared);
         o.shown = self.core.overlay_shown;
         self.place_overlay(i, anchor);
+        self.overlays[i].spec.content.node.pos.y += self.core.overlay_shift;
+        self.overlays[i].spec.content.position(Point::ZERO);
     }
     /// Where the owner of an overlay is, as its own words for left and right would have it.
     fn anchor(&self, i: usize) -> Option<Rect> {
