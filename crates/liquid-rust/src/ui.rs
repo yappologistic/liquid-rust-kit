@@ -939,7 +939,10 @@ impl<S: 'static> Ui<S> {
                 }
                 // It is in the way of what is beneath, but nobody can tell yet what is on it.
                 if !f.is_clear() {
-                    return;
+                    if self.tree(l).is_some_and(|t| t.can_be_hit(self.core.pointer_is_touch)) {
+                        return;
+                    }
+                    continue;
                 }
                 at = f.laid_out(p);
             }
@@ -953,7 +956,10 @@ impl<S: 'static> Ui<S> {
     /// appear, or is on its way out and still hides what is beneath.
     fn is_covered(&self, p: Point) -> bool {
         let touch = self.core.pointer_is_touch;
-        let comes = |o: &Entry<S>| !o.leaving && o.flight.is_some_and(|f| !f.is_clear() && f.shape.contains(p));
+        let comes = |o: &Entry<S>| {
+            let unclear = o.flight.is_some_and(|f| !f.is_clear() && f.shape.contains(p));
+            !o.leaving && unclear && o.spec.content.can_be_hit(touch)
+        };
         let goes = |o: &Entry<S>| {
             let at = o.flight.map_or(Some(p), |f| (f.is_clear() && f.shape.contains(p)).then(|| f.laid_out(p)));
             // What it belongs to can be pressed again at once.

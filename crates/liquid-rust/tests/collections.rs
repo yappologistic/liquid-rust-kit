@@ -1778,3 +1778,30 @@ fn fields_of_a_form_line_up() {
         assert!(w > 600.0 || at("Sizes").w > at("Field 1").w, "what is only wide keeps its room");
     }
 }
+
+/// All rows between the dragged one and those on screen exist, which must not be thousands.
+#[test]
+fn a_row_that_is_dragged_stays_behind_when_the_list_jumps_far_away() {
+    for by_key in [true, false] {
+        let mut h = Harness::with_size(items(300_000), 300.0, 400.0, |app: &S, _: &ViewCx| {
+            list(app).selection(bind!(app.many)).on_reorder(|app, r, _| r.apply(&mut app.items)).handle(&app.list)
+        });
+        h.move_to(pt(100.0, 45.0));
+        h.press();
+        h.move_to(pt(100.0, 70.0));
+        h.frame();
+        h.work();
+        if by_key {
+            h.key(NamedKey::End);
+        } else {
+            h.update(|app| app.list.jump_to(250_000));
+        }
+        h.run(0.5);
+        let built = h.work().built;
+        assert!(built < 10_000, "{built} elements were built");
+        h.release();
+        h.settle();
+        assert!(h.state.items.is_sorted(), "nothing has moved");
+        assert!(h.state.list.visible().start > 200_000);
+    }
+}

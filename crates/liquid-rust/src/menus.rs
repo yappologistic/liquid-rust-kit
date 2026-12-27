@@ -176,6 +176,13 @@ pub(crate) fn find<'a, S: 'static>(menus: &'a Menus<S>, path: &[usize]) -> Optio
     menu.items.get(*last)
 }
 
+/// What the user reads on the way to the item at `path`.
+pub(crate) fn names<S: 'static>(menus: &Menus<S>, path: &[usize]) -> Option<Vec<String>> {
+    let title = menus.get(*path.first()?)?.0.to_string();
+    let items = (2..=path.len()).map(|n| Some(find(menus, &path[..n])?.label.clone()));
+    std::iter::once(Some(title)).chain(items).collect()
+}
+
 fn entries<S: 'static>(m: &Menu<S>, path: &mut Vec<usize>, has: &Has) -> Vec<Entry> {
     let mut all = Vec::new();
     for (i, item) in m.items.iter().enumerate() {

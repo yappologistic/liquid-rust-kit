@@ -1166,7 +1166,13 @@ impl<S: 'static> ListBox<S> {
                 want.end = want.end.max(have.end.min(keep.end));
             }
             if let Some(d) = &st.drag {
-                want = want.start.min(d.from)..want.end.max(d.from + 1);
+                let all = want.start.min(d.from)..want.end.max(d.from + 1);
+                if all.len() <= want.len() + MAX_ROWS {
+                    want = all;
+                } else {
+                    // A key or the app has jumped far away, and the row stays behind.
+                    st.drag = None;
+                }
             }
             want = self.whole_lines(st, cx.app(), want);
             if want == have {
