@@ -650,7 +650,9 @@ fn view(app: &App, _: &ViewCx) -> El<App> {
 The place under the pointer lights up if it takes what is dragged, and lists scroll while the
 pointer is near their edge. Escape gives up. A finger has to rest on the view for a moment first,
 so that it can still scroll, and gets the context menu if it does not move after that. In a list
-with `.on_reorder`, rows change places inside it and go to other views once they leave it.
+with `.on_reorder`, rows change places inside it and go to other views once they leave it. A
+`column` with `.on_drop_between(..)` takes things between its children, such as the cards of a board,
+and shows a line where they would go.
 
 Dragging needs a steady hand and a pointer. Always offer another way as well, such as a
 `.context_menu` with "Add to playlist": it opens with a right click, the keyboard and screen
@@ -856,6 +858,9 @@ fn load(app: &mut App, cx: &mut Cx) {
 
 That goes for reading pictures, too: `Image::decode` takes about a tenth of a second for the
 photo of a phone. Show a `spinner()` until it is there.
+
+What comes back from another thread, or from a dialog for files, runs in the main window as long as
+that is open. So `cx.close_window()` there closes the main window, whoever has asked.
 
 `cx.after(seconds, ..)` runs something later. For news that keep coming, such as those of a
 network connection, `cx.proxy()` gives you a handle that can update the app from any thread and

@@ -1075,7 +1075,8 @@ impl EditState {
                 let pressed = std::mem::take(&mut self.pressed_focus);
                 self.stay = pressed && o.display;
                 let given = std::mem::take(&mut self.given);
-                if !pressed && !o.multiline && !given {
+                let back = cx.core.focus_back == Some(cx.id());
+                if !pressed && !o.multiline && !given && !back {
                     self.place(0, Caret { at: self.doc.end(), upstream: true });
                 }
                 if let Some(f) = &o.on_focus {

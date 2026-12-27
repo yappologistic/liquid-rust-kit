@@ -227,6 +227,8 @@ pub(crate) struct Core {
     pub focus: Option<Id>,
     pub focus_visible: bool,
     pub focus_changes: Vec<(Option<Id>, Option<Id>)>,
+    /// What gets the focus back after a dialog, to go on where the user was.
+    pub focus_back: Option<Id>,
     /// How much of an overlay's own way in the user has left of it, for what is behind it.
     /// Set during its layout.
     pub overlay_shown: f32,
@@ -359,6 +361,7 @@ impl Core {
             focus: None,
             focus_visible: false,
             focus_changes: Vec::new(),
+            focus_back: None,
             overlay_shown: 1.0,
             overlay_shift: 0.0,
             thrown: 0.0,
@@ -535,6 +538,10 @@ impl Core {
         self.rings[i] = (id, a, on || t > 0.0);
         t
     }
+    pub fn return_focus(&mut self, id: Option<Id>, visible: bool) {
+        self.focus_back = id;
+        self.set_focus(id, visible);
+    }
     pub fn set_focus(&mut self, id: Option<Id>, visible: bool) {
         if self.focus != id {
             self.focus_changes.push((self.focus, id));
@@ -672,7 +679,8 @@ impl Cx<'_> {
         self.core.commands.push(c);
     }
     /// Closes the window that the callback belongs to. For the main window,
-    /// [`App::on_close`](crate::App::on_close) may object.
+    /// [`App::on_close`](crate::App::on_close) may object. What comes back from [`Cx::spawn`], a
+    /// [`Cx::proxy`] or a dialog for files belongs to the main window as long as that is open.
     pub fn close_window(&mut self) {
         self.command(Command::CloseWindow);
     }

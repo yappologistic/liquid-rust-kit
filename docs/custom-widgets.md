@@ -2,8 +2,8 @@
 
 Most interfaces only need to combine existing views in functions that return `El<S>`.
 Write a widget when you need custom drawing, layout or input. The built-in components
-use nothing but the API described here; `widgets/button.rs` and `widgets/scroll.rs`
-are good examples to read.
+use the API described here, and in places something that only they can reach.
+`widgets/button.rs` and `widgets/scroll.rs` are good examples to read.
 
 ## The life of a widget
 

@@ -2135,6 +2135,35 @@ mod tests {
     }
 
     #[test]
+    fn a_window_that_stays_is_as_before() {
+        use crate::{Harness, NamedKey, View, bind, button, column, text_field};
+        let view = |app: &(String,), _: &ViewCx| {
+            column((text_field(bind!(app.0)).label("Name"), button("Save").on_press(|_: &mut (String,), _| {}))).el()
+        };
+        for tabs in 1..=2 {
+            let mut h = Harness::with_size((String::from("Tea and milk"),), 300.0, 200.0, view);
+            (0..tabs).for_each(|_| h.key(NamedKey::Tab));
+            if tabs == 1 {
+                h.key(NamedKey::Home);
+                h.key(NamedKey::ArrowRight);
+            }
+            h.settle();
+            let before = h.render().data;
+            let now = h.now();
+            let focus = h.ui.leave(&mut h.state, now);
+            h.ui.stay(&mut h.state, now, focus, true);
+            h.settle();
+            assert!(h.focused().is_some());
+            if tabs == 1 {
+                h.type_text("x");
+                assert_eq!(h.state.0, "Txea and milk");
+            } else {
+                assert!(before == h.render().data, "the ring around the button");
+            }
+        }
+    }
+
+    #[test]
     fn a_window_may_close_after_the_app_has_removed_what_has_the_focus() {
         use crate::{Harness, View, column, text_field};
         let view = |rows: &Vec<String>, _: &ViewCx| {
