@@ -679,7 +679,8 @@ impl Cx<'_> {
         self.core.commands.push(c);
     }
     /// Closes the window that the callback belongs to. For the main window,
-    /// [`App::on_close`](crate::App::on_close) may object.
+    /// [`App::on_close`](crate::App::on_close) may object. What comes back from [`Cx::spawn`], a
+    /// [`Cx::proxy`] or a dialog for files belongs to the main window as long as that is open.
     pub fn close_window(&mut self) {
         self.command(Command::CloseWindow);
     }

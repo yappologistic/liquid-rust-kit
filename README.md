@@ -77,7 +77,7 @@ that is close to what you have in mind:
 
 ![A mail app in a wide window and on a narrow one](docs/images/mail.webp)
 
-This is [one file of about 400 lines](crates/liquid-rust/examples/mail.rs), for wide and narrow
+This is [one file of about 500 lines](crates/liquid-rust/examples/mail.rs), for wide and narrow
 windows alike: `cargo run --release -p liquid-rust --example mail`.
 
 ![Pickers, menus and dialogs](docs/images/controls.webp)
