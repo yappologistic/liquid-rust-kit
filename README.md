@@ -3,7 +3,7 @@
 A native UI toolkit for **macOS, Windows and Linux**, written in Rust and drawn on the GPU.
 Its glass bends, blurs and tints whatever is behind it, live, and what is on it stays readable.
 
-![The gallery app in use: lenses of glass are dragged over a sunset, menus and sheets open, a long list scrolls, and light turns into dark](docs/images/film.webp)
+![The gallery app in use: lenses of glass are dragged over a sunset, menus and sheets open, photos scroll, a card is dragged, and light turns into dark](docs/images/film.webp)
 
 - **Complete.** Around 80 components, from buttons to tables with a million rows, sheets,
   date pickers and charts. 2,212 icons and a typeface are built in.
@@ -83,7 +83,7 @@ This is [one file of about 500 lines](crates/liquid-rust/examples/mail.rs), for 
 windows alike: `cargo run --release -p liquid-rust --example mail`.
 
 ![Pickers, menus and dialogs](docs/images/controls.webp)
-![Lists, progress and charts in dark mode](docs/images/dark.webp)
+![A board, progress and charts in dark mode](docs/images/dark.webp)
 
 ## What it cannot do
 
