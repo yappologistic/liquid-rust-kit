@@ -14,8 +14,8 @@ use super::scroll::{Trace, rubber, unrubber};
 use crate::words::tr;
 use crate::{
     AccessCx, Action, AnchorAlign, Animated, BuildCx, Constraints, ControlSize, Corners, Cx, Edge, El, Env, Event,
-    EventCx, Glass, GlassShape, Icon, Insets, LayoutCx, NamedKey, Overlay, PaintCx, Placement, Point, PointerButton,
-    Rect, Shortcut, Size, Spring, TextOptions, TextStyle, Transition, View, WheelPhase, Widget, button, column, icon,
+    EventCx, Glass, GlassShape, Icon, Insets, LayoutCx, NamedKey, Overlay, PaintCx, Placement, PointerButton, Rect,
+    Shortcut, Size, Spring, TextOptions, TextStyle, Transition, View, WheelPhase, Widget, button, column, icon,
     icon_button, icons, impl_view, pt, rect, scroll, size, text,
 };
 
@@ -308,6 +308,7 @@ impl<S: 'static> Widget<S> for SheetPanel {
             h = st.extent.value().min(hi).max(lo);
             // The window becomes lighter as the sheet is pulled down.
             cx.core.overlay_shown = 1.0 - (st.shift() / lo.max(1.0)).clamp(0.0, 1.0);
+            cx.core.overlay_shift = cx.core.to_pixels(st.shift());
             if !self.detents.is_empty() {
                 cx.layout_child(0, Constraints::tight(size(w, (h - head).max(0.0))));
             }
@@ -328,12 +329,11 @@ impl<S: 'static> Widget<S> for SheetPanel {
         c.clamp(size(w, h))
     }
     fn paint(&mut self, st: &mut SheetState, cx: &mut PaintCx<S>) {
-        let shift = cx.to_pixels(if self.compact { st.shift() } else { 0.0 });
         // The lower edge stays in place while the rest is pulled up.
+        let pulled = if self.compact { cx.to_pixels(-st.shift()).max(0.0) } else { 0.0 };
         let r = cx.bounds();
-        let r = rect(r.x, r.y, r.w, r.h + (-shift).max(0.0));
+        let r = rect(r.x, r.y, r.w, r.h + pulled);
         let radius = 28f32.min(r.h / 2.0);
-        cx.scene.push_transform(1.0, Point::ZERO, pt(0.0, shift));
         let glass = cx.theme().glass_panel;
         cx.scene.glass(Glass::new(r, radius, glass));
         cx.scene.push_clip(r, radius);
@@ -343,7 +343,6 @@ impl<S: 'static> Widget<S> for SheetPanel {
             cx.scene.fill(rect(r.center().x - 18.0, r.y + 6.0, 36.0, 5.0), Corners::CAPSULE, c);
         }
         cx.scene.pop_clip();
-        cx.scene.pop_transform();
     }
     fn event(&mut self, st: &mut SheetState, cx: &mut EventCx<S>, e: &Event) {
         let now = cx.now();
@@ -615,6 +614,8 @@ impl<S: 'static> Dialog<S> {
         // The most important one comes first, leaving always comes last.
         self.buttons.sort_by_key(|b| if b.1 == DialogRole::Destructive { DialogRole::Normal } else { b.1 });
         let mut enter = None;
+        let labels = self.buttons.iter().map(|b| b.0.clone());
+        let question = std::iter::once(self.title.clone()).chain(labels).collect();
         let buttons: Vec<El<S>> = self
             .buttons
             .into_iter()
@@ -653,7 +654,7 @@ impl<S: 'static> Dialog<S> {
             body = body.child(c);
         }
         let count = buttons.len();
-        body = body.child(El::with_children(Buttons, buttons));
+        body = body.child(El::with_children(Buttons { question }, buttons));
         let panel = DialogPanel {
             title: self.title,
             message: self.message,
@@ -669,20 +670,33 @@ impl<S: 'static> Dialog<S> {
 }
 
 /// Buttons next to each other if two of them fit, otherwise one below the other.
-struct Buttons;
+struct Buttons {
+    /// The title and what the buttons say.
+    question: Vec<String>,
+}
+#[derive(Default)]
+struct ButtonsState {
+    side_by_side: bool,
+    question: Vec<String>,
+}
 impl<S: 'static> Widget<S> for Buttons {
-    /// Whether they are next to each other.
-    type State = bool;
+    type State = ButtonsState;
     fn env(&self, env: &mut Env) {
         env.size = ControlSize::Large;
     }
-    fn layout(&mut self, st: &mut bool, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
+    fn layout(&mut self, st: &mut ButtonsState, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         const GAP: f32 = 8.0;
+        if st.question != self.question {
+            st.question.clone_from(&self.question);
+            // A press is an answer to the question that was there when it began.
+            let pressed = cx.core.capture;
+            cx.core.not_meant |= pressed.is_some_and(|p| cx.children.iter().any(|c| c.find(p).is_some()));
+        }
         let n = cx.child_count();
         let w = c.max.w;
         let half = (w - GAP) / 2.0;
         let fits = n == 2 && (0..n).all(|i| cx.layout_child(i, Constraints::UNBOUNDED).w <= half);
-        *st = fits;
+        st.side_by_side = fits;
         let mut y = 0.0;
         for i in 0..n {
             let width = if fits { half } else { w };
@@ -698,10 +712,10 @@ impl<S: 'static> Widget<S> for Buttons {
         }
         c.clamp(size(w, (y - GAP).max(0.0)))
     }
-    fn event(&mut self, side_by_side: &mut bool, cx: &mut EventCx<S>, e: &Event) {
+    fn event(&mut self, st: &mut ButtonsState, cx: &mut EventCx<S>, e: &Event) {
         let Event::KeyDown(k) = e else { return };
         // The first one is on the trailing side or at the top.
-        let (first, last) = match side_by_side {
+        let (first, last) = match st.side_by_side {
             true => (NamedKey::ArrowRight, NamedKey::ArrowLeft),
             false => (NamedKey::ArrowUp, NamedKey::ArrowDown),
         };

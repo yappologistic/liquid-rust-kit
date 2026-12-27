@@ -865,6 +865,21 @@ fn a_press_is_not_for_a_row_that_only_begins_to_appear() {
     assert_eq!(chosen, [2]);
 }
 
+/// The title above a row stays where it is, and is not part of what was swiped.
+#[test]
+fn a_press_on_the_title_above_a_swiped_row_runs_none_of_its_actions() {
+    let halves = |_: &S, i: usize| if i < 3 { "First" } else { "Second" }.to_string();
+    let mut h = harness(items(6), move |s, _| swipeable(s).section_title(halves).el());
+    h.settle();
+    let (above, row) = (h.get("item 2").rect, h.get("item 3").rect);
+    h.swipe(row.center(), row.center() - pt(100.0, 4.0), 0.4);
+    h.settle();
+    h.move_to(pt(285.0, above.bottom() + 12.0));
+    h.press();
+    h.release();
+    assert!(h.state.log.is_empty() && h.state.items.len() == 6, "{:?}", h.state.log);
+}
+
 // ---- sections ----------------------------------------------------------------
 
 #[test]
