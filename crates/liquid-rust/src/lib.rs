@@ -32,8 +32,8 @@
 //! get a [`Cx`] to reach the window and the system, view functions a [`ViewCx`] to ask about
 //! them, and tests run in a [`Harness`].
 //!
-//! The [guide](https://github.com/yappologistic/Liquid-Rust/blob/main/docs/guide.md) goes through
-//! all of this, and the [list of components](https://github.com/yappologistic/Liquid-Rust/blob/main/docs/components.md)
+//! The [guide](https://github.com/yappologistic/liquid-rust-kit/blob/main/docs/guide.md) goes through
+//! all of this, and the [list of components](https://github.com/yappologistic/liquid-rust-kit/blob/main/docs/components.md)
 //! has everything there is on one page.
 
 #![warn(missing_docs)]

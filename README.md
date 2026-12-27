@@ -30,7 +30,7 @@ cargo run --release -p gallery
 
 ```toml
 [dependencies]
-liquid-rust = { git = "https://github.com/yappologistic/Liquid-Rust" }
+liquid-rust = { git = "https://github.com/yappologistic/liquid-rust-kit" }
 ```
 
 ```rust,no_run

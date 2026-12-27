@@ -6,7 +6,7 @@ members = ["crates/*", "gallery"]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.96"
-repository = "https://github.com/yappologistic/Liquid-Rust"
+repository = "https://github.com/yappologistic/liquid-rust-kit"
 license = "GPL-3.0-only"
 
 [workspace.dependencies]
