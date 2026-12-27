@@ -176,6 +176,13 @@ pub(crate) fn find<'a, S: 'static>(menus: &'a Menus<S>, path: &[usize]) -> Optio
     menu.items.get(*last)
 }
 
+/// What the user reads on the way to the item at `path`.
+pub(crate) fn names<S: 'static>(menus: &Menus<S>, path: &[usize]) -> Option<Vec<String>> {
+    let title = menus.get(*path.first()?)?.0.to_string();
+    let items = (2..=path.len()).map(|n| Some(find(menus, &path[..n])?.label.clone()));
+    std::iter::once(Some(title)).chain(items).collect()
+}
+
 fn entries<S: 'static>(m: &Menu<S>, path: &mut Vec<usize>, has: &Has) -> Vec<Entry> {
     let mut all = Vec::new();
     for (i, item) in m.items.iter().enumerate() {
@@ -411,8 +418,13 @@ mod tests {
                     Kind::Header => format!("# {}", e.label),
                     Kind::Item => e.label.clone(),
                 };
-                if let Some(k) = &e.keys {
-                    line += &format!(" [{}]", k.label().replace("Ctrl+", "cmd+").replace("Shift", "shift"));
+                if let Some(Shortcut { key, mods }) = &e.keys {
+                    // Labels of shortcuts look different on each system, but not without modifiers.
+                    let key = Shortcut { key: key.clone(), mods: Modifiers::NONE }.label();
+                    let command = if cfg!(target_os = "macos") { mods.meta } else { mods.ctrl };
+                    let held = [(command, "cmd+"), (mods.alt, "alt+"), (mods.shift, "shift+")];
+                    let held: String = held.iter().filter(|h| h.0).map(|h| h.1).collect();
+                    line += &format!(" [{held}{key}]");
                 }
                 line += if e.on { " on" } else { "" };
                 line += if e.enabled { "" } else { " pale" };
@@ -438,7 +450,7 @@ Notes
   Services
   -
   Hide Notes [cmd+H]
-  Hide Others [cmd+Alt+H]
+  Hide Others [cmd+alt+H]
   Show All
   -
   Quit Notes [cmd+Q]
@@ -482,7 +494,7 @@ Notes
   Services
   -
   Hide Notes [cmd+H]
-  Hide Others [cmd+Alt+H]
+  Hide Others [cmd+alt+H]
   Show All
   -
   Quit Notes [cmd+Q]

@@ -330,6 +330,9 @@ impl<S: 'static> Ui<S> {
             if rebuilt {
                 self.tell_lost(app);
             }
+            if std::mem::take(&mut self.core.not_meant) {
+                self.cancel_press(app);
+            }
             self.run_edit(app);
             if std::mem::take(&mut self.core.before_paint) {
                 self.run_timers(app);
@@ -609,10 +612,12 @@ impl<S: 'static> Ui<S> {
             _ if o.spec.match_width => Size::new(anchor.w.min(max.w), 0.0),
             _ => Size::ZERO,
         };
-        self.core.overlay_shown = 1.0;
+        (self.core.overlay_shown, self.core.overlay_shift) = (1.0, 0.0);
         o.spec.content.do_layout(Constraints::new(min, max), app, &mut self.core, &mut self.shared);
         o.shown = self.core.overlay_shown;
         self.place_overlay(i, anchor);
+        self.overlays[i].spec.content.node.pos.y += self.core.overlay_shift;
+        self.overlays[i].spec.content.position(Point::ZERO);
     }
     /// Where the owner of an overlay is, as its own words for left and right would have it.
     fn anchor(&self, i: usize) -> Option<Rect> {
@@ -936,7 +941,10 @@ impl<S: 'static> Ui<S> {
                 }
                 // It is in the way of what is beneath, but nobody can tell yet what is on it.
                 if !f.is_clear() {
-                    return;
+                    if self.tree(l).is_some_and(|t| t.can_be_hit(self.core.pointer_is_touch)) {
+                        return;
+                    }
+                    continue;
                 }
                 at = f.laid_out(p);
             }
@@ -950,15 +958,21 @@ impl<S: 'static> Ui<S> {
     /// appear, or is on its way out and still hides what is beneath.
     fn is_covered(&self, p: Point) -> bool {
         let touch = self.core.pointer_is_touch;
-        let comes = |o: &Entry<S>| !o.leaving && o.flight.is_some_and(|f| !f.is_clear() && f.shape.contains(p));
+        let comes = |o: &Entry<S>| {
+            let unclear = o.flight.is_some_and(|f| !f.is_clear() && f.shape.contains(p));
+            !o.leaving && unclear && o.spec.content.can_be_hit(touch)
+        };
         let goes = |o: &Entry<S>| {
             let at = o.flight.map_or(Some(p), |f| (f.is_clear() && f.shape.contains(p)).then(|| f.laid_out(p)));
             // What it belongs to can be pressed again at once.
             let own = o.from.contains(p);
             o.leaving && !own && at.is_some_and(|p| o.spec.content.hits(p, touch, &mut Vec::new(), &mut |_| true))
         };
-        let open = matches!(self.hit(p), Some((Layer::Overlay(_), _)));
-        !open && self.overlays.iter().any(|o| comes(o) || goes(o))
+        match self.hit(p) {
+            Some((Layer::Overlay(_), _)) => false,
+            Some((Layer::Root, path)) if self.root.as_ref().is_some_and(|r| r.is_covered(&path, p)) => true,
+            _ => self.overlays.iter().any(|o| comes(o) || goes(o)),
+        }
     }
 
     // ---- for tests -----------------------------------------------------------

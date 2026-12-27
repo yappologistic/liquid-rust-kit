@@ -18,6 +18,7 @@ struct App {
     tab: usize,
     path: Vec<u32>,
     asks: Option<u32>,
+    popover: bool,
     acted: Vec<u32>,
     next: u32,
 }
@@ -27,6 +28,9 @@ const SWIPE: u32 = 2000;
 const TOAST: u32 = 3000;
 const ALERT: u32 = 4000;
 const PAGE: u32 = 5000;
+/// Cells are the rows once more, as they are chosen in a grid.
+const CELL: u32 = 6000;
+const CELL_BUTTON: u32 = 7000;
 
 fn act(n: u32) -> impl Fn(&mut App, &mut Cx) {
     move |app, _| app.acted.push(n)
@@ -58,14 +62,33 @@ fn list(app: &App) -> El<App> {
         })
         .el()
 }
+fn grid(app: &App) -> El<App> {
+    let cell = |app: &App, i: usize| {
+        let n = app.rows[i];
+        column((spacer(), number(CELL_BUTTON + n))).height(70.0).background(color_of(CELL + n), 0.0)
+    };
+    lazy_grid(90.0, 10.0, app.rows.len(), cell)
+        .row_key(|app: &App, i| app.rows[i])
+        .selection_by_key(|app: &App, i| CELL + app.rows[i], bind!(app.chosen))
+        .el()
+}
+fn few(n: u32) -> El<App> {
+    column((number(PAGE + n), number(PAGE + n + 1), number(PAGE + n + 2))).el()
+}
 fn view(app: &App, _: &ViewCx) -> El<App> {
-    let few = |n: u32| column((number(PAGE + n), number(PAGE + n + 1), number(PAGE + n + 2)));
-    let pages = navigation_stack(bind!(app.path), fixed_page("Rows", list(app)), move |n| {
+    let more = button("More").on_press(|app: &mut App, _| app.popover = true);
+    let more = more.popover(app.popover, |app: &mut App, _| app.popover = false, || popover(few(210)));
+    let first = fixed_page(toolbar("Rows").trailing(more), list(app));
+    let pages = navigation_stack(bind!(app.path), first, move |n| {
         let bar = toolbar(format!("Page {n}")).trailing(number(PAGE + 10 * n + 9));
         fixed_page(bar, few(10 * n).padding(30.0 + 25.0 * *n as f32))
     });
     let tabs = [tab(0, icons::HOUSE, "Home"), tab(1, icons::HEART, "Saved"), tab(2, icons::USER, "Me")];
-    let inside = if app.tab == 0 { pages.el() } else { few(100 + 10 * app.tab as u32).padding(90.0 * app.tab as f32) };
+    let inside = match app.tab {
+        0 => pages.el(),
+        1 => grid(app),
+        _ => few(120).padding(180.0),
+    };
     let all = split_view(few(200).padding(12.0), tab_view(tabs, bind!(app.tab), inside)).shown(bind!(app.sidebar));
     let asks = app.asks;
     let all = all.el().alert(
@@ -100,7 +123,7 @@ impl Known {
     fn new() -> Self {
         let mut known = Known::default();
         let bits = |c: Color| [c.r.to_bits(), c.g.to_bits(), c.b.to_bits()];
-        known.colors.extend((0..PAGE + 300).map(|n| (bits(color_of(n)), n)));
+        known.colors.extend((0..CELL_BUTTON + 100).map(|n| (bits(color_of(n)), n)));
         for n in (TOAST..TOAST + 12).chain(ALERT..ALERT + 12) {
             let mut app = App::default();
             app.toasts.push(toast("Gone").action(label_of(n), act(n)).persistent());
@@ -129,18 +152,26 @@ impl Known {
         }
     }
     /// What can be seen at `p`, with a little around it where buttons still take a press.
+    /// What lies beneath something that hides it cannot.
     fn at(&self, p: Point, all: &[Drawn]) -> HashSet<u32> {
         let near = |d: &Drawn| {
             let n = self.of(d).filter(|_| d.alpha > 0.02)?;
             let r = d.clip.map_or(d.rect, |c| d.rect.intersect(&c));
             let (x, y) = match n {
                 ..BUTTON => (10_000.0, 1.0),
+                CELL..CELL_BUTTON => (1.0, 1.0),
                 TOAST..PAGE => (300.0, 16.0),
                 _ => (8.0, 8.0),
             };
             (!r.is_empty() && r.expand_xy(x, y).contains(p)).then_some(n)
         };
-        all.iter().filter_map(near).collect()
+        let hides = |d: &Drawn| {
+            let r = d.clip.map_or(d.rect, |c| d.rect.intersect(&c));
+            let is_page = d.kind == "fill" && r.w.min(r.h) > 250.0;
+            d.alpha > 0.95 && (is_page || self.of(d).is_some()) && r.contains(p)
+        };
+        let top = all.iter().rposition(hides).unwrap_or(0);
+        all[top..].iter().filter_map(near).collect()
     }
 }
 
@@ -148,8 +179,6 @@ impl Known {
 fn may_act(n: u32, seen: &HashSet<u32>) -> bool {
     match n {
         SWIPE..TOAST => seen.contains(&(n - SWIPE)),
-        // On their way out of a button, these are the subject of `flight.rs`.
-        ALERT..PAGE => true,
         _ => seen.contains(&n),
     }
 }
@@ -157,7 +186,7 @@ fn may_act(n: u32, seen: &HashSet<u32>) -> bool {
 /// What a finished job or a timer may do at any time.
 fn change(app: &mut App, r: &mut Rng) -> String {
     let i = r.below(app.rows.len());
-    match r.below(12) {
+    match r.below(13) {
         0 => {
             app.next += 1;
             app.rows.insert(i.min(4), app.next);
@@ -192,6 +221,10 @@ fn change(app: &mut App, r: &mut Rng) -> String {
                 app.path.push(i as u32 % 4);
             }
             format!("path {:?}", app.path)
+        }
+        10 => {
+            app.popover ^= true;
+            format!("popover {}", app.popover)
         }
         _ => {
             app.asks = if app.asks.is_some() && i.is_multiple_of(3) { None } else { Some(i as u32 % 6) };

@@ -865,6 +865,21 @@ fn a_press_is_not_for_a_row_that_only_begins_to_appear() {
     assert_eq!(chosen, [2]);
 }
 
+/// The title above a row stays where it is, and is not part of what was swiped.
+#[test]
+fn a_press_on_the_title_above_a_swiped_row_runs_none_of_its_actions() {
+    let halves = |_: &S, i: usize| if i < 3 { "First" } else { "Second" }.to_string();
+    let mut h = harness(items(6), move |s, _| swipeable(s).section_title(halves).el());
+    h.settle();
+    let (above, row) = (h.get("item 2").rect, h.get("item 3").rect);
+    h.swipe(row.center(), row.center() - pt(100.0, 4.0), 0.4);
+    h.settle();
+    h.move_to(pt(285.0, above.bottom() + 12.0));
+    h.press();
+    h.release();
+    assert!(h.state.log.is_empty() && h.state.items.len() == 6, "{:?}", h.state.log);
+}
+
 // ---- sections ----------------------------------------------------------------
 
 #[test]
@@ -1761,5 +1776,32 @@ fn fields_of_a_form_line_up() {
         }
         assert_eq!((at("Short").w, at("Short").right()), (80.0, at("Field 1").right()));
         assert!(w > 600.0 || at("Sizes").w > at("Field 1").w, "what is only wide keeps its room");
+    }
+}
+
+/// All rows between the dragged one and those on screen exist, which must not be thousands.
+#[test]
+fn a_row_that_is_dragged_stays_behind_when_the_list_jumps_far_away() {
+    for by_key in [true, false] {
+        let mut h = Harness::with_size(items(300_000), 300.0, 400.0, |app: &S, _: &ViewCx| {
+            list(app).selection(bind!(app.many)).on_reorder(|app, r, _| r.apply(&mut app.items)).handle(&app.list)
+        });
+        h.move_to(pt(100.0, 45.0));
+        h.press();
+        h.move_to(pt(100.0, 70.0));
+        h.frame();
+        h.work();
+        if by_key {
+            h.key(NamedKey::End);
+        } else {
+            h.update(|app| app.list.jump_to(250_000));
+        }
+        h.run(0.5);
+        let built = h.work().built;
+        assert!(built < 10_000, "{built} elements were built");
+        h.release();
+        h.settle();
+        assert!(h.state.items.is_sorted(), "nothing has moved");
+        assert!(h.state.list.visible().start > 200_000);
     }
 }

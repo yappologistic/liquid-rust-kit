@@ -443,7 +443,14 @@ impl Test {
                     self.app.get("active").filter(|a| a == "true")
                 })?;
             }
-            // The app goes on meanwhile and afterwards.
+            // The app goes on afterwards, also for a pointer that has not moved. On macOS, a click
+            // may come too early for a window that has just lost its sheet.
+            if !MAC {
+                self.app.catch_up()?;
+                let before: u32 = self.app.get("clicks").and_then(|c| c.parse().ok()).unwrap_or_default();
+                self.desk.click(Primary);
+                self.app.wait("clicks", &(before + 1).to_string())?;
+            }
             self.click_works()?;
             expect(chosen.is_some() || self.app.get("saves").is_none(), || "canceling saves something".into())?;
         }

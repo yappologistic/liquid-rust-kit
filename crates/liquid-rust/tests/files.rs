@@ -144,3 +144,78 @@ fn links_and_files_are_handed_to_other_apps() {
 fn a_suggested_name_is_one_that_files_can_have() {
     assert_eq!(FileDialog::new().name("Sales 1/2: \"north\"\n.txt").name, "Sales 1-2- -north--.txt");
 }
+
+#[derive(Default)]
+struct Busy {
+    got: Vec<(FileDialogKind, usize)>,
+    alert: bool,
+    page: Vec<u32>,
+}
+/// People and other threads do anything while a dialog is open. Every answer gets to the one who
+/// asked, once, and nobody is asked twice at a time.
+#[test]
+fn answers_get_to_who_asked_whatever_happens_meanwhile() {
+    use FileDialogKind::*;
+    fn ask(kind: FileDialogKind, cx: &mut Cx) {
+        let (d, one) = (FileDialog::new(), move |app: &mut Busy, _: PathBuf, _: &mut Cx| app.got.push((kind, 1)));
+        match kind {
+            File => cx.pick_file(d, one),
+            Folder => cx.pick_folder(d, one),
+            Save => cx.save_file(d, one),
+            Files => cx.pick_files(d, move |app: &mut Busy, all, _| app.got.push((kind, all.len()))),
+        }
+    }
+    let view = |app: &Busy, _: &ViewCx| {
+        let first = fixed_page("Files", button("Open").on_press(|_: &mut Busy, cx| ask(File, cx)));
+        let pages = navigation_stack(bind!(app.page), first, |_| fixed_page("More", text("Nothing")));
+        pages.el().alert(
+            app.alert,
+            |app: &mut Busy, _| app.alert = false,
+            || dialog("Replace?").action("Save", |_: &mut Busy, cx| ask(Save, cx)),
+        )
+    };
+    for seed in 1..60u64 {
+        let mut n = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let mut below = |k: u64| {
+            n ^= n << 13;
+            n ^= n >> 7;
+            n ^= n << 17;
+            (n >> 11) % k
+        };
+        let mut h = Harness::with_size(Busy::default(), 420.0, 600.0, view);
+        let (mut open, mut expected) = (None, Vec::new());
+        for _ in 0..60 {
+            match below(7) {
+                0 => {
+                    let kind = [File, Files, Folder, Save][below(4) as usize];
+                    h.with_cx(|_, cx| ask(kind, cx));
+                    open = open.or(Some(kind));
+                }
+                1 | 2 if open.is_some() => {
+                    let files = vec!["a"; below(4) as usize];
+                    let kind = open.take().unwrap();
+                    if !files.is_empty() {
+                        expected.push((kind, if kind == Files { files.len() } else { 1 }));
+                    }
+                    h.choose_files(files);
+                }
+                3 => h.update(|app| app.alert ^= true),
+                4 => h.update(|app| {
+                    if app.page.pop().is_none() {
+                        app.page.push(1)
+                    }
+                }),
+                5 => {
+                    h.move_to(pt(below(420) as f32, below(600) as f32));
+                    h.press();
+                    h.release();
+                    // It may have been a button that asks.
+                    open = open.or(h.file_dialog().map(|d| d.kind));
+                }
+                _ => h.run(below(20) as f64 / 60.0),
+            }
+            assert_eq!(h.file_dialog().map(|d| d.kind), open, "seed {seed}");
+            assert_eq!(h.state.got, expected, "seed {seed}");
+        }
+    }
+}

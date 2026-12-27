@@ -396,3 +396,15 @@ fn names_of_settings_are_not_cut_in_two() {
         assert!(text.rect.h < 24.0, "{name:?} takes {:?}", text.rect);
     }
 }
+
+#[test]
+fn lenses_drift_for_as_long_as_they_play() {
+    let mut h = open(Page::Glass, 1120.0, 760.0);
+    h.click_label("Play");
+    // The rest of the page comes to rest nevertheless.
+    h.settle();
+    assert!(h.is_animating());
+    h.click_label("Pause");
+    h.settle();
+    assert!(!h.is_animating());
+}

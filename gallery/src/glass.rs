@@ -228,7 +228,7 @@ impl<S: 'static> Widget<S> for Lenses {
         let lift = cx.animate(&mut st.lift, st.held.is_some() as u8 as f32, Spring::BOUNCY);
         let drifts = self.drift && !cx.theme().reduce_motion;
         if drifts {
-            cx.request_frame();
+            cx.request_endless_frame();
         }
         let scale = (r.w / 800.0).clamp(0.7, 1.6);
         for (i, wanted) in [size(250.0, 170.0), size(150.0, 150.0)].into_iter().enumerate() {

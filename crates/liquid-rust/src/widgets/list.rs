@@ -1166,7 +1166,13 @@ impl<S: 'static> ListBox<S> {
                 want.end = want.end.max(have.end.min(keep.end));
             }
             if let Some(d) = &st.drag {
-                want = want.start.min(d.from)..want.end.max(d.from + 1);
+                let all = want.start.min(d.from)..want.end.max(d.from + 1);
+                if all.len() <= want.len() + MAX_ROWS {
+                    want = all;
+                } else {
+                    // A key or the app has jumped far away, and the row stays behind.
+                    st.drag = None;
+                }
             }
             want = self.whole_lines(st, cx.app(), want);
             if want == have {
@@ -1366,7 +1372,7 @@ impl<S: 'static> ListBox<S> {
     fn pointer_down(&mut self, st: &mut ListState, cx: &mut EventCx<S>, p: &PointerEvent) {
         let r = cx.bounds();
         if let Some(s) = &mut st.swipe {
-            let row = st.rows.iter().find(|r| r.key == s.key).map(|w| rect(r.x, r.y + w.drawn, r.w, w.h));
+            let row = st.rows.iter().find(|r| r.key == s.key).map(|w| rect(r.x, r.y + w.drawn + w.lead, r.w, w.own()));
             s.pressed = row.and_then(|row| s.buttons(row, self.actions.len()).position(|b| b.contains(p.pos)));
             if s.pressed.is_none() {
                 s.raw = 0.0;

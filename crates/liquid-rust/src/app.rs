@@ -490,6 +490,7 @@ struct Win<S: 'static> {
     mods: Modifiers,
     touches: usize,
     strokes: Strokes,
+    comeback: Comeback,
     /// Files that are over the window, and those that were let go. They come one by one.
     hovered_files: Vec<PathBuf>,
     dropped_files: Vec<PathBuf>,
@@ -509,6 +510,42 @@ struct Win<S: 'static> {
     #[cfg(not(any(windows, target_os = "macos")))]
     input_area: Option<[u32; 4]>,
     window: Arc<Window>,
+}
+
+/// Notices a pointer that comes back to the very place where it was when it left. On Windows, winit
+/// only says that it is there again, but not where, as nothing has moved. This happens whenever
+/// something lies over the window for a while, such as a dialog for files that is closed with the
+/// keyboard, and clicks would then hit nothing until the pointer moves.
+#[derive(Default)]
+struct Comeback {
+    last: Option<PhysicalPosition<f64>>,
+    left: bool,
+    entered: bool,
+}
+impl Comeback {
+    /// Takes note of an event. Returns where the pointer is if the interface has to know that first.
+    fn before(&mut self, e: &WindowEvent) -> Option<PhysicalPosition<f64>> {
+        const SILENT: bool = cfg!(any(windows, test));
+        match e {
+            WindowEvent::CursorMoved { position, .. } => {
+                *self = Comeback { last: Some(*position), ..Default::default() };
+                return None;
+            }
+            WindowEvent::CursorLeft { .. } => (self.left, self.entered) = (true, false),
+            WindowEvent::CursorEntered { .. } => {
+                self.entered = SILENT;
+                return None;
+            }
+            // Nobody can click where the pointer is not.
+            WindowEvent::MouseInput { .. } => self.entered |= SILENT && self.left,
+            _ => {}
+        }
+        self.take()
+    }
+    fn take(&mut self) -> Option<PhysicalPosition<f64>> {
+        self.left &= !self.entered;
+        std::mem::take(&mut self.entered).then_some(self.last).flatten()
+    }
 }
 
 /// Room that the shadow of a window needs on each side, in logical pixels. The window is that
@@ -817,6 +854,7 @@ impl<S: 'static> Shell<S> {
                 mods: Modifiers::NONE,
                 touches: 0,
                 strokes: Strokes::default(),
+                comeback: Comeback::default(),
                 hovered_files: Vec::new(),
                 dropped_files: Vec::new(),
                 shown: false,
@@ -1226,6 +1264,14 @@ impl<S: 'static> Shell<S> {
         closing
     }
 
+    /// Tells the interface where the pointer is, unless it only follows a finger.
+    fn pointer_is_at(&mut self, el: &ActiveEventLoop, id: WindowId, p: PhysicalPosition<f64>) {
+        let Some(w) = self.windows.get(&id).filter(|w| w.touches == 0) else { return };
+        let (scale, m) = (w.scale(), w.margin() as f64);
+        let p = PhysicalPosition::new(p.x - m, p.y - m).to_logical::<f32>(scale);
+        self.input(el, id, Input::PointerMoved(pt(p.x, p.y)));
+    }
+
     /// Closes a window if the app agrees.
     fn ask_to_close(&mut self, el: &ActiveEventLoop, id: WindowId) {
         if self.may_go(el, id) {
@@ -1580,6 +1626,10 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
         {
             self.input(el, id, Input::Ime(ImeEvent::Commit(t)));
         }
+        let back = self.windows.iter_mut().filter_map(|(id, w)| Some((*id, w.comeback.take()?)));
+        for (id, p) in back.collect::<Vec<_>>() {
+            self.pointer_is_at(el, id, p);
+        }
         #[cfg(not(any(windows, target_os = "macos")))]
         if let Some(w) = &mut self.wayland {
             w.listen();
@@ -1648,6 +1698,9 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, e: WindowEvent) {
+        if let Some(p) = self.windows.get_mut(&id).and_then(|w| w.comeback.before(&e)) {
+            self.pointer_is_at(el, id, p);
+        }
         let Some(w) = self.windows.get_mut(&id) else { return };
         w.access.process_event(&w.window, &e);
         let scale = w.scale();
@@ -1694,12 +1747,7 @@ impl<S: 'static> ApplicationHandler<UserEvent> for Shell<S> {
                 }
                 Input::WindowActive(a)
             }
-            WindowEvent::CursorMoved { position, .. } => {
-                if w.touches > 0 {
-                    return;
-                }
-                Input::PointerMoved(inside(position))
-            }
+            WindowEvent::CursorMoved { position, .. } => return self.pointer_is_at(el, id, position),
             WindowEvent::CursorLeft { .. } => {
                 // The rest of a gesture goes to another window.
                 if let Some(end) = w.strokes.end() {
@@ -2025,6 +2073,23 @@ mod tests {
         t.ended = 2.3;
         t.begin(2.3);
         assert!((t.waited - 0.3).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_pointer_that_comes_back_where_it_was_is_there_again() {
+        let device_id = winit::event::DeviceId::dummy();
+        let at = PhysicalPosition::new(3.0, 4.0);
+        let moved = WindowEvent::CursorMoved { device_id, position: at };
+        let (entered, left) = (WindowEvent::CursorEntered { device_id }, WindowEvent::CursorLeft { device_id });
+        let click = WindowEvent::MouseInput { device_id, state: ElementState::Pressed, button: MouseButton::Left };
+        let mut c = Comeback::default();
+        let mut hear = |all: &[&WindowEvent]| all.iter().map(|e| c.before(e)).collect::<Vec<_>>();
+        // Nobody knows where it is yet.
+        assert_eq!(hear(&[&entered, &click]), [None, None]);
+        assert_eq!(hear(&[&entered, &moved, &click]), [None, None, None]);
+        assert_eq!(hear(&[&left, &entered, &click, &click]), [None, None, Some(at), None]);
+        assert_eq!(hear(&[&left, &click, &click]), [None, Some(at), None]);
+        assert_eq!(hear(&[&left, &entered, &left, &WindowEvent::Focused(true)]), [None; 4]);
     }
 
     #[test]
