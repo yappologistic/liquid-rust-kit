@@ -88,6 +88,8 @@ impl<S: 'static> Widget<S> for Dot<S> {
 reaches it, `focusable_alone` whether it does so if there is nothing inside to stop at,
 `clips` whether children outside the bounds can be hit, `inert` whether the
 pointer passes through it with everything inside, and `cursor` which cursor to show.
+`adapts` says that the element is small glass, which turns light or dark with what is beneath
+it: `cx.env().theme` in `paint` is then the theme for the side it is on.
 
 ## Rules that keep an interface fast and steady
 

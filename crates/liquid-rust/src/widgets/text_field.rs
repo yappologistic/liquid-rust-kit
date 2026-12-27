@@ -206,8 +206,7 @@ struct Message {
 impl<S: 'static> Widget<S> for Message {
     type State = ();
     fn build(&mut self, _: &mut (), cx: &mut BuildCx<S>) {
-        let k = &cx.theme().colors;
-        let red = cx.theme().text_color(k.red);
+        let red = cx.env().ink(cx.theme().colors.red);
         // Starts where the text in the field does.
         let x = if self.plain { 0.0 } else { cx.env().size.padding() * 0.72 };
         let t = text(self.text.clone()).footnote().color(red);
@@ -464,6 +463,9 @@ impl<S: 'static> Widget<S> for Field<S> {
             n.set_description(e.clone());
         }
         Some(n)
+    }
+    fn adapts(&self) -> bool {
+        self.0.ed.surface == TextFieldStyle::Glass
     }
     fn hit_test(&self) -> bool {
         true

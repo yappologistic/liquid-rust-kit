@@ -770,7 +770,7 @@ impl<S: 'static> Panel<S> {
 pub(crate) fn on_new_surface(env: &mut Env) {
     env.foreground = None;
     env.font = None;
-    env.on_glass = true;
+    (env.on_glass, env.grouped) = (true, false);
     env.safe_area = Insets::ZERO;
     (env.explained, env.sheet, env.grid) = (false, false, false);
     env.area = None;
@@ -865,7 +865,7 @@ impl<S: 'static> Widget<S> for Row<S> {
         let active = self.link.active.get() == Some(self.index);
         let t = &env.theme;
         let (mut label, mut detail) =
-            (if item.destructive { t.text_color(k.red) } else { env.label() }, k.secondary_label);
+            (if item.destructive { cx.ink(k.red, r) } else { env.label() }, k.secondary_label);
         if active {
             let (fill, ink) = t.fill_color(if item.destructive { k.red } else { env.tint });
             cx.scene.fill(r, RADIUS - INSET, fill);
@@ -1081,6 +1081,9 @@ impl<S: 'static> Widget<S> for MenuButton<S> {
         n.set_has_popup(HasPopup::Menu);
         n.set_expanded(st.open.is_some());
         Some(n)
+    }
+    fn adapts(&self) -> bool {
+        Widget::<S>::adapts(&self.button)
     }
     fn hit_test(&self) -> bool {
         true

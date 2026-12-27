@@ -752,6 +752,7 @@ impl<S: 'static> Ui<S> {
         for r in &mut self.core.rings {
             r.2 = false;
         }
+        self.core.sides.begin_frame();
         let win = Rect::from_origin_size(Point::ZERO, self.core.window);
         // Light turns into dark softly: the new look spreads over the old one.
         if let Some(old) = &mut self.old_look {
@@ -837,6 +838,7 @@ impl<S: 'static> Ui<S> {
         }
         self.paint_drag();
         self.core.rings.retain(|r| r.2);
+        self.core.sides.end_frame();
         self.core.menus_changed |= self.core.edits != edits;
         self.core.thrown = 0.0;
         self.core.repaint = false;

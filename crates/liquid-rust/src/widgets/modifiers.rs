@@ -110,7 +110,8 @@ pub enum GlassKind {
     Regular,
     /// Sheets, sidebars and other large areas.
     Panel,
-    /// Over photos and video.
+    /// Over photos and video. It hides next to nothing, so what stands on it can only be read
+    /// if the picture is calm there, or darkened.
     Clear,
     /// A recipe of your own.
     Custom(GlassStyle),

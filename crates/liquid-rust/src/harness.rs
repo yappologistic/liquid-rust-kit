@@ -540,6 +540,13 @@ impl<S: 'static> Harness<S> {
     pub fn render(&mut self) -> Pixels {
         self.with_renderer(|r, scene, (w, h), k, clear| r.render_to_image(scene, w, h, k, clear))
     }
+    /// What is behind the text and the icons that are on glass, to measure whether they can be
+    /// read. Also says how many things are beneath the first body of glass.
+    #[doc(hidden)]
+    pub fn render_behind_ink(&mut self) -> (Pixels, usize) {
+        let (bare, beneath) = self.ui.scene().without_ink();
+        (self.with_renderer(|r, _, (w, h), k, clear| r.render_to_image(&bare, w, h, k, clear)), beneath)
+    }
     /// Draws the whole frame and returns what that cost.
     pub fn draw(&mut self) -> FrameStats {
         self.with_renderer(|r, _, _, _, _| {

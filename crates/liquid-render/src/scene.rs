@@ -3,9 +3,10 @@
 //! Glass elements refract whatever was added to the scene before them, so drawing
 //! order is the only thing that decides what a piece of glass sees.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
+use crate::light::{Grounds, Lights};
 use crate::text::TextLayout;
 use crate::{Color, Corners, Point, Rect, Size, Vec2, pt, rect};
 
@@ -110,8 +111,8 @@ pub struct GlassStyle {
     pub saturation: f32,
     /// Colour mixed over the backdrop, using its alpha as the amount.
     pub tint: Color,
-    /// How strongly the tint grows when the backdrop fights against it, which keeps
-    /// labels readable over any content. `0..=1`.
+    /// How little of a backdrop that fights against the tint comes through, which keeps labels
+    /// readable over any content. `0..=1`, where 0 lets everything through.
     pub adapt: f32,
     /// Brightness of the light catching the rim.
     pub rim: f32,
@@ -145,7 +146,7 @@ impl GlassStyle {
     /// Everyday glass for dark interfaces.
     pub const DARK: GlassStyle = GlassStyle {
         tint: Color::rgba(0.21, 0.21, 0.23, 0.55),
-        adapt: 0.6,
+        adapt: 0.68,
         rim: 0.5,
         edge: 0.0,
         shadow: Color::black(0.32),
@@ -314,6 +315,8 @@ pub(crate) struct ImageData {
     pub height: u32,
     /// Non-premultiplied RGBA.
     pub rgba: Vec<u8>,
+    /// Filled in when glass lies on it.
+    pub lights: OnceLock<Lights>,
 }
 
 impl Image {
@@ -324,7 +327,7 @@ impl Image {
             return None;
         }
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        Some(Image(Arc::new(ImageData { id, width, height, rgba })))
+        Some(Image(Arc::new(ImageData { id, width, height, rgba, lights: OnceLock::new() })))
     }
     /// Decodes a PNG or JPEG file held in memory.
     ///
@@ -342,6 +345,9 @@ impl Image {
     /// Its size in pixels.
     pub fn size(&self) -> Size {
         Size::new(self.0.width as f32, self.0.height as f32)
+    }
+    pub(crate) fn lights(&self) -> &Lights {
+        self.0.lights.get_or_init(|| Lights::of(self.0.width, self.0.height, &self.0.rgba))
     }
     /// The pixels, row by row, in red, green, blue and alpha.
     pub fn rgba(&self) -> &[u8] {
@@ -614,7 +620,7 @@ impl PrimKind {
         let free = matches!(self, PrimKind::Shadow { .. } | PrimKind::Glass(_) | PrimKind::EdgeBlur { .. });
         !free && r.contains_rect(&self.bounds())
     }
-    fn bounds(&self) -> Rect {
+    pub fn bounds(&self) -> Rect {
         match self {
             PrimKind::Fill { rect, .. }
             | PrimKind::Stroke { rect, .. }
@@ -692,6 +698,7 @@ impl Transform {
 #[derive(Default)]
 pub struct Scene {
     pub(crate) prims: Vec<Prim>,
+    pub(crate) grounds: Grounds,
     clips: Vec<Clip>,
     /// Of glass, and of everything else.
     opacities: Vec<(f32, f32)>,
@@ -743,6 +750,7 @@ impl Scene {
     /// Removes everything, but keeps the memory for the next frame.
     pub fn clear(&mut self) {
         self.prims.clear();
+        self.grounds.clear();
         self.clips.clear();
         self.opacities.clear();
         self.transforms.clear();
@@ -834,6 +842,10 @@ impl Scene {
         let t = self.t();
         (t.scale == 1.0).then(|| t.r(self.mr(r)))
     }
+    /// Where `r` is in the window.
+    pub(crate) fn place(&self, r: Rect) -> Rect {
+        self.t().r(self.mr(r))
+    }
     /// Whether nothing of `r`, in window coordinates, can be seen.
     #[doc(hidden)]
     pub fn hides(&self, r: &Rect) -> bool {
@@ -852,6 +864,7 @@ impl Scene {
             return;
         }
         let clip = self.clips.last().copied();
+        self.grounds.add(self.prims.len(), &kind, bounds);
         self.prims.push(Prim { kind, clip, opacity });
     }
 
@@ -1055,6 +1068,7 @@ impl Scene {
     pub fn take_glass(&mut self) -> Option<(Glass, Scene)> {
         let Prim { kind: PrimKind::Glass(g), opacity, .. } = self.prims.first()? else { return None };
         let glass = Glass { opacity: g.opacity * opacity, ..g.clone() };
+        self.grounds.clear();
         Some((glass, Scene { prims: self.prims.drain(..).skip(1).collect(), ..Scene::default() }))
     }
     /// Takes out a body of glass and what is on it, to draw them elsewhere with
@@ -1105,6 +1119,9 @@ impl Scene {
     }
     /// Adds what is in `other` exactly as it is there.
     pub fn append(&mut self, mut other: Scene) {
+        for (i, p) in other.prims.iter().enumerate() {
+            self.grounds.add(self.prims.len() + i, &p.kind, p.kind.bounds());
+        }
         self.prims.append(&mut other.prims);
     }
     /// Whether both start with the same text or icon in the same colour, wherever it is.
@@ -1149,6 +1166,7 @@ impl Scene {
             let (glass, rest) = self.both_opacities();
             p.opacity *= if matches!(p.kind, PrimKind::Glass(_)) { glass } else { rest };
             if p.opacity > 0.001 {
+                self.grounds.add(self.prims.len(), &p.kind, p.kind.bounds());
                 self.prims.push(p);
             }
         }
@@ -1171,6 +1189,15 @@ pub struct Drawn {
     pub clip: Option<Rect>,
 }
 impl Scene {
+    /// The same without text and icons from the first body of glass on, and how many things
+    /// there are beneath that. For tests that measure whether they can be read.
+    #[doc(hidden)]
+    pub fn without_ink(&self) -> (Scene, usize) {
+        let beneath = self.prims.iter().position(|p| matches!(p.kind, PrimKind::Glass(_))).unwrap_or(self.prims.len());
+        let ink = |p: &Prim| matches!(p.kind, PrimKind::Text { .. } | PrimKind::Icon { .. });
+        let bare = self.prims.iter().enumerate().filter(|(i, p)| *i < beneath || !ink(p));
+        (Scene { prims: bare.map(|(_, p)| p.clone()).collect(), ..Scene::default() }, beneath)
+    }
     /// Everything that will be drawn, back to front.
     #[doc(hidden)]
     pub fn drawn(&self) -> Vec<Drawn> {

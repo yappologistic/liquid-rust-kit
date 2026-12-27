@@ -275,7 +275,7 @@ impl<S: 'static> Widget<S> for Group {
         for (e, hidden) in items.into_iter().chain([more]).zip(&st.hidden) {
             // Until the layout decides. Shortcuts work either way.
             hidden.set(false);
-            let e = wrap(e, EnvMod(Rc::new(|e| e.on_glass = true)));
+            let e = wrap(e, EnvMod(Rc::new(|e| (e.on_glass, e.grouped) = (true, true))));
             cx.children.push(El::with_children(Cover(hidden.clone()), vec![e]));
         }
     }
@@ -337,6 +337,9 @@ impl<S: 'static> Widget<S> for Group {
         if matches!(e, Event::PointerDown(p) if p.button == PointerButton::Primary) {
             cx.stop();
         }
+    }
+    fn adapts(&self) -> bool {
+        true
     }
     fn hit_test(&self) -> bool {
         true
@@ -430,6 +433,9 @@ impl<S: 'static> Widget<S> for BackButton<S> {
         n.set_description(self.title.clone());
         n.add_action(accesskit::Action::Click);
         Some(n)
+    }
+    fn adapts(&self) -> bool {
+        true
     }
     fn hit_test(&self) -> bool {
         true
@@ -1791,10 +1797,15 @@ impl<S: 'static> Widget<S> for TabBox<S> {
         // Readable on the tile, which is darker than the bar in light mode and lighter in dark
         // mode. Dark glass is a little lighter than any background.
         let bar = if env.theme.is_dark() { colors.raised.lighten(0.05) } else { colors.background };
+        let seen = cx.scene.mean_color(blob.unwrap_or(cx.bounds()), bar);
+        let least = env.theme.text_contrast();
+        let harder = seen.contrast(colors.label) < bar.contrast(colors.label);
+        // A little more than enough, as it is not equally bright everywhere.
+        let (bar, least) = if harder { (seen, least * 1.1) } else { (bar, least) };
         let chosen = match env.on_own_tint() {
             // The glass has the colour of the tint already.
             Some(_) => label,
-            None => env.tint.legible_on(colors.secondary_fill.over(bar), env.theme.text_contrast()),
+            None => env.tint.legible_on(colors.secondary_fill.over(bar), least),
         };
         // Tabs lie beneath the lens, which bends them at its rim, and once more on it, where
         // they are sharp and have the colour of the selection.
@@ -1904,6 +1915,9 @@ impl<S: 'static> Widget<S> for TabBox<S> {
     }
     fn access(&self, _: &TabState, cx: &AccessCx) -> Option<accesskit::Node> {
         Some(cx.node(accesskit::Role::TabList, ""))
+    }
+    fn adapts(&self) -> bool {
+        true
     }
     fn hit_test(&self) -> bool {
         true

@@ -317,19 +317,22 @@ impl<S: 'static> Widget<S> for Segments<S> {
         let near = |i: usize| (1.0 - (pos * (n - 1) as f32 - i as f32).abs()).clamp(0.0, 1.0) * shown;
         // On dark glass the selection lets the colours behind through, as the glass does.
         let see_through = dark && env.on_glass && !env.theme.reduce_transparency;
+        let quiet = if env.theme.increase_contrast { 0.9 } else { 0.72 };
         for i in 0..n {
             let twice = if see_through { near(i) * (1.0 - lift.min(1.0).powi(4)) } else { 0.0 };
-            self.paint_segment(cx, i, cell_rect(i), env.label().fade(0.72 * (1.0 - twice)));
+            self.paint_segment(cx, i, cell_rect(i), env.label().fade(quiet * (1.0 - twice)));
         }
         cx.scene.pop_opacity();
         if shown > 0.01 {
+            let ground = cx.scene.brightness(r, k.background);
             let rest = rect(r.x + path * pos, r.y, cell, r.h).expand(-INSET);
             let color = match dark {
-                true if see_through => Color::white(0.24),
+                // The brighter it is already, the less it adds, or white would be lost on it.
+                true if see_through => Color::white(((0.43 - ground) / (1.0 - ground)).clamp(0.08, 0.24)),
                 true => Color::hex(0x5E5E64),
                 false => Color::WHITE,
             };
-            let ink = if see_through { env.label() } else { env.label_on(color) };
+            let ink = if see_through { env.foreground.unwrap_or(Color::WHITE) } else { env.label_on(color) };
             let knob = Knob {
                 rect: rest,
                 color,

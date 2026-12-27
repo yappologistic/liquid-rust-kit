@@ -60,6 +60,39 @@ pub struct Colors {
     pub gray: Color,
 }
 
+impl Colors {
+    fn mix(&self, o: &Colors, t: f32) -> Self {
+        let mix = |of: fn(&Colors) -> Color| of(self).mix(of(o), t);
+        Colors {
+            label: mix(|k| k.label),
+            secondary_label: mix(|k| k.secondary_label),
+            tertiary_label: mix(|k| k.tertiary_label),
+            quaternary_label: mix(|k| k.quaternary_label),
+            background: mix(|k| k.background),
+            surface: mix(|k| k.surface),
+            raised: mix(|k| k.raised),
+            fill: mix(|k| k.fill),
+            secondary_fill: mix(|k| k.secondary_fill),
+            tertiary_fill: mix(|k| k.tertiary_fill),
+            separator: mix(|k| k.separator),
+            accent: mix(|k| k.accent),
+            red: mix(|k| k.red),
+            orange: mix(|k| k.orange),
+            yellow: mix(|k| k.yellow),
+            green: mix(|k| k.green),
+            mint: mix(|k| k.mint),
+            teal: mix(|k| k.teal),
+            cyan: mix(|k| k.cyan),
+            blue: mix(|k| k.blue),
+            indigo: mix(|k| k.indigo),
+            purple: mix(|k| k.purple),
+            pink: mix(|k| k.pink),
+            brown: mix(|k| k.brown),
+            gray: mix(|k| k.gray),
+        }
+    }
+}
+
 /// The type scale.
 #[allow(missing_docs)]
 #[derive(Clone, Debug, PartialEq)]
@@ -235,6 +268,7 @@ impl Theme {
             glass_panel: GlassStyle {
                 blur: 12.0,
                 bezel: 18.0,
+                adapt: 0.68,
                 tint: Color::rgba(0.985, 0.985, 0.99, 0.70),
                 shadow: Color::black(0.18),
                 shadow_blur: 26.0,
@@ -284,6 +318,7 @@ impl Theme {
             glass_panel: GlassStyle {
                 blur: 12.0,
                 bezel: 18.0,
+                adapt: 0.7,
                 tint: Color::rgba(0.15, 0.15, 0.165, 0.70),
                 shadow: Color::black(0.42),
                 shadow_blur: 26.0,
@@ -311,6 +346,18 @@ impl Theme {
         let t = same(Self::new(appearance));
         let usual = same(Self::new(self.appearance)).colors.accent == self.colors.accent;
         if usual { t } else { t.accent(self.colors.accent) }
+    }
+    /// On the way to `other`, from 0 to 1. The ink changes in the middle, so that nothing is
+    /// grey on grey for longer than it has to be.
+    pub(crate) fn between(&self, other: &Theme, t: f32) -> Self {
+        let ink = ((t - 0.3) / 0.4).clamp(0.0, 1.0);
+        Theme {
+            colors: self.colors.mix(&other.colors, ink),
+            glass: self.glass.mix(&other.glass, t),
+            glass_panel: self.glass_panel.mix(&other.glass_panel, t),
+            glass_clear: self.glass_clear.mix(&other.glass_clear, t),
+            ..if t < 0.5 { self } else { other }.clone()
+        }
     }
     /// Replaces glass with surfaces that hide what is behind them.
     pub fn reduce_transparency(mut self) -> Self {
@@ -432,6 +479,8 @@ pub struct Env {
     pub disabled: bool,
     /// Set inside glass containers. Controls use this to avoid stacking glass on glass.
     pub on_glass: bool,
+    /// Beside others on the same small piece of glass.
+    pub(crate) grouped: bool,
     /// Space at the edges that floating bars cover. Content may extend beneath them but
     /// should not come to rest there. See [`safe_area`](crate::safe_area()).
     pub safe_area: Insets,
@@ -464,6 +513,7 @@ impl Env {
             size: ControlSize::Regular,
             disabled: false,
             on_glass: false,
+            grouped: false,
             safe_area: Insets::ZERO,
             direction: LayoutDirection::LeftToRight,
             pickers: None,
@@ -482,6 +532,21 @@ impl Env {
             }
             self.theme = theme;
             self.foreground = None;
+        }
+    }
+    /// The same with the theme for the other appearance, or one on the way to it.
+    pub(crate) fn turned_to(&self, theme: Rc<Theme>) -> Self {
+        let (old, new) = (&self.theme.colors, &theme.colors);
+        // An ink that somebody has chosen stays if it can be seen there as well.
+        let ink = |c: Color| {
+            let stays = c != old.label && c.over(new.raised).contrast(new.raised) >= 1.5;
+            if stays { c } else { new.label }
+        };
+        Env {
+            tint: if self.tint == old.accent { new.accent } else { theme.fill_color(self.tint).0 },
+            foreground: self.foreground.map(ink),
+            theme: theme.clone(),
+            ..self.clone()
         }
     }
     /// The colour for text: [`foreground`](Env::foreground), or that of the theme.
@@ -516,6 +581,19 @@ impl Env {
     /// The tint for icons and text, which has to be lighter in dark mode than that of fills.
     pub(crate) fn tint_ink(&self) -> Color {
         self.on_own_tint().unwrap_or_else(|| self.theme.text_color(self.tint))
+    }
+    /// `c` for text and marks, also on the tint and on large glass, whatever is behind that.
+    pub(crate) fn ink(&self, c: Color) -> Color {
+        if self.on_own_tint().is_some() {
+            return c.legible_on(self.theme.fill_color(self.tint).0, self.theme.text_contrast());
+        }
+        let c = self.theme.text_color(c);
+        if !self.on_glass {
+            return c;
+        }
+        // On what works against the glass the most.
+        let hardest = self.theme.glass_panel.seen_over(if self.theme.is_dark() { Color::WHITE } else { Color::BLACK });
+        c.legible_on(hardest, self.theme.text_contrast() * 1.1)
     }
     /// The colour of the ring around what has the keyboard focus.
     pub(crate) fn ring(&self) -> Color {

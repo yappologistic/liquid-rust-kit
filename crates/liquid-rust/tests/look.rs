@@ -652,7 +652,7 @@ fn components_can_be_read_and_seen_on_the_accent_colour() {
             let seen = contrast_in(&p, r.expand(-r.h.min(20.0) * 0.2));
             // Dark glass gets some of the light of a bright colour behind it.
             let glass = !["Segments", "Card", "Chip"].contains(&name);
-            let least = if dark && glass { 3.8 } else { 4.5 };
+            let least = if dark && glass { 4.2 } else { 4.5 };
             assert!(seen >= least, "{name}: {seen} on {accent:?}, dark {dark}");
         }
         // Where only the tint would be.
@@ -680,4 +680,53 @@ fn what_is_typed_on_the_accent_colour_can_be_read() {
         let seen = contrast_in(&h.render(), rect(r.x + 11.0, r.y + 7.0, 40.0, r.h - 14.0));
         assert!(seen >= 4.0, "{seen}, dark {dark}");
     }
+}
+
+#[test]
+fn an_error_on_the_accent_colour_can_be_read() {
+    for (dark, tint) in [false, true].into_iter().flat_map(|d| [0x0A6CF0, 0xC81E3A, 0x2FB34A].map(|c| (d, c))) {
+        let mut h = harness(move |s, cx| {
+            let (tint, ink) = cx.theme.fill_color(Color::hex(tint));
+            let field = text_field(bind!(s.text)).label("Field").error(Some("Wrong")).width(200.0).padding(20.0);
+            field.foreground(ink).tint(tint).fill().background(tint, 0.0)
+        });
+        h = if dark { h.dark() } else { h };
+        h.settle();
+        let drawn = h.drawn();
+        let behind = drawn.iter().find(|d| d.kind == "fill").unwrap().color;
+        let words = drawn.iter().filter(|d| d.kind == "text").map(|d| d.color.contrast(behind));
+        let error = words.reduce(f32::min).expect("the message");
+        assert!(error >= 4.4, "{error} on {behind:?}, dark {dark}");
+    }
+}
+
+#[test]
+fn the_focus_ring_stays_on_the_glass_of_a_toolbar_group() {
+    let mut h = harness(|_, _| {
+        let group = toolbar_group((toolbar_button(icons::PLUS, "Add"), toolbar_button(icons::TRASH, "Delete")));
+        on_white(toolbar("Rows").trailing(group))
+    });
+    for _ in 0..2 {
+        h.key(NamedKey::Tab);
+        h.settle();
+        let drawn = h.drawn();
+        let glass = drawn.iter().find(|d| d.kind == "glass").unwrap().rect;
+        let ring = drawn.iter().rfind(|d| d.kind == "stroke" && d.alpha > 0.1).unwrap().rect;
+        assert!(glass.contains_rect(&ring), "{ring:?} passes {glass:?}");
+    }
+}
+
+#[test]
+fn the_chevron_of_a_disclosure_stands_where_the_content_begins() {
+    let mut h = harness(|_, _| {
+        let content = ().size(60.0, 40.0).background(Color::BLACK, 0.0);
+        on_white(disclosure("", true, content).tint(Color::BLACK).width(200.0))
+    });
+    h.settle();
+    let content = h.drawn().into_iter().rfind(|d| d.kind == "fill" && d.rect.h == 40.0).unwrap().rect;
+    let p = h.render();
+    let dark = |x: u32, y: u32| p.get(x, y)[0] < 128;
+    let rows = ((content.y - 30.0) * K) as u32..((content.y - 2.0) * K) as u32;
+    let first = (0..p.width).find(|x| rows.clone().any(|y| dark(*x, y))).expect("a chevron") as f32 / K;
+    assert!((first - content.x).abs() <= 0.75, "{first} instead of {}", content.x);
 }

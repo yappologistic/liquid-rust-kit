@@ -13,6 +13,7 @@ use crate::el::Id;
 use crate::event::Cursor;
 use crate::files::Asking;
 use crate::overlay::key_of;
+use crate::sides::Sides;
 use crate::widgets::editing::{EditCommand, Edits};
 use crate::{
     Animatable, Animated, Appearance, Color, Edge, LayoutDirection, Locale, Rect, Size, Spring, SystemSettings,
@@ -242,6 +243,8 @@ pub(crate) struct Core {
     pub marks: Vec<(Id, std::ops::Range<usize>)>,
     /// Focus rings that can be seen, and whether they were drawn in this frame.
     pub rings: Vec<(Id, Animated<f32>, bool)>,
+    /// Which side small glass is on.
+    pub sides: Sides,
     /// Element key that should receive focus after the next layout.
     pub focus_key: Option<u64>,
     /// What screen readers were last asked to say, and how many times they were.
@@ -368,6 +371,7 @@ impl Core {
             grows: None,
             marks: Vec::new(),
             rings: Vec::new(),
+            sides: Sides::default(),
             focus_key: None,
             announcement: (0, String::new()),
             tabs: 0.0,

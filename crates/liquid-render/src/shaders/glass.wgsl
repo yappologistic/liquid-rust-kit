@@ -163,10 +163,17 @@ fn bend(u: f32) -> f32 {
         // Colours come alive behind glass.
         let l = luma(c.rgb);
         var rgb = max(mix(vec3f(l), c.rgb, G.b.x), vec3f(0.0));
-        // Pull harder towards the tint where the backdrop works against it.
+        // However much the backdrop works against the tint, it comes through only so far. The
+        // first bit of it does as it is, and more of it always shows as more.
         let fight = abs(luma(G.tint.rgb) - l);
-        let amount = G.tint.a + (1.0 - G.tint.a) * G.b.y * fight * fight;
-        rgb = mix(rgb, G.tint.rgb, amount);
+        var amount = G.tint.a;
+        if G.b.y > 0.0 && fight > 0.001 {
+            let most = 0.25 * (1.0 / G.b.y - 1.0) + 0.0001;
+            amount = 1.0 - tanh(fight * (1.0 - amount) / most) * most / fight;
+        }
+        // What it hides of the light it leaves in colour, or it would be grey over everything.
+        let hue = (rgb - luma(rgb)) * (amount - G.tint.a) * 0.6;
+        rgb = max(mix(rgb, G.tint.rgb, amount) + hue, vec3f(0.0));
         let alpha = mix(c.a, 1.0, amount);
 
         if G.d.w > 0.0 {
@@ -175,7 +182,9 @@ fn bend(u: f32) -> f32 {
             // White cannot become any brighter, so there the light shows by what is around it.
             let white = smoothstep(0.7, 1.0, luma(rgb));
             rgb *= 1.0 - G.d.w * 0.32 * white * (1.0 - 0.5 * near);
-            rgb += G.d.w * near * (1.0 - rgb * 0.5) * (1.0 - white);
+            // On dark glass the ink is light, and has to stand out from it.
+            let room = 1.0 - rgb * mix(1.7, 0.5, smoothstep(0.3, 0.6, luma(G.tint.rgb)));
+            rgb += G.d.w * near * max(room, vec3f(0.0)) * (1.0 - white);
         }
         // Light comes from the top left; the far rim catches what passed through.
         let px = g.scale;

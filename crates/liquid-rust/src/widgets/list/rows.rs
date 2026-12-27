@@ -321,11 +321,8 @@ impl<S: 'static> Widget<S> for RowBox<S> {
             None => {}
         }
         let secondary = Emphasis::Secondary.color(&env);
-        let title_color = if self.row.destructive && env.foreground.is_none() {
-            env.theme.text_color(colors.red)
-        } else {
-            env.label()
-        };
+        let title_color =
+            if self.row.destructive && env.foreground.is_none() { cx.ink(colors.red, r) } else { env.label() };
         for (t, color) in
             [(&self.texts.title, title_color), (&self.texts.subtitle, secondary), (&self.texts.detail, secondary)]
         {

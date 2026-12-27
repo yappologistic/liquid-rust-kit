@@ -445,6 +445,8 @@ struct DisclosureHead<S: 'static> {
     open: Binding<S, bool>,
 }
 impl<S: 'static> DisclosureHead<S> {
+    /// The middle of the chevron, which begins where the content does, and the start of the title.
+    const AT: (f32, f32) = (4.6, 19.0);
     fn style(&self, env: &Env) -> TextStyle {
         env.font
             .clone()
@@ -457,10 +459,10 @@ impl<S: 'static> Widget<S> for DisclosureHead<S> {
     type State = ChevronState;
     fn layout(&mut self, _: &mut ChevronState, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         let style = self.style(cx.env());
-        let t = cx.text(&self.title, &style, TextOptions::width((c.max.w - 22.0).max(0.0)));
+        let t = cx.text(&self.title, &style, TextOptions::width((c.max.w - Self::AT.1).max(0.0)));
         let h = (t.size().h + 10.0).ceil().max(cx.env().size.height());
         cx.set_baseline(Some(((h - t.size().h) / 2.0).round() + t.baseline()));
-        c.clamp(size(t.size().w.ceil() + 30.0, h))
+        c.clamp(size(t.size().w.ceil() + Self::AT.1 + 8.0, h))
     }
     fn paint(&mut self, st: &mut ChevronState, cx: &mut PaintCx<S>) {
         let (press, _) = st.press.animate(cx);
@@ -469,10 +471,10 @@ impl<S: 'static> Widget<S> for DisclosureHead<S> {
         let r = cx.bounds();
         let dim = if env.disabled { 0.42 } else { 1.0 - 0.35 * press.clamp(0.0, 1.0) };
         cx.scene.push_opacity(dim);
-        paint_chevron(cx.scene, pt(r.x + 8.0, r.center().y), turn, env.tint_ink());
+        paint_chevron(cx.scene, pt(r.x + Self::AT.0, r.center().y), turn, env.tint_ink());
         let style = self.style(&env);
-        let t = cx.text(&self.title, &style, TextOptions::width((r.w - 22.0).max(0.0)));
-        cx.scene.text(&t, pt(r.x + 22.0, (r.center().y - t.size().h / 2.0).round()), env.label());
+        let t = cx.text(&self.title, &style, TextOptions::width((r.w - Self::AT.1).max(0.0)));
+        cx.scene.text(&t, pt(r.x + Self::AT.1, (r.center().y - t.size().h / 2.0).round()), env.label());
         cx.scene.pop_opacity();
         if cx.is_focus_visible() {
             // Clear of the chevron, which stands where the text below begins.
