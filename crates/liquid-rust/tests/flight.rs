@@ -63,7 +63,7 @@ fn row_of(all: Vec<El<App>>) -> El<App> {
     row(all).gap(4.0).el()
 }
 /// A click that nothing waits for.
-fn tap(h: &mut Harness<App>, p: Point) {
+fn tap<S>(h: &mut Harness<S>, p: Point) {
     h.move_to(p);
     h.press();
     h.release();
@@ -115,15 +115,22 @@ fn again(h: &mut Harness<App>) {
 fn seen(h: &Harness<App>, id: u64) -> Option<(Point, f32)> {
     h.drawn().into_iter().rev().find(|d| d.id == id).map(|d| (d.rect.center(), d.alpha))
 }
-/// Opens every kind of panel again and again, and stops at many moments on the way.
+/// Whether to look at every moment in both windows, which takes minutes: `FLIGHT=all`.
+fn all() -> bool {
+    std::env::var_os("FLIGHT").is_some()
+}
+/// Opens every kind of panel again and again, and stops at several moments on the way.
 fn on_the_way(mut check: impl FnMut(&mut Harness<App>, [u64; 3], &str)) {
-    for (kind, size, direction) in KINDS.iter().flat_map(|k| {
-        let (ltr, rtl) = (LayoutDirection::LeftToRight, LayoutDirection::RightToLeft);
-        [(*k, SIZES[0], rtl), (*k, SIZES[1], ltr)]
-    }) {
+    let windows = [(SIZES[0], LayoutDirection::RightToLeft), (SIZES[1], LayoutDirection::LeftToRight)];
+    let frames: &[u32] = if all() { &[0, 3, 6, 8, 10, 12, 14, 16, 18, 21, 25, 32] } else { &[6, 10, 16, 25] };
+    for (n, (kind, (size, direction))) in KINDS.iter().flat_map(|k| windows.map(|w| (*k, w))).enumerate() {
+        // Every kind in one of the windows.
+        if !all() && n / 2 % 2 != n % 2 {
+            continue;
+        }
         let mut h = window(kind, size, direction);
         let ids = words(&mut h, kind);
-        for frame in [0, 3, 6, 8, 10, 12, 14, 16, 18, 21, 25, 32] {
+        for &frame in frames {
             begin(&mut h, kind);
             h.run(frame as f64 / 60.0);
             check(&mut h, ids, &format!("{kind} {size:?} {direction:?} frame {frame}"));
@@ -149,7 +156,7 @@ fn a_click_on_the_way_means_what_can_be_seen_there() {
             }
         });
     }
-    assert!(acted > 200, "only {acted} clicks did something");
+    assert!(acted > if all() { 200 } else { 40 }, "only {acted} clicks did something");
 }
 
 #[test]
@@ -202,7 +209,7 @@ fn what_is_beneath_is_out_of_reach_until_a_panel_has_gone() {
         tap(h, p);
         reached += (h.state.log == ["Beneath"]) as usize;
     });
-    assert!(reached > 100, "{reached}");
+    assert!(reached > if all() { 100 } else { 15 }, "{reached}");
 }
 
 #[test]
@@ -418,4 +425,55 @@ fn tests_wait_for_what_they_click_and_no_longer() {
     h.click_label("Pay");
     assert_eq!(h.state.paid, 1);
     assert!(h.now() - start < 4.0, "{}", h.now() - start);
+}
+
+#[test]
+fn a_sheet_that_springs_back_can_be_pressed() {
+    let mut h = window("sheet", SIZES[1], LayoutDirection::LeftToRight);
+    let ids = words(&mut h, "sheet");
+    for frame in (0..20).step_by(if all() { 1 } else { 5 }) {
+        begin(&mut h, "sheet");
+        h.settle();
+        let grab = pt(180.0, h.nodes().iter().find(|n| n.role == accesskit::Role::Dialog).unwrap().rect.y + 9.0);
+        h.move_to(grab);
+        h.press();
+        for y in 1..=8 {
+            h.move_to(grab + pt(0.0, y as f32 * 8.0));
+            h.run(0.05);
+        }
+        h.release();
+        h.run(frame as f64 / 60.0);
+        let (p, _) = seen(&h, ids[1]).unwrap();
+        tap(&mut h, p);
+        h.settle();
+        assert_eq!(h.state.log, ["Beta"], "{frame} frames after letting go, at {p:?}");
+        again(&mut h);
+    }
+}
+
+#[derive(Default)]
+struct Told {
+    toasts: Toasts<Told>,
+    undone: bool,
+}
+#[test]
+fn a_toast_that_rises_can_be_pressed() {
+    let mut pressed = 0;
+    for frame in (0..30).step_by(if all() { 1 } else { 3 }) {
+        let mut h = Harness::with_size(Told::default(), 500.0, 400.0, |s: &Told, _| {
+            layers((spacer(), toasts(&s.toasts, |s: &mut Told| &mut s.toasts))).el()
+        });
+        h.settle();
+        h.update(|s| s.toasts.push(toast("Deleted").action("Undo", |s: &mut Told, _| s.undone = true)));
+        h.run(frame as f64 / 60.0);
+        let Some(at) = h.find("Undo") else { continue };
+        // The words in the button, wherever they are drawn.
+        let near = |d: &&Drawn| (d.rect.center().x - at.rect.center().x).abs() < 3.0 && d.rect.w < 60.0;
+        let all = h.drawn();
+        let Some(d) = all.iter().rev().find(near).filter(|d| d.alpha > 0.55) else { continue };
+        tap(&mut h, d.rect.center());
+        assert!(h.state.undone, "frame {frame}, seen at {:?}, laid out at {:?}", d.rect, at.rect);
+        pressed += 1;
+    }
+    assert!(pressed > 3, "{pressed}");
 }

@@ -14,8 +14,8 @@ use super::scroll::{Trace, rubber, unrubber};
 use crate::words::tr;
 use crate::{
     AccessCx, Action, AnchorAlign, Animated, BuildCx, Constraints, ControlSize, Corners, Cx, Edge, El, Env, Event,
-    EventCx, Glass, GlassShape, Icon, Insets, LayoutCx, NamedKey, Overlay, PaintCx, Placement, Point, PointerButton,
-    Rect, Shortcut, Size, Spring, TextOptions, TextStyle, Transition, View, WheelPhase, Widget, button, column, icon,
+    EventCx, Glass, GlassShape, Icon, Insets, LayoutCx, NamedKey, Overlay, PaintCx, Placement, PointerButton, Rect,
+    Shortcut, Size, Spring, TextOptions, TextStyle, Transition, View, WheelPhase, Widget, button, column, icon,
     icon_button, icons, impl_view, pt, rect, scroll, size, text,
 };
 
@@ -308,6 +308,7 @@ impl<S: 'static> Widget<S> for SheetPanel {
             h = st.extent.value().min(hi).max(lo);
             // The window becomes lighter as the sheet is pulled down.
             cx.core.overlay_shown = 1.0 - (st.shift() / lo.max(1.0)).clamp(0.0, 1.0);
+            cx.core.overlay_shift = cx.core.to_pixels(st.shift());
             if !self.detents.is_empty() {
                 cx.layout_child(0, Constraints::tight(size(w, (h - head).max(0.0))));
             }
@@ -328,12 +329,11 @@ impl<S: 'static> Widget<S> for SheetPanel {
         c.clamp(size(w, h))
     }
     fn paint(&mut self, st: &mut SheetState, cx: &mut PaintCx<S>) {
-        let shift = cx.to_pixels(if self.compact { st.shift() } else { 0.0 });
         // The lower edge stays in place while the rest is pulled up.
+        let pulled = if self.compact { cx.to_pixels(-st.shift()).max(0.0) } else { 0.0 };
         let r = cx.bounds();
-        let r = rect(r.x, r.y, r.w, r.h + (-shift).max(0.0));
+        let r = rect(r.x, r.y, r.w, r.h + pulled);
         let radius = 28f32.min(r.h / 2.0);
-        cx.scene.push_transform(1.0, Point::ZERO, pt(0.0, shift));
         let glass = cx.theme().glass_panel;
         cx.scene.glass(Glass::new(r, radius, glass));
         cx.scene.push_clip(r, radius);
@@ -343,7 +343,6 @@ impl<S: 'static> Widget<S> for SheetPanel {
             cx.scene.fill(rect(r.center().x - 18.0, r.y + 6.0, 36.0, 5.0), Corners::CAPSULE, c);
         }
         cx.scene.pop_clip();
-        cx.scene.pop_transform();
     }
     fn event(&mut self, st: &mut SheetState, cx: &mut EventCx<S>, e: &Event) {
         let now = cx.now();

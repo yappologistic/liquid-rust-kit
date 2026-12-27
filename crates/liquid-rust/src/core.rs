@@ -230,6 +230,8 @@ pub(crate) struct Core {
     /// How much of an overlay's own way in the user has left of it, for what is behind it.
     /// Set during its layout.
     pub overlay_shown: f32,
+    /// How far below its place an overlay is while the user drags it. Set during its layout.
+    pub overlay_shift: f32,
     /// Pixels per second at which the user threw away an overlay.
     pub thrown: f32,
     /// A sheet that can become higher, which it does before what is in it scrolls on.
@@ -307,7 +309,7 @@ pub(crate) struct Core {
     /// The key being handled belongs to the text it was pressed in, even if that has no use
     /// for it, so it must not scroll.
     pub key_taken: bool,
-    /// The key goes on in what a search field has found.
+    /// The key goes on in the list after this, such as what a search field has found.
     pub leaves_search: bool,
     /// The layout has found something to change in the app's state before anything is drawn.
     pub before_paint: bool,
@@ -358,6 +360,7 @@ impl Core {
             focus_visible: false,
             focus_changes: Vec::new(),
             overlay_shown: 1.0,
+            overlay_shift: 0.0,
             thrown: 0.0,
             grows: None,
             marks: Vec::new(),
