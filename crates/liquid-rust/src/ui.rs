@@ -233,21 +233,22 @@ impl<S: 'static> Ui<S> {
         self.core.frame || self.core.rebuild || self.core.relayout || self.core.layout_moves
     }
     /// Ends what the user is in the middle of, such as typing a date or dragging a slider,
-    /// because the window is about to close. Returns what had the focus.
-    pub fn leave(&mut self, app: &mut S, now: f64) -> Option<Id> {
+    /// because the window is about to close. Returns what had the focus, and whether that was
+    /// visible.
+    pub fn leave(&mut self, app: &mut S, now: f64) -> (Option<Id>, bool) {
         // What closes the window has often changed something before.
         self.core.now = now;
         self.catch_up(app);
         self.input(app, now, Input::WindowActive(false));
         self.catch_up(app);
-        let focus = self.core.focus;
+        let focus = (self.core.focus, self.core.focus_visible);
         self.core.set_focus(None, false);
         self.flush(app);
         focus
     }
     /// Goes on after [`Ui::leave`], because the window stays.
-    pub fn stay(&mut self, app: &mut S, now: f64, focus: Option<Id>, active: bool) {
-        self.core.set_focus(focus, self.core.focus_visible);
+    pub fn stay(&mut self, app: &mut S, now: f64, focus: (Option<Id>, bool), active: bool) {
+        self.core.return_focus(focus.0, focus.1);
         self.input(app, now, Input::WindowActive(active));
     }
     /// When the next frame is due if nothing else happens.
@@ -584,7 +585,7 @@ impl<S: 'static> Ui<S> {
                 // Unless the user or the app has moved it to something that stays.
                 let stays = self.core.focus.is_some_and(|f| self.trees().any(|t| t.reaches(f)));
                 if let Some(f) = o.restore_focus.take().filter(|_| !stays) {
-                    self.core.set_focus(Some(f), self.core.focus_visible);
+                    self.core.return_focus(Some(f), self.core.focus_visible);
                 }
             }
             // Below what is open now, since it is on its way out.
@@ -1103,6 +1104,7 @@ impl<S: 'static> Ui<S> {
                 }
             }
         }
+        self.core.focus_back = None;
     }
 
     /// Shows the result of earlier input, whose callbacks may have changed the app's state.

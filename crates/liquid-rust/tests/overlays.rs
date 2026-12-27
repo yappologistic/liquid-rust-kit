@@ -742,6 +742,34 @@ fn action_sheets_point_at_their_button_or_rise_from_the_bottom() {
     assert!(!narrow.state.asking);
 }
 
+/// The next letter would otherwise replace the whole text.
+#[test]
+fn typing_goes_on_where_it_was_before_an_alert() {
+    struct Name(String, bool);
+    let mut h = Harness::with_size(Name("Tea and milk".into(), false), 400.0, 300.0, |n: &Name, _: &ViewCx| {
+        text_field(bind!(n.0)).label("Name").shortcut("cmd+k", |n: &mut Name, _| n.1 = true).alert(
+            n.1,
+            |n: &mut Name, _| n.1 = false,
+            || dialog("Sure?").cancel("No"),
+        )
+    });
+    let ask = |h: &mut Harness<Name>| {
+        h.shortcut("cmd+k");
+        h.settle();
+        h.key(NamedKey::Escape);
+        h.settle();
+    };
+    h.click_label("Name");
+    h.key(NamedKey::Home);
+    ask(&mut h);
+    h.type_text("Hot ");
+    assert_eq!(h.state.0, "Hot Tea and milk");
+    h.key_with(NamedKey::End, Modifiers::SHIFT);
+    ask(&mut h);
+    h.type_text("water");
+    assert_eq!(h.state.0, "Hot water", "what was selected still is");
+}
+
 // ---- popover and tooltip -------------------------------------------------------
 
 #[test]

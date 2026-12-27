@@ -227,6 +227,8 @@ pub(crate) struct Core {
     pub focus: Option<Id>,
     pub focus_visible: bool,
     pub focus_changes: Vec<(Option<Id>, Option<Id>)>,
+    /// What gets the focus back after a dialog, to go on where the user was.
+    pub focus_back: Option<Id>,
     /// How much of an overlay's own way in the user has left of it, for what is behind it.
     /// Set during its layout.
     pub overlay_shown: f32,
@@ -359,6 +361,7 @@ impl Core {
             focus: None,
             focus_visible: false,
             focus_changes: Vec::new(),
+            focus_back: None,
             overlay_shown: 1.0,
             overlay_shift: 0.0,
             thrown: 0.0,
@@ -534,6 +537,10 @@ impl Core {
         let t = a.value();
         self.rings[i] = (id, a, on || t > 0.0);
         t
+    }
+    pub fn return_focus(&mut self, id: Option<Id>, visible: bool) {
+        self.focus_back = id;
+        self.set_focus(id, visible);
     }
     pub fn set_focus(&mut self, id: Option<Id>, visible: bool) {
         if self.focus != id {
