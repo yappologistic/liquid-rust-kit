@@ -615,6 +615,8 @@ impl<S: 'static> Dialog<S> {
         // The most important one comes first, leaving always comes last.
         self.buttons.sort_by_key(|b| if b.1 == DialogRole::Destructive { DialogRole::Normal } else { b.1 });
         let mut enter = None;
+        let labels = self.buttons.iter().map(|b| b.0.clone());
+        let question = std::iter::once(self.title.clone()).chain(labels).collect();
         let buttons: Vec<El<S>> = self
             .buttons
             .into_iter()
@@ -653,7 +655,7 @@ impl<S: 'static> Dialog<S> {
             body = body.child(c);
         }
         let count = buttons.len();
-        body = body.child(El::with_children(Buttons, buttons));
+        body = body.child(El::with_children(Buttons { question }, buttons));
         let panel = DialogPanel {
             title: self.title,
             message: self.message,
@@ -669,20 +671,33 @@ impl<S: 'static> Dialog<S> {
 }
 
 /// Buttons next to each other if two of them fit, otherwise one below the other.
-struct Buttons;
+struct Buttons {
+    /// The title and what the buttons say.
+    question: Vec<String>,
+}
+#[derive(Default)]
+struct ButtonsState {
+    side_by_side: bool,
+    question: Vec<String>,
+}
 impl<S: 'static> Widget<S> for Buttons {
-    /// Whether they are next to each other.
-    type State = bool;
+    type State = ButtonsState;
     fn env(&self, env: &mut Env) {
         env.size = ControlSize::Large;
     }
-    fn layout(&mut self, st: &mut bool, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
+    fn layout(&mut self, st: &mut ButtonsState, cx: &mut LayoutCx<S>, c: Constraints) -> Size {
         const GAP: f32 = 8.0;
+        if st.question != self.question {
+            st.question.clone_from(&self.question);
+            // A press is an answer to the question that was there when it began.
+            let pressed = cx.core.capture;
+            cx.core.not_meant |= pressed.is_some_and(|p| cx.children.iter().any(|c| c.find(p).is_some()));
+        }
         let n = cx.child_count();
         let w = c.max.w;
         let half = (w - GAP) / 2.0;
         let fits = n == 2 && (0..n).all(|i| cx.layout_child(i, Constraints::UNBOUNDED).w <= half);
-        *st = fits;
+        st.side_by_side = fits;
         let mut y = 0.0;
         for i in 0..n {
             let width = if fits { half } else { w };
@@ -698,10 +713,10 @@ impl<S: 'static> Widget<S> for Buttons {
         }
         c.clamp(size(w, (y - GAP).max(0.0)))
     }
-    fn event(&mut self, side_by_side: &mut bool, cx: &mut EventCx<S>, e: &Event) {
+    fn event(&mut self, st: &mut ButtonsState, cx: &mut EventCx<S>, e: &Event) {
         let Event::KeyDown(k) = e else { return };
         // The first one is on the trailing side or at the top.
-        let (first, last) = match side_by_side {
+        let (first, last) = match st.side_by_side {
             true => (NamedKey::ArrowRight, NamedKey::ArrowLeft),
             false => (NamedKey::ArrowUp, NamedKey::ArrowDown),
         };

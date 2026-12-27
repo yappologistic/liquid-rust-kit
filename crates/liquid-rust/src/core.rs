@@ -289,6 +289,8 @@ pub(crate) struct Core {
     pub reveal: Option<(Id, Rect)>,
     /// The element that has the pointer wants to hear of it again after its content moved.
     pub point_again: Option<Id>,
+    /// What is pressed has become something else, which nobody has pressed.
+    pub not_meant: bool,
     /// When a button or key was last pressed.
     pub last_press: f64,
     /// How long the event that is being handled may have waited for its turn.
@@ -390,6 +392,7 @@ impl Core {
             ime_restart: false,
             reveal: None,
             point_again: None,
+            not_meant: false,
             last_press: f64::NEG_INFINITY,
             waited: 0.0,
             double_click: 0.4,

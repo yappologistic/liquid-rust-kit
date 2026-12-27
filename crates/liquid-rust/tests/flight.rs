@@ -272,6 +272,123 @@ fn pages_and_their_bars_can_be_used_while_they_move() {
 }
 
 #[test]
+fn a_press_is_not_for_a_toolbar_that_cannot_be_seen_yet() {
+    #[derive(Default)]
+    struct Guide {
+        path: Vec<usize>,
+        log: Vec<usize>,
+    }
+    let page = |n: usize| {
+        let tool = button("Mark").on_press(move |app: &mut Guide, _| app.log.push(n));
+        fixed_page(toolbar(format!("Page {n}")).trailing(tool), spacer())
+    };
+    // Both have a button at the same place, and pages come and go.
+    for (from, to) in [(vec![], vec![1]), (vec![1], vec![])] {
+        let there = to.len();
+        let path = from.clone();
+        let mut h = Harness::with_size(Guide { path, ..Guide::default() }, 420.0, 600.0, move |app: &Guide, _| {
+            navigation_stack(bind!(app.path), page(0), move |n| page(*n)).el()
+        });
+        h.settle();
+        h.move_to(h.get("Mark").rect.center());
+        h.update(|app| app.path = to);
+        h.step(1.0 / 120.0);
+        h.press();
+        h.release();
+        assert!(h.state.log.is_empty(), "{:?} from {from:?}", h.state.log);
+        h.settle();
+        h.press();
+        h.release();
+        assert_eq!(h.state.log, [there]);
+    }
+}
+
+#[derive(Default)]
+struct Rooms {
+    path: Vec<u32>,
+    sidebar: bool,
+    question: u32,
+    log: Vec<String>,
+}
+fn tap_soon(h: &mut Harness<Rooms>, p: Point) {
+    h.step(1.0 / 60.0);
+    h.move_to(p);
+    h.press();
+    h.release();
+}
+
+#[test]
+fn what_a_page_on_its_way_out_still_hides_is_not_pressed() {
+    for reduce_motion in [false, true] {
+        let mut h = Harness::with_size(Rooms { path: vec![1], ..Rooms::default() }, 420.0, 600.0, |app, _| {
+            let row = |_: &Rooms, i: usize| {
+                button(format!("Row {i}"))
+                    .on_press(move |app: &mut Rooms, _| app.log.push(format!("Row {i}")))
+                    .height(40.0)
+            };
+            let rows = fixed_page("Rows", lazy_list(100, row));
+            navigation_stack(bind!(app.path), rows, |_| fixed_page("Room", text("Quiet"))).el()
+        });
+        h.settings(Settings { reduce_motion, ..Settings::default() });
+        h.settle();
+        h.update(|app| app.path.clear());
+        let p = pt(210.0, 300.0);
+        tap_soon(&mut h, p);
+        assert!(h.state.log.is_empty(), "{:?}", h.state.log);
+        h.settle();
+        h.press();
+        h.release();
+        assert_eq!(h.state.log.len(), 1);
+    }
+}
+
+#[test]
+fn what_a_sidebar_on_its_way_out_still_hides_is_not_pressed() {
+    let mut h = Harness::with_size(Rooms::default(), 420.0, 600.0, |app, _| {
+        let press = button("Beneath").on_press(|app: &mut Rooms, _| app.log.push("Beneath".into()));
+        split_view(text("Rooms"), press.width(400.0).height(580.0)).shown(bind!(app.sidebar)).el()
+    });
+    // It is closed at first where it would cover everything.
+    for open in [false, true] {
+        h.settle();
+        h.update(|app| app.sidebar = open);
+    }
+    h.settle();
+    h.update(|app| app.sidebar = false);
+    tap_soon(&mut h, pt(60.0, 300.0));
+    assert!(h.state.log.is_empty(), "{:?}", h.state.log);
+    h.settle();
+    h.press();
+    h.release();
+    assert_eq!(h.state.log, ["Beneath"]);
+}
+
+/// The next question may come from another thread while the button is held.
+#[test]
+fn a_press_does_not_answer_a_question_that_came_after_it() {
+    let mut h = Harness::with_size(Rooms::default(), 420.0, 600.0, |app, _| {
+        let n = app.question;
+        text("").alert(
+            true,
+            |_: &mut Rooms, _| {},
+            move || {
+                let delete = move |app: &mut Rooms, _: &mut Cx| app.log.push(format!("deleted {n}"));
+                dialog(format!("Delete room {n}?")).destructive_action("Delete", delete).cancel("Cancel")
+            },
+        )
+    });
+    h.settle();
+    h.move_to(h.get("Delete").rect.center());
+    h.press();
+    h.update(|app| app.question = 1);
+    h.release();
+    assert!(h.state.log.is_empty(), "{:?}", h.state.log);
+    h.press();
+    h.release();
+    assert_eq!(h.state.log, ["deleted 1"]);
+}
+
+#[test]
 fn tests_wait_for_what_they_click_and_no_longer() {
     #[derive(Default)]
     struct Shop {

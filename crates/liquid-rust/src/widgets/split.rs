@@ -389,6 +389,7 @@ impl<S: 'static> Widget<S> for SplitBox<S> {
         cx.scene.push_clip(cx.bounds(), 0.0);
         cx.paint_child(0);
         cx.paint_child(1);
+        cx.children[1].node.covered = None;
         let mut at = 2;
         for (panel, shared) in self.panels.iter().zip(&st.panels) {
             if panel.is_none() {
@@ -415,6 +416,9 @@ impl<S: 'static> Widget<S> for SplitBox<S> {
                 cx.scene.push_appearance(alpha);
                 cx.paint_child(at + PANEL);
                 cx.paint_child(at + HANDLE);
+                if !shared.borrow().open && alpha > 0.5 {
+                    cx.children[1].node.covered = Some(cx.child_bounds(at + PANEL));
+                }
                 cx.scene.pop_opacity();
             }
             at += PER_PANEL;
