@@ -3,7 +3,7 @@
 
 use super::*;
 #[cfg(any(test, target_os = "macos"))]
-use crate::menus::{Entry as MenuEntry, Has, bar, find};
+use crate::menus::{Entry as MenuEntry, Has, bar, find, names};
 use crate::widgets::editing::EditCommand;
 use crate::widgets::menu::title_type;
 
@@ -44,7 +44,13 @@ impl<S: 'static> Ui<S> {
     pub fn choose(&mut self, app: &mut S, now: f64, path: &[usize]) -> bool {
         self.speak();
         (self.core.now, self.core.cause) = (now, now);
+        // Its action may be about a row that is gone since, or another one by now.
+        let chosen = self.menus().and_then(|m| names(&m, path));
+        self.catch_up(app);
         let Some(menus) = self.menus().filter(|_| self.modal().is_none()) else { return false };
+        if names(&menus, path) != chosen {
+            return false;
+        }
         let Some(item) = find(&menus, path).filter(|i| i.enabled()) else { return false };
         if let Some(a) = &item.action {
             a(app, &mut Cx { core: &mut self.core });
@@ -182,6 +188,33 @@ mod tests {
             other => panic!("{other:?}"),
         }
         h.settle();
+    }
+
+    #[test]
+    fn an_item_that_was_chosen_too_late_does_nothing() {
+        struct Notes(Vec<&'static str>, Vec<&'static str>);
+        let mut h = Harness::with_size(Notes(vec!["Tea", "Milk"], vec![]), 400.0, 300.0, |n: &Notes, _: &ViewCx| {
+            let delete = |(i, l): (usize, &&'static str)| {
+                menu_item(*l).on_select(move |n: &mut Notes, _| {
+                    let gone = n.0.remove(i);
+                    n.1.push(gone);
+                })
+            };
+            menu_bar([("Delete", menu(n.0.iter().enumerate().map(delete)))])
+        });
+        h.ui.core.system_menus = true;
+        h.ui.invalidate();
+        h.settle();
+        // Another window or a thread has changed something, and this window has not drawn since.
+        h.state.0.remove(0);
+        h.ui.invalidate();
+        assert!(!h.ui.choose(&mut h.state, 9.0, &[0, 1]), "there is no second one any more");
+        h.state.0.insert(0, "Rice");
+        h.ui.invalidate();
+        assert!(!h.ui.choose(&mut h.state, 9.0, &[0, 0]), "that is another one now");
+        assert_eq!(h.state.1, [""; 0]);
+        assert!(h.ui.choose(&mut h.state, 9.0, &[0, 0]));
+        assert_eq!(h.state.1, ["Rice"]);
     }
 
     #[test]
